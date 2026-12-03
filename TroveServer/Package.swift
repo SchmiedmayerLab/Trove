@@ -71,6 +71,7 @@ let package = Package(
                 .product(name: "ZIPFoundation", package: "ZIPFoundation"),
                 .product(name: "GroveLocalization", package: "Grove"),
                 .product(name: "SotoS3", package: "soto"),
+                .product(name: "SotoSTS", package: "soto"),
                 .product(name: "ModelsR4", package: "FHIRModels")
             ],
             swiftSettings: swiftSettings,
@@ -98,7 +99,8 @@ let package = Package(
                 .product(name: "X509", package: "swift-certificates"),
                 .product(name: "ZIPFoundation", package: "ZIPFoundation"),
                 .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
-                .product(name: "JWTKit", package: "jwt-kit")
+                .product(name: "JWTKit", package: "jwt-kit"),
+                .product(name: "SotoS3", package: "soto")
             ],
             exclude: [
                 "Resources/ImmutablePointEvent.json.license", "Resources/HealthKitPointEvent.json.license",

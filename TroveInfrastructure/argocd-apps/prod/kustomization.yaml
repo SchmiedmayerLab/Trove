@@ -34,7 +34,7 @@ patches:
     patch: |
       - op: replace
         path: /spec/source/path
-        value: TroveInfrastructure/apps/prod
+        value: TroveInfrastructure/apps/gke
   - target:
       kind: Application
       name: bootstrap

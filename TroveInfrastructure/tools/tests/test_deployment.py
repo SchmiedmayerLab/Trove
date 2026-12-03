@@ -5,9 +5,13 @@
 """Check the rendered deployment contract, not just individual YAML fragments."""
 
 import json
-import re
+from ipaddress import ip_network
+import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
+import tempfile
 import unittest
 
 import yaml
@@ -23,6 +27,13 @@ def named(documents, kind, name):
     if len(matches) != 1:
         raise AssertionError(f"Expected exactly one {kind}/{name}, found {len(matches)}")
     return matches[0]
+
+
+def render(path):
+    result = subprocess.run(
+        ["kubectl", "kustomize", str(path)], capture_output=True, text=True, check=True, timeout=30,
+    )
+    return list(yaml.safe_load_all(result.stdout))
 
 
 def secrets(container):
@@ -77,6 +88,11 @@ class DeploymentContractTests(unittest.TestCase):
                          "kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0")
         self.assertFalse(configuration.get("networking", {}).get("disableDefaultCNI", False))
         self.assertEqual(configuration["networking"]["serviceSubnet"], "10.96.0.0/12")
+        self.assertEqual(configuration["networking"]["apiServerAddress"], "127.0.0.1")
+        self.assertEqual(configuration["nodes"][0]["extraPortMappings"], [
+            {"containerPort": 30080, "hostPort": 80, "listenAddress": "127.0.0.1", "protocol": "TCP"},
+            {"containerPort": 30443, "hostPort": 443, "listenAddress": "127.0.0.1", "protocol": "TCP"},
+        ])
 
     def test_development_api_egress_replaces_production_addresses_without_opening_other_destinations(self):
         for name in ("allow-cnpg-to-k8s-api", "allow-traefik-egress"):
@@ -104,14 +120,241 @@ class DeploymentContractTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.rendered = {}
-        for layer in ("apps", "infrastructure"):
-            for environment in ("dev", "prod"):
-                result = subprocess.run(
-                    ["kubectl", "kustomize", str(ROOT / layer / environment)],
-                    capture_output=True, text=True, check=True, timeout=30,
-                )
-                cls.rendered[layer, environment] = list(yaml.safe_load_all(result.stdout))
+        cls.rendered = {
+            (layer, environment): render(ROOT / layer / environment)
+            for layer in ("apps", "infrastructure", "argocd-apps")
+            for environment in ("dev", "prod", "aws")
+        }
+
+    def test_argo_serving_overlays_isolate_site_storage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            shutil.copytree(ROOT / "apps", source / "apps")
+            shutil.copytree(ROOT / "database-operator", source / "database-operator")
+            gke = source / "apps/gke/storage.yaml"
+            gke.write_text(gke.read_text().replace("https://s3.example.invalid", "https://objects.gke.example.test")
+                           .replace("trove-artifacts-replace-me", "gke-artifacts-fixture")
+                           .replace("trove-artifact-storage", "gke-storage-fixture"))
+            aws = source / "apps/aws/kustomization.yaml"
+            aws.write_text(aws.read_text().replace("trove-artifacts-replace-me", "eks-artifacts-fixture")
+                           .replace("000000000000:role/trove-server-s3", "123456789012:role/fixture-server"))
+
+            def serving(environment):
+                argo = self.rendered["argocd-apps", environment]
+                path = named(argo, "Application", "apps")["spec"]["source"]["path"]
+                self.assertEqual(path, "TroveInfrastructure/apps/" + {"prod": "gke", "aws": "aws"}[environment])
+                return render(source / Path(path).relative_to("TroveInfrastructure"))
+
+            gke_apps, eks_apps = serving("prod"), serving("aws")
+
+        for apps, expected in (
+            (gke_apps, {"S3_AUTH_MODE": "static", "S3_ENDPOINT": "https://objects.gke.example.test",
+                        "S3_BUCKET": "gke-artifacts-fixture", "S3_REGION": "us-west-1"}),
+            (eks_apps, {"S3_AUTH_MODE": "aws-web-identity", "S3_BUCKET": "eks-artifacts-fixture",
+                        "S3_REGION": "us-west-2"}),
+            (self.rendered["apps", "prod"], {}),
+        ):
+            with self.subTest(expected=expected):
+                config = named(apps, "ConfigMap", "trove-server-config")["data"]
+                self.assertEqual({key: value for key, value in config.items() if key.startswith("S3_")}, expected)
+                pod = named(apps, "Deployment", "trove-server")["spec"]["template"]["spec"]
+                container = next(c for c in pod["containers"] if c["name"] == "trove-server-container")
+                refs = [entry for entry in container["env"] if entry["name"].startswith("S3_")]
+                if expected.get("S3_AUTH_MODE") == "static":
+                    self.assertCountEqual(refs, [
+                        {"name": variable, "valueFrom": {"secretKeyRef": {"name": "gke-storage-fixture", "key": key}}}
+                        for variable, key in (("S3_ACCESS_KEY", "access-key"), ("S3_SECRET_KEY", "secret-key"))
+                    ])
+                    self.assertNotIn("eks.amazonaws.com/role-arn", json.dumps(apps))
+                else:
+                    self.assertEqual(refs, [])
+                    self.assertNotIn("gke-storage-fixture", json.dumps(apps))
+
+        account = named(eks_apps, "ServiceAccount", "trove-server")
+        self.assertEqual(account["metadata"]["annotations"]["eks.amazonaws.com/role-arn"],
+                         "arn:aws:iam::123456789012:role/fixture-server")
+
+    def test_aws_external_secrets_grants_token_creation_only_for_reader(self):
+        application = named(self.rendered["argocd-apps", "aws"], "Application", "external-secrets-operator")
+        source = application["spec"]["source"]
+        values = source["helm"]["valuesObject"]
+        self.assertIs(values["rbac"]["serviceAccountTokenCreate"], False)
+        namespace = application["spec"]["destination"]["namespace"]
+        controller = {"kind": "ServiceAccount", "namespace": namespace, "name": values["serviceAccount"]["name"]}
+        reader = named(self.rendered["infrastructure", "aws"], "ClusterSecretStore", "secret-store")["spec"][
+            "provider"]["aws"]["auth"]["jwt"]["serviceAccountRef"]
+        self.assertEqual(reader, {"name": "external-secrets-sa", "namespace": "external-secrets"})
+        self.assertEqual(controller, {"kind": "ServiceAccount", **reader})
+        aws = self.rendered["infrastructure", "aws"]
+        role = named(aws, "Role", "external-secrets-token")
+        binding = named(aws, "RoleBinding", "external-secrets-token")
+        self.assertEqual(binding["subjects"], [controller])
+        self.assertEqual(binding["metadata"]["namespace"], role["metadata"]["namespace"])
+        self.assertEqual(role["metadata"]["namespace"], reader["namespace"])
+        self.assertEqual(binding["roleRef"], {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role",
+                                              "name": role["metadata"]["name"]})
+        self.assertEqual(role["rules"], [{"apiGroups": [""], "resources": ["serviceaccounts/token"],
+                                          "resourceNames": [reader["name"]], "verbs": ["create"]}])
+        wave = "argocd.argoproj.io/sync-wave"
+        store = named(aws, "ClusterSecretStore", "secret-store")
+        for resource, expected in ((role, "-3"), (binding, "-3"), (store, "-2")):
+            self.assertEqual(resource["metadata"]["annotations"][wave], expected)
+        external_secrets = [item for item in aws if item["kind"] == "ExternalSecret"]
+        self.assertTrue(external_secrets)
+        for secret in external_secrets:
+            self.assertEqual(secret["metadata"]["annotations"][wave], "-1")
+        for environment in ("dev", "prod"):
+            app = named(self.rendered["argocd-apps", environment], "Application", "external-secrets-operator")
+            self.assertNotIn("rbac", app["spec"]["source"]["helm"]["valuesObject"])
+
+    @unittest.skipUnless(os.environ.get("TROVE_TEST_EXTERNAL_SECRETS_CHART"),
+                         "set TROVE_TEST_EXTERNAL_SECRETS_CHART to the local pinned chart archive")
+    def test_pinned_external_secrets_chart_removes_broad_token_grant(self):
+        chart = os.environ["TROVE_TEST_EXTERNAL_SECRETS_CHART"]
+        app = named(self.rendered["argocd-apps", "aws"], "Application", "external-secrets-operator")
+        source = app["spec"]["source"]
+        metadata = subprocess.run(["helm", "show", "chart", chart], capture_output=True, text=True,
+                                  check=True, timeout=30)
+        self.assertEqual(yaml.safe_load(metadata.stdout)["version"], source["targetRevision"])
+        values = source["helm"]["valuesObject"]
+        release = app["metadata"]["name"]
+        namespace = app["spec"]["destination"]["namespace"]
+
+        def chart_resources(values):
+            result = subprocess.run(["helm", "template", release, chart, "--namespace", namespace, "-f", "-"],
+                                    input=yaml.safe_dump(values), capture_output=True, text=True,
+                                    check=True, timeout=30)
+            return [doc for doc in yaml.safe_load_all(result.stdout) if doc]
+
+        def token_roles(resources):
+            return [doc for doc in resources if doc["kind"] in ("Role", "ClusterRole") and any(
+                set(rule["apiGroups"]) & {"", "*"} and set(rule["verbs"]) & {"create", "*"}
+                and set(rule["resources"]) & {"serviceaccounts/token", "*/token", "*"}
+                for rule in doc["rules"] if "resources" in rule
+            )]
+
+        helm = chart_resources(values)
+        deployment = named(helm, "Deployment", release)
+        account_name = deployment["spec"]["template"]["spec"]["serviceAccountName"]
+        controller = named(helm, "ServiceAccount", account_name)["metadata"]
+        controller_namespace = controller.get("namespace", namespace)
+        self.assertEqual(deployment["metadata"].get("namespace", namespace), controller_namespace)
+        self.assertEqual(controller["annotations"]["eks.amazonaws.com/role-arn"],
+                         values["serviceAccount"]["annotations"]["eks.amazonaws.com/role-arn"])
+        aws = self.rendered["infrastructure", "aws"]
+        store = named(aws, "ClusterSecretStore", "secret-store")
+        reader = store["spec"]["provider"]["aws"]["auth"]["jwt"]["serviceAccountRef"]
+        self.assertEqual(reader, {"name": account_name, "namespace": controller_namespace})
+        self.assertFalse(any(item["kind"] == "ServiceAccount" and item["metadata"]["name"] == account_name
+                             for item in aws))
+        # No role can authorize a different account name or namespace.
+        grants = token_roles(helm + aws)
+        self.assertEqual(grants, [named(aws, "Role", "external-secrets-token")])
+        binding = named(aws, "RoleBinding", "external-secrets-token")
+        self.assertEqual(binding["subjects"], [{"kind": "ServiceAccount", **reader}])
+        allowed = {(binding["metadata"]["namespace"], name) for name in grants[0]["rules"][0]["resourceNames"]}
+        for namespace, account, expected in (
+            ("external-secrets", "external-secrets-sa", True),
+            ("external-secrets", "default", False),
+            ("trove", "external-secrets-sa", False),
+            ("trove", "trove-server", False),
+        ):
+            with self.subTest(namespace=namespace, account=account):
+                self.assertEqual((namespace, account) in allowed, expected)
+        # The default chart render is the negative control for the permission check.
+        default = chart_resources({key: value for key, value in values.items() if key != "rbac"})
+        self.assertTrue(any(role["kind"] == "ClusterRole" for role in token_roles(default)))
+
+    def test_aws_storage_uses_distinct_workload_identities(self):
+        apps = self.rendered["apps", "aws"]
+        infrastructure = self.rendered["infrastructure", "aws"]
+        config = named(apps, "ConfigMap", "trove-server-config")["data"]
+        self.assertEqual({key for key in config if key.startswith("S3_")}, {"S3_AUTH_MODE", "S3_REGION", "S3_BUCKET"})
+        self.assertEqual(config["S3_AUTH_MODE"], "aws-web-identity")
+
+        deployment = named(apps, "Deployment", "trove-server")["spec"]["template"]["spec"]
+        job = named(apps, "Job", "trove-database-operator")["spec"]["template"]["spec"]
+        self.assertEqual(deployment["serviceAccountName"], "trove-server")
+        self.assertNotEqual(job["serviceAccountName"], deployment["serviceAccountName"])
+        self.assertEqual(job["initContainers"][0]["image"], deployment["containers"][0]["image"])
+        self.assertIn("@sha256:", deployment["containers"][0]["image"])
+
+        store = named(infrastructure, "ClusterSecretStore", "secret-store")["spec"]
+        self.assertEqual(store["conditions"], [{"namespaces": ["trove"]}])
+        self.assertEqual(set(store["provider"]), {"aws"})
+        aws = store["provider"]["aws"]
+        self.assertEqual(aws["service"], "SecretsManager")
+        self.assertEqual(aws["region"], config["S3_REGION"])
+        reader = aws["auth"]["jwt"]["serviceAccountRef"]
+        server_account = named(apps, "ServiceAccount", deployment["serviceAccountName"])["metadata"]
+        operator = named(self.rendered["argocd-apps", "aws"], "Application", "external-secrets-operator")
+        reader_account = operator["spec"]["source"]["helm"]["valuesObject"]["serviceAccount"]
+        self.assertEqual(reader_account["name"], reader["name"])
+        self.assertEqual(operator["spec"]["destination"]["namespace"], reader["namespace"])
+        annotation = "eks.amazonaws.com/role-arn"
+        self.assertNotEqual(server_account["annotations"][annotation], reader_account["annotations"][annotation])
+        subject = f"system:serviceaccount:{reader['namespace']}:{reader['name']}"
+        procedure = (ROOT / "AWS.md").read_text()
+        self.assertIn(f"| `{subject}` | `secretsmanager:GetSecretValue`", procedure)
+        self.assertIn(f"--as={subject}\n", procedure)
+
+    def test_gke_iam_names_cover_all_seven_external_secrets(self):
+        expected = {
+            "server-db-credentials": {OWNER},
+            "server-runtime-db-credentials": {RUNTIME},
+            "keycloak-db-credentials": {"keycloak-db-secret", "keycloak-postgres-credentials"},
+            "keycloak-admin-credentials": {"keycloak-admin-secret"},
+            "server-credentials": {"trove-server-secret"},
+            "source-identity-keyring": {"trove-source-identity-keyring"},
+        }
+        provider_names = set(re.findall(r'^    "([a-z-]+)",$', (ROOT / "terraform/secrets.tf").read_text(),
+                                        re.MULTILINE))
+        self.assertEqual(provider_names, set(expected))
+        references = {}
+        for document in self.rendered["infrastructure", "prod"]:
+            if document["kind"] == "ExternalSecret":
+                self.assertEqual(document["metadata"]["namespace"], "trove")
+                self.assertEqual(document["spec"]["secretStoreRef"], {"name": "secret-store", "kind": "ClusterSecretStore"})
+                for entry in document["spec"]["data"]:
+                    references.setdefault(entry["remoteRef"]["key"], set()).add(document["metadata"]["name"])
+        self.assertEqual(references, expected)
+
+    def test_aws_keeps_production_tls_and_scopes_network_egress(self):
+        apps = self.rendered["apps", "aws"]
+        infrastructure = self.rendered["infrastructure", "aws"]
+        transport = named(infrastructure, "ServersTransport", "platform-https")["spec"]
+        host = transport["serverName"]
+        self.assertFalse(transport["insecureSkipVerify"])
+        config = named(apps, "ConfigMap", "trove-server-config")["data"]
+        self.assertEqual(config["KEYCLOAK_URL"], f"https://{host}/auth")
+        for ingress in ("trove-ingress", "auth-ingress"):
+            for route in named(infrastructure, "IngressRoute", ingress)["spec"]["routes"]:
+                self.assertIn(f"Host(`{host}`)", route["match"])
+                self.assertEqual(route["services"][0]["serversTransport"], "platform-https")
+        for cluster in ("trove-db", "keycloak-db"):
+            self.assertEqual(named(infrastructure, "Cluster", cluster)["spec"]["storage"]["storageClass"], "trove-ebs")
+
+        storage = named(infrastructure, "NetworkPolicy", "allow-server-to-aws-storage")["spec"]
+        self.assertEqual(storage["podSelector"], {"matchLabels": {"app": "trove-server"}})
+        self.assertEqual(storage["egress"][0]["ports"], [{"port": 443, "protocol": "TCP"}])
+        for peer in storage["egress"][0]["to"]:
+            self.assertEqual(ip_network(peer["ipBlock"]["cidr"]).prefixlen, 32)
+
+    def test_aws_gitops_uses_the_deployment_revision_for_all_trove_sources(self):
+        root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())["spec"]["source"]
+        applications = self.rendered["argocd-apps", "aws"]
+        for name, layer in (("infrastructure", "infrastructure"), ("apps", "apps")):
+            source = named(applications, "Application", name)["spec"]["source"]
+            self.assertEqual(source["path"], f"TroveInfrastructure/{layer}/aws")
+            self.assertEqual(source["targetRevision"], root["targetRevision"])
+            self.assertEqual(source["repoURL"], root["repoURL"])
+        chart, values = named(applications, "Application", "traefik")["spec"]["sources"]
+        self.assertEqual(values["targetRevision"], root["targetRevision"])
+        self.assertEqual(values["repoURL"], root["repoURL"])
+        self.assertEqual(chart["helm"]["valueFiles"], [
+            "$values/TroveInfrastructure/argocd-apps/prod/traefik-values.yaml",
+            "$values/TroveInfrastructure/argocd-apps/aws/traefik-values.yaml",
+        ])
 
     def test_source_keyring_is_restricted_to_serving_and_never_seeded_in_production(self):
         for environment in ("dev", "prod"):

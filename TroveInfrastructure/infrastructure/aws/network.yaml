@@ -1,0 +1,79 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-cnpg-to-k8s-api
+  namespace: trove
+spec:
+  egress:
+    - to:
+        # Kubernetes Service address and all reachable private EKS API addresses.
+        - ipBlock: {cidr: 192.0.2.10/32}
+        - ipBlock: {cidr: 192.0.2.11/32}
+        - ipBlock: {cidr: 192.0.2.12/32}
+      ports:
+        - protocol: TCP
+          port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-traefik-egress
+  namespace: trove
+spec:
+  egress:
+    - to:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [trove-server, trove-web]
+      ports:
+        - protocol: TCP
+          port: 8080
+    - to:
+        - podSelector:
+            matchLabels:
+              app: keycloak
+      ports:
+        - protocol: TCP
+          port: 8443
+    - to:
+        - ipBlock: {cidr: 192.0.2.10/32}
+        - ipBlock: {cidr: 192.0.2.11/32}
+        - ipBlock: {cidr: 192.0.2.12/32}
+      ports:
+        - protocol: TCP
+          port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-server-to-keycloak-egress
+  namespace: trove
+spec:
+  egress:
+    - to:
+        # Public IPv4 addresses of the NLB used by the platform hostname.
+        - ipBlock: {cidr: 198.51.100.10/32}
+        - ipBlock: {cidr: 198.51.100.11/32}
+      ports:
+        - protocol: TCP
+          port: 443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-config-cli-to-keycloak-egress
+  namespace: trove
+spec:
+  egress:
+    - to:
+        - ipBlock: {cidr: 198.51.100.10/32}
+        - ipBlock: {cidr: 198.51.100.11/32}
+      ports:
+        - protocol: TCP
+          port: 443

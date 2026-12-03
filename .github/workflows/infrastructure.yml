@@ -42,8 +42,8 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/manifest-tools"
           "$RUNNER_TEMP/manifest-tools/bin/pip" install --require-hashes --requirement tools/requirements.txt
           "$RUNNER_TEMP/manifest-tools/bin/python" tools/prepare-manifest-schemas.py "$RUNNER_TEMP/manifest-schemas"
-          overlays="infrastructure/dev infrastructure/prod apps/dev apps/prod"
-          overlays="$overlays bootstrap/dev bootstrap/prod argocd-apps/dev argocd-apps/prod"
+          overlays="infrastructure/dev infrastructure/prod infrastructure/aws apps/dev apps/prod apps/gke apps/aws"
+          overlays="$overlays bootstrap/dev bootstrap/prod argocd-apps/dev argocd-apps/prod argocd-apps/aws"
           for overlay in $overlays; do
             echo "=== $overlay ==="
             kubectl kustomize "$overlay" | kubeconform \
@@ -55,7 +55,7 @@ jobs:
               -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
               -skip CustomResourceDefinition
           done
-          for manifest in argocd-apps/dev/root-app.yaml argocd-apps/prod/root-app.yaml; do
+          for manifest in argocd-apps/dev/root-app.yaml argocd-apps/prod/root-app.yaml argocd-apps/aws/root-app.yaml; do
             echo "=== $manifest ==="
             kubeconform \
               -strict \

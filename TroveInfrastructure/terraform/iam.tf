@@ -13,11 +13,13 @@ resource "google_service_account" "external_secrets" {
   project      = var.project_id
 }
 
-# Allow ESO SA to read secrets from Secret Manager
-resource "google_project_iam_member" "external_secrets_accessor" {
-  project = var.project_id
-  role    = "roles/secretmanager.secretAccessor"
-  member  = "serviceAccount:${google_service_account.external_secrets.email}"
+resource "google_secret_manager_secret_iam_member" "external_secrets_accessor" {
+  for_each = google_secret_manager_secret.secrets
+
+  project   = var.project_id
+  secret_id = each.value.secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.external_secrets.email}"
 }
 
 # Workload Identity: bind K8s SA (external-secrets/external-secrets-sa)

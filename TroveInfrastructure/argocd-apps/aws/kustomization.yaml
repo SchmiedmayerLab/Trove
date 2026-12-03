@@ -1,0 +1,73 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../base
+patches:
+  - target:
+      kind: Application
+      name: (bootstrap|cert-manager)
+    patch: |
+      apiVersion: argoproj.io/v1alpha1
+      kind: Application
+      metadata:
+        name: unused
+      $patch: delete
+  - target:
+      kind: Application
+      name: traefik
+    patch: |
+      - op: replace
+        path: /spec/sources/0/helm/valueFiles
+        value:
+          - $values/TroveInfrastructure/argocd-apps/prod/traefik-values.yaml
+          - $values/TroveInfrastructure/argocd-apps/aws/traefik-values.yaml
+      - op: replace
+        path: /spec/sources/1/targetRevision
+        value: DEPLOYMENT_REVISION
+      - op: replace
+        path: /spec/sources/1/repoURL
+        value: https://github.com/SchmiedmayerLab/Trove.git
+  - patch: |
+      apiVersion: argoproj.io/v1alpha1
+      kind: Application
+      metadata:
+        name: external-secrets-operator
+        namespace: argocd
+      spec:
+        source:
+          helm:
+            valuesObject:
+              serviceAccount:
+                name: external-secrets-sa
+                annotations:
+                  eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/trove-secret-reader
+              rbac:
+                serviceAccountTokenCreate: false
+  - target:
+      kind: Application
+      name: infrastructure
+    patch: |
+      - op: replace
+        path: /spec/source/path
+        value: TroveInfrastructure/infrastructure/aws
+  - target:
+      kind: Application
+      name: apps
+    patch: |
+      - op: replace
+        path: /spec/source/path
+        value: TroveInfrastructure/apps/aws
+  - target:
+      kind: Application
+      labelSelector: troveplatform.org/revision-source=single
+    patch: |
+      - op: replace
+        path: /spec/source/targetRevision
+        value: DEPLOYMENT_REVISION
+      - op: replace
+        path: /spec/source/repoURL
+        value: https://github.com/SchmiedmayerLab/Trove.git

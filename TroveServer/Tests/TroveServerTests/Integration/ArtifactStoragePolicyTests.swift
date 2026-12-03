@@ -7,6 +7,10 @@
 //
 
 import Foundation
+import NIOCore
+import NIOPosix
+import OpenAPIRuntime
+import SotoS3
 import Synchronization
 import Testing
 @testable import TroveServer
@@ -14,6 +18,54 @@ import Vapor
 
 
 struct ArtifactStoragePolicyTests {
+    private final class VersioningTransport: AWSHTTPClient {
+        let state = Mutex((versioning: String?.none, methods: [HTTPMethod]()))
+
+        func execute(request: AWSHTTPRequest, timeout: TimeAmount, logger: Logger) async throws -> AWSHTTPResponse {
+            let versioning = state.withLock {
+                $0.methods.append(request.method)
+                return $0.versioning
+            }
+            guard request.method == .GET, request.url.query?.hasPrefix("versioning") == true else {
+                return .init(status: .ok, headers: [:])
+            }
+            if versioning == "Denied" {
+                let xml = "<Error><Code>AccessDenied</Code><Message>Denied</Message></Error>"
+                return .init(status: .forbidden, headers: ["Content-Type": "application/xml"], body: .init(bytes: xml.utf8))
+            }
+            let status = versioning.map { "<Status>\($0)</Status>" } ?? ""
+            let xml = "<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\(status)</VersioningConfiguration>"
+            return .init(status: .ok, headers: ["Content-Type": "application/xml"], body: .init(bytes: xml.utf8))
+        }
+    }
+
+    @Test(arguments: ["Enabled", "Suspended", "Denied"])
+    func changedVersioningAfterStartupPreventsAWSUpload(versioning: String) async throws {
+        let transport = VersioningTransport()
+        try await withProvider(transport: transport, endpoint: nil) { provider in
+            try await provider.ensureBucketExists()
+            #expect(transport.state.withLock { $0.methods } == [.HEAD, .GET])
+            transport.state.withLock { $0.versioning = versioning }
+
+            await #expect {
+                try await provider.upload(body: HTTPBody("synthetic"), key: "unused", contentType: "text/plain")
+            } throws: { error in
+                versioning == "Denied" || (error as? TroveServer.ServerError)?.status.code == 409
+            }
+            #expect(transport.state.withLock { $0.methods } == [.HEAD, .GET, .GET])
+        }
+    }
+
+    @Test
+    func compatibleUploadDoesNotCheckVersioning() async throws {
+        let transport = VersioningTransport()
+        transport.state.withLock { $0.versioning = "Enabled" }
+        try await withProvider(transport: transport, endpoint: "http://127.0.0.1:1") { provider in
+            try await provider.upload(body: HTTPBody("synthetic"), key: "artifact", contentType: "text/plain")
+            #expect(transport.state.withLock { $0.methods } == [.PUT])
+        }
+    }
+
     @Test(arguments: ["Enabled", "Suspended", "Denied"])
     func unsafeOrUnknownVersioningCannotReachDelete(versioning: String) async throws {
         let requests = Mutex((versioning: 0, deletion: 0))
@@ -51,7 +103,7 @@ struct ArtifactStoragePolicyTests {
                 Issue.record("Unsafe or unknown bucket versioning permitted deletion")
             } catch {
                 if versioning != "Denied" {
-                    #expect((error as? ServerError)?.status.code == 409)
+                    #expect((error as? TroveServer.ServerError)?.status.code == 409)
                 }
             }
             #expect(requests.withLock { $0.versioning } == 1)
@@ -66,5 +118,27 @@ struct ArtifactStoragePolicyTests {
             try? await app.asyncShutdown()
             throw error
         }
+    }
+
+    private func withProvider(
+        transport: VersioningTransport,
+        endpoint: String?,
+        test: (S3ObjectStorageProvider) async throws -> Void
+    ) async throws {
+        let provider = S3ObjectStorageProvider(
+            eventLoop: MultiThreadedEventLoopGroup.singleton.next(),
+            bucket: "fixture",
+            region: .useast1,
+            endpoint: endpoint,
+            credentials: .static(accessKeyId: "synthetic-key", secretAccessKey: "synthetic-secret"),
+            httpClient: transport
+        )
+        do {
+            try await test(provider)
+        } catch {
+            try? await provider.shutdown()
+            throw error
+        }
+        try await provider.shutdown()
     }
 }
