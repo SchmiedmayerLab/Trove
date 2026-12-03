@@ -44,6 +44,6 @@ jobs:
 
   standards:
     name: Standards
-    uses: SchmiedmayerLab/.github/.github/workflows/repository-standards.yml@fb9dd6c658af3d5b6073b986655cb093ea5821c3 # v0.5.23
+    uses: SchmiedmayerLab/.github/.github/workflows/repository-standards.yml@bb2a541cd3069c4619e24a004a96a4640f867414 # v0.5.25
     with:
       runs_on_labels: '["ubuntu-24.04"]'
