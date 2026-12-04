@@ -14,6 +14,12 @@ SPDX-License-Identifier: MIT
 
 The GitOps deployment layer: manages deployment of the [TroveServer](../TroveServer) and [TroveWeb](../TroveWeb) applications alongside supporting services (Keycloak, PostgreSQL, Traefik) across local and production environments, built with ArgoCD, Kustomize, Helm, and OpenTofu.
 
+## Deployment Targets
+
+- **Local development.** Start the backing services with [Docker Compose](docker/README.md) or run the full GitOps stack on [local Kubernetes](#local-kubernetes).
+- **Google Cloud.** Use the [GKE deployment configuration](#google-kubernetes-engine) and the production `make prod-*` targets.
+- **AWS.** Follow the [AWS deployment guide](AWS.md) to run the production overlays on an existing EKS cluster.
+
 ## Prerequisites
 
 Install via [Homebrew](https://brew.sh/) or your preferred package manager:
@@ -49,6 +55,130 @@ and provisions the restricted runtime login. Serving pods receive no owner crede
 and run no initializer. Docker, Kubernetes and recovery verification reuse the same
 grant scripts. The production secret resources contain no seeded passwords: operators
 must supply real values through Secret Manager before synchronization.
+
+### Google Kubernetes Engine
+
+Use the [OpenTofu configuration](terraform/) for GKE and `make prod-bootstrap` on the intended GKE context.
+Supply the production TLS Secret and the six values named in [the Secret Manager inventory](terraform/secrets.tf).
+The External Secrets Operator's Google service account reads those six secrets through Workload Identity.
+For an existing deployment, follow [the IAM adoption procedure](#gke-secret-access-adoption) before removing the legacy project grant.
+
+The GKE site supplies S3-compatible artifact storage through the [GKE-only serving overlay](apps/gke/kustomization.yaml).
+Set the HTTPS endpoint, bucket and region in [the GKE storage patch](apps/gke/storage.yaml).
+Provision the `trove-artifact-storage` Secret in `trove` with keys `access-key` and `secret-key`, or set the references in that same patch to match your site Secret.
+Move any existing GKE storage settings from the shared production overlay into this patch before syncing.
+Allow only the serving pods to reach the site's storage endpoint on TCP 443 and provide a bucket that supports the [artifact storage lifecycle](../TroveServer/README.md#artifact-storage).
+
+#### GKE Secret Access Adoption
+
+Use the existing deployment's OpenTofu backend, workspace and variables for both stages.
+A new deployment can use the normal `make prod-plan` and `make prod-apply` sequence.
+
+| Secret Manager name | ExternalSecret in namespace `trove` |
+| --- | --- |
+| `server-db-credentials` | `trove-postgres-credentials` |
+| `server-runtime-db-credentials` | `trove-postgres-runtime-credentials` |
+| `keycloak-db-credentials` | `keycloak-db-secret`, `keycloak-postgres-credentials` |
+| `keycloak-admin-credentials` | `keycloak-admin-secret` |
+| `server-credentials` | `trove-server-secret` |
+| `source-identity-keyring` | `trove-source-identity-keyring` |
+
+For stage one, run the following from `TroveInfrastructure` in Bash with `gcloud`, `jq`, and the intended GKE context set in `GKE_CONTEXT`.
+Inspect the saved plan before applying it and proceed only if the changes add the missing secret-level member grants and leave the existing project-level member in place.
+Use the same Bash session for both stages to retain the plan directory and verification functions.
+
+```bash
+set -euo pipefail
+: "${GKE_CONTEXT:?Set GKE_CONTEXT to the intended GKE context}"
+plan_dir=$(mktemp -d)
+trap 'rm -f "$plan_dir/secret-access.tfplan" "$plan_dir/remove-project-access.tfplan"; rmdir "$plan_dir"' EXIT
+tofu -chdir=terraform state show google_project_iam_member.external_secrets_accessor
+tofu -chdir=terraform plan \
+  -target=google_secret_manager_secret_iam_member.external_secrets_accessor \
+  -out="$plan_dir/secret-access.tfplan"
+tofu -chdir=terraform show "$plan_dir/secret-access.tfplan"
+```
+
+After reviewing the first plan, apply it and confirm the cluster's secret store uses the project and service account from OpenTofu.
+Check that all six secrets have the direct secret-level grant.
+
+```bash
+tofu -chdir=terraform apply "$plan_dir/secret-access.tfplan"
+project=$(tofu -chdir=terraform output -raw project_id)
+eso_account=$(tofu -chdir=terraform output -raw external_secrets_sa_email)
+store_project=$(kubectl --context "$GKE_CONTEXT" get clustersecretstore secret-store \
+  -o 'jsonpath={.spec.provider.gcpsm.projectID}')
+store_account=$(kubectl --context "$GKE_CONTEXT" -n external-secrets get serviceaccount external-secrets-sa \
+  -o 'jsonpath={.metadata.annotations.iam\.gke\.io/gcp-service-account}')
+test "$store_project" = "$project"
+test "$store_account" = "$eso_account"
+
+accessor_present() {
+  jq --arg member "serviceAccount:$eso_account" \
+    'any(.bindings[]?; .role == "roles/secretmanager.secretAccessor" and any(.members[]?; . == $member))'
+}
+
+for secret in server-db-credentials server-runtime-db-credentials keycloak-db-credentials \
+              keycloak-admin-credentials server-credentials source-identity-keyring; do
+  present=$(gcloud secrets get-iam-policy "$secret" --project="$project" --format=json | accessor_present)
+  test "$present" = true
+done
+```
+
+Verify that all seven ExternalSecrets can complete a fresh reconciliation before planning stage two.
+This check reads only ExternalSecret status and requires a successful refresh strictly after the supplied cutoff.
+
+```bash
+verify_gke_refresh() {
+  local cutoff=$1
+  local -a eso_objects=(
+    keycloak-admin-secret keycloak-db-secret keycloak-postgres-credentials
+    trove-postgres-credentials trove-postgres-runtime-credentials
+    trove-server-secret trove-source-identity-keyring
+  )
+  local -a kubectl_gke=(kubectl --context "$GKE_CONTEXT" -n trove)
+  "${kubectl_gke[@]}" annotate externalsecret "${eso_objects[@]}" "force-sync=$cutoff" --overwrite || return
+  local attempt
+  for ((attempt = 0; attempt < 24; attempt++)); do
+    if "${kubectl_gke[@]}" get externalsecret "${eso_objects[@]}" -o json |
+      jq -er --arg since "$cutoff" '
+        select((.items | length) == 7 and all(.items[];
+          .spec.secretStoreRef == {"kind": "ClusterSecretStore", "name": "secret-store"} and
+          (.status.refreshTime // "") > $since and
+          any(.status.conditions[]?; .type == "Ready" and .status == "True" and .reason == "SecretSynced"))) |
+        .items[] | [.metadata.name, .status.refreshTime] | @tsv
+      '; then
+      return 0
+    fi
+    sleep 5
+  done
+  printf '%s\n' 'All seven ExternalSecrets must refresh successfully.' >&2
+  return 1
+}
+
+verify_gke_refresh "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+tofu -chdir=terraform plan -out="$plan_dir/remove-project-access.tfplan"
+tofu -chdir=terraform show "$plan_dir/remove-project-access.tfplan"
+```
+
+For stage two, apply only a reviewed plan that removes `google_project_iam_member.external_secrets_accessor` and retains all six secret-level grants.
+Verify the removed project binding for the same service account before triggering another reconciliation.
+Record the post-removal cutoff and the seven resulting refresh timestamps as deployment evidence.
+
+```bash
+tofu -chdir=terraform apply "$plan_dir/remove-project-access.tfplan"
+present=$(gcloud projects get-iam-policy "$project" --format=json | accessor_present)
+if [ "$present" != false ]; then
+  printf '%s\n' 'The project-level Secret Manager grant is still present.' >&2
+  exit 1
+fi
+cutoff=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+printf 'Post-removal cutoff: %s\n' "$cutoff"
+verify_gke_refresh "$cutoff"
+```
+
+Use a clock synchronized to UTC and allow time for Google IAM changes to propagate.
+To check the effective access boundary after IAM propagation, use [Policy Troubleshooter](https://docs.cloud.google.com/policy-intelligence/docs/troubleshoot-access) to confirm that this service account lacks `secretmanager.versions.access` on an unrelated synthetic secret, including through inherited roles.
 
 ### Source Identity Encryption Keys
 
@@ -153,17 +283,15 @@ certificate authority or fall back to plaintext when trust is unavailable:
   `trove-db-ca` Secret. Keycloak mounts only `ca.crt` from `keycloak-db-ca`.
   CA signing keys must never be projected into application pods. Swift clients and
   the grant process verify the database hostname as well as its certificate chain.
-- Keycloak exposes HTTPS on port 8443; the API and dashboard use port 8080, using the existing `trove-main-tls-secret`
-  certificate for `console.troveplatform.org`. Traefik verifies that same identity
-  on all three backend connections through one `platform-https` transport. Sharing this
-  certificate avoids a second PKI, but gives ingress, Keycloak, API and dashboard access to
-  its private key; restrict Secret access accordingly. The database operator never
-  receives the serving key. The dashboard's ClusterIP Service still uses port 80;
-  its connection to the container is HTTPS on port 8080, not plaintext HTTP.
-- The server and realm importer use `https://console.troveplatform.org/auth` with
-  certificate verification enabled. Their identity egress is restricted to the
-  configured load-balancer IP on port 443. Update that address together with the
-  Traefik service configuration. Do not broaden egress to compensate for a failed route.
+- Keycloak exposes HTTPS on port 8443; the API and dashboard use port 8080, using the existing `trove-main-tls-secret` certificate for the platform hostname (`console.troveplatform.org` in the GKE overlay).
+  Traefik verifies that same identity on all three backend connections through one `platform-https` transport.
+  Sharing this certificate avoids a second PKI, but gives ingress, Keycloak, API and dashboard access to its private key; restrict Secret access accordingly.
+  The database operator never receives the serving key.
+  The dashboard's ClusterIP Service still uses port 80; its connection to the container is HTTPS on port 8080, not plaintext HTTP.
+- The server and realm importer use the site's HTTPS `/auth` URL with certificate verification enabled.
+  Their identity egress is restricted to the configured load-balancer addresses on port 443.
+  Update those addresses together with the Traefik service configuration.
+  Do not broaden egress to compensate for a failed route.
 
 Before enabling production synchronization, provision the public certificate Secret
 and its renewal mechanism. The retained cert-manager issuer and Certificate resources
@@ -202,37 +330,58 @@ request-path logs do not record source/enrollment identifiers. This does not dis
 the transactional study audit trail. Do not enable verbose application or database
 logging against real participant data; reproduce with synthetic fixtures instead.
 
-The commands below bootstrap the local Kubernetes cluster. Local database and job
-tests and manifest validation do not verify network-policy enforcement or validator
-integration. Use the Docker setup for local application development:
+### Local Kubernetes
+
+#### Existing Kind Clusters
+
+The kind configuration binds the Kubernetes API and both ingress ports to `127.0.0.1`.
+Run `docker port trove-control-plane` to inspect the API mapping on `6443/tcp` and ingress mappings on `30080/tcp` and `30443/tcp`.
+Each mapping should report `127.0.0.1` on the host, with ports 80 and 443 for ingress.
+Kind applies these mappings when it creates the cluster.
+Dev bootstrap checks that the current kubeconfig selects a matching kind context and cluster, and that its API endpoint matches the address and port Docker publishes for `6443/tcp`.
+It requires both ingress mappings and refuses to bootstrap if any API or ingress binding uses a non-loopback address.
+The refusal preserves the cluster and its data.
+Back up any local data you need before running `make dev-down` from `TroveInfrastructure`, which removes the cluster and its cluster-local data.
+Then run `make dev` to create a fresh cluster with the current configuration.
+
+#### Exact-Revision Local Stack
+
+From a clean repository checkout of a commit Argo CD can fetch, run this sequence from the repository root with Docker, kind and Helm available.
+It uses the two Docker build and load commands from [the infrastructure workflow](../.github/workflows/infrastructure.yml).
+The fresh cluster starts with neither Trove image cached, and loading both locally built images before bootstrap gives the dev overlay's `:main` tags the same source revision as the manifests.
 
 ```bash
-make dev            # Create KIND cluster, bootstrap ArgoCD + all services
-make dev-status     # Check sync progress
-make argocd-password # Get ArgoCD admin password
+(
+  set -euo pipefail
+  changes=$(git status --porcelain)
+  test -z "$changes"
+  revision=$(git rev-parse --verify HEAD)
+  clusters=$(kind get clusters)
+  if grep -Fxq trove <<<"$clusters"; then
+    printf '%s\n' 'Use a fresh trove cluster for an exact-revision run.' >&2
+    exit 1
+  fi
+
+  kubeconfig=$(mktemp)
+  trap 'rm -f "$kubeconfig"' EXIT
+  kind create cluster --name trove --config TroveInfrastructure/tools/kind-config.yaml --kubeconfig "$kubeconfig"
+  docker build -f TroveServer/Dockerfile -t ghcr.io/schmiedmayerlab/trove-server:main .
+  docker build -f TroveWeb/Dockerfile -t ghcr.io/schmiedmayerlab/trove-web:main .
+  kind load docker-image --name trove ghcr.io/schmiedmayerlab/trove-server:main
+  kind load docker-image --name trove ghcr.io/schmiedmayerlab/trove-web:main
+  KUBECONFIG="$kubeconfig" python3 TroveInfrastructure/tools/setup.py --revision "$revision"
+  make -C TroveInfrastructure test
+)
 ```
 
-To bootstrap from a feature branch:
+Open the dashboard at `https://localhost/` and Argo CD at `https://localhost/argo` once the applications sync.
+From `TroveInfrastructure`, run `make dev-status` for sync status and `make test` for the smoke test, both with a temporary kubeconfig for the `trove` cluster.
 
-```bash
-git push -u origin HEAD
-make dev BRANCH=my-feature
-```
-
-To start fresh:
-
-```bash
-make dev-down && make dev
-```
-
-The setup script owns only the bootstrap boundary: it installs and configures
-ArgoCD, supplies private-repository credentials when needed, and creates one
-root Application. ArgoCD then reconciles the child Applications in sync-wave
-order and owns all infrastructure and application resources. For development,
-the root propagates `BRANCH` to each child that reads manifests from this
-repository without changing the pinned versions of third-party Helm charts.
-
-Run `make help` to list all available targets, including production commands for OpenTofu and GKE.
+For routine development, `make dev` creates or reuses the cluster and installs Argo CD using a temporary kubeconfig.
+A reused cluster can retain a previous `:main` image in its cache.
+Use `make dev BRANCH=my-feature` to track a remote manifests branch.
+Use the exact-revision procedure when the server or dashboard must match that branch's code.
+For unpushed application code, build and run the local images with [Docker Compose](docker/README.md).
 
 ### Dev Test Users
 

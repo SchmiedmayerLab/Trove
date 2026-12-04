@@ -1,0 +1,13 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+configs:
+  cm:
+    resource.customizations.health.postgresql.cnpg.io_Database: |
+      if obj.status ~= nil and obj.status.applied == true then
+        return {status = "Healthy"}
+      end
+      return {status = "Progressing", message = "Waiting for CloudNativePG to apply the database"}
+  params:
+    server.insecure: "false"

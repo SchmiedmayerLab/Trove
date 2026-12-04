@@ -11,6 +11,7 @@ import Foundation
 import NIOCore
 import OpenAPIRuntime
 import SotoS3
+import SotoSTS
 import Vapor
 
 
@@ -21,14 +22,27 @@ import Vapor
 /// ``EventLoopPacedBody/window`` body chunks queued ahead of that connection. Reads use the HTTP client's response
 /// backpressure.
 final class S3ObjectStorageProvider: ObjectStorageProvider, Sendable {
-    private let httpClient: HTTPClient
+    private let shutdownHTTPClient: @Sendable () async throws -> Void
     private let eventLoop: any EventLoop
     private let client: AWSClient
     private let s3: S3
     private let bucket: String
+    private let createsMissingBucket: Bool
 
-    init(application: Application, config: S3ObjectStorageConfiguration) throws {
-        try application.outboundTransport.validateEndpoint(config.endpoint)
+    convenience init(application: Application, config: S3ObjectStorageConfiguration) throws {
+        let region = Region(rawValue: config.region)
+        let credentials: CredentialProviderFactory
+        let endpoint: String?
+        switch config.destination {
+        case let .compatible(compatibleEndpoint, accessKeyID, secretAccessKey):
+            try application.outboundTransport.validateEndpoint(compatibleEndpoint)
+            endpoint = compatibleEndpoint
+            credentials = .static(accessKeyId: accessKeyID, secretAccessKey: secretAccessKey)
+        case .awsWebIdentity:
+            guard AWSWorkloadIdentity.usesManagedEndpoints() else { throw S3ObjectStorageConfiguration.Failure.invalidConfiguration }
+            endpoint = nil
+            credentials = .stsWebIdentityTokenFile(region: region)
+        }
         // Every storage connection runs on this one event loop, so an upload can pace its body against it. The client
         // shares the application's transport configuration.
         let eventLoop = application.eventLoopGroup.next()
@@ -37,18 +51,33 @@ final class S3ObjectStorageProvider: ObjectStorageProvider, Sendable {
             configuration: application.http.client.configuration,
             backgroundActivityLogger: application.logger
         )
-        let client = AWSClient(
-            credentialProvider: .static(
-                accessKeyId: config.accessKeyId,
-                secretAccessKey: config.secretAccessKey
-            ),
-            httpClient: httpClient
+        self.init(
+            eventLoop: eventLoop,
+            bucket: config.bucket,
+            region: region,
+            endpoint: endpoint,
+            credentials: credentials,
+            httpClient: httpClient,
+            shutdownHTTPClient: { try await httpClient.shutdown() }
         )
-        self.httpClient = httpClient
+    }
+
+    init(
+        eventLoop: any EventLoop,
+        bucket: String,
+        region: Region,
+        endpoint: String?,
+        credentials: CredentialProviderFactory,
+        httpClient: any AWSHTTPClient,
+        shutdownHTTPClient: @escaping @Sendable () async throws -> Void = {}
+    ) {
+        let client = AWSClient(credentialProvider: credentials, httpClient: httpClient)
+        self.shutdownHTTPClient = shutdownHTTPClient
         self.eventLoop = eventLoop
         self.client = client
-        self.s3 = S3(client: client, region: .init(rawValue: config.region), endpoint: config.endpoint)
-        self.bucket = config.bucket
+        self.s3 = S3(client: client, region: region, endpoint: endpoint)
+        self.bucket = bucket
+        self.createsMissingBucket = endpoint != nil
     }
 
     func upload(body: HTTPBody, key: String, contentType: String) async throws {
@@ -56,6 +85,10 @@ final class S3ObjectStorageProvider: ObjectStorageProvider, Sendable {
             throw ServerError.badRequest("Object upload requires a known byte count")
         }
         try Task.checkCancellation()
+        if !createsMissingBucket {
+            try await requireNeverVersionedBucket()
+            try Task.checkCancellation()
+        }
         let request = S3.PutObjectRequest(
             body: .init(asyncSequence: EventLoopPacedBody(base: body, eventLoop: eventLoop), length: byteCount),
             bucket: bucket,
@@ -78,6 +111,11 @@ final class S3ObjectStorageProvider: ObjectStorageProvider, Sendable {
     }
 
     func ensureBucketExists() async throws {
+        guard createsMissingBucket else {
+            _ = try await s3.headBucket(.init(bucket: bucket))
+            try await requireNeverVersionedBucket()
+            return
+        }
         do {
             _ = try await s3.headBucket(.init(bucket: bucket))
         } catch {
@@ -86,17 +124,20 @@ final class S3ObjectStorageProvider: ObjectStorageProvider, Sendable {
     }
 
     func delete(key: String) async throws {
+        try await requireNeverVersionedBucket()
+        _ = try await s3.deleteObject(.init(bucket: bucket, key: key))
+    }
+
+    private func requireNeverVersionedBucket() async throws {
         let versioning = try await s3.getBucketVersioning(.init(bucket: bucket))
         guard versioning.status == nil else {
-            // A delete marker is not payload erasure. Keep the cleanup record retryable
-            // until a version-aware backend is configured instead of claiming success.
-            throw ServerError.conflict("Artifact cleanup requires an unversioned bucket")
+            // Versioned objects can retain payloads after deletion.
+            throw ServerError.conflict("Artifact storage requires a never-versioned bucket")
         }
-        _ = try await s3.deleteObject(.init(bucket: bucket, key: key))
     }
 
     func shutdown() async throws {
         try await client.shutdown()
-        try await httpClient.shutdown()
+        try await shutdownHTTPClient()
     }
 }

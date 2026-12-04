@@ -1,0 +1,74 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../prod
+  - server-aws-egress.yaml
+  - external-secrets-token.yaml
+patches:
+  - path: secret-store.yaml
+  - path: network.yaml
+  - target:
+      kind: Cluster
+      name: (trove-db|keycloak-db)
+    patch: |
+      - op: add
+        path: /spec/storage/storageClass
+        value: trove-ebs
+  - target:
+      kind: IngressRoute
+      name: trove-ingress
+    patch: |
+      - op: replace
+        path: /spec/routes/0/match
+        value: "Host(`trove.example.org`)"
+      - op: replace
+        path: /spec/routes/1/match
+        value: "Host(`trove.example.org`) && PathPrefix(`/api`)"
+  - target:
+      kind: IngressRoute
+      name: auth-ingress
+    patch: |
+      - op: replace
+        path: /spec/routes/0/match
+        value: "Host(`trove.example.org`) && PathPrefix(`/auth`)"
+  - target:
+      kind: ServersTransport
+      name: platform-https
+    patch: |
+      - op: replace
+        path: /spec/serverName
+        value: trove.example.org
+  - patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: keycloak
+        namespace: trove
+      spec:
+        template:
+          spec:
+            containers:
+              - name: keycloak
+                env:
+                  - name: KC_HOSTNAME
+                    value: https://trove.example.org/auth
+  - patch: |
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: keycloak-config-cli
+        namespace: trove
+      spec:
+        template:
+          spec:
+            containers:
+              - name: keycloak-config-cli
+                env:
+                  - name: KEYCLOAK_URL
+                    value: https://trove.example.org/auth
+                  - name: WEB_URL
+                    value: https://trove.example.org

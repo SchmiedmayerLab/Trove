@@ -35,14 +35,6 @@ extension Environment {
         static var participantRole: String { Environment.require("KEYCLOAK_PARTICIPANT_ROLE") }
     }
 
-    enum ObjectStore {
-        static var endpoint: String { Environment.require("S3_ENDPOINT") }
-        static var accessKey: String { Environment.require("S3_ACCESS_KEY") }
-        static var secretKey: String { Environment.require("S3_SECRET_KEY") }
-        static var bucket: String { Environment.require("S3_BUCKET") }
-        static var region: String { Environment.require("S3_REGION") }
-    }
-
     static var appEnvironment: AppEnvironment {
         let raw = Environment.require("APP_ENVIRONMENT")
         guard let value = AppEnvironment(rawValue: raw) else {

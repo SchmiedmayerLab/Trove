@@ -1,0 +1,20 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+service:
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+    service.beta.kubernetes.io/aws-load-balancer-subnets: subnet-REPLACE_A,subnet-REPLACE_B
+    service.beta.kubernetes.io/aws-load-balancer-eip-allocations: eipalloc-REPLACE_A,eipalloc-REPLACE_B
+    service.beta.kubernetes.io/aws-load-balancer-attributes: load_balancing.cross_zone.enabled=true
+    service.beta.kubernetes.io/aws-load-balancer-target-group-attributes: preserve_client_ip.enabled=false
+  spec:
+    # AWS assigns the Elastic IP allocations above.
+    loadBalancerIP: ""
+    loadBalancerClass: service.k8s.aws/nlb
+    allocateLoadBalancerNodePorts: false
+persistence:
+  enabled: false
+  storageClass: null
