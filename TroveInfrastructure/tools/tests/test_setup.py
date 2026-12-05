@@ -75,6 +75,7 @@ class SetupRevisionTests(unittest.TestCase):
             verify = stack.enter_context(patch.object(setup, "verify_checkout_revision"))
             branch = stack.enter_context(patch.object(setup, "get_current_branch"))
             remote = stack.enter_context(patch.object(setup, "branch_exists_on_remote"))
+            verify_kind = stack.enter_context(patch.object(setup, "verify_kind_bindings"))
             stack.enter_context(patch.object(setup, "step_install_argocd"))
             stack.enter_context(patch.object(setup, "step_configure_repository"))
             apply = stack.enter_context(patch.object(setup, "step_apply_root_application"))
@@ -82,6 +83,7 @@ class SetupRevisionTests(unittest.TestCase):
         verify.assert_called_once_with(REVISION)
         branch.assert_not_called()
         remote.assert_not_called()
+        verify_kind.assert_called_once_with()
         apply.assert_called_once_with("dev", REVISION)
 
     def test_root_and_child_sources_share_the_exact_revision(self):

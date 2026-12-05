@@ -1,0 +1,44 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../prod
+patches:
+  - patch: |
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: trove-server
+        namespace: trove
+        annotations:
+          eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/trove-server-s3
+          eks.amazonaws.com/sts-regional-endpoints: "true"
+  - patch: |
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: trove-server-config
+        namespace: trove
+      data:
+        KEYCLOAK_URL: https://trove.example.org/auth
+        KEYCLOAK_ISSUER: https://trove.example.org/auth/realms/trove
+        S3_AUTH_MODE: aws-web-identity
+        S3_REGION: us-west-2
+        S3_BUCKET: trove-artifacts-replace-me
+  - patch: |
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: trove-web-config
+        namespace: trove
+      data:
+        VITE_API_BASE_PATH: https://trove.example.org
+        VITE_KEYCLOAK_URL: https://trove.example.org/auth
+images:
+  - name: ghcr.io/schmiedmayerlab/trove-server
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  - name: ghcr.io/schmiedmayerlab/trove-web
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
