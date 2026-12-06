@@ -35,6 +35,7 @@ extension SensorKitAcquisition {
             host: facts.host
         )
         var options = SensorKitFHIRExporter.Options()
+        options.sleepSessionIdentifier = .authorized(system: try source.sleepSessionIdentifierSystem())
         options.maximumConcurrency = 1
         return try SensorKitFHIRExporter(
             producer: producer,
@@ -44,6 +45,16 @@ extension SensorKitAcquisition {
             visitLocationIdentifierSystem: IdentifierSystem(source.identifierRoot + "/NamingSystem/sensorkit-visit-location"),
             options: options
         )
+    }
+
+    /// Withholds a sleep-session identifier the receiver would refuse, so an unexpected form costs the identifier, not
+    /// the session.
+    static func disclosable(_ record: SensorKitRecord) -> SensorKitRecord {
+        guard case .sleepSession(let session) = record, let identifier = session.nativeSessionIdentifier,
+              !Components.Schemas.ParticipantSource.isSleepSessionIdentifier(identifier) else {
+            return record
+        }
+        return .sleepSession(SensorKitSleepSessionRecord(sourceRecordID: session.sourceRecordID, session: session.session))
     }
 
     static func payloads(
@@ -57,7 +68,7 @@ extension SensorKitAcquisition {
         var permissions: [UUID: ConsentSelection] = [:]
         for input in inputs {
             if let permission = try selection(for: input, snapshot: snapshot) {
-                selected.append(input.record)
+                selected.append(disclosable(input.record))
                 permissions[input.sourceID.uuid] = permission
             }
         }
