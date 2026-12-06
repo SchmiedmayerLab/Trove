@@ -247,9 +247,19 @@ This first flow binds the delegated token's subject to the grantor. It does not
 support unattended service-account delegation. Before delegated work, the server
 reads the grantor's current enabled status, effective roles, and complete group
 memberships from Keycloak. Missing, unavailable, oversized, or incomplete responses
-fail closed. These reads are not cached and happen outside database locks. A
-prepared decision expires after 30 seconds; validation completion and queued work
-must obtain fresh authority.
+fail closed. These reads are not cached and happen outside database locks.
+
+Every draft operation authorizes through one check, `DelegationAuthority`, at each
+of its stages: admission of work, its execution, applying a change, and disclosing
+a result. Each stage prepares its own decision, which is valid for that stage only
+and for 30 seconds, and rechecks it in the study-locked transaction that performs
+the effect. Reads disclose; edits, grant changes, publication and validation
+candidates apply; validation reads the draft in the execution stage and releases
+its findings only after a disclosure recheck once the validator returns. Queued
+work executes as the principal recorded at admission (identity, client and grant,
+never taken from a request body). Without a token to vouch for it, execution
+always reads the principal's current Keycloak authority, and a queued principal
+cannot admit, apply, disclose or publish.
 
 Application-grant checks, protected effects, and mandatory audit persistence use
 the same study-locked transaction as revocation. An operation ordered before
@@ -261,7 +271,8 @@ with the application database.
 
 Grant lists are cursor-paginated (default 50, maximum 100). Researchers see their
 own grants; study administrators can inspect and revoke all grants for that study.
-Returned metadata never includes OAuth credentials.
+Each grant lists the operations its preset allows. Returned metadata never
+includes OAuth credentials.
 
 ## Study Data Access
 

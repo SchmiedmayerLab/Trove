@@ -8189,6 +8189,14 @@ public enum Operations {
                 ///
                 /// - Remark: Generated from `#/paths/studies/{studyId}/components/questionnaire/{componentId}/PUT/header/Trove-Delegation-ID`.
                 public var troveDelegationID: Components.Parameters.DelegationId?
+                /// Authoring job whose reviewed candidate is being applied. Requires Trove-Authoring-Review-SHA256.
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/questionnaire/{componentId}/PUT/header/Trove-Authoring-Job-ID`.
+                public var troveAuthoringJobID: Swift.String?
+                /// The reviewSHA256 disclosed with the selected candidate. Requires Trove-Authoring-Job-ID.
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/questionnaire/{componentId}/PUT/header/Trove-Authoring-Review-SHA256`.
+                public var troveAuthoringReviewSHA256: Swift.String?
                 /// The draftRevision returned by the study read, enclosed in double quotes. One strong revision covers metadata, components and schedules. A stale revision returns 412 without changing the draft; clients must reload and review the conflict rather than automatically replaying an edit.
                 ///
                 ///
@@ -8199,14 +8207,20 @@ public enum Operations {
                 ///
                 /// - Parameters:
                 ///   - troveDelegationID: Selects a server-side grant for a registered draft-only OAuth client. It cannot authorize a request by itself. Interactive clients must omit it.
+                ///   - troveAuthoringJobID: Authoring job whose reviewed candidate is being applied. Requires Trove-Authoring-Review-SHA256.
+                ///   - troveAuthoringReviewSHA256: The reviewSHA256 disclosed with the selected candidate. Requires Trove-Authoring-Job-ID.
                 ///   - ifMatch: The draftRevision returned by the study read, enclosed in double quotes. One strong revision covers metadata, components and schedules. A stale revision returns 412 without changing the draft; clients must reload and review the conflict rather than automatically replaying an edit.
                 ///   - accept:
                 public init(
                     troveDelegationID: Components.Parameters.DelegationId? = nil,
+                    troveAuthoringJobID: Swift.String? = nil,
+                    troveAuthoringReviewSHA256: Swift.String? = nil,
                     ifMatch: Components.Parameters.DraftIfMatch,
                     accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PutStudiesStudyIdComponentsQuestionnaireComponentId.AcceptableContentType>] = .defaultValues()
                 ) {
                     self.troveDelegationID = troveDelegationID
+                    self.troveAuthoringJobID = troveAuthoringJobID
+                    self.troveAuthoringReviewSHA256 = troveAuthoringReviewSHA256
                     self.ifMatch = ifMatch
                     self.accept = accept
                 }
@@ -21160,6 +21174,5122 @@ public enum Operations {
             /// - Throws: An error if `self` is not `.`default``.
             /// - SeeAlso: `.`default``.
             public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Admit a bounded source document at a reviewed study revision
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/post(createAuthoringJob)`.
+    public enum CreateAuthoringJob {
+        public static let id: Swift.String = "createAuthoringJob"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/POST/path/studyId`.
+                public var studyId: Components.Parameters.StudyId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - studyId:
+                public init(studyId: Components.Parameters.StudyId) {
+                    self.studyId = studyId
+                }
+            }
+            public var path: Operations.CreateAuthoringJob.Input.Path
+            /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                /// Selects a server-side grant for a registered draft-only OAuth client. It cannot authorize a request by itself. Interactive clients must omit it.
+                ///
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/POST/header/Trove-Delegation-ID`.
+                public var troveDelegationID: Components.Parameters.DelegationId?
+                /// The draftRevision returned by the study read, enclosed in double quotes. One strong revision covers metadata, components and schedules. A stale revision returns 412 without changing the draft; clients must reload and review the conflict rather than automatically replaying an edit.
+                ///
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/POST/header/If-Match`.
+                public var ifMatch: Components.Parameters.DraftIfMatch
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CreateAuthoringJob.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - troveDelegationID: Selects a server-side grant for a registered draft-only OAuth client. It cannot authorize a request by itself. Interactive clients must omit it.
+                ///   - ifMatch: The draftRevision returned by the study read, enclosed in double quotes. One strong revision covers metadata, components and schedules. A stale revision returns 412 without changing the draft; clients must reload and review the conflict rather than automatically replaying an edit.
+                ///   - accept:
+                public init(
+                    troveDelegationID: Components.Parameters.DelegationId? = nil,
+                    ifMatch: Components.Parameters.DraftIfMatch,
+                    accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CreateAuthoringJob.AcceptableContentType>] = .defaultValues()
+                ) {
+                    self.troveDelegationID = troveDelegationID
+                    self.ifMatch = ifMatch
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.CreateAuthoringJob.Input.Headers
+            /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.AuthoringSourceInput)
+            }
+            public var body: Operations.CreateAuthoringJob.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.CreateAuthoringJob.Input.Path,
+                headers: Operations.CreateAuthoringJob.Input.Headers,
+                body: Operations.CreateAuthoringJob.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.AuthoringJob)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.AuthoringJob {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.CreateAuthoringJob.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.CreateAuthoringJob.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// Current authoring job within the authenticated scope
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/post(createAuthoringJob)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.CreateAuthoringJob.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.CreateAuthoringJob.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/post(createAuthoringJob)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Read one authorized authoring job
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/authoring-jobs/{jobId}`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/get(getAuthoringJob)`.
+    public enum GetAuthoringJob {
+        public static let id: Swift.String = "getAuthoringJob"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/GET/path/studyId`.
+                public var studyId: Components.Parameters.StudyId
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/GET/path/jobId`.
+                public var jobId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - studyId:
+                ///   - jobId:
+                public init(
+                    studyId: Components.Parameters.StudyId,
+                    jobId: Swift.String
+                ) {
+                    self.studyId = studyId
+                    self.jobId = jobId
+                }
+            }
+            public var path: Operations.GetAuthoringJob.Input.Path
+            /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                /// Selects a server-side grant for a registered draft-only OAuth client. It cannot authorize a request by itself. Interactive clients must omit it.
+                ///
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/GET/header/Trove-Delegation-ID`.
+                public var troveDelegationID: Components.Parameters.DelegationId?
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.GetAuthoringJob.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - troveDelegationID: Selects a server-side grant for a registered draft-only OAuth client. It cannot authorize a request by itself. Interactive clients must omit it.
+                ///   - accept:
+                public init(
+                    troveDelegationID: Components.Parameters.DelegationId? = nil,
+                    accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.GetAuthoringJob.AcceptableContentType>] = .defaultValues()
+                ) {
+                    self.troveDelegationID = troveDelegationID
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.GetAuthoringJob.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.GetAuthoringJob.Input.Path,
+                headers: Operations.GetAuthoringJob.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.AuthoringJob)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.AuthoringJob {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.GetAuthoringJob.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.GetAuthoringJob.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// Current authoring job within the authenticated scope
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/get(getAuthoringJob)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.GetAuthoringJob.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.GetAuthoringJob.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/get(getAuthoringJob)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Cancel the job and discard its source and extraction
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/cancel`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/cancel/post(cancelAuthoringJob)`.
+    public enum CancelAuthoringJob {
+        public static let id: Swift.String = "cancelAuthoringJob"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/cancel/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/cancel/POST/path/studyId`.
+                public var studyId: Components.Parameters.StudyId
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/cancel/POST/path/jobId`.
+                public var jobId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - studyId:
+                ///   - jobId:
+                public init(
+                    studyId: Components.Parameters.StudyId,
+                    jobId: Swift.String
+                ) {
+                    self.studyId = studyId
+                    self.jobId = jobId
+                }
+            }
+            public var path: Operations.CancelAuthoringJob.Input.Path
+            /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/cancel/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                /// Selects a server-side grant for a registered draft-only OAuth client. It cannot authorize a request by itself. Interactive clients must omit it.
+                ///
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/cancel/POST/header/Trove-Delegation-ID`.
+                public var troveDelegationID: Components.Parameters.DelegationId?
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CancelAuthoringJob.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - troveDelegationID: Selects a server-side grant for a registered draft-only OAuth client. It cannot authorize a request by itself. Interactive clients must omit it.
+                ///   - accept:
+                public init(
+                    troveDelegationID: Components.Parameters.DelegationId? = nil,
+                    accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CancelAuthoringJob.AcceptableContentType>] = .defaultValues()
+                ) {
+                    self.troveDelegationID = troveDelegationID
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.CancelAuthoringJob.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.CancelAuthoringJob.Input.Path,
+                headers: Operations.CancelAuthoringJob.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/cancel/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/cancel/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.AuthoringJob)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.AuthoringJob {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.CancelAuthoringJob.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.CancelAuthoringJob.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// Current authoring job within the authenticated scope
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/cancel/post(cancelAuthoringJob)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.CancelAuthoringJob.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.CancelAuthoringJob.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/cancel/post(cancelAuthoringJob)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Extract source passages for review
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/extraction`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/extraction/post(extractAuthoringJob)`.
+    public enum ExtractAuthoringJob {
+        public static let id: Swift.String = "extractAuthoringJob"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/extraction/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/extraction/POST/path/studyId`.
+                public var studyId: Components.Parameters.StudyId
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/extraction/POST/path/jobId`.
+                public var jobId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - studyId:
+                ///   - jobId:
+                public init(
+                    studyId: Components.Parameters.StudyId,
+                    jobId: Swift.String
+                ) {
+                    self.studyId = studyId
+                    self.jobId = jobId
+                }
+            }
+            public var path: Operations.ExtractAuthoringJob.Input.Path
+            /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/extraction/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                /// Selects a server-side grant for a registered draft-only OAuth client. It cannot authorize a request by itself. Interactive clients must omit it.
+                ///
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/extraction/POST/header/Trove-Delegation-ID`.
+                public var troveDelegationID: Components.Parameters.DelegationId?
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExtractAuthoringJob.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - troveDelegationID: Selects a server-side grant for a registered draft-only OAuth client. It cannot authorize a request by itself. Interactive clients must omit it.
+                ///   - accept:
+                public init(
+                    troveDelegationID: Components.Parameters.DelegationId? = nil,
+                    accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExtractAuthoringJob.AcceptableContentType>] = .defaultValues()
+                ) {
+                    self.troveDelegationID = troveDelegationID
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ExtractAuthoringJob.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.ExtractAuthoringJob.Input.Path,
+                headers: Operations.ExtractAuthoringJob.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/extraction/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/extraction/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.AuthoringJob)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.AuthoringJob {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ExtractAuthoringJob.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ExtractAuthoringJob.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// Current authoring job within the authenticated scope
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/extraction/post(extractAuthoringJob)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ExtractAuthoringJob.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ExtractAuthoringJob.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/extraction/post(extractAuthoringJob)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Review an immutable proposed questionnaire against extracted passages and synthetic responses
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/candidate`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/candidate/post(createAuthoringCandidate)`.
+    public enum CreateAuthoringCandidate {
+        public static let id: Swift.String = "createAuthoringCandidate"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/candidate/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/candidate/POST/path/studyId`.
+                public var studyId: Components.Parameters.StudyId
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/candidate/POST/path/jobId`.
+                public var jobId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - studyId:
+                ///   - jobId:
+                public init(
+                    studyId: Components.Parameters.StudyId,
+                    jobId: Swift.String
+                ) {
+                    self.studyId = studyId
+                    self.jobId = jobId
+                }
+            }
+            public var path: Operations.CreateAuthoringCandidate.Input.Path
+            /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/candidate/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                /// Selects a server-side grant for a registered draft-only OAuth client. It cannot authorize a request by itself. Interactive clients must omit it.
+                ///
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/candidate/POST/header/Trove-Delegation-ID`.
+                public var troveDelegationID: Components.Parameters.DelegationId?
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CreateAuthoringCandidate.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - troveDelegationID: Selects a server-side grant for a registered draft-only OAuth client. It cannot authorize a request by itself. Interactive clients must omit it.
+                ///   - accept:
+                public init(
+                    troveDelegationID: Components.Parameters.DelegationId? = nil,
+                    accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CreateAuthoringCandidate.AcceptableContentType>] = .defaultValues()
+                ) {
+                    self.troveDelegationID = troveDelegationID
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.CreateAuthoringCandidate.Input.Headers
+            /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/candidate/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/candidate/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.AuthoringCandidateInput)
+            }
+            public var body: Operations.CreateAuthoringCandidate.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.CreateAuthoringCandidate.Input.Path,
+                headers: Operations.CreateAuthoringCandidate.Input.Headers = .init(),
+                body: Operations.CreateAuthoringCandidate.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/candidate/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/candidate/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.AuthoringJob)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.AuthoringJob {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.CreateAuthoringCandidate.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.CreateAuthoringCandidate.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// Current authoring job within the authenticated scope
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/candidate/post(createAuthoringCandidate)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.CreateAuthoringCandidate.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.CreateAuthoringCandidate.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/candidate/post(createAuthoringCandidate)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// List deployment-configured inference routes
+    ///
+    /// Requires an interactive platform administrator with current realm authority. Each route indicates whether its exact configured generation still matches the active registration. The response contains policy metadata only.
+    ///
+    ///
+    /// - Remark: HTTP `GET /platform/inference/routes`.
+    /// - Remark: Generated from `#/paths//platform/inference/routes/get(listPlatformInferenceRoutes)`.
+    public enum ListPlatformInferenceRoutes {
+        public static let id: Swift.String = "listPlatformInferenceRoutes"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/platform/inference/routes/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListPlatformInferenceRoutes.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListPlatformInferenceRoutes.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ListPlatformInferenceRoutes.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            public init(headers: Operations.ListPlatformInferenceRoutes.Input.Headers = .init()) {
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/routes/GET/responses/200/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/platform/inference/routes/GET/responses/200/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.ListPlatformInferenceRoutes.Output.Ok.Headers
+                /// - Remark: Generated from `#/paths/platform/inference/routes/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/platform/inference/routes/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PlatformInferenceRoutes)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PlatformInferenceRoutes {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ListPlatformInferenceRoutes.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                public init(
+                    headers: Operations.ListPlatformInferenceRoutes.Output.Ok.Headers,
+                    body: Operations.ListPlatformInferenceRoutes.Output.Ok.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Configured inference routes and current registration state.
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/routes/get(listPlatformInferenceRoutes)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ListPlatformInferenceRoutes.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ListPlatformInferenceRoutes.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/routes/get(listPlatformInferenceRoutes)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Set the platform default to a reviewed active route
+    ///
+    /// Requires current interactive platform administration authority. The selection must match the active registered policy, and the expected revision must match the inventory. This setting grants neither team eligibility nor credential access.
+    ///
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/default-route`.
+    /// - Remark: Generated from `#/paths//platform/inference/default-route/put(setPlatformInferenceDefaultRoute)`.
+    public enum SetPlatformInferenceDefaultRoute {
+        public static let id: Swift.String = "setPlatformInferenceDefaultRoute"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/platform/inference/default-route/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.SetPlatformInferenceDefaultRoute.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.SetPlatformInferenceDefaultRoute.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.SetPlatformInferenceDefaultRoute.Input.Headers
+            /// - Remark: Generated from `#/paths/platform/inference/default-route/PUT/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/default-route/PUT/requestBody/content/application\/json`.
+                case json(Components.Schemas.PlatformInferenceDefaultRouteInput)
+            }
+            public var body: Operations.SetPlatformInferenceDefaultRoute.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            ///   - body:
+            public init(
+                headers: Operations.SetPlatformInferenceDefaultRoute.Input.Headers = .init(),
+                body: Operations.SetPlatformInferenceDefaultRoute.Input.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/default-route/PUT/responses/200/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/platform/inference/default-route/PUT/responses/200/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.SetPlatformInferenceDefaultRoute.Output.Ok.Headers
+                /// - Remark: Generated from `#/paths/platform/inference/default-route/PUT/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/platform/inference/default-route/PUT/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PlatformInferenceDefault)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PlatformInferenceDefault {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.SetPlatformInferenceDefaultRoute.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                public init(
+                    headers: Operations.SetPlatformInferenceDefaultRoute.Output.Ok.Headers,
+                    body: Operations.SetPlatformInferenceDefaultRoute.Output.Ok.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Committed default route selection and its new settings revision.
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/default-route/put(setPlatformInferenceDefaultRoute)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.SetPlatformInferenceDefaultRoute.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.SetPlatformInferenceDefaultRoute.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/default-route/put(setPlatformInferenceDefaultRoute)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// List teams and their eligibility for the selected platform default
+    ///
+    /// Requires current interactive platform administration authority. Lists local teams in ascending group ID order. The default revision must still be selected. An untouched team has sequence zero and is ineligible. Eligibility alone does not authorize inference or grant access to a credential.
+    ///
+    /// - Remark: HTTP `GET /platform/inference/default-route/teams`.
+    /// - Remark: Generated from `#/paths//platform/inference/default-route/teams/get(listPlatformInferenceDefaultTeams)`.
+    public enum ListPlatformInferenceDefaultTeams {
+        public static let id: Swift.String = "listPlatformInferenceDefaultTeams"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/platform/inference/default-route/teams/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// Revision of the selected default from the route inventory.
+                ///
+                /// - Remark: Generated from `#/paths/platform/inference/default-route/teams/GET/query/defaultRevision`.
+                public var defaultRevision: Swift.String
+                /// Exclusive cursor returned by the preceding page of the same revision.
+                ///
+                /// - Remark: Generated from `#/paths/platform/inference/default-route/teams/GET/query/afterGroupId`.
+                public var afterGroupId: Swift.String?
+                /// Maximum number of teams to return. Defaults to 50.
+                ///
+                /// - Remark: Generated from `#/paths/platform/inference/default-route/teams/GET/query/limit`.
+                public var limit: Swift.Int?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - defaultRevision: Revision of the selected default from the route inventory.
+                ///   - afterGroupId: Exclusive cursor returned by the preceding page of the same revision.
+                ///   - limit: Maximum number of teams to return. Defaults to 50.
+                public init(
+                    defaultRevision: Swift.String,
+                    afterGroupId: Swift.String? = nil,
+                    limit: Swift.Int? = nil
+                ) {
+                    self.defaultRevision = defaultRevision
+                    self.afterGroupId = afterGroupId
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.ListPlatformInferenceDefaultTeams.Input.Query
+            /// - Remark: Generated from `#/paths/platform/inference/default-route/teams/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListPlatformInferenceDefaultTeams.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListPlatformInferenceDefaultTeams.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ListPlatformInferenceDefaultTeams.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - query:
+            ///   - headers:
+            public init(
+                query: Operations.ListPlatformInferenceDefaultTeams.Input.Query,
+                headers: Operations.ListPlatformInferenceDefaultTeams.Input.Headers = .init()
+            ) {
+                self.query = query
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/default-route/teams/GET/responses/200/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/platform/inference/default-route/teams/GET/responses/200/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.ListPlatformInferenceDefaultTeams.Output.Ok.Headers
+                /// - Remark: Generated from `#/paths/platform/inference/default-route/teams/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/platform/inference/default-route/teams/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PlatformInferenceDefaultTeamPage)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PlatformInferenceDefaultTeamPage {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ListPlatformInferenceDefaultTeams.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                public init(
+                    headers: Operations.ListPlatformInferenceDefaultTeams.Output.Ok.Headers,
+                    body: Operations.ListPlatformInferenceDefaultTeams.Output.Ok.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Page of team IDs, names and eligibility for the specified selection.
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/default-route/teams/get(listPlatformInferenceDefaultTeams)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ListPlatformInferenceDefaultTeams.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ListPlatformInferenceDefaultTeams.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/default-route/teams/get(listPlatformInferenceDefaultTeams)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Set a team's eligibility for the selected platform default
+    ///
+    /// Requires current interactive platform administration authority. The default revision must still be selected and active, and the expected grant sequence must match the team's current state. A stale revision or sequence returns 409. Granting eligibility does not assign a credential.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/default-route/teams/{groupId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/default-route/teams/{groupId}/put(setPlatformInferenceDefaultEligibility)`.
+    public enum SetPlatformInferenceDefaultEligibility {
+        public static let id: Swift.String = "setPlatformInferenceDefaultEligibility"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/platform/inference/default-route/teams/{groupId}/PUT/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/default-route/teams/{groupId}/PUT/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                public init(groupId: Components.Parameters.GroupId) {
+                    self.groupId = groupId
+                }
+            }
+            public var path: Operations.SetPlatformInferenceDefaultEligibility.Input.Path
+            /// - Remark: Generated from `#/paths/platform/inference/default-route/teams/{groupId}/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.SetPlatformInferenceDefaultEligibility.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.SetPlatformInferenceDefaultEligibility.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.SetPlatformInferenceDefaultEligibility.Input.Headers
+            /// - Remark: Generated from `#/paths/platform/inference/default-route/teams/{groupId}/PUT/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/default-route/teams/{groupId}/PUT/requestBody/content/application\/json`.
+                case json(Components.Schemas.PlatformInferenceDefaultEligibilityInput)
+            }
+            public var body: Operations.SetPlatformInferenceDefaultEligibility.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.SetPlatformInferenceDefaultEligibility.Input.Path,
+                headers: Operations.SetPlatformInferenceDefaultEligibility.Input.Headers = .init(),
+                body: Operations.SetPlatformInferenceDefaultEligibility.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/default-route/teams/{groupId}/PUT/responses/200/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/platform/inference/default-route/teams/{groupId}/PUT/responses/200/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.SetPlatformInferenceDefaultEligibility.Output.Ok.Headers
+                /// - Remark: Generated from `#/paths/platform/inference/default-route/teams/{groupId}/PUT/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/platform/inference/default-route/teams/{groupId}/PUT/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PlatformInferenceDefaultEligibility)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PlatformInferenceDefaultEligibility {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.SetPlatformInferenceDefaultEligibility.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                public init(
+                    headers: Operations.SetPlatformInferenceDefaultEligibility.Output.Ok.Headers,
+                    body: Operations.SetPlatformInferenceDefaultEligibility.Output.Ok.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Committed eligibility and its grant sequence.
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/default-route/teams/{groupId}/put(setPlatformInferenceDefaultEligibility)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.SetPlatformInferenceDefaultEligibility.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.SetPlatformInferenceDefaultEligibility.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/default-route/teams/{groupId}/put(setPlatformInferenceDefaultEligibility)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// List the active inference routes available to a team
+    ///
+    /// Requires current credential management permission for the team. The selected platform default appears only while a grant is active for that team and default revision.
+    ///
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/inference-routes`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-routes/get(listGroupInferenceRoutes)`.
+    public enum ListGroupInferenceRoutes {
+        public static let id: Swift.String = "listGroupInferenceRoutes"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-routes/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-routes/GET/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                public init(groupId: Components.Parameters.GroupId) {
+                    self.groupId = groupId
+                }
+            }
+            public var path: Operations.ListGroupInferenceRoutes.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-routes/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListGroupInferenceRoutes.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListGroupInferenceRoutes.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ListGroupInferenceRoutes.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.ListGroupInferenceRoutes.Input.Path,
+                headers: Operations.ListGroupInferenceRoutes.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-routes/GET/responses/200/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-routes/GET/responses/200/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.ListGroupInferenceRoutes.Output.Ok.Headers
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-routes/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-routes/GET/responses/200/content/application\/json`.
+                    case json([Components.Schemas.GroupInferenceRoute])
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: [Components.Schemas.GroupInferenceRoute] {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ListGroupInferenceRoutes.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                public init(
+                    headers: Operations.ListGroupInferenceRoutes.Output.Ok.Headers,
+                    body: Operations.ListGroupInferenceRoutes.Output.Ok.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Route choices and any current platform-default grant required when creating a connection.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-routes/get(listGroupInferenceRoutes)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ListGroupInferenceRoutes.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ListGroupInferenceRoutes.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-routes/get(listGroupInferenceRoutes)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// List platform-owned inference credentials
+    ///
+    /// Requires current interactive platform administration authority. Use the last credential ID as the exclusive cursor for the next page.
+    ///
+    /// - Remark: HTTP `GET /platform/inference/credentials`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/get(listPlatformInferenceCredentials)`.
+    public enum ListPlatformInferenceCredentials {
+        public static let id: Swift.String = "listPlatformInferenceCredentials"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/GET/query/afterId`.
+                public var afterId: Swift.String?
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/GET/query/limit`.
+                public var limit: Swift.Int?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - afterId:
+                ///   - limit:
+                public init(
+                    afterId: Swift.String? = nil,
+                    limit: Swift.Int? = nil
+                ) {
+                    self.afterId = afterId
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.ListPlatformInferenceCredentials.Input.Query
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListPlatformInferenceCredentials.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListPlatformInferenceCredentials.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ListPlatformInferenceCredentials.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - query:
+            ///   - headers:
+            public init(
+                query: Operations.ListPlatformInferenceCredentials.Input.Query = .init(),
+                headers: Operations.ListPlatformInferenceCredentials.Input.Headers = .init()
+            ) {
+                self.query = query
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/GET/responses/200/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/platform/inference/credentials/GET/responses/200/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.ListPlatformInferenceCredentials.Output.Ok.Headers
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/platform/inference/credentials/GET/responses/200/content/application\/json`.
+                    case json([Components.Schemas.PlatformInferenceCredentialMetadata])
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: [Components.Schemas.PlatformInferenceCredentialMetadata] {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ListPlatformInferenceCredentials.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                public init(
+                    headers: Operations.ListPlatformInferenceCredentials.Output.Ok.Headers,
+                    body: Operations.ListPlatformInferenceCredentials.Output.Ok.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Platform credential metadata ordered by credential ID.
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/credentials/get(listPlatformInferenceCredentials)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ListPlatformInferenceCredentials.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ListPlatformInferenceCredentials.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/credentials/get(listPlatformInferenceCredentials)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Register a platform inference credential
+    ///
+    /// Requires current interactive platform administration authority. The route must match the active reviewed registration.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/put(registerPlatformInferenceCredential)`.
+    public enum RegisterPlatformInferenceCredential {
+        public static let id: Swift.String = "registerPlatformInferenceCredential"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/PUT/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/PUT/path/credentialId`.
+                public var credentialId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - credentialId:
+                public init(credentialId: Swift.String) {
+                    self.credentialId = credentialId
+                }
+            }
+            public var path: Operations.RegisterPlatformInferenceCredential.Input.Path
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RegisterPlatformInferenceCredential.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RegisterPlatformInferenceCredential.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.RegisterPlatformInferenceCredential.Input.Headers
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/PUT/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/PUT/requestBody/content/application\/json`.
+                case json(Components.Schemas.PlatformInferenceCredentialRegistrationInput)
+            }
+            public var body: Operations.RegisterPlatformInferenceCredential.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.RegisterPlatformInferenceCredential.Input.Path,
+                headers: Operations.RegisterPlatformInferenceCredential.Input.Headers = .init(),
+                body: Operations.RegisterPlatformInferenceCredential.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct NoContent: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/PUT/responses/204/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/PUT/responses/204/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.RegisterPlatformInferenceCredential.Output.NoContent.Headers
+                /// Creates a new `NoContent`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                public init(headers: Operations.RegisterPlatformInferenceCredential.Output.NoContent.Headers) {
+                    self.headers = headers
+                }
+            }
+            /// Credential registered.
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/put(registerPlatformInferenceCredential)/responses/204`.
+            ///
+            /// HTTP response code: `204 noContent`.
+            case noContent(Operations.RegisterPlatformInferenceCredential.Output.NoContent)
+            /// The associated value of the enum case if `self` is `.noContent`.
+            ///
+            /// - Throws: An error if `self` is not `.noContent`.
+            /// - SeeAlso: `.noContent`.
+            public var noContent: Operations.RegisterPlatformInferenceCredential.Output.NoContent {
+                get throws {
+                    switch self {
+                    case let .noContent(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "noContent",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/put(registerPlatformInferenceCredential)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Activate a new platform credential version
+    ///
+    /// Requires current interactive platform administration authority. A version identifier can reserve at most one vault write. After an uncertain result, inspect inventory before retrial.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/versions/{versionId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/versions/{versionId}/put(rotatePlatformInferenceCredential)`.
+    public enum RotatePlatformInferenceCredential {
+        public static let id: Swift.String = "rotatePlatformInferenceCredential"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/versions/{versionId}/PUT/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/versions/{versionId}/PUT/path/credentialId`.
+                public var credentialId: Swift.String
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/versions/{versionId}/PUT/path/versionId`.
+                public var versionId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - credentialId:
+                ///   - versionId:
+                public init(
+                    credentialId: Swift.String,
+                    versionId: Swift.String
+                ) {
+                    self.credentialId = credentialId
+                    self.versionId = versionId
+                }
+            }
+            public var path: Operations.RotatePlatformInferenceCredential.Input.Path
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/versions/{versionId}/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RotatePlatformInferenceCredential.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RotatePlatformInferenceCredential.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.RotatePlatformInferenceCredential.Input.Headers
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/versions/{versionId}/PUT/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/versions/{versionId}/PUT/requestBody/content/application\/json`.
+                case json(Components.Schemas.PlatformInferenceCredentialRotationInput)
+            }
+            public var body: Operations.RotatePlatformInferenceCredential.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.RotatePlatformInferenceCredential.Input.Path,
+                headers: Operations.RotatePlatformInferenceCredential.Input.Headers = .init(),
+                body: Operations.RotatePlatformInferenceCredential.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct NoContent: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/versions/{versionId}/PUT/responses/204/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/versions/{versionId}/PUT/responses/204/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.RotatePlatformInferenceCredential.Output.NoContent.Headers
+                /// Creates a new `NoContent`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                public init(headers: Operations.RotatePlatformInferenceCredential.Output.NoContent.Headers) {
+                    self.headers = headers
+                }
+            }
+            /// Credential version activated.
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/versions/{versionId}/put(rotatePlatformInferenceCredential)/responses/204`.
+            ///
+            /// HTTP response code: `204 noContent`.
+            case noContent(Operations.RotatePlatformInferenceCredential.Output.NoContent)
+            /// The associated value of the enum case if `self` is `.noContent`.
+            ///
+            /// - Throws: An error if `self` is not `.noContent`.
+            /// - SeeAlso: `.noContent`.
+            public var noContent: Operations.RotatePlatformInferenceCredential.Output.NoContent {
+                get throws {
+                    switch self {
+                    case let .noContent(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "noContent",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/versions/{versionId}/put(rotatePlatformInferenceCredential)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Finish activation of a provider-confirmed credential version
+    ///
+    /// Requires current interactive platform administration authority. This operation uses the stored provider receipt without another vault write.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/versions/{versionId}/activation`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/versions/{versionId}/activation/put(activateConfirmedPlatformInferenceCredential)`.
+    public enum ActivateConfirmedPlatformInferenceCredential {
+        public static let id: Swift.String = "activateConfirmedPlatformInferenceCredential"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/versions/{versionId}/activation/PUT/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/versions/{versionId}/activation/PUT/path/credentialId`.
+                public var credentialId: Swift.String
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/versions/{versionId}/activation/PUT/path/versionId`.
+                public var versionId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - credentialId:
+                ///   - versionId:
+                public init(
+                    credentialId: Swift.String,
+                    versionId: Swift.String
+                ) {
+                    self.credentialId = credentialId
+                    self.versionId = versionId
+                }
+            }
+            public var path: Operations.ActivateConfirmedPlatformInferenceCredential.Input.Path
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/versions/{versionId}/activation/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ActivateConfirmedPlatformInferenceCredential.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ActivateConfirmedPlatformInferenceCredential.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ActivateConfirmedPlatformInferenceCredential.Input.Headers
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/versions/{versionId}/activation/PUT/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/versions/{versionId}/activation/PUT/requestBody/content/application\/json`.
+                case json(Components.Schemas.PlatformInferenceCredentialActivationInput)
+            }
+            public var body: Operations.ActivateConfirmedPlatformInferenceCredential.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.ActivateConfirmedPlatformInferenceCredential.Input.Path,
+                headers: Operations.ActivateConfirmedPlatformInferenceCredential.Input.Headers = .init(),
+                body: Operations.ActivateConfirmedPlatformInferenceCredential.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct NoContent: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/versions/{versionId}/activation/PUT/responses/204/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/versions/{versionId}/activation/PUT/responses/204/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.ActivateConfirmedPlatformInferenceCredential.Output.NoContent.Headers
+                /// Creates a new `NoContent`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                public init(headers: Operations.ActivateConfirmedPlatformInferenceCredential.Output.NoContent.Headers) {
+                    self.headers = headers
+                }
+            }
+            /// Confirmed credential version activated or already active.
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/versions/{versionId}/activation/put(activateConfirmedPlatformInferenceCredential)/responses/204`.
+            ///
+            /// HTTP response code: `204 noContent`.
+            case noContent(Operations.ActivateConfirmedPlatformInferenceCredential.Output.NoContent)
+            /// The associated value of the enum case if `self` is `.noContent`.
+            ///
+            /// - Throws: An error if `self` is not `.noContent`.
+            /// - SeeAlso: `.noContent`.
+            public var noContent: Operations.ActivateConfirmedPlatformInferenceCredential.Output.NoContent {
+                get throws {
+                    switch self {
+                    case let .noContent(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "noContent",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/versions/{versionId}/activation/put(activateConfirmedPlatformInferenceCredential)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Revoke a platform inference credential
+    ///
+    /// Requires current interactive platform administration authority. Revocation is available after route retirement.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/revocation`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/revocation/put(revokePlatformInferenceCredential)`.
+    public enum RevokePlatformInferenceCredential {
+        public static let id: Swift.String = "revokePlatformInferenceCredential"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/revocation/PUT/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/revocation/PUT/path/credentialId`.
+                public var credentialId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - credentialId:
+                public init(credentialId: Swift.String) {
+                    self.credentialId = credentialId
+                }
+            }
+            public var path: Operations.RevokePlatformInferenceCredential.Input.Path
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/revocation/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RevokePlatformInferenceCredential.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RevokePlatformInferenceCredential.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.RevokePlatformInferenceCredential.Input.Headers
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/revocation/PUT/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/revocation/PUT/requestBody/content/application\/json`.
+                case json(Components.Schemas.PlatformInferenceCredentialRevocationInput)
+            }
+            public var body: Operations.RevokePlatformInferenceCredential.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.RevokePlatformInferenceCredential.Input.Path,
+                headers: Operations.RevokePlatformInferenceCredential.Input.Headers = .init(),
+                body: Operations.RevokePlatformInferenceCredential.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct NoContent: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/revocation/PUT/responses/204/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/revocation/PUT/responses/204/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.RevokePlatformInferenceCredential.Output.NoContent.Headers
+                /// Creates a new `NoContent`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                public init(headers: Operations.RevokePlatformInferenceCredential.Output.NoContent.Headers) {
+                    self.headers = headers
+                }
+            }
+            /// Credential revoked.
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/revocation/put(revokePlatformInferenceCredential)/responses/204`.
+            ///
+            /// HTTP response code: `204 noContent`.
+            case noContent(Operations.RevokePlatformInferenceCredential.Output.NoContent)
+            /// The associated value of the enum case if `self` is `.noContent`.
+            ///
+            /// - Throws: An error if `self` is not `.noContent`.
+            /// - SeeAlso: `.noContent`.
+            public var noContent: Operations.RevokePlatformInferenceCredential.Output.NoContent {
+                get throws {
+                    switch self {
+                    case let .noContent(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "noContent",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/revocation/put(revokePlatformInferenceCredential)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// List the teams assigned to a platform inference credential
+    ///
+    /// Requires current interactive platform administration authority. Use the last assignment ID as the exclusive cursor for the next page.
+    ///
+    /// - Remark: HTTP `GET /platform/inference/credentials/{credentialId}/assignments`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/assignments/get(listPlatformInferenceCredentialAssignments)`.
+    public enum ListPlatformInferenceCredentialAssignments {
+        public static let id: Swift.String = "listPlatformInferenceCredentialAssignments"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/assignments/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/assignments/GET/path/credentialId`.
+                public var credentialId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - credentialId:
+                public init(credentialId: Swift.String) {
+                    self.credentialId = credentialId
+                }
+            }
+            public var path: Operations.ListPlatformInferenceCredentialAssignments.Input.Path
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/assignments/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/assignments/GET/query/afterId`.
+                public var afterId: Swift.String?
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/assignments/GET/query/limit`.
+                public var limit: Swift.Int?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - afterId:
+                ///   - limit:
+                public init(
+                    afterId: Swift.String? = nil,
+                    limit: Swift.Int? = nil
+                ) {
+                    self.afterId = afterId
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.ListPlatformInferenceCredentialAssignments.Input.Query
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/assignments/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListPlatformInferenceCredentialAssignments.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListPlatformInferenceCredentialAssignments.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ListPlatformInferenceCredentialAssignments.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - query:
+            ///   - headers:
+            public init(
+                path: Operations.ListPlatformInferenceCredentialAssignments.Input.Path,
+                query: Operations.ListPlatformInferenceCredentialAssignments.Input.Query = .init(),
+                headers: Operations.ListPlatformInferenceCredentialAssignments.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.query = query
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/assignments/GET/responses/200/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/assignments/GET/responses/200/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.ListPlatformInferenceCredentialAssignments.Output.Ok.Headers
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/assignments/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/assignments/GET/responses/200/content/application\/json`.
+                    case json([Components.Schemas.PlatformInferenceCredentialAssignmentMetadata])
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: [Components.Schemas.PlatformInferenceCredentialAssignmentMetadata] {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ListPlatformInferenceCredentialAssignments.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                public init(
+                    headers: Operations.ListPlatformInferenceCredentialAssignments.Output.Ok.Headers,
+                    body: Operations.ListPlatformInferenceCredentialAssignments.Output.Ok.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Active assignments ordered by assignment ID.
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/assignments/get(listPlatformInferenceCredentialAssignments)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ListPlatformInferenceCredentialAssignments.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ListPlatformInferenceCredentialAssignments.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/assignments/get(listPlatformInferenceCredentialAssignments)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Grant or revoke an inference credential assignment
+    ///
+    /// Requires current interactive platform administration authority. Regranting after revocation requires a new assignment identifier.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/assignments/{assignmentId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/assignments/{assignmentId}/put(setPlatformInferenceCredentialAssignment)`.
+    public enum SetPlatformInferenceCredentialAssignment {
+        public static let id: Swift.String = "setPlatformInferenceCredentialAssignment"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/assignments/{assignmentId}/PUT/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/assignments/{assignmentId}/PUT/path/credentialId`.
+                public var credentialId: Swift.String
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/assignments/{assignmentId}/PUT/path/assignmentId`.
+                public var assignmentId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - credentialId:
+                ///   - assignmentId:
+                public init(
+                    credentialId: Swift.String,
+                    assignmentId: Swift.String
+                ) {
+                    self.credentialId = credentialId
+                    self.assignmentId = assignmentId
+                }
+            }
+            public var path: Operations.SetPlatformInferenceCredentialAssignment.Input.Path
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/assignments/{assignmentId}/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.SetPlatformInferenceCredentialAssignment.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.SetPlatformInferenceCredentialAssignment.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.SetPlatformInferenceCredentialAssignment.Input.Headers
+            /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/assignments/{assignmentId}/PUT/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/assignments/{assignmentId}/PUT/requestBody/content/application\/json`.
+                case json(Components.Schemas.PlatformInferenceCredentialAssignmentInput)
+            }
+            public var body: Operations.SetPlatformInferenceCredentialAssignment.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.SetPlatformInferenceCredentialAssignment.Input.Path,
+                headers: Operations.SetPlatformInferenceCredentialAssignment.Input.Headers = .init(),
+                body: Operations.SetPlatformInferenceCredentialAssignment.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct NoContent: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/assignments/{assignmentId}/PUT/responses/204/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/platform/inference/credentials/{credentialId}/assignments/{assignmentId}/PUT/responses/204/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.SetPlatformInferenceCredentialAssignment.Output.NoContent.Headers
+                /// Creates a new `NoContent`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                public init(headers: Operations.SetPlatformInferenceCredentialAssignment.Output.NoContent.Headers) {
+                    self.headers = headers
+                }
+            }
+            /// Assignment state changed.
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/assignments/{assignmentId}/put(setPlatformInferenceCredentialAssignment)/responses/204`.
+            ///
+            /// HTTP response code: `204 noContent`.
+            case noContent(Operations.SetPlatformInferenceCredentialAssignment.Output.NoContent)
+            /// The associated value of the enum case if `self` is `.noContent`.
+            ///
+            /// - Throws: An error if `self` is not `.noContent`.
+            /// - SeeAlso: `.noContent`.
+            public var noContent: Operations.SetPlatformInferenceCredentialAssignment.Output.NoContent {
+                get throws {
+                    switch self {
+                    case let .noContent(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "noContent",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/assignments/{assignmentId}/put(setPlatformInferenceCredentialAssignment)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Create a group-owned inference connection with an initial credential
+    ///
+    /// Requires an interactive researcher with current credential management permission for the named group. Draft delegation grants no inference connection authority. A route ID selects a maintainer-registered endpoint and model policy. The requested purpose does not grant approval. A successful create returns an inactive connection after its initial credential version and audit are committed. A failed create leaves no usable connection. Credential values are excluded from logs and error details.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/post(createInferenceConnection)`.
+    public enum CreateInferenceConnection {
+        public static let id: Swift.String = "createInferenceConnection"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/POST/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                public init(groupId: Components.Parameters.GroupId) {
+                    self.groupId = groupId
+                }
+            }
+            public var path: Operations.CreateInferenceConnection.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                /// UUID scoped to the authenticated actor, operation and target. An exact retry returns the original receipt after current authorization, without writing another credential version. Reusing the key with different content returns 409.
+                ///
+                ///
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/POST/header/Idempotency-Key`.
+                public var idempotencyKey: Components.Parameters.InferenceCredentialIdempotencyKey
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CreateInferenceConnection.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - idempotencyKey: UUID scoped to the authenticated actor, operation and target. An exact retry returns the original receipt after current authorization, without writing another credential version. Reusing the key with different content returns 409.
+                ///   - accept:
+                public init(
+                    idempotencyKey: Components.Parameters.InferenceCredentialIdempotencyKey,
+                    accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CreateInferenceConnection.AcceptableContentType>] = .defaultValues()
+                ) {
+                    self.idempotencyKey = idempotencyKey
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.CreateInferenceConnection.Input.Headers
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.InferenceConnectionCreateInput)
+            }
+            public var body: Operations.CreateInferenceConnection.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.CreateInferenceConnection.Input.Path,
+                headers: Operations.CreateInferenceConnection.Input.Headers,
+                body: Operations.CreateInferenceConnection.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Created: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/POST/responses/201/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/POST/responses/201/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.CreateInferenceConnection.Output.Created.Headers
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/POST/responses/201/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/POST/responses/201/content/application\/json`.
+                    case json(Components.Schemas.InferenceCredentialWriteReceipt)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.InferenceCredentialWriteReceipt {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.CreateInferenceConnection.Output.Created.Body
+                /// Creates a new `Created`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                public init(
+                    headers: Operations.CreateInferenceConnection.Output.Created.Headers,
+                    body: Operations.CreateInferenceConnection.Output.Created.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Metadata recorded at creation, also returned for an exact authorized retry.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/post(createInferenceConnection)/responses/201`.
+            ///
+            /// HTTP response code: `201 created`.
+            case created(Operations.CreateInferenceConnection.Output.Created)
+            /// The associated value of the enum case if `self` is `.created`.
+            ///
+            /// - Throws: An error if `self` is not `.created`.
+            /// - SeeAlso: `.created`.
+            public var created: Operations.CreateInferenceConnection.Output.Created {
+                get throws {
+                    switch self {
+                    case let .created(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "created",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/post(createInferenceConnection)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Get inference connection metadata
+    ///
+    /// Requires an interactive researcher with current metadata read permission for the named group. Draft delegation grants no inference connection authority. The connection must belong to the group. Connections outside the authorized group are concealed as not found.
+    ///
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/inference-connections/{connectionId}`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/get(getInferenceConnection)`.
+    public enum GetInferenceConnection {
+        public static let id: Swift.String = "getInferenceConnection"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/GET/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/GET/path/connectionId`.
+                public var connectionId: Components.Parameters.InferenceConnectionId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                ///   - connectionId:
+                public init(
+                    groupId: Components.Parameters.GroupId,
+                    connectionId: Components.Parameters.InferenceConnectionId
+                ) {
+                    self.groupId = groupId
+                    self.connectionId = connectionId
+                }
+            }
+            public var path: Operations.GetInferenceConnection.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.GetInferenceConnection.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.GetInferenceConnection.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.GetInferenceConnection.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.GetInferenceConnection.Input.Path,
+                headers: Operations.GetInferenceConnection.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/GET/responses/200/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/GET/responses/200/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.GetInferenceConnection.Output.Ok.Headers
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.InferenceConnectionMetadata)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.InferenceConnectionMetadata {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.GetInferenceConnection.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                public init(
+                    headers: Operations.GetInferenceConnection.Output.Ok.Headers,
+                    body: Operations.GetInferenceConnection.Output.Ok.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Current metadata for the authorized connection.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/get(getInferenceConnection)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.GetInferenceConnection.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.GetInferenceConnection.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/get(getInferenceConnection)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Establish an inactive inference connection without a credential
+    ///
+    /// Requires current interactive team credential-management authority. Choose a new connection UUID and send the current route generation, evidence digest, and any required default grant from the team route list. Use credential selection to pin a granted version or credential rotation to install a team-owned key. An exact retry by the same actor returns the original inactive metadata while authority and route eligibility remain current. Other uses of an existing connection ID are refused.
+    ///
+    ///
+    /// - Remark: HTTP `PUT /groups/{groupId}/inference-connections/{connectionId}`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/put(establishInferenceConnection)`.
+    public enum EstablishInferenceConnection {
+        public static let id: Swift.String = "establishInferenceConnection"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/PUT/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/PUT/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/PUT/path/connectionId`.
+                public var connectionId: Components.Parameters.InferenceConnectionId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                ///   - connectionId:
+                public init(
+                    groupId: Components.Parameters.GroupId,
+                    connectionId: Components.Parameters.InferenceConnectionId
+                ) {
+                    self.groupId = groupId
+                    self.connectionId = connectionId
+                }
+            }
+            public var path: Operations.EstablishInferenceConnection.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.EstablishInferenceConnection.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.EstablishInferenceConnection.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.EstablishInferenceConnection.Input.Headers
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/PUT/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/PUT/requestBody/content/application\/json`.
+                case json(Components.Schemas.InferenceConnectionFirstUseInput)
+            }
+            public var body: Operations.EstablishInferenceConnection.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.EstablishInferenceConnection.Input.Path,
+                headers: Operations.EstablishInferenceConnection.Input.Headers = .init(),
+                body: Operations.EstablishInferenceConnection.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Created: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/PUT/responses/201/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/PUT/responses/201/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.EstablishInferenceConnection.Output.Created.Headers
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/PUT/responses/201/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/PUT/responses/201/content/application\/json`.
+                    case json(Components.Schemas.InferenceConnectionMetadata)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.InferenceConnectionMetadata {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.EstablishInferenceConnection.Output.Created.Body
+                /// Creates a new `Created`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                public init(
+                    headers: Operations.EstablishInferenceConnection.Output.Created.Headers,
+                    body: Operations.EstablishInferenceConnection.Output.Created.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Inactive metadata recorded at creation or returned for an exact authorized retry.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/put(establishInferenceConnection)/responses/201`.
+            ///
+            /// HTTP response code: `201 created`.
+            case created(Operations.EstablishInferenceConnection.Output.Created)
+            /// The associated value of the enum case if `self` is `.created`.
+            ///
+            /// - Throws: An error if `self` is not `.created`.
+            /// - SeeAlso: `.created`.
+            public var created: Operations.EstablishInferenceConnection.Output.Created {
+                get throws {
+                    switch self {
+                    case let .created(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "created",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/put(establishInferenceConnection)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Get credential choices for an existing inference connection
+    ///
+    /// Requires current interactive team credential-management authority and an eligible, active route registration. Choices contain only this team's active assignments for that reviewed route. Use the last choice ID as the exclusive cursor for the next page. The selected assignment retains the exact pinned version across rotation and is omitted after revocation. The selection ID is omitted before the first change.
+    ///
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/inference-connections/{connectionId}/credential-selection`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/credential-selection/get(getInferenceConnectionCredentialSelection)`.
+    public enum GetInferenceConnectionCredentialSelection {
+        public static let id: Swift.String = "getInferenceConnectionCredentialSelection"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/GET/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/GET/path/connectionId`.
+                public var connectionId: Components.Parameters.InferenceConnectionId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                ///   - connectionId:
+                public init(
+                    groupId: Components.Parameters.GroupId,
+                    connectionId: Components.Parameters.InferenceConnectionId
+                ) {
+                    self.groupId = groupId
+                    self.connectionId = connectionId
+                }
+            }
+            public var path: Operations.GetInferenceConnectionCredentialSelection.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/GET/query/afterId`.
+                public var afterId: Swift.String?
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/GET/query/limit`.
+                public var limit: Swift.Int?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - afterId:
+                ///   - limit:
+                public init(
+                    afterId: Swift.String? = nil,
+                    limit: Swift.Int? = nil
+                ) {
+                    self.afterId = afterId
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.GetInferenceConnectionCredentialSelection.Input.Query
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.GetInferenceConnectionCredentialSelection.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.GetInferenceConnectionCredentialSelection.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.GetInferenceConnectionCredentialSelection.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - query:
+            ///   - headers:
+            public init(
+                path: Operations.GetInferenceConnectionCredentialSelection.Input.Path,
+                query: Operations.GetInferenceConnectionCredentialSelection.Input.Query = .init(),
+                headers: Operations.GetInferenceConnectionCredentialSelection.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.query = query
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/GET/responses/200/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/GET/responses/200/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.GetInferenceConnectionCredentialSelection.Output.Ok.Headers
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.InferenceCredentialSelection)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.InferenceCredentialSelection {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.GetInferenceConnectionCredentialSelection.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                public init(
+                    headers: Operations.GetInferenceConnectionCredentialSelection.Output.Ok.Headers,
+                    body: Operations.GetInferenceConnectionCredentialSelection.Output.Ok.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Credential selection and eligible choices ordered by assignment ID.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/credential-selection/get(getInferenceConnectionCredentialSelection)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.GetInferenceConnectionCredentialSelection.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.GetInferenceConnectionCredentialSelection.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/credential-selection/get(getInferenceConnectionCredentialSelection)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Select a team-owned or assigned credential for an existing connection
+    ///
+    /// Requires current interactive team credential-management authority. Supply the selection ID last read from the connection when present. Selecting an assignment pins the specified active version. Selecting team-owned requires a configured team credential store for this route. Install or replace a team-owned key through the credential rotation operation.
+    ///
+    ///
+    /// - Remark: HTTP `PUT /groups/{groupId}/inference-connections/{connectionId}/credential-selection`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/credential-selection/put(selectInferenceConnectionCredential)`.
+    public enum SelectInferenceConnectionCredential {
+        public static let id: Swift.String = "selectInferenceConnectionCredential"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/PUT/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/PUT/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/PUT/path/connectionId`.
+                public var connectionId: Components.Parameters.InferenceConnectionId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                ///   - connectionId:
+                public init(
+                    groupId: Components.Parameters.GroupId,
+                    connectionId: Components.Parameters.InferenceConnectionId
+                ) {
+                    self.groupId = groupId
+                    self.connectionId = connectionId
+                }
+            }
+            public var path: Operations.SelectInferenceConnectionCredential.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/PUT/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.SelectInferenceConnectionCredential.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.SelectInferenceConnectionCredential.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.SelectInferenceConnectionCredential.Input.Headers
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/PUT/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/PUT/requestBody/content/application\/json`.
+                case json(Components.Schemas.InferenceCredentialSelectionInput)
+            }
+            public var body: Operations.SelectInferenceConnectionCredential.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.SelectInferenceConnectionCredential.Input.Path,
+                headers: Operations.SelectInferenceConnectionCredential.Input.Headers = .init(),
+                body: Operations.SelectInferenceConnectionCredential.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/PUT/responses/200/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/PUT/responses/200/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.SelectInferenceConnectionCredential.Output.Ok.Headers
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/PUT/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/credential-selection/PUT/responses/200/content/application\/json`.
+                    case json(Components.Schemas.InferenceCredentialSelectionEpoch)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.InferenceCredentialSelectionEpoch {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.SelectInferenceConnectionCredential.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                public init(
+                    headers: Operations.SelectInferenceConnectionCredential.Output.Ok.Headers,
+                    body: Operations.SelectInferenceConnectionCredential.Output.Ok.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// The resulting credential selection epoch.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/credential-selection/put(selectInferenceConnectionCredential)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.SelectInferenceConnectionCredential.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.SelectInferenceConnectionCredential.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/credential-selection/put(selectInferenceConnectionCredential)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Install a new credential version
+    ///
+    /// Requires an interactive researcher with current credential management permission for the named group. Draft delegation grants no inference connection authority. The connection must belong to the group and be enabled. New admissions use the newly committed credential version and still require a current approval of the registered policy. Replaying a completed command returns its original credential version and leaves the current version in place. A superseded version cannot authorize further dispatch. Credential values are excluded from logs and error details.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/rotate-credential`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/rotate-credential/post(rotateInferenceConnectionCredential)`.
+    public enum RotateInferenceConnectionCredential {
+        public static let id: Swift.String = "rotateInferenceConnectionCredential"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/rotate-credential/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/rotate-credential/POST/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/rotate-credential/POST/path/connectionId`.
+                public var connectionId: Components.Parameters.InferenceConnectionId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                ///   - connectionId:
+                public init(
+                    groupId: Components.Parameters.GroupId,
+                    connectionId: Components.Parameters.InferenceConnectionId
+                ) {
+                    self.groupId = groupId
+                    self.connectionId = connectionId
+                }
+            }
+            public var path: Operations.RotateInferenceConnectionCredential.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/rotate-credential/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                /// UUID scoped to the authenticated actor, operation and target. An exact retry returns the original receipt after current authorization, without writing another credential version. Reusing the key with different content returns 409.
+                ///
+                ///
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/rotate-credential/POST/header/Idempotency-Key`.
+                public var idempotencyKey: Components.Parameters.InferenceCredentialIdempotencyKey
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RotateInferenceConnectionCredential.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - idempotencyKey: UUID scoped to the authenticated actor, operation and target. An exact retry returns the original receipt after current authorization, without writing another credential version. Reusing the key with different content returns 409.
+                ///   - accept:
+                public init(
+                    idempotencyKey: Components.Parameters.InferenceCredentialIdempotencyKey,
+                    accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RotateInferenceConnectionCredential.AcceptableContentType>] = .defaultValues()
+                ) {
+                    self.idempotencyKey = idempotencyKey
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.RotateInferenceConnectionCredential.Input.Headers
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/rotate-credential/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/rotate-credential/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.InferenceCredentialRotationInput)
+            }
+            public var body: Operations.RotateInferenceConnectionCredential.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.RotateInferenceConnectionCredential.Input.Path,
+                headers: Operations.RotateInferenceConnectionCredential.Input.Headers,
+                body: Operations.RotateInferenceConnectionCredential.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/rotate-credential/POST/responses/200/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/rotate-credential/POST/responses/200/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.RotateInferenceConnectionCredential.Output.Ok.Headers
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/rotate-credential/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/rotate-credential/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.InferenceCredentialWriteReceipt)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.InferenceCredentialWriteReceipt {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.RotateInferenceConnectionCredential.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                public init(
+                    headers: Operations.RotateInferenceConnectionCredential.Output.Ok.Headers,
+                    body: Operations.RotateInferenceConnectionCredential.Output.Ok.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Metadata recorded at rotation, also returned for an exact authorized retry.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/rotate-credential/post(rotateInferenceConnectionCredential)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.RotateInferenceConnectionCredential.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.RotateInferenceConnectionCredential.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/rotate-credential/post(rotateInferenceConnectionCredential)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Disable an inference connection
+    ///
+    /// Requires an interactive researcher with current credential management permission for the named group. Draft delegation grants no inference connection authority. Disabling the group's connection blocks new admissions and checks, including dispatch of previously queued work.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/disable`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/disable/post(disableInferenceConnection)`.
+    public enum DisableInferenceConnection {
+        public static let id: Swift.String = "disableInferenceConnection"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/disable/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/disable/POST/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/disable/POST/path/connectionId`.
+                public var connectionId: Components.Parameters.InferenceConnectionId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                ///   - connectionId:
+                public init(
+                    groupId: Components.Parameters.GroupId,
+                    connectionId: Components.Parameters.InferenceConnectionId
+                ) {
+                    self.groupId = groupId
+                    self.connectionId = connectionId
+                }
+            }
+            public var path: Operations.DisableInferenceConnection.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/disable/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DisableInferenceConnection.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.DisableInferenceConnection.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.DisableInferenceConnection.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.DisableInferenceConnection.Input.Path,
+                headers: Operations.DisableInferenceConnection.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct NoContent: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/disable/POST/responses/204/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/disable/POST/responses/204/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.DisableInferenceConnection.Output.NoContent.Headers
+                /// Creates a new `NoContent`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                public init(headers: Operations.DisableInferenceConnection.Output.NoContent.Headers) {
+                    self.headers = headers
+                }
+            }
+            /// Disable and audit committed.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/disable/post(disableInferenceConnection)/responses/204`.
+            ///
+            /// HTTP response code: `204 noContent`.
+            case noContent(Operations.DisableInferenceConnection.Output.NoContent)
+            /// The associated value of the enum case if `self` is `.noContent`.
+            ///
+            /// - Throws: An error if `self` is not `.noContent`.
+            /// - SeeAlso: `.noContent`.
+            public var noContent: Operations.DisableInferenceConnection.Output.NoContent {
+                get throws {
+                    switch self {
+                    case let .noContent(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "noContent",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/disable/post(disableInferenceConnection)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Approve the reviewed route policy for questionnaire authoring
+    ///
+    /// Requires an interactive researcher with current separate policy approval permission for the named group. Draft delegation grants no inference connection authority. The connection must belong to the group and be enabled. The server binds the exact principals, start time and expiry to the current registered route revision and evidence. If the reviewed revision or digest has changed, or an unexpired, unrevoked approval already exists, returns 409. Expiry, revocation or changes to the registered route revision or evidence end eligibility under the approval.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/policy-approvals`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/policy-approvals/post(approveInferenceConnectionPolicy)`.
+    public enum ApproveInferenceConnectionPolicy {
+        public static let id: Swift.String = "approveInferenceConnectionPolicy"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/policy-approvals/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/policy-approvals/POST/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/policy-approvals/POST/path/connectionId`.
+                public var connectionId: Components.Parameters.InferenceConnectionId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                ///   - connectionId:
+                public init(
+                    groupId: Components.Parameters.GroupId,
+                    connectionId: Components.Parameters.InferenceConnectionId
+                ) {
+                    self.groupId = groupId
+                    self.connectionId = connectionId
+                }
+            }
+            public var path: Operations.ApproveInferenceConnectionPolicy.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/policy-approvals/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ApproveInferenceConnectionPolicy.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ApproveInferenceConnectionPolicy.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ApproveInferenceConnectionPolicy.Input.Headers
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/policy-approvals/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/policy-approvals/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.InferencePolicyApprovalInput)
+            }
+            public var body: Operations.ApproveInferenceConnectionPolicy.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.ApproveInferenceConnectionPolicy.Input.Path,
+                headers: Operations.ApproveInferenceConnectionPolicy.Input.Headers = .init(),
+                body: Operations.ApproveInferenceConnectionPolicy.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Created: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/policy-approvals/POST/responses/201/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/policy-approvals/POST/responses/201/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.ApproveInferenceConnectionPolicy.Output.Created.Headers
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/policy-approvals/POST/responses/201/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/policy-approvals/POST/responses/201/content/application\/json`.
+                    case json(Components.Schemas.InferencePolicyApproval)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.InferencePolicyApproval {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ApproveInferenceConnectionPolicy.Output.Created.Body
+                /// Creates a new `Created`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                public init(
+                    headers: Operations.ApproveInferenceConnectionPolicy.Output.Created.Headers,
+                    body: Operations.ApproveInferenceConnectionPolicy.Output.Created.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Policy approval and audit committed.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/policy-approvals/post(approveInferenceConnectionPolicy)/responses/201`.
+            ///
+            /// HTTP response code: `201 created`.
+            case created(Operations.ApproveInferenceConnectionPolicy.Output.Created)
+            /// The associated value of the enum case if `self` is `.created`.
+            ///
+            /// - Throws: An error if `self` is not `.created`.
+            /// - SeeAlso: `.created`.
+            public var created: Operations.ApproveInferenceConnectionPolicy.Output.Created {
+                get throws {
+                    switch self {
+                    case let .created(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "created",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/policy-approvals/post(approveInferenceConnectionPolicy)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Revoke an inference connection policy approval
+    ///
+    /// Requires an interactive researcher with current policy approval permission for the named group. Draft delegation grants no inference connection authority. The approval must belong to the named connection in that group. Revocation blocks new admissions and queued dispatches under the approval.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke/post(revokeInferenceConnectionPolicyApproval)`.
+    public enum RevokeInferenceConnectionPolicyApproval {
+        public static let id: Swift.String = "revokeInferenceConnectionPolicyApproval"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke/POST/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke/POST/path/connectionId`.
+                public var connectionId: Components.Parameters.InferenceConnectionId
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke/POST/path/approvalId`.
+                public var approvalId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                ///   - connectionId:
+                ///   - approvalId:
+                public init(
+                    groupId: Components.Parameters.GroupId,
+                    connectionId: Components.Parameters.InferenceConnectionId,
+                    approvalId: Swift.String
+                ) {
+                    self.groupId = groupId
+                    self.connectionId = connectionId
+                    self.approvalId = approvalId
+                }
+            }
+            public var path: Operations.RevokeInferenceConnectionPolicyApproval.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RevokeInferenceConnectionPolicyApproval.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RevokeInferenceConnectionPolicyApproval.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.RevokeInferenceConnectionPolicyApproval.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.RevokeInferenceConnectionPolicyApproval.Input.Path,
+                headers: Operations.RevokeInferenceConnectionPolicyApproval.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct NoContent: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke/POST/responses/204/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke/POST/responses/204/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.RevokeInferenceConnectionPolicyApproval.Output.NoContent.Headers
+                /// Creates a new `NoContent`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                public init(headers: Operations.RevokeInferenceConnectionPolicyApproval.Output.NoContent.Headers) {
+                    self.headers = headers
+                }
+            }
+            /// Revocation and audit committed.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke/post(revokeInferenceConnectionPolicyApproval)/responses/204`.
+            ///
+            /// HTTP response code: `204 noContent`.
+            case noContent(Operations.RevokeInferenceConnectionPolicyApproval.Output.NoContent)
+            /// The associated value of the enum case if `self` is `.noContent`.
+            ///
+            /// - Throws: An error if `self` is not `.noContent`.
+            /// - SeeAlso: `.noContent`.
+            public var noContent: Operations.RevokeInferenceConnectionPolicyApproval.Output.NoContent {
+                get throws {
+                    switch self {
+                    case let .noContent(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "noContent",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke/post(revokeInferenceConnectionPolicyApproval)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Run a fixed-input inference connection check
+    ///
+    /// Requires an interactive researcher with current separate check permission for the named group. Draft delegation grants no inference connection authority. The server checks that the group's connection is enabled and resolves its current credential version. The operation accepts no request body or configuration. It uses fixed synthetic input and the maintainer-registered endpoint and model under a check-specific deployment policy. Each admitted check is audited and makes at most one provider attempt, subject to time, token, response size and cost limits. Redirects are refused and there is no provider fallback. Returns 429 when a check budget or rate limit is exhausted. The result reports only the outcome. A successful check grants no authoring approval.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/check`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/check/post(checkInferenceConnection)`.
+    public enum CheckInferenceConnection {
+        public static let id: Swift.String = "checkInferenceConnection"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/check/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/check/POST/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/check/POST/path/connectionId`.
+                public var connectionId: Components.Parameters.InferenceConnectionId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                ///   - connectionId:
+                public init(
+                    groupId: Components.Parameters.GroupId,
+                    connectionId: Components.Parameters.InferenceConnectionId
+                ) {
+                    self.groupId = groupId
+                    self.connectionId = connectionId
+                }
+            }
+            public var path: Operations.CheckInferenceConnection.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/check/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CheckInferenceConnection.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CheckInferenceConnection.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.CheckInferenceConnection.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.CheckInferenceConnection.Input.Path,
+                headers: Operations.CheckInferenceConnection.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/check/POST/responses/200/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/check/POST/responses/200/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.CheckInferenceConnection.Output.Ok.Headers
+                /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/check/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/inference-connections/{connectionId}/check/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.InferenceConnectionCheckResult)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.InferenceConnectionCheckResult {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.CheckInferenceConnection.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                public init(
+                    headers: Operations.CheckInferenceConnection.Output.Ok.Headers,
+                    body: Operations.CheckInferenceConnection.Output.Ok.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Outcome of the admitted check.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/check/post(checkInferenceConnection)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.CheckInferenceConnection.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.CheckInferenceConnection.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/check/post(checkInferenceConnection)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Generate and review a proposal using an approved inference connection
+    ///
+    /// Requires an interactive researcher with current study edit permission and an approval that covers that researcher on an inference connection owned by the study's group. Immediately before provider dispatch and before saving a candidate, Trove rechecks the researcher's authority and the claimed job, component, draft revision, source, route approval and credential version. Revocation after dispatch prevents the candidate from being saved. Reusing the same job and request ID makes no additional provider request; read the authorized job for any saved candidate.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate/post(createHostedAuthoringCandidate)`.
+    public enum CreateHostedAuthoringCandidate {
+        public static let id: Swift.String = "createHostedAuthoringCandidate"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate/POST/path/studyId`.
+                public var studyId: Components.Parameters.StudyId
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate/POST/path/jobId`.
+                public var jobId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - studyId:
+                ///   - jobId:
+                public init(
+                    studyId: Components.Parameters.StudyId,
+                    jobId: Swift.String
+                ) {
+                    self.studyId = studyId
+                    self.jobId = jobId
+                }
+            }
+            public var path: Operations.CreateHostedAuthoringCandidate.Input.Path
+            /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                /// The draftRevision returned by the study read, enclosed in double quotes. One strong revision covers metadata, components and schedules. A stale revision returns 412 without changing the draft; clients must reload and review the conflict rather than automatically replaying an edit.
+                ///
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate/POST/header/If-Match`.
+                public var ifMatch: Components.Parameters.DraftIfMatch
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CreateHostedAuthoringCandidate.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - ifMatch: The draftRevision returned by the study read, enclosed in double quotes. One strong revision covers metadata, components and schedules. A stale revision returns 412 without changing the draft; clients must reload and review the conflict rather than automatically replaying an edit.
+                ///   - accept:
+                public init(
+                    ifMatch: Components.Parameters.DraftIfMatch,
+                    accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CreateHostedAuthoringCandidate.AcceptableContentType>] = .defaultValues()
+                ) {
+                    self.ifMatch = ifMatch
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.CreateHostedAuthoringCandidate.Input.Headers
+            /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.HostedAuthoringCandidateInput)
+            }
+            public var body: Operations.CreateHostedAuthoringCandidate.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.CreateHostedAuthoringCandidate.Input.Path,
+                headers: Operations.CreateHostedAuthoringCandidate.Input.Headers,
+                body: Operations.CreateHostedAuthoringCandidate.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate/POST/responses/200/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                    @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// The response must not be stored in a cache.
+                    ///
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate/POST/responses/200/headers/Cache-Control`.
+                    public var cacheControl: Components.Headers.InferenceNoStore
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl: The response must not be stored in a cache.
+                    public init(cacheControl: Components.Headers.InferenceNoStore) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.CreateHostedAuthoringCandidate.Output.Ok.Headers
+                /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.AuthoringJob)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.AuthoringJob {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.CreateHostedAuthoringCandidate.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                public init(
+                    headers: Operations.CreateHostedAuthoringCandidate.Output.Ok.Headers,
+                    body: Operations.CreateHostedAuthoringCandidate.Output.Ok.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Current authoring job with the reviewed candidate
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate/post(createHostedAuthoringCandidate)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.CreateHostedAuthoringCandidate.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.CreateHostedAuthoringCandidate.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// The inference operation was denied, unavailable or could not be completed. For hosted authoring, a provider request may already have been sent or its outcome may be unknown. To check an uncertain attempt, retain the original job and request ID and read the authorized job for any saved candidate. A new request ID identifies a new attempt.
+            ///
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate/post(createHostedAuthoringCandidate)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.InferenceOperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.InferenceOperationFailure {
                 get throws {
                     switch self {
                     case let .`default`(_, response):

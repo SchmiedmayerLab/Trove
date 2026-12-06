@@ -153,8 +153,7 @@ struct ClinicalEventStoreTests {
     func auditFailureRollsBackEveryEventNodeFactAndGrant() async throws {
         try await TestApp.withApp { app, _ in
             let fixture = try await Self.prepare(on: app)
-            let sql = try #require(app.db as? any SQLDatabase)
-            try await sql.raw("DROP TABLE audit_events").run()
+            try await TestDatabase.rejectAuditInserts(on: app.db)
             try await AuthContext.$current.withValue(Self.participant) {
                 await #expect(throws: (any Error).self) {
                     try await ClinicalEventStore(database: app.db).accept(

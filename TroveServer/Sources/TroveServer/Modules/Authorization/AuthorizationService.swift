@@ -25,9 +25,14 @@ final class AuthorizationService: Module, @unchecked Sendable {
     @Dependency(EnrollmentRepository.self) var enrollmentRepository
     @Dependency(StudyRepository.self) var studyRepository
     @Dependency(GroupRepository.self) var groupRepository
+    let platformAuthority: GrantorAuthorityProvider
     let grantorAuthority: GrantorAuthorityProvider
 
-    init(grantorAuthority: GrantorAuthorityProvider = .unavailable) {
+    init(
+        grantorAuthority: GrantorAuthorityProvider = .unavailable,
+        platformAuthority: GrantorAuthorityProvider = .unavailable
+    ) {
+        self.platformAuthority = platformAuthority
         self.grantorAuthority = grantorAuthority
     }
 

@@ -1,6 +1,6 @@
 {
-  "evaluator": "trove-questionnaire-scenarios-1",
-  "description": "Dangling, ambiguous and unanswerable references, type and operator mismatches, a missing enableBehavior and malformed items stay visible and are never evaluated as verified, while any and all still decide when the known conditions suffice.",
+  "evaluator": "trove-questionnaire-scenarios-2",
+  "description": "Dangling, ambiguous and unanswerable references, type and operator mismatches, a missing enableBehavior and malformed items stay visible and are never evaluated as verified, while any and all still decide when the known conditions suffice. An item without a linkId has no instance.",
   "questionnaire": {
     "resourceType": "Questionnaire",
     "url": "https://example.org/fhir/Questionnaire/scenario-broken",
@@ -92,7 +92,6 @@
           { "path": "Questionnaire.item[9]", "state": "enabled" },
           { "path": "Questionnaire.item[10]", "state": "notEvaluated", "reason": "conditionNotEvaluated" },
           { "path": "Questionnaire.item[11]", "linkId": "untyped", "state": "enabled", "reason": "unconditional" },
-          { "path": "Questionnaire.item[12]", "state": "enabled", "reason": "unconditional" },
           {
             "path": "Questionnaire.item[13]", "state": "enabled", "reason": "conditionsMet",
             "conditions": [{ "index": 0, "outcome": "met" }, { "index": 1, "outcome": "notEvaluated" }]
@@ -119,7 +118,6 @@
           { "path": "Questionnaire.item[9]", "state": "enabled" },
           { "path": "Questionnaire.item[10]", "state": "notEvaluated" },
           { "path": "Questionnaire.item[11]", "state": "enabled" },
-          { "path": "Questionnaire.item[12]", "state": "enabled" },
           { "path": "Questionnaire.item[13]", "state": "notEvaluated", "reason": "conditionNotEvaluated" },
           { "path": "Questionnaire.item[14]", "state": "disabled", "reason": "conditionsNotMet" }
         ],

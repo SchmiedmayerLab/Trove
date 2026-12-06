@@ -1,5 +1,5 @@
 {
-  "evaluator": "trove-questionnaire-scenarios-1",
+  "evaluator": "trove-questionnaire-scenarios-2",
   "description": "The R4 occurrence rule across three repeating-group instances: a question inside a repeating group that follows the gated item is read in the group's first instance (following axis), a question before the gated item in the same instance, a question after it in the previous instance, a nested repeating group reads the enclosing instance, and a disabled nearest preceding occurrence counts as absent instead of falling back to an earlier one.",
   "questionnaire": {
     "resourceType": "Questionnaire",

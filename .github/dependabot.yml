@@ -59,6 +59,10 @@ updates:
       - dependency-name: "@tanstack/react-table"
         versions: [">=9"]
     groups:
+      # anvil-react requires the identical anvil-core version, so both move in one update.
+      # Both are exact prerelease pins; replace them with caret ranges once 0.1.0 is released.
+      anvil:
+        patterns: ["@schmiedmayerlab/anvil-*"]
       compatible-updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
@@ -93,7 +97,7 @@ updates:
     cooldown:
       default-days: 7
     ignore:
-      # The Wolfi Runtime Refresh workflow moves this base together with the validator runtime.
+      # The Wolfi Runtime Refresh workflow moves this base together with the validator and authoring worker runtimes.
       - dependency-name: "chainguard/wolfi-base"
     groups:
       compatible-updates:

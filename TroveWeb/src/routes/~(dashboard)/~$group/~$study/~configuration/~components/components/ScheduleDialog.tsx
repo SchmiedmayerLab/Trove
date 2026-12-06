@@ -27,10 +27,10 @@ import {
   useOpenState,
 } from "@schmiedmayerlab/grove-design-system";
 import { CalendarSync } from "lucide-react";
-import type { ComponentProps, ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import { FeaturedIconContainer } from "@/components/ui/FeaturedIconContainer";
 import { FieldLabel } from "@/components/ui/FieldLabel";
-import { TimeSelect, type TimeSelectValue } from "@/components/ui/TimeSelect";
+import { TimeInput, type TimeInputValue } from "@/components/ui/TimeInput";
 import type {
   RepetitionPattern,
   StudyLifecycleEvent,
@@ -92,6 +92,8 @@ const FormRow = ({
 
 export const ScheduleDialog = () => {
   const dialog = useOpenState();
+  const [scheduleTimeIncomplete, setScheduleTimeIncomplete] = useState(false);
+  const [reminderTimeIncomplete, setReminderTimeIncomplete] = useState(false);
   const {
     form,
     hasExistingSchedule,
@@ -109,8 +111,9 @@ export const ScheduleDialog = () => {
   const isWeekly = !isOnce && scheduleDefinition.pattern.type === "weekly";
   const isMonthly = !isOnce && scheduleDefinition.pattern.type === "monthly";
 
+  const incompleteTime = scheduleTimeIncomplete || reminderTimeIncomplete;
   const handleSubmit = form.handleSubmit((data) => {
-    submitSchedule(data, dialog.close);
+    if (!incompleteTime) submitSchedule(data, dialog.close);
   });
 
   const deleteDialog = useOpenState();
@@ -121,7 +124,10 @@ export const ScheduleDialog = () => {
     deleteDialog.close();
   };
 
-  const setTime = ({ hours, minutes }: TimeSelectValue) => {
+  const setTime = (time: TimeInputValue | undefined) => {
+    setScheduleTimeIncomplete(!time);
+    if (!time) return;
+    const { hours, minutes } = time;
     if (scheduleDefinition.type === "once") {
       form.setValue(
         "scheduleDefinition.pattern.time",
@@ -186,13 +192,25 @@ export const ScheduleDialog = () => {
 
   return (
     <>
-      <Dialog open={dialog.isOpen} onOpenChange={dialog.setIsOpen}>
+      <Dialog
+        open={dialog.isOpen}
+        onOpenChange={(open) => {
+          if (open) {
+            setScheduleTimeIncomplete(false);
+            setReminderTimeIncomplete(false);
+          }
+          dialog.setIsOpen(open);
+        }}
+      >
         <DialogTrigger asChild>
           <Button variant="outline" size="sm" className="text-sm">
             {hasExistingSchedule ? "Edit schedule" : "Add schedule"}
           </Button>
         </DialogTrigger>
-        <DialogContent size="3xl" className="px-0">
+        <DialogContent
+          size="3xl"
+          className="max-h-[calc(100dvh-2rem)] overflow-y-auto px-0"
+        >
           <form onSubmit={handleSubmit}>
             <DialogHeader className="items-center px-6 pb-6 sm:items-start">
               <FeaturedIconContainer
@@ -388,16 +406,35 @@ export const ScheduleDialog = () => {
 
             <FormRow>
               <div className="flex-1">
-                <Label className="mb-2 flex">
+                <Label htmlFor="scheduleTime" className="mb-2 flex">
                   <FieldLabel
                     title="Schedule time"
                     description="Time of day for the schedule."
                   />
                 </Label>
-                <TimeSelect
-                  value={{ hours: hour, minutes: minute as 0 | 30 }}
+                <TimeInput
+                  id="scheduleTime"
+                  value={
+                    scheduleTimeIncomplete ? null : (
+                      { hours: hour, minutes: minute }
+                    )
+                  }
+                  aria-invalid={scheduleTimeIncomplete}
+                  aria-describedby={
+                    scheduleTimeIncomplete ? "scheduleTimeError" : undefined
+                  }
                   onChange={setTime}
                 />
+                <div
+                  role="status"
+                  className="text-text-critical mt-1.5 mb-1 min-h-5 text-xs leading-none"
+                >
+                  {scheduleTimeIncomplete && (
+                    <p id="scheduleTimeError">
+                      Enter a complete schedule time.
+                    </p>
+                  )}
+                </div>
               </div>
               <Field
                 control={form.control}
@@ -460,6 +497,7 @@ export const ScheduleDialog = () => {
                       onCheckedChange={(checked) => {
                         onChange(checked);
                         if (checked !== true) {
+                          setReminderTimeIncomplete(false);
                           form.setValue("reminderTime", undefined, {
                             shouldDirty: true,
                           });
@@ -480,6 +518,7 @@ export const ScheduleDialog = () => {
                   id="reminderTime"
                   checked={formValues.reminderTime !== undefined}
                   onCheckedChange={(checked) => {
+                    setReminderTimeIncomplete(false);
                     form.setValue(
                       "reminderTime",
                       checked === true ?
@@ -493,14 +532,25 @@ export const ScheduleDialog = () => {
                   Remind at a set time
                 </Label>
                 {formValues.reminderTime && (
-                  <TimeSelect
+                  <TimeInput
                     aria-label="Reminder time"
                     className="w-32"
-                    value={{
-                      hours: formValues.reminderTime.hour,
-                      minutes: (formValues.reminderTime.minute ?? 0) as 0 | 30,
-                    }}
-                    onChange={({ hours, minutes }) => {
+                    value={
+                      reminderTimeIncomplete ? null : (
+                        {
+                          hours: formValues.reminderTime.hour,
+                          minutes: formValues.reminderTime.minute ?? 0,
+                        }
+                      )
+                    }
+                    aria-invalid={reminderTimeIncomplete}
+                    aria-describedby={
+                      reminderTimeIncomplete ? "reminderTimeError" : undefined
+                    }
+                    onChange={(time) => {
+                      setReminderTimeIncomplete(!time);
+                      if (!time) return;
+                      const { hours, minutes } = time;
                       form.setValue(
                         "reminderTime",
                         { hour: hours, minute: minutes, second: 0 },
@@ -509,17 +559,28 @@ export const ScheduleDialog = () => {
                     }}
                   />
                 )}
-                <p className="text-text-tertiary w-full text-sm">
-                  {formValues.reminderTime ?
-                    "The reminder fires at this time on each occurrence's day, in the study's time zone."
-                  : "The reminder fires at the schedule time."}
-                </p>
+                <div className="w-full">
+                  <div role="status" className="text-text-critical text-sm">
+                    {reminderTimeIncomplete && (
+                      <p id="reminderTimeError">
+                        Enter a complete reminder time.
+                      </p>
+                    )}
+                  </div>
+                  <p className="text-text-tertiary text-sm">
+                    {formValues.reminderTime ?
+                      "The reminder fires at this time on each occurrence's day, in the study's time zone."
+                    : "The reminder fires at the schedule time."}
+                  </p>
+                </div>
               </div>
             )}
 
             <div className="flex items-center justify-between gap-4 px-6 pt-6">
               <p className="text-text-tertiary text-sm">
-                {form.formState.isValid && formatSchedule(formValues)}
+                {!incompleteTime &&
+                  form.formState.isValid &&
+                  formatSchedule(formValues)}
               </p>
               <div className="flex gap-4">
                 {hasExistingSchedule && (
@@ -532,7 +593,12 @@ export const ScheduleDialog = () => {
                     Delete
                   </Button>
                 )}
-                <Button type="submit" variant="default" size="sm">
+                <Button
+                  type="submit"
+                  variant="default"
+                  size="sm"
+                  disabled={incompleteTime}
+                >
                   {hasExistingSchedule ? "Save schedule" : "Add schedule"}
                 </Button>
               </div>

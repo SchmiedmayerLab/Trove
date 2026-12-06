@@ -145,8 +145,7 @@ struct ConsentEvidenceIntegrityTests {
         try await TestApp.withApp(token: .participant(subject: Self.subject), storageProvider: storage) { app, token in
             let record = try await Self.fixture(on: app, bytes: Self.privatePDF)
             try await storage.upload(data: Self.privatePDF, key: record.evidenceKey, contentType: "application/pdf")
-            let sql = try #require(app.db as? any SQLDatabase)
-            try await sql.raw("DROP TABLE audit_events").run()
+            try await TestDatabase.rejectAuditInserts(on: app.db)
             try await Self.download(record, app: app, token: token) { response in
                 #expect(response.status == .internalServerError)
                 Self.expectNoEvidence(in: response)

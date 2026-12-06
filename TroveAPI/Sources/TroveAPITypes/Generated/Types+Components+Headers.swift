@@ -23,5 +23,12 @@ public import GroveHealthKit
 public import GroveStudyDefinition
 extension Components {
     /// Types generated from the `#/components/headers` section of the OpenAPI document.
-    public enum Headers {}
+    public enum Headers {
+        /// The response must not be stored in a cache.
+        ///
+        /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+        @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+            case noStore = "no-store"
+        }
+    }
 }

@@ -25,8 +25,6 @@ struct QuestionnaireStructure: Sendable {
         var conditions: [Condition] = []
         /// The item uses an SDC `enableWhenExpression`, which is not evaluated.
         var enableExpression = false
-        /// The item's answers come from an SDC `calculatedExpression`, which is not evaluated.
-        var calculated = false
         /// The condition list or its combination rule is malformed.
         var invalidEnablement = false
         var cyclic = false
@@ -171,12 +169,8 @@ struct QuestionnaireStructure: Sendable {
                 found.append(Self.missingSystem(at: "\(item.path).answerOption[\(position)].valueCoding"))
             }
         }
-        for element in object["extension"]?.array ?? [] where element["valueExpression"] != nil {
-            switch element["url"]?.string {
-            case Self.enableWhenExpressionURL: items[index].enableExpression = true
-            case Self.calculatedExpressionURL: items[index].calculated = true
-            default: break
-            }
+        items[index].enableExpression = (object["extension"]?.array ?? []).contains {
+            $0["valueExpression"] != nil && $0["url"]?.string == Self.enableWhenExpressionURL
         }
         Self.scanExpressions(in: .object(object.filter { $0.key != "item" }), path: item.path, into: &found)
         found += readConditions(of: index)
@@ -187,7 +181,6 @@ struct QuestionnaireStructure: Sendable {
 
 extension QuestionnaireStructure {
     static let enableWhenExpressionURL = "http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-enableWhenExpression"
-    static let calculatedExpressionURL = "http://hl7.org/fhir/uv/sdc/StructureDefinition/sdc-questionnaire-calculatedExpression"
 
     /// A coding without a system equals only another coding without one, which conditions rarely intend.
     static func missingSystem(at path: String) -> ValidationDiagnostic {

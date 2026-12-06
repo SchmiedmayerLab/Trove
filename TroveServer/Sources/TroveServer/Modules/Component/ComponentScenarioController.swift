@@ -44,10 +44,12 @@ extension Controller {
         // The request bounds depend on no study data, so a malformed request takes no lock and records no disclosure.
         try body.validateBounds()
         let (draftRevision, content) = try await studyService.readQuestionnaire(
-            studyID: studyID, componentID: componentID, operation: .inspect, purpose: "scenarios"
+            studyID: studyID, componentID: componentID, operation: .inspect, purpose: "scenarios", stage: .execution
         )
         let bytes = Data(content.questionnaire.utf8)
-        let evaluation = try Self.evaluate(bytes, scenarios: body.scenarios)
+        let outcome = Result { try Self.evaluate(bytes, scenarios: body.scenarios) }
+        try await studyService.readDraft(id: studyID, operation: .inspect, disclosingRevision: draftRevision) { _, _ in }
+        let evaluation = try outcome.get()
         return .ok(.init(body: .json(.init(
             componentId: componentID.uuidString,
             draftRevision: draftRevision.uuidString,
@@ -63,9 +65,13 @@ extension Controller {
 extension StudyService {
     /// The stored Questionnaire of a draft component and the draft revision at which it was read.
     func readQuestionnaire(
-        studyID: UUID, componentID: UUID, operation: DraftPermission, purpose: String
+        studyID: UUID,
+        componentID: UUID,
+        operation: DraftPermission,
+        purpose: String,
+        stage: DelegationAuthority.Stage = .disclosure
     ) async throws -> (draftRevision: UUID, content: QuestionnaireContent) {
-        try await readDraft(id: studyID, operation: operation) { study, transaction in
+        try await readDraft(id: studyID, operation: operation, stage: stage) { study, transaction in
             guard let component = try await ComponentRepository(database: transaction).find(id: componentID, studyId: studyID) else {
                 throw ServerError.notFound(resource: "Component", identifier: componentID.uuidString)
             }

@@ -248,5 +248,58 @@ extension Components {
                 self.body = body
             }
         }
+        public struct InferenceOperationFailure: Sendable, Hashable {
+            /// - Remark: Generated from `#/components/responses/InferenceOperationFailure/headers`.
+            public struct Headers: Sendable, Hashable {
+                /// - Remark: Generated from `#/components/headers/InferenceNoStore`.
+                @frozen public enum InferenceNoStore: String, Codable, Hashable, Sendable, CaseIterable {
+                    case noStore = "no-store"
+                }
+                /// The response must not be stored in a cache.
+                ///
+                /// - Remark: Generated from `#/components/responses/InferenceOperationFailure/headers/Cache-Control`.
+                public var cacheControl: Components.Headers.InferenceNoStore
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - cacheControl: The response must not be stored in a cache.
+                public init(cacheControl: Components.Headers.InferenceNoStore) {
+                    self.cacheControl = cacheControl
+                }
+            }
+            /// Received HTTP response headers
+            public var headers: Components.Responses.InferenceOperationFailure.Headers
+            /// - Remark: Generated from `#/components/responses/InferenceOperationFailure/content`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/components/responses/InferenceOperationFailure/content/application\/problem+json`.
+                case applicationProblemJson(Components.Schemas.ProblemDetails)
+                /// The associated value of the enum case if `self` is `.applicationProblemJson`.
+                ///
+                /// - Throws: An error if `self` is not `.applicationProblemJson`.
+                /// - SeeAlso: `.applicationProblemJson`.
+                public var applicationProblemJson: Components.Schemas.ProblemDetails {
+                    get throws {
+                        switch self {
+                        case let .applicationProblemJson(body):
+                            return body
+                        }
+                    }
+                }
+            }
+            /// Received HTTP response body
+            public var body: Components.Responses.InferenceOperationFailure.Body
+            /// Creates a new `InferenceOperationFailure`.
+            ///
+            /// - Parameters:
+            ///   - headers: Received HTTP response headers
+            ///   - body: Received HTTP response body
+            public init(
+                headers: Components.Responses.InferenceOperationFailure.Headers,
+                body: Components.Responses.InferenceOperationFailure.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
     }
 }

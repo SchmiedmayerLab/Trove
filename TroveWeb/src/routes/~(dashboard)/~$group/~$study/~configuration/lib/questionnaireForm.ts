@@ -5,6 +5,7 @@ import { z } from "zod";
 import type {
   QuestionnaireComponentInput,
   QuestionnaireComponentResponse,
+  QuestionnaireValidation,
 } from "@/lib/api/generated/types.gen";
 import { zQuestionnaireContent } from "@/lib/api/generated/zod.gen";
 
@@ -70,3 +71,15 @@ export const isStaleValidation = (
   result !== undefined &&
   !hasUnsavedChanges &&
   result.draftRevision !== savedRevision;
+
+/** A saved finding applies only to the exact questionnaire in the form. */
+export const validationMatchesQuestionnaire = (
+  result: Pick<QuestionnaireValidation, "componentId" | "sha256"> | undefined,
+  component:
+    Pick<QuestionnaireComponentResponse, "id" | "sha256" | "data"> | undefined,
+  text: string,
+): boolean =>
+  component !== undefined &&
+  result?.componentId === component.id &&
+  result.sha256 === component.sha256 &&
+  text === component.data.questionnaire;

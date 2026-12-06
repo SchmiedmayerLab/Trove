@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: MIT
 //
 
+import Fluent
 import Foundation
 import Testing
 import TroveAPIServer
@@ -71,6 +72,7 @@ struct QuestionnaireComponentIntegrationTests {
                 )
                 #expect(responseComponent.id == componentId.uuidString)
                 #expect(responseComponent.name == "Test Questionnaire")
+                #expect(responseComponent.draftRevision == study.draftRevision.uuidString)
             }
         }
     }
@@ -96,36 +98,40 @@ struct QuestionnaireComponentIntegrationTests {
     }
 
     @Test
-    func updateQuestionnaireComponent() async throws {
-        try await TestApp.withApp { app, token in
-            let group = try await GroupFixtures.createGroup(on: app.db)
-            let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
-            let studyId = try study.requireId()
+    func replaceUsesTheReadRevisionAndReturnsTheCommittedRevision() async throws {
+        try await TestApp.withApp(grantorAuthority: AuthIntegrationTests.authority) { app, token in
+            let (study, component) = try await PublicationReadinessTests.bilingualStudy(app: app, token: token)
+            let stored = try await PublicationReadinessTests.questionnaire(study, component, app: app, token: token)
+            let approved = try await app.approveLanguage(study, component, sha256: stored.sha256, language: "de", token: token)
+            try #require(approved.status == .created)
+            let approval = try approved.content.decode(Components.Schemas.QuestionnaireLanguageApproval.self)
+            let original = try await PublicationReadinessTests.questionnaire(study, component, app: app, token: token)
+            let revision = try #require(original.draftRevision)
+            #expect(revision == stored.draftRevision)
+            #expect(original.languageApprovals == [approval])
 
-            let component = try await ComponentFixtures.createQuestionnaireComponent(
-                on: app.db,
-                studyId: studyId,
-                name: "Original Name"
-            )
-            let componentId = try component.requireId()
-            let draftRevision = study.draftRevision
-
-            try await app.test(
-                .PUT,
-                "\(apiBasePath)/studies/\(studyId)/components/questionnaire/\(componentId)",
-                beforeRequest: { req in
-                    req.bearerAuth(token)
-                    req.headers.replaceOrAdd(name: "If-Match", value: "\"\(draftRevision)\"")
-                    try req.encodeJSONBody(createRequestBody(name: "Updated Name"))
-                }
-            ) { response in
-                #expect(response.status == .ok)
-
-                let updated = try response.content.decode(
-                    Components.Schemas.QuestionnaireComponentResponse.self
-                )
-                #expect(updated.name == "Updated Name")
+            let path = "\(apiBasePath)/studies/\(study)/components/questionnaire/\(component)"
+            func replace(name: String) async throws -> TestingHTTPResponse {
+                try await app.sendRequest(.PUT, path, beforeRequest: { request in
+                    request.bearerAuth(token)
+                    request.headers.replaceOrAdd(name: "If-Match", value: "\"\(revision)\"")
+                    try request.encodeJSONBody(Components.Schemas.QuestionnaireComponentInput(
+                        name: name, data: original.data, administrationLanguages: ["en-US", "de"]
+                    ))
+                })
             }
+
+            let response = try await replace(name: "Updated Name")
+            try #require(response.status == .ok)
+            let updated = try response.content.decode(Components.Schemas.QuestionnaireComponentResponse.self)
+            let committed = try #require(try await Study.find(study, on: app.db)).draftRevision
+            #expect(updated.draftRevision == committed.uuidString && updated.draftRevision != revision)
+            #expect(updated.name == "Updated Name" && updated.data == original.data)
+            #expect(updated.administrationLanguages == ["en-US", "de"] && updated.languageApprovals == [approval])
+
+            #expect(try await replace(name: "Stale edit").status == .preconditionFailed)
+            let reread = try await PublicationReadinessTests.questionnaire(study, component, app: app, token: token)
+            #expect(reread == updated)
         }
     }
 
@@ -159,7 +165,10 @@ struct QuestionnaireComponentIntegrationTests {
                 let read = try await app.sendRequest(.GET, "\(apiBasePath)/studies/\(studyId)/components/questionnaire/\(componentId)", beforeRequest: { req in
                     req.bearerAuth(token)
                 })
-                #expect(try read.content.decode(Components.Schemas.QuestionnaireComponentResponse.self) == component)
+                let committed = try #require(try await Study.find(studyId, on: app.db)).draftRevision
+                var expected = component
+                expected.draftRevision = committed.uuidString
+                #expect(try read.content.decode(Components.Schemas.QuestionnaireComponentResponse.self) == expected)
             }
         }
     }

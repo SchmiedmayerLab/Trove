@@ -8,6 +8,7 @@
 
 import Fluent
 import FluentPostgresDriver
+import FluentSQLiteDriver
 import Foundation
 import SQLKit
 import Testing
@@ -120,7 +121,7 @@ struct AuditIntegrationTests {
     @Test
     func unavailableAuditDeniesDisclosure() async throws {
         try await TestApp.withApp { app, _ in
-            try await app.db.schema("audit_events").delete()
+            try await TestDatabase.rejectAuditInserts(on: app.db)
             await #expect(throws: (any Error).self) {
                 try await AuditRepository.disclose(Self.event(action: .consentPDFDisclosure), on: app.db) { _ in
                     Issue.record("Sensitive release must not run when audit persistence fails")
@@ -180,6 +181,33 @@ struct AuditIntegrationTests {
         }
     }
 
+    @Test(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") == nil, "SQLite replacement behavior"))
+    func sqliteRetainsAuditOnReplacement() async throws {
+        try await TestApp.withApp { app, _ in
+            let event = Self.event(action: .consentPDFDisclosure)
+            try await app.db.transaction { transaction in
+                let sql = try #require(transaction as? any SQLDatabase)
+                try await sql.raw("PRAGMA recursive_triggers = OFF").run()
+                try await AuditRepository.recordDisclosureIntent(event, on: transaction)
+                await #expect {
+                    try await sql.raw("""
+                        INSERT OR REPLACE INTO audit_events (id, occurred_at, actor_issuer, actor_subject, action,
+                            scope_kind, study_id, target_id, outcome, correlation_id)
+                        SELECT id, occurred_at, actor_issuer, actor_subject, action, scope_kind, study_id,
+                            \(bind: UUID()), outcome, correlation_id FROM audit_events WHERE id = \(bind: event.id)
+                        """)
+                        .run()
+                } throws: {
+                    ($0 as? SQLiteError)?.reason == .constraintTriggerFailed && ($0 as? SQLiteError)?.message == "Audit history is append-only"
+                }
+                let retained = try await sql.raw("SELECT target_id FROM audit_events WHERE id = \(bind: event.id)").first()
+                #expect(try retained?.decode(column: "target_id", as: UUID.self) == event.target.id)
+                try await AuditRepository.recordDisclosureIntent(Self.event(action: .consentPDFDisclosure), on: transaction)
+            }
+            #expect(try await Self.count(on: app.db) == 2)
+        }
+    }
+
     @Test
     func actionCannotCrossMutationAndDisclosureBoundaries() async throws {
         try await TestApp.withApp { app, _ in
@@ -201,18 +229,17 @@ struct AuditIntegrationTests {
     @Test
     func migrationCanBeRevertedAndPreparedInAnIsolatedDatabase() async throws {
         try await TestApp.withApp { app, _ in
-            let group = try await GroupFixtures.createGroup(on: app.db)
-            let groupID = try group.requireId()
-            // Destructive rollback is exercised only in the disposable test database.
-            try await CreateAuditEvents().revert(on: app.db)
-            try await CreateAuditEvents().prepare(on: app.db)
+            // Destructive rollback is exercised only in the disposable test database. Later
+            // migrations reference audit rows, so the schema is reverted and prepared in order.
+            try await app.autoRevert()
+            let sql = try #require(app.db as? any SQLDatabase)
+            await #expect(throws: (any Error).self) { try await sql.raw("SELECT id FROM audit_events").run() }
+            try await app.autoMigrate()
             _ = try await app.db.transaction { transaction in
                 try await AuditRepository.recordMutation(Self.event(), on: transaction)
             }
-            #expect(try await Group.find(groupID, on: app.db) != nil)
             let auditCount = try await Self.count(on: app.db)
             #expect(auditCount == 1)
-            let sql = try #require(app.db as? any SQLDatabase)
             await #expect(throws: (any Error).self) {
                 try await sql.raw("DELETE FROM audit_events").run()
             }
@@ -244,21 +271,22 @@ extension AuditIntegrationTests {
     @Test
     func failedMigrationCanBeRetriedWithoutAnUnguardedPartialTable() async throws {
         try await TestApp.withApp { app, _ in
-            try await CreateAuditEvents().revert(on: app.db)
+            // Later migrations reference audit rows, so the schema is reverted and prepared in order.
+            try await app.autoRevert()
             let sql = try #require(app.db as? any SQLDatabase)
             // Index names share a schema-wide namespace on PostgreSQL and SQLite.
             // This collision fails after table creation, without mocking the database.
             try await sql.raw("CREATE TABLE audit_migration_probe (id INTEGER)").run()
             try await sql.raw("CREATE INDEX audit_events_study_time ON audit_migration_probe (id)").run()
             await #expect(throws: (any Error).self) {
-                try await CreateAuditEvents().prepare(on: app.db)
+                try await app.autoMigrate()
             }
             await #expect(throws: (any Error).self) {
                 try await sql.raw("SELECT id FROM audit_events").run()
             }
             try await sql.raw("DROP TABLE audit_migration_probe").run()
             // No manual removal of audit_events: a retry must start from a clean state.
-            try await CreateAuditEvents().prepare(on: app.db)
+            try await app.autoMigrate()
             _ = try await app.db.transaction { transaction in
                 try await AuditRepository.recordMutation(Self.event(), on: transaction)
             }
@@ -282,7 +310,7 @@ extension AuditIntegrationTests {
                 on: app.db, enrollmentID: enrollmentID, responses: .init(selects: ["private": sentinel])
             )
             try await consent.save(on: app.db)
-            try await app.db.schema("audit_events").delete()
+            try await TestDatabase.rejectAuditInserts(on: app.db)
             try await app.test(.GET, "\(apiBasePath)/participant/enrollments/\(enrollmentID)/consents", beforeRequest: { request in
                 request.bearerAuth(token)
             }) { response in
@@ -333,7 +361,7 @@ extension AuditIntegrationTests {
         try await TestApp.withApp(token: .participant(subject: "audit-participant")) { app, token in
             let enrollmentID = try await Self.enrollment(on: app)
             let original = try #require(try await Enrollment.find(enrollmentID, on: app.db))
-            try await app.db.schema("audit_events").delete()
+            try await TestDatabase.rejectAuditInserts(on: app.db)
             try await app.test(.POST, "\(apiBasePath)/participant/enrollments/\(enrollmentID)/withdraw", beforeRequest: { request in
                 request.bearerAuth(token)
             }) { response in

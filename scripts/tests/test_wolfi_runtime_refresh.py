@@ -24,7 +24,7 @@ class WolfiRuntimeRefreshTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root)
-        for path in (REFRESH.SERVER, REFRESH.RUNTIME, REFRESH.MANIFEST):
+        for path in (*REFRESH.IMAGES, REFRESH.MANIFEST):
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / path, self.root / path)
         self.names = list(REFRESH.pins((ROOT / REFRESH.RUNTIME).read_text()))
@@ -53,25 +53,32 @@ class WolfiRuntimeRefreshTests(unittest.TestCase):
         current = REFRESH.pins((ROOT / REFRESH.RUNTIME).read_text())
         versions = {name: [current[name], f"9-{name}-r1"] for name in self.names}
         changes = REFRESH.refresh(self.root, DIGEST, [versions, versions])
-        self.assertEqual({subject for subject, _, _ in changes}, {f"wolfi-base in {REFRESH.SERVER}", f"wolfi-base in {REFRESH.RUNTIME}", *self.names})
+        self.assertEqual({subject for subject, _, _ in changes}, {*(f"wolfi-base in {path}" for path in REFRESH.IMAGES), *self.names})
         runtime = (self.root / REFRESH.RUNTIME).read_text()
         manifest = json.loads((self.root / REFRESH.MANIFEST).read_text())["runtimeImages"]
         self.assertEqual(manifest["base"], f"{REFRESH.BASE}@{DIGEST}")
-        self.assertIn(f"FROM {manifest['base']}", runtime)
-        self.assertIn(f"FROM {manifest['base']}", (self.root / REFRESH.SERVER).read_text())
+        for path in REFRESH.IMAGES:
+            self.assertIn(f"FROM {manifest['base']}", (self.root / path).read_text())
         self.assertEqual(manifest["packages"], [f"{name}=9-{name}-r1" for name in self.names])
         self.assertEqual(REFRESH.pins(runtime), {name: f"9-{name}-r1" for name in self.names})
 
     def test_refresh_without_newer_versions_changes_nothing(self):
         runtime = (self.root / REFRESH.RUNTIME).read_text()
         current = REFRESH.BASE_PATTERN.search(runtime).group(0)
-        server = self.root / REFRESH.SERVER
-        server.write_text(REFRESH.BASE_PATTERN.sub(current, server.read_text()))
+        for path in (REFRESH.SERVER, REFRESH.AUTHORING):
+            image = self.root / path
+            image.write_text(REFRESH.BASE_PATTERN.sub(current, image.read_text()))
         current = current.split("@")[1]
-        before = {path: (self.root / path).read_text() for path in (REFRESH.SERVER, REFRESH.RUNTIME, REFRESH.MANIFEST)}
+        before = {path: (self.root / path).read_text() for path in (*REFRESH.IMAGES, REFRESH.MANIFEST)}
         versions = {name: [version] for name, version in REFRESH.pins(before[REFRESH.RUNTIME]).items()}
         self.assertEqual(REFRESH.refresh(self.root, current, [versions]), [])
         self.assertEqual(before, {path: (self.root / path).read_text() for path in before})
+
+    def test_workflow_commits_every_rewritten_file(self):
+        workflow = (ROOT / ".github/workflows/wolfi-runtime-refresh.yml").read_text()
+        for path in (*REFRESH.IMAGES, REFRESH.MANIFEST):
+            self.assertIn(f"base64 -w0 {path})", workflow)
+            self.assertIn(f'path: "{path}"', workflow)
 
     def test_refresh_rejects_a_malformed_digest(self):
         with self.assertRaises(ValueError):

@@ -82,6 +82,12 @@ struct AuthMiddleware: ServerMiddleware {
         let delegationHeader = HTTPField.Name("Trove-Delegation-ID").flatMap { request.headerFields[$0] }
         switch access {
         case .interactive:
+            // Browser sign-out must be able to fence this exact login session.
+            if clientID == clientPolicy.dashboardClientID {
+                guard let sessionID = payload.sid, KeycloakClientPolicy.acceptsSessionID(sessionID) else {
+                    throw ServerError.invalidToken
+                }
+            }
             guard delegationHeader == nil else { throw ServerError.forbidden }
             delegationID = nil
         case .delegatedDraft:
@@ -102,7 +108,8 @@ struct AuthMiddleware: ServerMiddleware {
             executingClientID: clientID,
             clientAccess: access,
             delegationID: delegationID,
-            tokenExpiresAt: payload.exp.value
+            tokenExpiresAt: payload.exp.value,
+            sessionID: payload.sid
         )
     }
 }

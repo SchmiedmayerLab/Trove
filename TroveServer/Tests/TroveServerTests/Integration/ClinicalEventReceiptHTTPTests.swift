@@ -128,7 +128,7 @@ struct ClinicalEventReceiptHTTPTests {
     func unavailableAuditStorageReleasesNoReceipt() async throws {
         try await TestApp.withApp(token: .participant(subject: "test-participant")) { app, token in
             let fixture = try await Self.prepare(on: app)
-            try await app.db.schema("audit_events").delete()
+            try await TestDatabase.rejectAuditInserts(on: app.db)
             try await app.test(.POST, Self.path(fixture.domain.source.id), beforeRequest: {
                 $0.bearerAuth(token)
                 try $0.encodeJSONBody(fixture.body)

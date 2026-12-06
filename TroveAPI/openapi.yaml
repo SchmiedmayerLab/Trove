@@ -1176,6 +1176,14 @@ paths:
         - Components
       summary: Replace a questionnaire component
       parameters:
+        - name: Trove-Authoring-Job-ID
+          in: header
+          description: Authoring job whose reviewed candidate is being applied. Requires Trove-Authoring-Review-SHA256.
+          schema: {type: string, format: uuid}
+        - name: Trove-Authoring-Review-SHA256
+          in: header
+          description: The reviewSHA256 disclosed with the selected candidate. Requires Trove-Authoring-Job-ID.
+          schema: {type: string, pattern: '^[0-9a-f]{64}$'}
         - $ref: '#/components/parameters/StudyId'
         - $ref: '#/components/parameters/DraftIfMatch'
         - $ref: '#/components/parameters/ComponentId'
@@ -3138,6 +3146,802 @@ paths:
             maxLength: 36
             format: uuid
 
+  /studies/{studyId}/authoring-jobs:
+    post:
+      operationId: createAuthoringJob
+      tags: [Studies]
+      summary: Admit a bounded source document at a reviewed study revision
+      parameters:
+        - $ref: '#/components/parameters/StudyId'
+        - $ref: '#/components/parameters/DelegationId'
+        - $ref: '#/components/parameters/DraftIfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthoringSourceInput'
+      responses:
+        '200':
+          description: Current authoring job within the authenticated scope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthoringJob'
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /studies/{studyId}/authoring-jobs/{jobId}:
+    get:
+      operationId: getAuthoringJob
+      tags: [Studies]
+      summary: Read one authorized authoring job
+      parameters:
+        - $ref: '#/components/parameters/StudyId'
+        - $ref: '#/components/parameters/DelegationId'
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Current authoring job within the authenticated scope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthoringJob'
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /studies/{studyId}/authoring-jobs/{jobId}/cancel:
+    post:
+      operationId: cancelAuthoringJob
+      tags: [Studies]
+      summary: Cancel the job and discard its source and extraction
+      parameters:
+        - $ref: '#/components/parameters/StudyId'
+        - $ref: '#/components/parameters/DelegationId'
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Current authoring job within the authenticated scope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthoringJob'
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /studies/{studyId}/authoring-jobs/{jobId}/extraction:
+    post:
+      operationId: extractAuthoringJob
+      tags: [Studies]
+      summary: Extract source passages for review
+      parameters:
+        - $ref: '#/components/parameters/StudyId'
+        - $ref: '#/components/parameters/DelegationId'
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Current authoring job within the authenticated scope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthoringJob'
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /studies/{studyId}/authoring-jobs/{jobId}/candidate:
+    post:
+      operationId: createAuthoringCandidate
+      tags: [Studies]
+      summary: Review an immutable proposed questionnaire against extracted passages and synthetic responses
+      parameters:
+        - $ref: '#/components/parameters/StudyId'
+        - $ref: '#/components/parameters/DelegationId'
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthoringCandidateInput'
+      responses:
+        '200':
+          description: Current authoring job within the authenticated scope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthoringJob'
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+
+  /platform/inference/routes:
+    get:
+      operationId: listPlatformInferenceRoutes
+      tags: [Platform]
+      summary: List deployment-configured inference routes
+      description: >
+        Requires an interactive platform administrator with current realm authority.
+        Each route indicates whether its exact configured generation still matches
+        the active registration. The response contains policy metadata only.
+      responses:
+        '200':
+          description: Configured inference routes and current registration state.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PlatformInferenceRoutes'}
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /platform/inference/default-route:
+    put:
+      operationId: setPlatformInferenceDefaultRoute
+      tags: [Platform]
+      summary: Set the platform default to a reviewed active route
+      description: >
+        Requires current interactive platform administration authority. The selection
+        must match the active registered policy, and the expected revision must match
+        the inventory. This setting grants neither team eligibility nor credential access.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlatformInferenceDefaultRouteInput'}
+      responses:
+        '200':
+          description: Committed default route selection and its new settings revision.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PlatformInferenceDefault'}
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /platform/inference/default-route/teams:
+    get:
+      operationId: listPlatformInferenceDefaultTeams
+      tags: [Platform]
+      summary: List teams and their eligibility for the selected platform default
+      description: >-
+        Requires current interactive platform administration authority. Lists local
+        teams in ascending group ID order. The default revision must still be selected.
+        An untouched team has sequence zero and is ineligible. Eligibility alone
+        does not authorize inference or grant access to a credential.
+      parameters:
+        - name: defaultRevision
+          in: query
+          required: true
+          description: Revision of the selected default from the route inventory.
+          schema: {type: string, format: uuid}
+        - name: afterGroupId
+          in: query
+          description: Exclusive cursor returned by the preceding page of the same revision.
+          schema: {type: string, format: uuid}
+        - name: limit
+          in: query
+          description: Maximum number of teams to return. Defaults to 50.
+          schema: {type: integer, minimum: 1, maximum: 100}
+      responses:
+        '200':
+          description: Page of team IDs, names and eligibility for the specified selection.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PlatformInferenceDefaultTeamPage'}
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /platform/inference/default-route/teams/{groupId}:
+    put:
+      operationId: setPlatformInferenceDefaultEligibility
+      tags: [Platform]
+      summary: Set a team's eligibility for the selected platform default
+      description: >-
+        Requires current interactive platform administration authority. The default
+        revision must still be selected and active, and the expected grant sequence
+        must match the team's current state. A stale revision or sequence returns
+        409. Granting eligibility does not assign a credential.
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlatformInferenceDefaultEligibilityInput'}
+      responses:
+        '200':
+          description: Committed eligibility and its grant sequence.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PlatformInferenceDefaultEligibility'}
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /groups/{groupId}/inference-routes:
+    get:
+      operationId: listGroupInferenceRoutes
+      tags: [Groups]
+      summary: List the active inference routes available to a team
+      description: >
+        Requires current credential management permission for the team. The selected platform
+        default appears only while a grant is active for that team and default revision.
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      responses:
+        '200':
+          description: Route choices and any current platform-default grant required when creating a connection.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/GroupInferenceRoute'
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /platform/inference/credentials:
+    get:
+      operationId: listPlatformInferenceCredentials
+      tags: [Platform]
+      summary: List platform-owned inference credentials
+      description: Requires current interactive platform administration authority. Use the last credential ID as the exclusive cursor for the next page.
+      parameters:
+        - name: afterId
+          in: query
+          schema: {type: string, format: uuid}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100}
+      responses:
+        '200':
+          description: Platform credential metadata ordered by credential ID.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/PlatformInferenceCredentialMetadata'}
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /platform/inference/credentials/{credentialId}:
+    put:
+      operationId: registerPlatformInferenceCredential
+      tags: [Platform]
+      summary: Register a platform inference credential
+      description: Requires current interactive platform administration authority. The route must match the active reviewed registration.
+      parameters:
+        - name: credentialId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlatformInferenceCredentialRegistrationInput'}
+      responses:
+        '204':
+          description: Credential registered.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /platform/inference/credentials/{credentialId}/versions/{versionId}:
+    put:
+      operationId: rotatePlatformInferenceCredential
+      tags: [Platform]
+      summary: Activate a new platform credential version
+      description: Requires current interactive platform administration authority. A version identifier can reserve at most one vault write. After an uncertain result, inspect inventory before retrial.
+      parameters:
+        - name: credentialId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: versionId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlatformInferenceCredentialRotationInput'}
+      responses:
+        '204':
+          description: Credential version activated.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /platform/inference/credentials/{credentialId}/versions/{versionId}/activation:
+    put:
+      operationId: activateConfirmedPlatformInferenceCredential
+      tags: [Platform]
+      summary: Finish activation of a provider-confirmed credential version
+      description: Requires current interactive platform administration authority. This operation uses the stored provider receipt without another vault write.
+      parameters:
+        - name: credentialId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: versionId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlatformInferenceCredentialActivationInput'}
+      responses:
+        '204':
+          description: Confirmed credential version activated or already active.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /platform/inference/credentials/{credentialId}/revocation:
+    put:
+      operationId: revokePlatformInferenceCredential
+      tags: [Platform]
+      summary: Revoke a platform inference credential
+      description: Requires current interactive platform administration authority. Revocation is available after route retirement.
+      parameters:
+        - name: credentialId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlatformInferenceCredentialRevocationInput'}
+      responses:
+        '204':
+          description: Credential revoked.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /platform/inference/credentials/{credentialId}/assignments:
+    get:
+      operationId: listPlatformInferenceCredentialAssignments
+      tags: [Platform]
+      summary: List the teams assigned to a platform inference credential
+      description: Requires current interactive platform administration authority. Use the last assignment ID as the exclusive cursor for the next page.
+      parameters:
+        - name: credentialId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: afterId
+          in: query
+          schema: {type: string, format: uuid}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100}
+      responses:
+        '200':
+          description: Active assignments ordered by assignment ID.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/PlatformInferenceCredentialAssignmentMetadata'}
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /platform/inference/credentials/{credentialId}/assignments/{assignmentId}:
+    put:
+      operationId: setPlatformInferenceCredentialAssignment
+      tags: [Platform]
+      summary: Grant or revoke an inference credential assignment
+      description: Requires current interactive platform administration authority. Regranting after revocation requires a new assignment identifier.
+      parameters:
+        - name: credentialId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+        - name: assignmentId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlatformInferenceCredentialAssignmentInput'}
+      responses:
+        '204':
+          description: Assignment state changed.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /groups/{groupId}/inference-connections:
+    post:
+      operationId: createInferenceConnection
+      tags: [Groups]
+      summary: Create a group-owned inference connection with an initial credential
+      description: >
+        Requires an interactive researcher with current credential management permission
+        for the named group. Draft delegation grants no inference connection authority.
+        A route ID selects a maintainer-registered endpoint and model policy.
+        The requested purpose does not grant approval. A successful create returns
+        an inactive connection after its initial credential version and audit are committed.
+        A failed create leaves no usable connection. Credential values are excluded from
+        logs and error details.
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+        - $ref: '#/components/parameters/InferenceCredentialIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InferenceConnectionCreateInput'}
+      responses:
+        '201':
+          description: Metadata recorded at creation, also returned for an exact authorized retry.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InferenceCredentialWriteReceipt'}
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /groups/{groupId}/inference-connections/{connectionId}:
+    put:
+      operationId: establishInferenceConnection
+      tags: [Groups]
+      summary: Establish an inactive inference connection without a credential
+      description: >
+        Requires current interactive team credential-management authority. Choose a new connection
+        UUID and send the current route generation, evidence digest, and any required default grant
+        from the team route list. Use credential selection to pin a granted version or credential
+        rotation to install a team-owned key. An exact retry by the same actor returns the original
+        inactive metadata while authority and route eligibility remain current. Other uses of an
+        existing connection ID are refused.
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+        - $ref: '#/components/parameters/InferenceConnectionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InferenceConnectionFirstUseInput'}
+      responses:
+        '201':
+          description: Inactive metadata recorded at creation or returned for an exact authorized retry.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InferenceConnectionMetadata'}
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+    get:
+      operationId: getInferenceConnection
+      tags: [Groups]
+      summary: Get inference connection metadata
+      description: >
+        Requires an interactive researcher with current metadata read permission
+        for the named group. Draft delegation grants no inference connection authority.
+        The connection must belong to the group. Connections outside the authorized group
+        are concealed as not found.
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+        - $ref: '#/components/parameters/InferenceConnectionId'
+      responses:
+        '200':
+          description: Current metadata for the authorized connection.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InferenceConnectionMetadata'}
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /groups/{groupId}/inference-connections/{connectionId}/credential-selection:
+    get:
+      operationId: getInferenceConnectionCredentialSelection
+      tags: [Groups]
+      summary: Get credential choices for an existing inference connection
+      description: >
+        Requires current interactive team credential-management authority and an eligible,
+        active route registration. Choices contain only this team's active assignments for
+        that reviewed route. Use the last choice ID as the exclusive cursor for the next page.
+        The selected assignment retains the exact pinned version across rotation and is
+        omitted after revocation. The selection ID is omitted before the first change.
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+        - $ref: '#/components/parameters/InferenceConnectionId'
+        - name: afterId
+          in: query
+          schema: {type: string, format: uuid}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100}
+      responses:
+        '200':
+          description: Credential selection and eligible choices ordered by assignment ID.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InferenceCredentialSelection'}
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+    put:
+      operationId: selectInferenceConnectionCredential
+      tags: [Groups]
+      summary: Select a team-owned or assigned credential for an existing connection
+      description: >
+        Requires current interactive team credential-management authority. Supply the
+        selection ID last read from the connection when present. Selecting an assignment
+        pins the specified active version. Selecting team-owned requires a configured team
+        credential store for this route. Install or replace a team-owned key through the
+        credential rotation operation.
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+        - $ref: '#/components/parameters/InferenceConnectionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InferenceCredentialSelectionInput'}
+      responses:
+        '200':
+          description: The resulting credential selection epoch.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InferenceCredentialSelectionEpoch'}
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /groups/{groupId}/inference-connections/{connectionId}/rotate-credential:
+    post:
+      operationId: rotateInferenceConnectionCredential
+      tags: [Groups]
+      summary: Install a new credential version
+      description: >
+        Requires an interactive researcher with current credential management permission
+        for the named group. Draft delegation grants no inference connection authority.
+        The connection must belong to the group and be enabled. New admissions use the
+        newly committed credential version and still require a current approval of the
+        registered policy. Replaying a completed command returns its original credential
+        version and leaves the current version in place. A superseded version cannot
+        authorize further dispatch. Credential values are excluded from logs and error details.
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+        - $ref: '#/components/parameters/InferenceConnectionId'
+        - $ref: '#/components/parameters/InferenceCredentialIdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InferenceCredentialRotationInput'}
+      responses:
+        '200':
+          description: Metadata recorded at rotation, also returned for an exact authorized retry.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InferenceCredentialWriteReceipt'}
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /groups/{groupId}/inference-connections/{connectionId}/disable:
+    post:
+      operationId: disableInferenceConnection
+      tags: [Groups]
+      summary: Disable an inference connection
+      description: >
+        Requires an interactive researcher with current credential management permission
+        for the named group. Draft delegation grants no inference connection authority.
+        Disabling the group's connection blocks new admissions and checks, including
+        dispatch of previously queued work.
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+        - $ref: '#/components/parameters/InferenceConnectionId'
+      responses:
+        '204':
+          description: Disable and audit committed.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /groups/{groupId}/inference-connections/{connectionId}/policy-approvals:
+    post:
+      operationId: approveInferenceConnectionPolicy
+      tags: [Groups]
+      summary: Approve the reviewed route policy for questionnaire authoring
+      description: >
+        Requires an interactive researcher with current separate policy approval permission
+        for the named group. Draft delegation grants no inference connection authority.
+        The connection must belong to the group and be enabled. The server binds the exact
+        principals, start time and expiry to the current registered route revision and
+        evidence. If the reviewed revision or digest has changed, or an unexpired,
+        unrevoked approval already exists, returns 409. Expiry, revocation or changes
+        to the registered route revision or evidence end eligibility under the approval.
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+        - $ref: '#/components/parameters/InferenceConnectionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InferencePolicyApprovalInput'}
+      responses:
+        '201':
+          description: Policy approval and audit committed.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InferencePolicyApproval'}
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke:
+    post:
+      operationId: revokeInferenceConnectionPolicyApproval
+      tags: [Groups]
+      summary: Revoke an inference connection policy approval
+      description: >
+        Requires an interactive researcher with current policy approval permission
+        for the named group. Draft delegation grants no inference connection authority.
+        The approval must belong to the named connection in that group. Revocation
+        blocks new admissions and queued dispatches under the approval.
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+        - $ref: '#/components/parameters/InferenceConnectionId'
+        - name: approvalId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '204':
+          description: Revocation and audit committed.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /groups/{groupId}/inference-connections/{connectionId}/check:
+    post:
+      operationId: checkInferenceConnection
+      tags: [Groups]
+      summary: Run a fixed-input inference connection check
+      description: >
+        Requires an interactive researcher with current separate check permission
+        for the named group. Draft delegation grants no inference connection authority.
+        The server checks that the group's connection is enabled and resolves its
+        current credential version. The operation accepts no request body or configuration.
+        It uses fixed synthetic input and the maintainer-registered endpoint and model
+        under a check-specific deployment policy. Each admitted check is audited and
+        makes at most one provider attempt, subject to time, token, response size and
+        cost limits. Redirects are refused and there is no provider fallback. Returns
+        429 when a check budget or rate limit is exhausted. The result reports only
+        the outcome. A successful check grants no authoring approval.
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+        - $ref: '#/components/parameters/InferenceConnectionId'
+      responses:
+        '200':
+          description: Outcome of the admitted check.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InferenceConnectionCheckResult'}
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
+
+  /studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate:
+    post:
+      operationId: createHostedAuthoringCandidate
+      tags: [Studies]
+      summary: Generate and review a proposal using an approved inference connection
+      description: >
+        Requires an interactive researcher with current study edit permission and an
+        approval that covers that researcher on an inference connection owned by the
+        study's group. Immediately before provider dispatch and before saving a
+        candidate, Trove rechecks the researcher's authority and the claimed job,
+        component, draft revision, source, route approval and credential version.
+        Revocation after dispatch prevents the candidate from being saved. Reusing
+        the same job and request ID makes no additional provider request; read the
+        authorized job for any saved candidate.
+      parameters:
+        - $ref: '#/components/parameters/StudyId'
+        - $ref: '#/components/parameters/DraftIfMatch'
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HostedAuthoringCandidateInput'
+      responses:
+        '200':
+          description: Current authoring job with the reviewed candidate
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/InferenceNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthoringJob'
+        default:
+          $ref: '#/components/responses/InferenceOperationFailure'
 components:
   parameters:
     SourceInstallationID:
@@ -3235,6 +4039,22 @@ components:
       schema:
         type: integer
         minimum: 1
+    InferenceConnectionId:
+      name: connectionId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+
+    InferenceCredentialIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: >
+        UUID scoped to the authenticated actor, operation and target. An exact retry
+        returns the original receipt after current authorization, without writing another
+        credential version. Reusing the key with different content returns 409.
+      schema: {type: string, format: uuid}
+
   responses:
     OperationFailure:
       description: Operation denied or unavailable; no protected change or disclosure was accepted.
@@ -3284,7 +4104,20 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
-
+    InferenceOperationFailure:
+      description: >
+        The inference operation was denied, unavailable or could not be completed.
+        For hosted authoring, a provider request may already have been sent or its
+        outcome may be unknown. To check an uncertain attempt, retain the original
+        job and request ID and read the authorized job for any saved candidate.
+        A new request ID identifies a new attempt.
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/InferenceNoStore'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
   securitySchemes:
     bearerAuth:
       type: http
@@ -3717,6 +4550,13 @@ components:
         - study.export.disclosure
         - study.data.disclosure
         - study.recording.disclosure
+        - authoring.job.created
+        - authoring.job.extraction
+        - authoring.job.candidate
+        - authoring.job.applied
+        - authoring.job.completed
+        - authoring.job.cancelled
+        - authoring.job.disclosure
 
     StudyPublicationInput:
       type: object
@@ -4353,6 +5193,10 @@ components:
     StudyDelegationPreset:
       type: string
       enum: [inspectStudy, editStudyDraft]
+      description: >
+        inspectStudy reads the study draft and its components. editStudyDraft
+        additionally edits and validates the draft. No preset publishes, reads
+        participant data, exports, manages credentials or delegates further.
 
     StudyDelegationInput:
       type: object
@@ -4372,7 +5216,7 @@ components:
     StudyDelegation:
       type: object
       additionalProperties: false
-      required: [id, studyId, clientId, preset, createdAt, expiresAt]
+      required: [id, studyId, clientId, preset, operations, createdAt, expiresAt]
       properties:
         id:
           type: string
@@ -4384,6 +5228,13 @@ components:
           type: string
         preset:
           $ref: '#/components/schemas/StudyDelegationPreset'
+        operations:
+          description: The operations the preset allows, in a fixed order.
+          type: array
+          maxItems: 3
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/StudyDelegationOperation'
         createdAt:
           type: string
           format: date-time
@@ -6737,6 +7588,10 @@ components:
           description: Approvals in force for the stored resource.
           items:
             $ref: '#/components/schemas/QuestionnaireLanguageApproval'
+        draftRevision:
+          type: string
+          format: uuid
+          description: On GET, the study draft revision read with this questionnaire and its approvals. On PUT, the revision committed by this edit.
 
     # ── Components — Health Data ──────────────────────────────────────────
 
@@ -7204,3 +8059,593 @@ components:
         phoneNumber:
           type: string
           maxLength: 30
+    GroupInferenceRoute:
+      type: object
+      additionalProperties: false
+      required: [routeId, model, routeGeneration, evidenceSHA256]
+      properties:
+        routeId: {type: string, minLength: 1, maxLength: 120}
+        model: {type: string, minLength: 1, maxLength: 120}
+        routeGeneration: {$ref: '#/components/schemas/InferenceRouteGeneration'}
+        evidenceSHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
+        defaultGrant:
+          $ref: '#/components/schemas/InferenceDefaultGrant'
+
+    InferenceDefaultGrant:
+      type: object
+      additionalProperties: false
+      required: [groupId, defaultRevision, grantSequence]
+      description: The current team grant for the selected platform default. The server checks the team, default revision, and grant sequence.
+      properties:
+        groupId: {type: string, format: uuid}
+        defaultRevision: {type: string, format: uuid}
+        grantSequence: {$ref: '#/components/schemas/InferenceDefaultGrantSequence'}
+
+    PlatformInferenceRoutes:
+      type: object
+      additionalProperties: false
+      required: [routes, defaultSettings]
+      properties:
+        defaultSettings: {$ref: '#/components/schemas/PlatformInferenceDefault'}
+        routes:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [routeId, routeGeneration, routeRevision, evidenceSHA256, model, active]
+            properties:
+              routeId: {type: string, minLength: 1, maxLength: 120}
+              routeGeneration: {$ref: '#/components/schemas/InferenceRouteGeneration'}
+              routeRevision: {type: string, minLength: 1, maxLength: 128}
+              evidenceSHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
+              model: {type: string, minLength: 1, maxLength: 120}
+              active: {type: boolean}
+
+    PlatformInferenceRouteSelection:
+      type: object
+      additionalProperties: false
+      required: [routeId, routeGeneration]
+      properties:
+        routeId: {type: string, minLength: 1, maxLength: 120}
+        routeGeneration: {$ref: '#/components/schemas/InferenceRouteGeneration'}
+
+    InferenceCredentialRoute:
+      type: object
+      additionalProperties: false
+      required: [routeId, routeGeneration, evidenceSHA256]
+      properties:
+        routeId: {type: string, minLength: 1, maxLength: 120}
+        routeGeneration: {$ref: '#/components/schemas/InferenceRouteGeneration'}
+        evidenceSHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
+
+    PlatformInferenceCredentialRevocationInput:
+      type: object
+      additionalProperties: false
+      required: [route]
+      properties:
+        route: {$ref: '#/components/schemas/InferenceCredentialRoute'}
+        expectedActiveVersionId:
+          type: string
+          format: uuid
+          description: The active version shown at confirmation. Omission asserts there is no active version.
+        expectedPendingVersionId:
+          type: string
+          format: uuid
+          description: The pending version shown at confirmation. Omission asserts there is no pending version.
+
+    PlatformInferenceCredentialMetadata:
+      type: object
+      additionalProperties: false
+      required: [id, label, route, revoked]
+      properties:
+        id: {type: string, format: uuid}
+        label: {type: string, minLength: 1, maxLength: 120}
+        route: {$ref: '#/components/schemas/InferenceCredentialRoute'}
+        activeVersionId: {type: string, format: uuid}
+        pendingVersionId: {type: string, format: uuid}
+        revoked: {type: boolean}
+
+    PlatformInferenceCredentialRegistrationInput:
+      type: object
+      additionalProperties: false
+      required: [route, label]
+      properties:
+        route: {$ref: '#/components/schemas/InferenceCredentialRoute'}
+        label: {type: string, minLength: 1, maxLength: 120}
+
+    PlatformInferenceCredentialActivationInput:
+      type: object
+      additionalProperties: false
+      required: [route]
+      properties:
+        route: {$ref: '#/components/schemas/InferenceCredentialRoute'}
+        expectedVersionId: {type: string, format: uuid}
+
+    PlatformInferenceCredentialRotationInput:
+      type: object
+      additionalProperties: false
+      required: [route, credential]
+      properties:
+        route: {$ref: '#/components/schemas/InferenceCredentialRoute'}
+        expectedVersionId: {type: string, format: uuid}
+        credential: {$ref: '#/components/schemas/InferenceCredentialInput'}
+
+    PlatformInferenceCredentialAssignmentInput:
+      type: object
+      additionalProperties: false
+      required: [route, groupId, active]
+      properties:
+        route: {$ref: '#/components/schemas/InferenceCredentialRoute'}
+        groupId: {type: string, format: uuid}
+        active: {type: boolean}
+
+    PlatformInferenceCredentialAssignmentMetadata:
+      type: object
+      additionalProperties: false
+      required: [id, groupId]
+      properties:
+        id: {type: string, format: uuid}
+        groupId: {type: string, format: uuid}
+
+    PlatformInferenceDefault:
+      type: object
+      additionalProperties: false
+      required: [revision]
+      properties:
+        revision: {type: string, format: uuid}
+        selection: {$ref: '#/components/schemas/PlatformInferenceRouteSelection'}
+
+    PlatformInferenceDefaultRouteInput:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, selection, evidenceSHA256]
+      properties:
+        expectedRevision: {type: string, format: uuid}
+        selection: {$ref: '#/components/schemas/PlatformInferenceRouteSelection'}
+        evidenceSHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
+
+    PlatformInferenceDefaultTeamPage:
+      type: object
+      additionalProperties: false
+      required: [defaultRevision, teams]
+      properties:
+        defaultRevision: {type: string, format: uuid}
+        nextAfterGroupId:
+          type: string
+          format: uuid
+          description: Exclusive cursor for the next page. Omitted on the last page.
+        teams:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/PlatformInferenceDefaultTeam'
+
+    PlatformInferenceDefaultTeam:
+      type: object
+      additionalProperties: false
+      required: [groupId, name, grantSequence, eligible]
+      properties:
+        groupId: {type: string, format: uuid}
+        name: {type: string}
+        grantSequence: {$ref: '#/components/schemas/InferenceDefaultGrantSequence'}
+        eligible: {type: boolean}
+
+    PlatformInferenceDefaultEligibilityInput:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, expectedGrantSequence, eligible]
+      properties:
+        expectedRevision: {type: string, format: uuid}
+        expectedGrantSequence: {$ref: '#/components/schemas/InferenceDefaultGrantSequence'}
+        eligible: {type: boolean}
+
+    PlatformInferenceDefaultEligibility:
+      type: object
+      additionalProperties: false
+      required: [defaultRevision, grantSequence, eligible]
+      properties:
+        defaultRevision: {type: string, format: uuid}
+        grantSequence: {$ref: '#/components/schemas/InferenceDefaultGrantSequence'}
+        eligible: {type: boolean}
+
+    InferenceDefaultGrantSequence:
+      type: string
+      pattern: '^(0|[1-9][0-9]{0,18})$'
+      description: Nonnegative signed 64-bit grant sequence as canonical decimal text. Zero means no change has been recorded.
+
+    InferenceConnectionCreateInput:
+      type: object
+      additionalProperties: false
+      required: [routeId, label, credential, requestedPurpose]
+      properties:
+        routeId:
+          type: string
+          minLength: 1
+          description: Identifier of a maintainer-registered route.
+        defaultGrant:
+          $ref: '#/components/schemas/InferenceDefaultGrant'
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Must contain 1 to 120 UTF-8 bytes after trimming surrounding whitespace and newlines.
+        credential:
+          $ref: '#/components/schemas/InferenceCredentialInput'
+        requestedPurpose:
+          type: string
+          enum: [questionnaire-authoring]
+
+    InferenceConnectionFirstUseInput:
+      type: object
+      additionalProperties: false
+      required: [routeId, label, routeGeneration, evidenceSHA256]
+      properties:
+        routeId: {type: string, minLength: 1, maxLength: 120}
+        label:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Must contain 1 to 120 UTF-8 bytes after trimming surrounding whitespace and newlines.
+        routeGeneration: {$ref: '#/components/schemas/InferenceRouteGeneration'}
+        evidenceSHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
+        defaultGrant:
+          $ref: '#/components/schemas/InferenceDefaultGrant'
+
+    InferenceCredentialRotationInput:
+      type: object
+      additionalProperties: false
+      required: [credential]
+      properties:
+        credential:
+          $ref: '#/components/schemas/InferenceCredentialInput'
+
+    InferenceCredentialInput:
+      type: string
+      format: password
+      writeOnly: true
+      minLength: 1
+      maxLength: 4096
+      pattern: '^[!-~]+(?![\s\S])'
+      description: The exact credential contains 1 to 4096 printable non-space ASCII bytes.
+
+    InferenceRouteGeneration:
+      type: string
+      pattern: '^[1-9][0-9]{0,18}$'
+      description: Exact positive route generation as canonical decimal text.
+
+    GroupInferenceCredentialAssignment:
+      type: object
+      additionalProperties: false
+      required: [id, versionId, label]
+      properties:
+        id: {type: string, format: uuid}
+        versionId: {type: string, format: uuid}
+        label: {type: string}
+
+    InferenceCredentialSelection:
+      type: object
+      additionalProperties: false
+      required: [supportsTeamOwnedCredential, choices]
+      properties:
+        supportsTeamOwnedCredential:
+          type: boolean
+          description: The reviewed route has a configured store for team-owned keys.
+        credentialSelectionId: {type: string, format: uuid}
+        selectedAssignment: {$ref: '#/components/schemas/GroupInferenceCredentialAssignment'}
+        choices:
+          type: array
+          items: {$ref: '#/components/schemas/GroupInferenceCredentialAssignment'}
+
+    InferenceCredentialSelectionInput:
+      type: object
+      additionalProperties: false
+      description: Supply both platform IDs to select an assignment. Omit both to select team-owned.
+      properties:
+        expectedSelectionId: {type: string, format: uuid}
+        platformAssignmentId: {type: string, format: uuid}
+        platformVersionId: {type: string, format: uuid}
+
+    InferenceCredentialSelectionEpoch:
+      type: object
+      additionalProperties: false
+      properties:
+        credentialSelectionId: {type: string, format: uuid}
+
+    InferenceConnectionMetadata:
+      type: object
+      additionalProperties: false
+      required: [connectionId, routeId, label, status]
+      properties:
+        connectionId: {type: string, format: uuid}
+        routeId: {type: string}
+        label: {type: string}
+        status:
+          type: string
+          enum: [inactive, active, disabled]
+          description: Active means a credential and a current policy approval are in place. Admission still checks the principal.
+        credentialVersion:
+          type: string
+          format: uuid
+          description: Trove's local credential revision ID. Included in a successful create or rotation receipt.
+        last4:
+          type: string
+          minLength: 4
+          maxLength: 4
+          pattern: '^[!-~]{4}(?![\s\S])'
+          description: Omitted for credentials shorter than eight bytes or when no credential version is present.
+        routeGeneration: {$ref: '#/components/schemas/InferenceRouteGeneration'}
+        routeRevision:
+          type: string
+          description: Current maintainer-registered route revision, if the route is available.
+        evidenceSHA256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: Digest of the evidence for the current registered route revision.
+        approval:
+          description: Unexpired, unrevoked approval, if present. Its recorded revision and digest determine applicability.
+          $ref: '#/components/schemas/InferencePolicyApproval'
+
+    InferenceCredentialWriteReceipt:
+      allOf:
+        - $ref: '#/components/schemas/InferenceConnectionMetadata'
+        - type: object
+          required: [credentialVersion]
+          properties:
+            credentialVersion:
+              type: string
+              format: uuid
+              description: Trove's exact local credential revision committed by this command.
+
+    InferencePolicyApprovalInput:
+      type: object
+      additionalProperties: false
+      required: [routeGeneration, routeRevision, evidenceSHA256, validUntil, allowedPrincipals]
+      properties:
+        routeGeneration: {$ref: '#/components/schemas/InferenceRouteGeneration'}
+        routeRevision:
+          type: string
+          minLength: 1
+          description: The registered route revision the approver reviewed.
+        evidenceSHA256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: The registered evidence digest the approver reviewed.
+        validUntil:
+          type: string
+          format: date-time
+          description: Exclusive expiry, which must be after the server's approval time.
+        allowedPrincipals:
+          type: array
+          minItems: 1
+          maxItems: 32
+          description: >
+            Exact issuer and subject pairs. The server compares UTF-8 bytes without
+            normalization. The server's JSON encoding of the allowlist is limited to 16,384 bytes.
+          items:
+            $ref: '#/components/schemas/InferenceApprovalPrincipal'
+
+    InferenceApprovalPrincipal:
+      type: object
+      additionalProperties: false
+      required: [issuer, subject]
+      properties:
+        issuer:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: Exact verified token issuer, up to 2,048 UTF-8 bytes.
+        subject:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Exact verified token subject within that issuer, up to 255 UTF-8 bytes.
+
+    InferencePolicyApproval:
+      type: object
+      additionalProperties: false
+      required: [approvalId, purpose, routeGeneration, routeRevision, evidenceSHA256, validFrom, validUntil]
+      properties:
+        approvalId: {type: string, format: uuid}
+        purpose: {type: string, enum: [questionnaire-authoring]}
+        routeGeneration: {$ref: '#/components/schemas/InferenceRouteGeneration'}
+        routeRevision: {type: string}
+        evidenceSHA256: {type: string, pattern: '^[0-9a-f]{64}$'}
+        validFrom: {type: string, format: date-time}
+        validUntil: {type: string, format: date-time}
+
+    InferenceConnectionCheckResult:
+      type: object
+      additionalProperties: false
+      required: [outcome]
+      properties:
+        outcome:
+          type: string
+          enum: [passed, failed]
+
+    HostedAuthoringCandidateInput:
+      type: object
+      additionalProperties: false
+      required: [requestId, connectionId, componentId]
+      properties:
+        requestId:
+          description: Stable request identifier for this job and generation attempt.
+          type: string
+          format: uuid
+        connectionId:
+          type: string
+          format: uuid
+        componentId:
+          type: string
+          format: uuid
+
+    AuthoringFormat:
+      type: string
+      enum: [text, docx, pdf]
+    AuthoringSourceInput:
+      type: object
+      additionalProperties: false
+      required: [requestId, format, sourceBase64]
+      properties:
+        requestId:
+          type: string
+          format: uuid
+        format:
+          $ref: '#/components/schemas/AuthoringFormat'
+        sourceBase64:
+          type: string
+          maxLength: 349528
+          description: Base64 of at most 256 KiB of source bytes.
+    AuthoringPassage:
+      type: object
+      required: [location, text]
+      properties:
+        location:
+          type: string
+        text:
+          type: string
+    AuthoringBehavior:
+      type: object
+      required: [path, instance, state]
+      properties:
+        path: {type: string}
+        instance:
+          type: array
+          items: {$ref: '#/components/schemas/QuestionnaireScenarioInstance'}
+        state:
+          type: string
+          enum: [enabled, disabled]
+    AuthoringScenario:
+      type: object
+      required: [name, response, expected]
+      properties:
+        name: {type: string}
+        response: {type: string, description: Exact synthetic FHIR QuestionnaireResponse JSON.}
+        expected:
+          type: array
+          minItems: 1
+          maxItems: 512
+          description: Expected states of all evaluated item instances in document order.
+          items: {$ref: '#/components/schemas/AuthoringBehavior'}
+    AuthoringCandidateInput:
+      type: object
+      description: >
+        A proposed questionnaire with its citations and synthetic scenarios. The request body is at
+        most 2 MiB. A new proposal replaces an unapplied candidate whose review has finished.
+      required: [componentId, instrument, citations, unresolved, scenarios]
+      properties:
+        componentId: {type: string, format: uuid}
+        instrument:
+          $ref: '#/components/schemas/QuestionnaireComponentInput'
+        citations:
+          type: array
+          minItems: 1
+          maxItems: 256
+          items:
+            type: object
+            required: [linkId, language, location, quote]
+            properties:
+              linkId: {type: string}
+              option:
+                type: string
+                description: Code of the cited `answerOption.valueCoding`, or its `valueString`. Omitted for the item's text.
+              language: {type: string}
+              location: {type: string}
+              quote:
+                type: string
+                description: >
+                  The item's text or the option's display in this language, byte for byte, as it appears in the
+                  passage at `location`.
+        unresolved:
+          type: array
+          maxItems: 64
+          items: {type: string}
+        scenarios:
+          description: Synthetic FHIR QuestionnaireResponse documents for paired validation.
+          type: array
+          minItems: 1
+          maxItems: 8
+          items: {$ref: '#/components/schemas/AuthoringScenario'}
+    AuthoringCandidate:
+      type: object
+      required: [proposal, questionnaireDigest, validation, diagnostics, expiresAt, evaluator, evidence]
+      properties:
+        proposal:
+          $ref: '#/components/schemas/AuthoringCandidateInput'
+        questionnaireDigest: {type: string}
+        expiresAt: {type: string, format: date-time}
+        evaluator: {type: string}
+        validatorIdentity: {type: string}
+        diagnostics:
+          type: array
+          items: {$ref: '#/components/schemas/ValidationDiagnostic'}
+        validation:
+          $ref: '#/components/schemas/ValidationStatus'
+        evidence:
+          type: array
+          items:
+            type: object
+            required: [responseDigest, status, behaviorMatched, diagnostics]
+            properties:
+              responseDigest: {type: string}
+              diagnostics:
+                type: array
+                items: {$ref: '#/components/schemas/ValidationDiagnostic'}
+              behaviorMatched: {type: boolean}
+              status:
+                $ref: '#/components/schemas/ValidationStatus'
+              validatorIdentity: {type: string}
+    AuthoringState:
+      type: string
+      enum: [queued, extracting, extracted, unsupported, cancelled, expired]
+      description: >
+        `cancelled` and `expired` jobs no longer hold the document, its passages or a candidate.
+        A job expires 24 hours after creation unless its candidate was applied.
+    AuthoringJob:
+      type: object
+      required: [id, studyId, baseRevision, format, sourceDigest, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        studyId:
+          type: string
+          format: uuid
+        baseRevision:
+          type: string
+          format: uuid
+        format:
+          $ref: '#/components/schemas/AuthoringFormat'
+        sourceDigest:
+          type: string
+        status:
+          $ref: '#/components/schemas/AuthoringState'
+        passages:
+          type: array
+          maxItems: 2048
+          items:
+            $ref: '#/components/schemas/AuthoringPassage'
+
+        extractorIdentity:
+          type: string
+          pattern: '^sha256:[0-9a-f]{64}$'
+          description: Fingerprint of the extractor and its installed runtime dependencies that produced the retained passages.
+        candidate:
+          $ref: '#/components/schemas/AuthoringCandidate'
+        reviewSHA256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: Server-computed SHA-256 of the stored review bytes. Present whenever candidate is present.
+        appliedRevision: {type: string, format: uuid}
+
+    StudyDelegationOperation:
+      type: string
+      enum: [inspect, edit, validate]
+      description: >
+        inspect reads the draft and its components, edit changes them and
+        validate runs draft and questionnaire validation.
+
+  headers:
+    InferenceNoStore:
+      required: true
+      description: The response must not be stored in a cache.
+      schema: {type: string, enum: [no-store]}

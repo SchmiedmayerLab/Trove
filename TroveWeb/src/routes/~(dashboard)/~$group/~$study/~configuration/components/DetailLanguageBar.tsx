@@ -109,7 +109,7 @@ export const DetailLanguageBar = ({
           id={hintId}
           className={
             showsError ?
-              "text-destructive text-sm"
+              "text-text-critical text-sm"
             : "text-text-tertiary text-sm"
           }
         >

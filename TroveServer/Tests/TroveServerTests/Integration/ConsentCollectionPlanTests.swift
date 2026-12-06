@@ -192,7 +192,7 @@ struct ConsentCollectionPlanTests {
     func auditFailurePreventsDisclosure() async throws {
         try await TestApp.withApp(token: .participant(subject: "test-participant")) { app, token in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
-            try await app.db.schema("audit_events").delete()
+            try await TestDatabase.rejectAuditInserts(on: app.db)
             try await app.test(.GET, Self.path(fixture.enrollmentIDs[0]), beforeRequest: { $0.bearerAuth(token) }) { response in
                 #expect(response.status == .internalServerError)
                 #expect(!response.body.string.contains(fixture.consentIDs[0].uuidString.lowercased()))

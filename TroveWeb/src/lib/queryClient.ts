@@ -10,13 +10,16 @@ import { toast } from "@schmiedmayerlab/grove-design-system";
 import { QueryCache, QueryClient } from "@tanstack/react-query";
 import { ApiError } from "./api/client";
 
-const isUnauthorized = (error: Error) =>
+const isUnauthorized = (error: unknown) =>
   error instanceof ApiError && error.status === 401;
+
+export const retryQuery = (count: number, error: unknown) =>
+  !isUnauthorized(error) && count < 3;
 
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      retry: (count, error) => !isUnauthorized(error) && count < 3,
+      retry: retryQuery,
     },
   },
   queryCache: new QueryCache({

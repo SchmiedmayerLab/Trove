@@ -10,7 +10,7 @@ import Foundation
 
 
 /// Identifiers from verified server context, never a request's asserted identity.
-struct AuditActor: Sendable {
+struct AuditActor: Sendable, Equatable {
     let issuer: String
     let subject: String
 }
@@ -58,6 +58,13 @@ struct AuditEvent: Sendable {
         case studyDraftEdited = "study.draft.edited"
         case studyDraftValidated = "study.draft.validated"
         case studyDraftDisclosure = "study.draft.disclosure"
+        case authoringJobCreated = "authoring.job.created"
+        case authoringJobExtraction = "authoring.job.extraction"
+        case authoringJobCandidate = "authoring.job.candidate"
+        case authoringJobApplied = "authoring.job.applied"
+        case authoringJobCompleted = "authoring.job.completed"
+        case authoringJobCancelled = "authoring.job.cancelled"
+        case authoringJobDisclosure = "authoring.job.disclosure"
         case studyLanguageApproved = "study.language.approved"
         case studyLanguageApprovalRevoked = "study.language.approval.revoked"
         case delegationCreated = "delegation.created"
@@ -85,6 +92,23 @@ struct AuditEvent: Sendable {
         case studyAuditDisclosure = "study.audit.disclosure"
         case studyDataDisclosure = "study.data.disclosure"
         case studyRecordingDisclosure = "study.recording.disclosure"
+        case inferenceConnectionCheckIntent = "inference.connection.check.intent"
+        case inferenceConnectionCreated = "inference.connection.created"
+        case inferenceConnectionDisabled = "inference.connection.disabled"
+        case inferencePolicyApproved = "inference.policy.approved"
+        case inferencePolicyRevoked = "inference.policy.revoked"
+        case inferencePlatformDefaultChanged = "inference.platform.default.changed"
+        case inferenceDefaultEligibilityChanged = "inference.platform.default.eligibility.changed"
+        case inferenceCredentialSelectionChanged = "inference.credential.selection.changed"
+        case inferenceCredentialActivated = "inference.credential.activated"
+        case integrationCredentialCreated = "integration.credential.created"
+        case integrationCredentialRevoked = "integration.credential.revoked"
+        case integrationCredentialActivated = "integration.credential.activated"
+        case platformIntegrationCredentialCreated = "integration.platform.credential.created"
+        case platformIntegrationCredentialRevoked = "integration.platform.credential.revoked"
+        case platformIntegrationCredentialActivated = "integration.platform.credential.activated"
+        case integrationCredentialAssigned = "integration.credential.assigned"
+        case integrationCredentialAssignmentRevoked = "integration.credential.assignment.revoked"
         case providerRegistrationDisclosure = "provider.registration.disclosure"
         case providerRegistrationChanged = "provider.registration.changed"
         case providerLinkStarted = "provider.link.started"
@@ -102,6 +126,14 @@ struct AuditEvent: Sendable {
 
         var scopeKind: Scope.Kind {
             switch self {
+            case .authoringJobCreated, .authoringJobExtraction, .authoringJobCompleted,
+                 .authoringJobCandidate, .authoringJobApplied, .authoringJobCancelled, .authoringJobDisclosure: .study
+            case .inferenceConnectionCheckIntent, .inferenceConnectionCreated, .inferenceConnectionDisabled, .inferencePolicyApproved,
+                 .inferencePolicyRevoked, .inferenceCredentialActivated, .inferenceCredentialSelectionChanged: .group
+            case .integrationCredentialCreated, .integrationCredentialRevoked, .integrationCredentialActivated: .group
+            case .inferencePlatformDefaultChanged, .inferenceDefaultEligibilityChanged,
+                 .platformIntegrationCredentialCreated, .platformIntegrationCredentialRevoked, .platformIntegrationCredentialActivated,
+                 .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked: .platform
             case .providerRegistrationChanged: .providerRegistration
             case .providerRegistrationDisclosure, .providerLinkStarted, .providerLinkDispatched, .providerLinkCompleted,
                  .providerConnectionDisconnected, .providerRefreshDispatched, .providerCredentialRotated,
@@ -127,6 +159,15 @@ struct AuditEvent: Sendable {
 
         var isDisclosure: Bool {
             switch self {
+            case .authoringJobDisclosure: true
+            case .authoringJobCreated, .authoringJobExtraction, .authoringJobCompleted,
+                 .authoringJobCandidate, .authoringJobApplied, .authoringJobCancelled: false
+            case .inferenceConnectionCheckIntent, .inferenceConnectionCreated, .inferenceConnectionDisabled, .inferencePolicyApproved,
+                 .inferencePolicyRevoked, .inferenceCredentialActivated, .inferenceCredentialSelectionChanged: false
+            case .inferencePlatformDefaultChanged, .inferenceDefaultEligibilityChanged,
+                 .integrationCredentialCreated, .integrationCredentialRevoked, .integrationCredentialActivated,
+                 .platformIntegrationCredentialCreated, .platformIntegrationCredentialRevoked, .platformIntegrationCredentialActivated,
+                 .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked: false
             case .providerStatusDisclosure, .providerRegistrationDisclosure: true
             case .providerRegistrationChanged, .providerLinkStarted, .providerLinkDispatched, .providerLinkCompleted, .providerConnectionDisconnected,
                  .providerRefreshDispatched, .providerCredentialRotated, .providerCredentialUncertain, .providerCredentialRetired,
@@ -161,12 +202,16 @@ struct AuditEvent: Sendable {
 
     enum Scope: Sendable {
         case study(studyID: UUID, groupID: UUID? = nil)
+        case group(groupID: UUID)
+        case platform
         case participantSource(participantID: UUID, sourceBindingID: UUID)
         case providerRegistration(registrationID: UUID)
         case participantProvider(participantID: UUID, registrationID: UUID)
 
         enum Kind: String, Sendable {
             case study
+            case group
+            case platform
             case participantSource = "participant_source"
             case providerRegistration = "provider_registration"
             case participantProvider = "participant_provider"
@@ -175,6 +220,8 @@ struct AuditEvent: Sendable {
         var kind: Kind {
             switch self {
             case .study: .study
+            case .group: .group
+            case .platform: .platform
             case .participantSource: .participantSource
             case .providerRegistration: .providerRegistration
             case .participantProvider: .participantProvider
@@ -198,10 +245,15 @@ struct AuditEvent: Sendable {
         guard action.scopeKind == scope.kind else {
             throw AuditError.invalidScope
         }
+        let targetVersionLimit = switch action {
+        case .inferenceCredentialSelectionChanged: 700
+        case .inferencePlatformDefaultChanged: 242
+        default: 128
+        }
         let actors = [context.actor] + (context.initiator.map { [$0] } ?? [])
         guard actors.allSatisfy({ !$0.issuer.isEmpty && $0.issuer.utf8.count <= 2048
             && !$0.subject.isEmpty && $0.subject.utf8.count <= 255 }),
-            target.version.map({ !$0.isEmpty && $0.utf8.count <= 128 }) ?? true,
+            target.version.map({ !$0.isEmpty && $0.utf8.count <= targetVersionLimit }) ?? true,
             context.applicationRevision.map({ !$0.isEmpty && $0.utf8.count <= 128 }) ?? true,
             context.executingClientID.map({ !$0.isEmpty && $0.utf8.count <= 255 }) ?? true,
             context.delegationID == nil || (context.initiator != nil && context.executingClientID != nil) else {

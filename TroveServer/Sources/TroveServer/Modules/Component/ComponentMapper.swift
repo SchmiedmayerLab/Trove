@@ -64,7 +64,8 @@ extension Components.Schemas.QuestionnaireComponentResponse {
             translationLanguages: languages.translations,
             sha256: FHIRValidationClient.digest(bytes),
             administrationLanguages: model.administration.languages,
-            languageApprovals: try entry.approvals.map(Components.Schemas.QuestionnaireLanguageApproval.init)
+            languageApprovals: try entry.approvals.map(Components.Schemas.QuestionnaireLanguageApproval.init),
+            draftRevision: entry.draftRevision?.uuidString
         )
     }
 }

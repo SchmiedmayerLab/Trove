@@ -138,8 +138,7 @@ struct SourceBindingTests {
         try await TestApp.withApp { app, _ in
             try await Self.withOwner(on: app) { service, _ in
                 let existing: SourceBinding? = if registering { nil } else { try await service.registerSource(registrationID: UUID()) }
-                let sql = try #require(app.db as? any SQLDatabase)
-                try await sql.raw("DROP TABLE audit_events").run()
+                try await TestDatabase.rejectAuditInserts(on: app.db)
                 await #expect(throws: (any Error).self) {
                     if let existing {
                         _ = try await service.revoke(id: existing.id)

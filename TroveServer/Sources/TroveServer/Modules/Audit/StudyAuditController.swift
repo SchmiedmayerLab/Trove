@@ -50,55 +50,9 @@ extension Components.Schemas.StudyAuditRecord {
 
 
 extension Components.Schemas.StudyAuditAction {
-    // An exhaustive disclosure allowlist; splitting the mapping would obscure its coverage.
-    init(_ action: AuditEvent.Action) throws { // swiftlint:disable:this cyclomatic_complexity
-        switch action {
-        case .taskSessionStarted: self = .task_session_started
-        case .taskCompletionAccepted: self = .task_completion_accepted
-        case .taskReceiptDisclosure: self = .task_receipt_disclosure
-        case .taskSessionDisclosure: self = .task_session_disclosure
-        case .taskExcused: self = .task_excused
-        case .taskFailed: self = .task_failed
-        case .consentRecorded: self = .consent_recorded
-        case .consentPDFDisclosure: self = .consent_pdf_disclosure
-        case .consentRecordsDisclosure: self = .consent_records_disclosure
-        case .tasksAssigned: self = .tasks_assigned
-        case .tasksInvalidated: self = .tasks_invalidated
-        case .tasksDisclosure: self = .tasks_disclosure
-        case .collectionPlanDisclosure: self = .collection_plan_disclosure
-        case .collectionReconciliationIssued: self = .collection_reconciliation_issued
-        case .collectionReconciliationCompleted: self = .collection_reconciliation_completed
-        case .enrollmentWithdrawn: self = .enrollment_withdrawn
-        case .studyPublished: self = .study_published
-        case .studyPublicationDisclosure: self = .study_publication_disclosure
-        case .studyDraftDeleted: self = .study_draft_deleted
-        case .studyDraftCreated: self = .study_draft_created
-        case .studyDraftEdited: self = .study_draft_edited
-        case .studyDraftValidated: self = .study_draft_validated
-        case .studyDraftDisclosure: self = .study_draft_disclosure
-        case .studyLanguageApproved: self = .study_language_approved
-        case .studyLanguageApprovalRevoked: self = .study_language_approval_revoked
-        case .delegationCreated: self = .delegation_created
-        case .delegationRevoked: self = .delegation_revoked
-        case .delegationDisclosure: self = .delegation_disclosure
-        case .studyBundleDisclosure: self = .study_bundle_disclosure
-        case .artifactDiscardScheduled: self = .artifact_discard_scheduled
-        case .studyDataGranted: self = .study_data_granted
-        case .studyAuditDisclosure: self = .study_audit_disclosure
-        case .exportCreated: self = .study_export_created
-        case .exportExecuted: self = .study_export_executed
-        case .exportDisclosure: self = .study_export_disclosure
-        case .studyDataDisclosure: self = .study_data_disclosure
-        case .studyRecordingDisclosure: self = .study_recording_disclosure
-        case .recordingTransferDeclared, .recordingTransferStored, .recordingTransferReceiptDisclosure,
-             .recordingArtifactDiscardScheduled, .sourceRegistered, .sourceRevoked,
-             .sourceInstallationRegistered, .sourceInstallationRevoked, .sourceIdentityDisclosure,
-             .clinicalEventAccepted, .clinicalEventAttributed, .clinicalRetractionReversed, .clinicalEventReceiptDisclosure,
-             .providerRegistrationDisclosure, .providerRegistrationChanged, .providerLinkStarted, .providerLinkDispatched, .providerLinkCompleted,
-             .providerConnectionDisconnected, .providerRefreshDispatched, .providerCredentialRotated, .providerCredentialUncertain,
-                 .providerCredentialRetired,
-             .providerFetchDispatched, .providerPageStaged, .providerPageAccepted, .providerStatusDisclosure:
-            throw AuditError.invalidScope
-        }
+    init(_ action: AuditEvent.Action) throws {
+        // Only the actions in the study audit contract are available through this route.
+        guard let projected = Self(rawValue: action.rawValue) else { throw AuditError.invalidScope }
+        self = projected
     }
 }

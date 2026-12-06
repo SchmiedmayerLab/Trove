@@ -8,12 +8,12 @@
 
 import { createFileRoute } from "@tanstack/react-router";
 import type { ReactNode } from "react";
+import { SaveButton } from "@/components/ui/SaveButton";
 import { normalizeComponentType } from "@/lib/api/types";
 import { useLocale } from "@/lib/locale";
 import {
   loadComponentDraft,
   useUpdateInformationalMutation,
-  useUpdateQuestionnaireMutation,
   useUpdateHealthDataMutation,
 } from "@/lib/queries/component";
 import { useHealthDataForm } from "../../lib/useHealthDataForm";
@@ -60,35 +60,44 @@ const EditInformationPage = () => {
 
 const EditQuestionnairePage = () => {
   const params = Route.useParams();
-  const { form, toInput, getDraftHeaders, componentData, savedRevision } =
-    useQuestionnaireForm();
-  const mutation = useUpdateQuestionnaireMutation();
-
-  const handleSubmit = form.handleSubmit((data) => {
-    mutation.mutate(
-      {
-        path: { studyId: params.study, componentId: params.component },
-        headers: getDraftHeaders(),
-        body: toInput(data),
-      },
-      {
-        onSuccess: () => {
-          form.reset(form.getValues());
-        },
-      },
-    );
+  const {
+    form,
+    mutation,
+    onSubmit,
+    componentData,
+    savedRevision,
+    visitRef,
+    hasConflict,
+    isSaving,
+  } = useQuestionnaireForm({
+    studyId: params.study,
+    componentId: params.component,
   });
+  const { isDirty } = form.formState;
 
   return (
     <ComponentPageShell
       form={form}
       mutation={mutation}
-      onSubmit={handleSubmit}
+      onSubmit={onSubmit}
       layout={EditComponentLayout}
+      saveButton={
+        <SaveButton
+          key={`${isDirty}:${mutation.status}`}
+          size="sm"
+          className="text-sm"
+          onClick={onSubmit}
+          disabled={isSaving || hasConflict || !isDirty}
+          isPending={isSaving}
+          isSuccess={mutation.isSuccess && !isSaving && !isDirty}
+          isError={mutation.isError}
+        />
+      }
     >
       <QuestionnaireComponentForm
         form={form}
-        onSubmit={handleSubmit}
+        onSubmit={onSubmit}
+        visitRef={visitRef}
         saved={{
           studyId: params.study,
           componentId: params.component,
@@ -139,14 +148,18 @@ const EditHealthDataPage = () => {
 };
 
 const EditComponentRoute = () => {
-  const { componentType } = Route.useParams();
+  const { group, study, componentType, component } = Route.useParams();
   const normalized = normalizeComponentType(componentType);
 
   switch (normalized) {
     case "informational":
       return <EditInformationPage />;
     case "questionnaire":
-      return <EditQuestionnairePage />;
+      return (
+        <EditQuestionnairePage
+          key={JSON.stringify([group, study, component])}
+        />
+      );
     case "health-data":
       return <EditHealthDataPage />;
     default: {

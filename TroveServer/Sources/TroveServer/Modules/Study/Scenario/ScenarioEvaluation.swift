@@ -178,8 +178,6 @@ struct ScenarioEvaluation {
         switch sourceState {
         case .disabled:
             outcome = Self.test(operation, expected: expected, answers: [])
-        case _ where structure.items[target].calculated:
-            outcome = .unknown
         case .enabled:
             outcome = Self.test(operation, expected: expected, answers: answers.map(\.value))
         case .notEvaluated:

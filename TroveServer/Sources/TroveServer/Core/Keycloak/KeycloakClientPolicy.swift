@@ -16,16 +16,30 @@ struct KeycloakClientPolicy: Sendable {
         case delegatedDraft
     }
 
-    static let production = Self(clients: [
-        "trove-web": .interactive, "trove-app": .interactive, "trove-cli": .interactive, "trove-draft-editor": .delegatedDraft
-    ])
-    static let development = Self(clients: production.clients.merging(["trove-dev-cli": .interactive]) { current, _ in current })
+    static let defaultDashboardClientID = "trove-web"
+    static let production = Self.configured()
 
     let clients: [String: Access]
+    let dashboardClientID: String
+
+    static func configured(dashboardClientID: String = defaultDashboardClientID, development: Bool = false) -> Self {
+        var clients: [String: Access] = [
+            "trove-app": .interactive, "trove-cli": .interactive, "trove-draft-editor": .delegatedDraft
+        ]
+        if development { clients["trove-dev-cli"] = .interactive }
+        precondition(
+            !dashboardClientID.isEmpty && !dashboardClientID.contains(where: { $0.isWhitespace })
+                && dashboardClientID != "trove-dev-cli" && clients[dashboardClientID] == nil,
+            "VITE_KEYCLOAK_CLIENT_ID must name a distinct dashboard client"
+        )
+        clients[dashboardClientID] = .interactive
+        return Self(clients: clients, dashboardClientID: dashboardClientID)
+    }
 
     /// Deny by default, including new operations and tokens carrying unrelated roles.
     static func draftPermission(for operationID: String) -> DraftPermission? {
         switch operationID {
+        case Operations.GetAuthoringJob.id: .inspect
         case Operations.GetStudiesStudyId.id, Operations.GetStudiesStudyIdComponents.id,
              Operations.GetStudiesStudyIdComponentsInformationalComponentId.id,
              Operations.GetStudiesStudyIdComponentsQuestionnaireComponentId.id,
@@ -34,6 +48,8 @@ struct KeycloakClientPolicy: Sendable {
              Operations.GetStudiesStudyIdComponentsComponentIdSchedulesScheduleId.id,
              Operations.EvaluateQuestionnaireScenarios.id:
             .inspect
+        case Operations.CreateAuthoringJob.id, Operations.ExtractAuthoringJob.id,
+             Operations.CreateAuthoringCandidate.id, Operations.CancelAuthoringJob.id: .edit
         case Operations.PatchStudiesStudyId.id, Operations.DeleteStudiesStudyIdComponentsComponentId.id,
              Operations.PostStudiesStudyIdComponentsInformational.id, Operations.PutStudiesStudyIdComponentsInformationalComponentId.id,
              Operations.PostStudiesStudyIdComponentsQuestionnaire.id, Operations.PutStudiesStudyIdComponentsQuestionnaireComponentId.id,
@@ -45,6 +61,10 @@ struct KeycloakClientPolicy: Sendable {
         case Operations.ValidateStudyDraft.id, Operations.ValidateStudyComponent.id: .validate
         default: nil
         }
+    }
+
+    static func acceptsSessionID(_ sessionID: String) -> Bool {
+        !sessionID.isEmpty && sessionID.utf8.count <= 255
     }
 
     func access(for clientID: String) throws -> Access {

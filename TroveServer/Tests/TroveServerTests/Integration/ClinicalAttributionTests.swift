@@ -140,7 +140,7 @@ struct ClinicalAttributionTests {
                 let receipt = try await ClinicalEventStore(database: app.db).accept(
                     event, sourceID: fixture.source.id, targets: [fixture.targets[0]], installation: fixture.installation
                 )
-                try await app.db.schema("audit_events").delete()
+                try await TestDatabase.rejectAuditInserts(on: app.db)
                 await #expect(throws: (any Error).self) {
                     try await ClinicalAttributionStore(database: app.db).attribute(
                         eventID: receipt.eventID,

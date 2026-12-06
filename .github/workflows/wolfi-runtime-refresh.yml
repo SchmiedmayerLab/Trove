@@ -2,10 +2,10 @@
 # SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 # SPDX-License-Identifier: MIT
 
-# Moves the server and validator runtimes to the current Wolfi base and validator packages
-# and keeps one maintenance pull request open with the result. Its checks, including the
-# Dev Stack image builds and scans, are dispatched on the pull request branch, because
-# events from the workflow token do not start pull request workflows.
+# Moves the server, validator and authoring worker runtimes to the current Wolfi base and the
+# validator packages to their newest builds, and keeps one maintenance pull request open with
+# the result. Its checks, including the Dev Stack image builds and scans, are dispatched on the
+# pull request branch, because events from the workflow token do not start pull request workflows.
 name: Wolfi Runtime Refresh
 on:
   workflow_dispatch:
@@ -106,12 +106,14 @@ jobs:
           server="$(gh api "repos/$REPOSITORY/git/blobs" -f encoding=base64 -f content="$(base64 -w0 TroveServer/Dockerfile)" --jq .sha)"
           runtime="$(gh api "repos/$REPOSITORY/git/blobs" -f encoding=base64 -f content="$(base64 -w0 TroveInfrastructure/validator/runtime/Dockerfile)" --jq .sha)"
           manifest="$(gh api "repos/$REPOSITORY/git/blobs" -f encoding=base64 -f content="$(base64 -w0 TroveInfrastructure/validator/manifest.json)" --jq .sha)"
-          for value in "$base" "$server" "$runtime" "$manifest"; do [[ "$value" =~ ^[0-9a-f]{40}$ ]]; done
-          tree="$(jq -n --arg base "$base" --arg server "$server" --arg runtime "$runtime" --arg manifest "$manifest" '{
+          authoring="$(gh api "repos/$REPOSITORY/git/blobs" -f encoding=base64 -f content="$(base64 -w0 TroveInfrastructure/authoring/Dockerfile)" --jq .sha)"
+          for value in "$base" "$server" "$runtime" "$manifest" "$authoring"; do [[ "$value" =~ ^[0-9a-f]{40}$ ]]; done
+          tree="$(jq -n --arg base "$base" --arg server "$server" --arg runtime "$runtime" --arg manifest "$manifest" --arg authoring "$authoring" '{
               base_tree: $base, tree: [
                 { path: "TroveServer/Dockerfile", mode: "100644", type: "blob", sha: $server },
                 { path: "TroveInfrastructure/validator/runtime/Dockerfile", mode: "100644", type: "blob", sha: $runtime },
-                { path: "TroveInfrastructure/validator/manifest.json", mode: "100644", type: "blob", sha: $manifest }
+                { path: "TroveInfrastructure/validator/manifest.json", mode: "100644", type: "blob", sha: $manifest },
+                { path: "TroveInfrastructure/authoring/Dockerfile", mode: "100644", type: "blob", sha: $authoring }
               ] }' | gh api "repos/$REPOSITORY/git/trees" --input - --jq .sha)"
           [[ "$tree" =~ ^[0-9a-f]{40}$ ]]
           number="$(gh pr list --repo "$REPOSITORY" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
@@ -149,7 +151,7 @@ jobs:
             echo
             echo "### :white_check_mark: Testing"
             echo
-            echo "No tests are added or changed. The Dev Stack checks build the server, web and validator images from this branch and scan them."
+            echo "No tests are added or changed. The Dev Stack checks build the server, web, validator and authoring worker images from this branch and scan them."
             echo
             echo "### Code of Conduct & Contributing Guidelines"
             echo "By creating and submitting this pull request, you agree to follow our [Code of Conduct](https://github.com/SchmiedmayerLab/.github/blob/main/CODE_OF_CONDUCT.md) and [Contributing Guidelines](https://github.com/SchmiedmayerLab/.github/blob/main/CONTRIBUTING.md):"
