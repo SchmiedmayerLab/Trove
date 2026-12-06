@@ -7,7 +7,7 @@
 //
 
 import Foundation
-import TroveAPIClient
+@testable import TroveAPIClient
 
 
 enum DeliveryFixture {
@@ -17,6 +17,12 @@ enum DeliveryFixture {
     static let epoch = UUID()
     static let queryDefinition = Data("synthetic-query-v1".utf8)
     static let scope = EventDeliveryJournal.Scope(backend: "https://trove.test", issuer: "https://identity.test", subject: "participant-a")
+
+    /// Removes empty additive tables when constructing a disposable pre-omission journal.
+    static func removeOmissionTables(from database: DeliverySQLite) throws {
+        try database.execute("DROP TABLE legacy_omission_identity")
+        try database.execute("DROP TABLE collection_omission")
+    }
 
     static func withJournal(
         limits: EventDeliveryJournal.Limits = .init(),

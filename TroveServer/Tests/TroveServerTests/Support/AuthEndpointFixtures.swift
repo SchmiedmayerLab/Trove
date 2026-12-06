@@ -58,7 +58,7 @@ extension AuthIntegrationTests {
                 subject: actor.subject,
                 enabled: true,
                 roles: [TestApp.researcherRole],
-                groups: ["/Test Group/admin"]
+                groups: ["/Test Group/admin", "/Test Group/data-reader", "/Test Group/principal-investigator"]
             )
         }
     }
@@ -104,6 +104,10 @@ extension AuthIntegrationTests {
             role: .participant,
             successStatus: successStatus
         )
+    }
+
+    private static func dataRead(_ path: String, success: HTTPStatus = .ok) -> AuthEndpoint {
+        AuthEndpoint(method: .GET, path: path, body: nil, contentType: nil, role: .dataReader, successStatus: success)
     }
 
     // swiftlint:disable:next function_body_length
@@ -182,6 +186,15 @@ extension AuthIntegrationTests {
             ),
             researcher(.POST, "\(base)/studies/\(studyId)/delegations/\(dummyId)/revoke", successStatus: .forbidden),
             researcher(.GET, "\(base)/studies/\(studyId)/published", successStatus: .ok),
+            researcher(.GET, "\(base)/studies/\(studyId)/lifecycle-transitions", successStatus: .ok),
+            researcher(
+                .POST,
+                "\(base)/studies/\(studyId)/lifecycle-transitions",
+                body: jsonData(Components.Schemas.StudyLifecycleTransitionInput(command: .pause, reason: "Synthetic protocol pause")),
+                minRole: .admin,
+                successStatus: .created
+            )
+                .with(ifMatch: StudyLifecycleTag.make(studyID: studyId, version: 1)),
             AuthEndpoint(
                 method: .GET,
                 path: "\(base)/studies/\(studyId)/audit-events",
@@ -191,14 +204,10 @@ extension AuthIntegrationTests {
                 successStatus: .ok
             ),
             researcher(.GET, "\(base)/studies/\(studyId)/enrollments", successStatus: .ok),
-            AuthEndpoint(
-                method: .GET,
-                path: "\(base)/studies/\(studyId)/data",
-                body: nil,
-                contentType: nil,
-                role: .dataReader,
-                successStatus: .ok
+            dataRead(
+                "\(base)/studies/\(studyId)/enrollments/\(dummyId)/account-attributes/bloodType", success: .notFound
             ),
+            dataRead("\(base)/studies/\(studyId)/data"),
             AuthEndpoint(
                 method: .POST,
                 path: "\(base)/studies/\(studyId)/tasks/\(dummyTask)/excusal",
@@ -275,6 +284,14 @@ extension AuthIntegrationTests {
                 "credentialBase64": Data(repeating: 0x41, count: 32).base64EncodedString()
             ])),
             participant(.POST, "\(base)/participant/source-installations/\(dummyId)/revoke", successStatus: .ok),
+            participant(
+                .POST,
+                "\(base)/participant/sources/\(dummyId)/account-attributes",
+                successStatus: .notFound,
+                body: jsonData(Components.Schemas.AccountAttributeObservation(
+                    observationId: dummyId.uuidString, attribute: .bloodType, observedAt: Date(timeIntervalSince1970: 1_800_000_000), value: "1"
+                ))
+            ),
             participant(.GET, "\(base)/participant/sources/\(dummyId)", successStatus: .notFound),
             participant(.POST, "\(base)/participant/sources/\(dummyId)/revoke", successStatus: .notFound),
             participant(
@@ -321,6 +338,14 @@ extension AuthIntegrationTests {
             ),
             participant(
                 .POST,
+                "\(base)/participant/sources/\(dummyId)/omissions",
+                successStatus: .notFound,
+                body: jsonData(Components.Schemas.CollectionOmissionSubmission(
+                    omissions: [CollectionOmissionTests.omission(source: nil, consents: [dummyId])]
+                ))
+            ),
+            participant(
+                .POST,
                 "\(base)/participant/sources/\(dummyId)/record-bundles",
                 successStatus: .notFound,
                 body: jsonData(Components.Schemas.RecordBundleSubmission(bundleBase64: "e30=", records: [
@@ -343,6 +368,12 @@ extension AuthIntegrationTests {
                     targets: [.init(consentId: dummyId.uuidString, outputFullUrls: ["urn:uuid:point"])]
                 ))
             ),
+            participant(
+                .POST,
+                "\(base)/participant/notification-registrations",
+                successStatus: .noContent,
+                body: jsonData(["deviceToken": String(repeating: "a", count: 64)])
+            ),
             participant(.GET, "\(base)/participant/provider-registrations", successStatus: .ok),
             participant(.GET, "\(base)/participant/provider-connections", successStatus: .ok),
             participant(
@@ -361,6 +392,8 @@ extension AuthIntegrationTests {
             participant(.GET, "\(base)/participant/studies", successStatus: .ok),
             participant(.GET, "\(base)/participant/studies/\(studyId)/\(dummyRevision)/bundle", successStatus: .notFound),
             participant(.POST, "\(base)/participant/studies/\(studyId)/enrollments", successStatus: .notFound, body: jsonData([String: String]())),
+            participant(.GET, "\(base)/participant/tasks/\(dummyTask)/receipt", successStatus: .notFound)
+                .with(ifMatch: "\"\(dummyId.uuidString.lowercased())\""),
             participant(.GET, "\(base)/participant/enrollments", successStatus: .ok),
             participant(.GET, "\(base)/participant/enrollments/\(dummyId)/collection-plan", successStatus: .notFound),
             participant(.GET, "\(base)/participant/enrollments/\(dummyId)/tasks", successStatus: .notFound),
@@ -395,6 +428,7 @@ extension AuthIntegrationTests {
                 body: jsonData(Components.Schemas.NativeCollectionReconciliationRequest(sourceId: dummyId.uuidString))
             ),
             participant(.POST, "\(base)/participant/enrollments/\(dummyId)/withdraw", successStatus: .notFound),
+            participant(.GET, "\(base)/participant/enrollments/\(dummyId)/revision-offers", successStatus: .notFound),
             participant(.GET, "\(base)/participant/enrollments/\(dummyId)/consent-presentation?locale=en-US", successStatus: .notFound),
             participant(.GET, "\(base)/participant/enrollments/\(dummyId)/consents", successStatus: .notFound),
             participant(

@@ -66,6 +66,13 @@ withdrawn from are refused. When the server refuses a record, the app blocks it
 with the response status and keeps it on the device; it does not delete the
 record or retry it automatically.
 
+A record the converter on the device cannot carry is handled by its stream's
+refusal policy. Measurement samples are skipped, and the app keeps and uploads an
+omission entry that names the record, its stream, its measured interval and the
+converter's reason, never its values. Clinical documents and SensorKit batches stop
+their stream instead and stay on the device for a later version of the app. A
+record converted without some of its fields is collected and reported the same way.
+
 The server keeps one logical source per participant and native repository.
 Each installation registers its own credential and recovers the server-held
 identity context, so a reinstall or second iPhone produces the same source and

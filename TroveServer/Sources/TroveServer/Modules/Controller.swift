@@ -27,6 +27,10 @@ struct Controller: APIProtocol {
 // MARK: - Services
 
 extension Controller {
+    var accountAttributeSettings: AccountAttributeSettings {
+        grove[AccountAttributeSettings.self]
+    }
+
     var nativeReconciliationSettings: NativeReconciliationSettings {
         grove[NativeReconciliationSettings.self]
     }
@@ -109,5 +113,9 @@ extension Controller {
 
     var authorizationService: AuthorizationService {
         grove[AuthorizationService.self]
+    }
+
+    var refreshNotificationService: RefreshNotificationService {
+        grove[RefreshNotificationService.self]
     }
 }

@@ -110,9 +110,16 @@ struct NativeReconciliationJournalTests {
             let ids = try await DeliveryFixture.stage(journal, changes: ["queued-before-upgrade"])
             let checkpoint = try await journal.checkpoint(for: DeliveryFixture.sourceID)
             await journal.close()
-            // Only removes the new, empty additive table from this test's own disposable journal.
+            // Only removes additive tables from this test's own disposable journal.
             let database = try DeliverySQLite(url: url)
             try database.transaction {
+                try DeliveryFixture.removeOmissionTables(from: database)
+                try database.execute("DROP TABLE pending_consent")
+                try database.execute("ALTER TABLE source_state DROP COLUMN inactive")
+                try database.execute("DROP TABLE task_outcome_response")
+                try database.execute("DROP TABLE task_outcome_outbox")
+                try database.execute("DROP TABLE task_session")
+                try database.execute("DROP TABLE collection_stop")
                 try database.execute("DROP TABLE native_collection_reconciliation")
                 try database.execute("PRAGMA user_version = 19")
             }
@@ -125,7 +132,7 @@ struct NativeReconciliationJournalTests {
             try await reopened.retainNativeReconciliations([value], for: DeliveryFixture.sourceID, replacing: state, at: now)
             await reopened.close()
             let inspection = try DeliverySQLite(url: url)
-            #expect(try inspection.query("PRAGMA user_version") { sqlite3_column_int64($0, 0) } == [20])
+            #expect(try inspection.query("PRAGMA user_version") { sqlite3_column_int64($0, 0) } == [DeliveryJournalSchema.version])
             inspection.close()
         }
     }

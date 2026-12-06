@@ -60,6 +60,9 @@ extension StudyService {
             let study = try await self.repository.lockStudy(id: id, on: transaction)
             let context = try await self.authorizationService.delegation.recheck(access, stage: .apply, study: study, on: transaction)
             try study.requireDraftRevision(expectedRevision)
+            guard try await StudyLifecycle.current(studyID: id, on: transaction).archivedAt == nil else {
+                throw ServerError.conflict("The study is archived")
+            }
             let review = try await candidate?.requireJob(
                 study: study, context: context, validatorIdentity: self.authoringValidator.expectedIdentity, on: transaction
             )

@@ -27,20 +27,51 @@ final class DeliverySQLite {
 
     private var handle: OpaquePointer?
 
-    init(url: URL) throws {
+    init(url: URL, readOnly: Bool = false) throws {
         let url = try Self.databaseURL(url)
-        let result = sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW, nil)
+        let access = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE
+        let result = sqlite3_open_v2(url.path, &handle, access | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW, nil)
         guard result == SQLITE_OK else {
             sqlite3_close(handle)
             handle = nil
             throw Failure(code: result)
         }
-        guard sqlite3_db_readonly(handle, "main") == 0 else {
+        guard sqlite3_db_readonly(handle, "main") == (readOnly ? 1 : 0) else {
             close()
             throw Failure(code: SQLITE_READONLY)
         }
         // Contention is retriable; do not block a cooperative executor waiting for another writer.
         sqlite3_busy_timeout(handle, 0)
+    }
+
+    func inspectBeforeFirstRead<Output>(_ inspect: () throws -> Output) throws -> Output {
+        guard let handle else { throw Failure(code: SQLITE_MISUSE) }
+        let locked = trove_delivery_inspection_lock(handle, 1)
+        if locked == SQLITE_FORMAT { throw DeliveryJournalError.unsupportedFormat }
+        guard locked == SQLITE_OK else { throw Failure(code: locked) }
+        let result = Result {
+            var moved: Int32 = 0
+            let checked = sqlite3_file_control(handle, "main", SQLITE_FCNTL_HAS_MOVED, &moved)
+            guard checked == SQLITE_OK, moved == 0 else { throw DeliveryJournalError.unsafeStorage }
+            return try inspect()
+        }
+        let unlocked = trove_delivery_inspection_lock(handle, 0)
+        guard unlocked == SQLITE_OK else {
+            close()
+            throw Failure(code: unlocked)
+        }
+        return try result.get()
+    }
+
+    func enableCurrentJournalAccess() throws {
+        guard let handle else { throw Failure(code: SQLITE_MISUSE) }
+        let result = trove_delivery_register_current_journal(handle)
+        guard result == SQLITE_OK else { throw Failure(code: result) }
+    }
+
+    func beginJournalInspection() throws {
+        try execute("BEGIN")
+        guard try query("PRAGMA journal_mode", read: { try Self.text($0, 0) }) == ["delete"] else { throw DeliveryJournalError.unsupportedFormat }
     }
 
     func close() {
@@ -87,6 +118,18 @@ final class DeliverySQLite {
             }
             guard result == SQLITE_OK else { throw Failure(code: result) }
         }
+    }
+
+    /// An incremental write changes existing bytes without allocating database pages or rewriting the row.
+    func writeCollectionStopReservation(_ bytes: Data) throws {
+        guard let handle else { throw Failure(code: SQLITE_MISUSE) }
+        var blob: OpaquePointer?
+        let opened = sqlite3_blob_open(handle, "main", "collection_stop", "content", 1, 1, &blob)
+        guard opened == SQLITE_OK, let blob else { throw Failure(code: opened) }
+        let written = bytes.withUnsafeBytes { sqlite3_blob_write(blob, $0.baseAddress, Int32($0.count), 0) }
+        let closed = sqlite3_blob_close(blob)
+        guard written == SQLITE_OK else { throw Failure(code: written) }
+        guard closed == SQLITE_OK else { throw Failure(code: closed) }
     }
 
     func transaction<Result>(_ operation: () throws -> Result) throws -> Result {

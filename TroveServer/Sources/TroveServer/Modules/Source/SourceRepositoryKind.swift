@@ -34,4 +34,8 @@ extension SourceBinding {
             )
         }
     }
+
+    func matchesOutputRepository(_ repository: SourceRepositoryKind?) -> Bool {
+        repository.map { $0 == repositoryKind } ?? (kind == .participantApp)
+    }
 }

@@ -6,6 +6,13 @@ import TroveAPIServer
 
 
 extension Controller {
+    static func requireTaskSessionID(from tag: String) throws -> UUID {
+        guard let session = UUID(uuidString: String(tag.dropFirst().dropLast())), tag == "\"\(session.uuidString.lowercased())\"" else {
+            throw ServerError.preconditionFailed("A strong task session tag is required")
+        }
+        return session
+    }
+
     func startTaskSession(_ input: Operations.StartTaskSession.Input) async throws -> Operations.StartTaskSession.Output {
         _ = try AuthContext.checkIsParticipant()
         guard case .json(let start) = input.body else { throw ServerError.invalidRequestBody }
@@ -22,10 +29,7 @@ extension Controller {
     func completeParticipantTask(_ input: Operations.CompleteParticipantTask.Input) async throws
         -> Operations.CompleteParticipantTask.Output {
         _ = try AuthContext.checkIsParticipant()
-        let tag = input.headers.ifMatch
-        guard let session = UUID(uuidString: String(tag.dropFirst().dropLast())), tag == "\"\(session.uuidString.lowercased())\"" else {
-            throw ServerError.preconditionFailed("A strong task session tag is required")
-        }
+        let session = try Self.requireTaskSessionID(from: input.headers.ifMatch)
         guard case .binary(let body) = input.body else { throw ServerError.invalidRequestBody }
         let receipt = try await consentService.completeTask(
             task: input.path.taskId,

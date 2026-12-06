@@ -28,13 +28,13 @@ final class SourceBindingService: Module, Sendable {
         return try await find(id: id, participantID: participant.requireID(), on: database)
     }
 
-    func revoke(id: UUID) async throws -> SourceBinding {
+    func revoke(id: UUID) async throws -> (binding: SourceBinding, changed: Bool) {
         let context = try AuthContext.checkIsParticipant()
         return try await database.transaction { transaction in
             let participantID = try await Self.lockParticipant(context, on: transaction)
             let binding = try await self.find(id: id, participantID: participantID, on: transaction)
             guard binding.revokedAt == nil else {
-                return binding
+                return (binding, false)
             }
             let sql = try self.sql(on: transaction)
             try await sql.raw("""
@@ -43,7 +43,7 @@ final class SourceBindingService: Module, Sendable {
                 """)
                 .run()
             try await self.audit(.sourceRevoked, id: id, participantID: participantID, context: context, on: transaction)
-            return try await self.find(id: id, participantID: participantID, on: transaction)
+            return (try await self.find(id: id, participantID: participantID, on: transaction), true)
         }
     }
 
@@ -83,7 +83,8 @@ extension SourceBindingService {
         // verified owner share the same transaction and serialize on this row.
         let row = try await sql.raw("""
             UPDATE participants SET id = id
-            WHERE identity_provider_issuer = \(bind: context.issuer) AND identity_provider_id = \(bind: context.subject)
+            WHERE identity_provider_issuer = \(bind: RedactedSQLBind(value: context.issuer))
+                AND identity_provider_id = \(bind: RedactedSQLBind(value: context.subject))
             RETURNING id
             """)
             .first()

@@ -103,7 +103,8 @@ extension ClinicalEventService {
                 results.append(.ProblemDetails(.init(
                     title: status >= 500 ? "Record Unavailable" : "Record Rejected",
                     status: status,
-                    detail: status >= 500 ? "Retry the unchanged record" : "The record could not be admitted"
+                    detail: status >= 500 ? "Retry the unchanged record" : "The record could not be admitted",
+                    eventClosure: (error as? ServerError)?.eventClosure
                 )))
             }
         }

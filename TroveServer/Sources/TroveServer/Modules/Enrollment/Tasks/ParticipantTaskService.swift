@@ -13,7 +13,12 @@ import TroveAPIServer
 
 
 extension ConsentService {
-    func taskPage(enrollmentID: UUID, cursor: UUID?, limit: Int) async throws -> Components.Schemas.ParticipantTaskPage {
+    /// Returns one page of the enrollment's task changes, reconciling first unless the cursor continues an earlier page.
+    /// - Parameter now: The reconciliation clock, given by tests. It also decides whether the enrollment has ended, sets and checks
+    ///   sync cursor expiry and deletes expired cursors.
+    func taskPage(
+        enrollmentID: UUID, cursor: UUID?, limit: Int, now instant: Date? = nil
+    ) async throws -> Components.Schemas.ParticipantTaskPage {
         let owner = try await authorizationService.checkParticipantHasEnrollmentAccess(id: enrollmentID)
         guard (1...100).contains(limit) else { throw ServerError.badRequest("Invalid task page size") }
         let context = try await verifiedStudyContext(enrollment: owner)
@@ -22,12 +27,13 @@ extension ConsentService {
             guard enrollment.$participant.id == owner.$participant.id, enrollment.$study.id == context.scope.studyID else {
                 throw ServerError.notFound("Enrollment not found")
             }
-            let now = Date()
+            let now = instant ?? Date()
             let store = try TaskOccurrenceStore(
                 on: transaction,
                 enrollment: enrollment,
                 context: context.audit,
-                scope: .study(studyID: context.scope.studyID, groupID: context.scope.groupID)
+                scope: .study(studyID: context.scope.studyID, groupID: context.scope.groupID),
+                horizonDays: self.taskAssignment.horizonDays
             )
             let active = enrollment.withdrawnAt == nil && (enrollment.endsAt.map { now < $0 } ?? true)
             let position = try await store.position(cursor: cursor, active: active, now: now)

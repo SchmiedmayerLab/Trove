@@ -21,6 +21,9 @@ additionalImports:
   - GroveStudyDefinition
 typeOverrides:
   schemas:
+    CollectionOmissionResult: TroveAPITypes.CollectionOmissionOutcome
+    DeliveryProblem: TroveAPITypes.DeliveryProblem
+    EventBatchResult: TroveAPITypes.EventBatchOutcome
     InformationalContent: TroveAPITypes.InformationalContent
     InformationalComponentData: GroveLocalization.LocalizationsDictionary<TroveAPITypes.InformationalContent>
     QuestionnaireContent: TroveAPITypes.QuestionnaireContent

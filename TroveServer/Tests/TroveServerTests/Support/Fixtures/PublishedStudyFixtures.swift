@@ -97,7 +97,10 @@ enum PublishedStudyFixtures {
             evidence: evidence(instruments: instruments)
         )
         if save {
-            try await published.save(on: database)
+            try await database.transaction { transaction in
+                try await published.save(on: transaction)
+                try await StudyLifecycle.ensure(studyID: studyId, on: transaction)
+            }
         }
         return published
     }

@@ -29,6 +29,7 @@ public enum DeliveryJournalError: Error, Equatable {
     case eventIdentityMismatch
     case unknownDelivery
     case receiptConflict
+    case taskOutcomeConflict
 }
 
 

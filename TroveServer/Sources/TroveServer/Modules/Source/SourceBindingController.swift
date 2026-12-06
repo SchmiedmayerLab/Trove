@@ -35,7 +35,10 @@ extension Controller {
     func postParticipantSourcesSourceIdRevoke(
         _ input: Operations.PostParticipantSourcesSourceIdRevoke.Input
     ) async throws -> Operations.PostParticipantSourcesSourceIdRevoke.Output {
-        let binding = try await sourceBindingService.revoke(id: input.path.sourceId.requireId())
+        let (binding, changed) = try await sourceBindingService.revoke(id: input.path.sourceId.requireId())
+        if changed {
+            refreshNotificationService.participantChanged(binding.participantID)
+        }
         return try .ok(.init(body: .json(.init(binding))))
     }
 }

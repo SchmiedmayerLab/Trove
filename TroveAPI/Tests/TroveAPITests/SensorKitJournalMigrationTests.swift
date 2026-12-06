@@ -13,15 +13,15 @@ import Testing
 
 
 struct SensorKitJournalMigrationTests {
-    @Test
-    func additiveMigrationPreservesQueuedBytesAttemptsAndCursor() async throws {
+    @Test(arguments: [17, 18])
+    func additiveMigrationPreservesQueuedBytesAttemptsAndCursor(version: Int) async throws {
         try await DeliveryFixture.withJournal { journal, url in
             let ids = try await DeliveryFixture.stage(journal, changes: ["queued-before-replay"])
             let id = try #require(ids.first)
             let original = try #require(await journal.prepareAttempt(id))
             let checkpoint = try await journal.checkpoint(for: DeliveryFixture.sourceID)
             await journal.close()
-            try makeVersion17(url)
+            try makeLegacyJournal(url, version: version)
             let reopened = try EventDeliveryJournal(url: url, scope: DeliveryFixture.scope, mode: .openExisting)
             #expect(try await reopened.pendingDeliveryIDs() == ids)
             #expect(try await reopened.checkpoint(for: DeliveryFixture.sourceID) == checkpoint)
@@ -30,7 +30,7 @@ struct SensorKitJournalMigrationTests {
             #expect(retry.commitment.receiptLookup == original.commitment.receiptLookup)
             #expect(retry.custodyWasUncertain)
             await reopened.close()
-            #expect(try schemaVersion(url) == 20)
+            #expect(try schemaVersion(url) == DeliveryJournalSchema.version)
             let second = try EventDeliveryJournal(url: url, scope: DeliveryFixture.scope, mode: .openExisting)
             #expect(try await second.pendingDeliveryIDs() == ids)
             await second.close()
@@ -42,7 +42,7 @@ struct SensorKitJournalMigrationTests {
         try await DeliveryFixture.withJournal { journal, url in
             _ = try await DeliveryFixture.stage(journal, changes: ["retained"])
             await journal.close()
-            try makeVersion17(url)
+            try makeLegacyJournal(url, version: 17)
             let original = try Data(contentsOf: url)
             let wrong = DeliveryScope(backend: DeliveryFixture.scope.backend, issuer: DeliveryFixture.scope.issuer, subject: "other-account")
             #expect(throws: DeliveryJournalError.wrongScope) {
@@ -58,7 +58,7 @@ struct SensorKitJournalMigrationTests {
         try await DeliveryFixture.withJournal { journal, url in
             let ids = try await DeliveryFixture.stage(journal, changes: ["retained"])
             await journal.close()
-            try makeVersion17(url)
+            try makeLegacyJournal(url, version: 17)
             let original = try Data(contentsOf: url)
             #expect(throws: DeliveryJournalError.capacityExceeded) {
                 try EventDeliveryJournal(url: url, scope: DeliveryFixture.scope, mode: .openExisting, limits: .init(maximumBytes: 1))
@@ -90,16 +90,16 @@ struct SensorKitJournalMigrationTests {
             let checkpoint = try await journal.checkpoint(for: DeliveryFixture.sourceID)
             let ids = try await journal.stage(from: checkpoint, nextCursor: Data([1]), payloads: [.init(bytes: record.json, targets: targets)])
             await journal.close()
-            try makeVersion17(url)
+            try makeLegacyJournal(url, version: 17)
             let database = try DeliverySQLite(url: url)
             try database.execute("VACUUM")
             let pages = try #require(database.query("PRAGMA page_count") { sqlite3_column_int64($0, 0) }.first)
             let pageSize = try #require(database.query("PRAGMA page_size") { sqlite3_column_int64($0, 0) }.first)
             database.close()
             let byteLimit = Int(pages * pageSize)
-            try #require(byteLimit >= DeliveryJournalSchema.minimumDatabaseBytes)
+            try #require(byteLimit >= DeliveryJournalSchema.legacyMinimumDatabaseBytes)
             let original = try Data(contentsOf: url)
-            #expect(throws: DeliverySQLite.Failure.self) {
+            #expect(throws: DeliveryJournalError.capacityExceeded) {
                 try EventDeliveryJournal(
                     url: url, scope: DeliveryFixture.scope, mode: .openExisting, limits: .init(maximumDatabaseBytes: byteLimit)
                 )
@@ -112,15 +112,24 @@ struct SensorKitJournalMigrationTests {
         }
     }
 
-    private func makeVersion17(_ url: URL) throws {
+    private func makeLegacyJournal(_ url: URL, version: Int) throws {
         // Only removes the new, empty additive tables from this test's own disposable journal.
         let database = try DeliverySQLite(url: url)
         defer { database.close() }
         try database.transaction {
+            try DeliveryFixture.removeOmissionTables(from: database)
+            try database.execute("DROP TABLE pending_consent")
+            try database.execute("ALTER TABLE source_state DROP COLUMN inactive")
+            try database.execute("DROP TABLE task_outcome_response")
+            try database.execute("DROP TABLE task_outcome_outbox")
+            try database.execute("DROP TABLE task_session")
+            try database.execute("DROP TABLE collection_stop")
             try database.execute("DROP TABLE native_collection_reconciliation")
             try database.execute("DROP TABLE sensorkit_recording_slice")
-            try database.execute("DROP TABLE sensorkit_batch_evidence")
-            try database.execute("PRAGMA user_version = 17")
+            if version == 17 {
+                try database.execute("DROP TABLE sensorkit_batch_evidence")
+            }
+            try database.execute("PRAGMA user_version = \(version)")
         }
     }
 

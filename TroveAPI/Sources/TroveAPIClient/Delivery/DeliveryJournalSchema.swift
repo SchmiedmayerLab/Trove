@@ -28,11 +28,26 @@ enum DeliveryJournalSchema {
         let contract: String
     }
 
+    // The confirmed session contains fixed identifiers, a bounded language tag and up to three timestamps.
+    static let taskConfirmationBytes = 1024
     static let maximumPayloadBytes = EventSubmissionLimits.maximumEventBytes
-    /// An empty journal of the current format occupies 33 pages of 4 KiB (132 KiB). A smaller budget cannot hold
-    /// the schema, so it is rejected as configuration and not left to fail inside SQLite.
-    static let minimumDatabaseBytes = 136 * 1024
-    private static let version: Int64 = 20
+    static let legacyMinimumDatabaseBytes = 136 * 1024
+    // New files use 4 KiB pages. Allow for schema pages, the stop reservation and an identity
+    // with four 2,048-byte fields whose JSON escaping can expand each byte sixfold.
+    static let minimumDatabaseBytes = 368 * 1024
+    static let maximumStops = 4096
+    // One UUID revision, an overflow flag and a JSON UUID array (39 bytes per element), including room for [].
+    static let stopReservationBytes = 37 + 39 * maximumStops + 2
+    static let collectionRevisionSQL = """
+        coalesce(CAST(nullif(substr(collection_stop.content, 1, 36), zeroblob(36)) AS TEXT), collection_state.revision)
+        """
+    private static let offlineSessionVersion: Int64 = 23
+    private static let taskOutcomeVersion: Int64 = 24
+    private static let inactiveSourceVersion: Int64 = 25
+    private static let omissionVersion: Int64 = 26
+    private static let legacyOmissionIdentityVersion: Int64 = 27
+    static let version: Int64 = 28
+    static let maximumConsentMetadataBytes = 1_048_576
 
     static func checkByteLimit(_ database: DeliverySQLite, maximumBytes: Int) throws {
         let sizes = try database.query("""
@@ -53,6 +68,11 @@ enum DeliveryJournalSchema {
                     + length(coordinate) + 192), 0) FROM sensorkit_batch_evidence)
                 + (SELECT count(*) * 96 FROM sensorkit_recording_slice)
                 + (SELECT coalesce(sum(length(instruction) + 80), 0) FROM native_collection_reconciliation)
+                + (SELECT coalesce(sum(length(content) + 160), 0) FROM task_session)
+                + (SELECT coalesce(sum(length(command) + length(confirmation) + 208), 0) FROM task_outcome_outbox)
+                + (SELECT coalesce(sum(length(content) + 80), 0) FROM task_outcome_response)
+                + (SELECT coalesce(sum(length(content) + 160), 0) FROM collection_omission)
+                + (SELECT coalesce(sum(length(evidence) + length(pdf) + 144), 0) FROM pending_consent)
             """) { sqlite3_column_int64($0, 0) }
         guard let size = sizes.first, size <= maximumBytes else { throw DeliveryJournalError.capacityExceeded }
     }
@@ -95,14 +115,60 @@ enum DeliveryJournalSchema {
         #endif
     }
 
-    static func configure(
-        _ database: DeliverySQLite, scope: DeliveryScope, contract: String, create: Bool, limits: (databaseBytes: Int, contentBytes: Int)
-    ) throws {
+    static func open<Contract: DeliveryContract>(
+        url: URL,
+        scope: DeliveryScope,
+        contract: Contract.Type,
+        create: Bool,
+        limits: (databaseBytes: Int, contentBytes: Int)
+    ) throws -> DeliverySQLite {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let scopeBytes = try encoder.encode(Identity(scope: scope, contract: contract))
-        let priorVersion = try create ? Self.version : validateExisting(database, scopeBytes: scopeBytes)
-        let journalMode = try database.query("PRAGMA journal_mode = DELETE") { try DeliverySQLite.text($0, 0) }
+        let scopeBytes = try encoder.encode(Identity(scope: scope, contract: Contract.identifier))
+        func validate(_ connection: DeliverySQLite) throws -> (version: Int64, omissionOnly: Bool) {
+            let format = try validateExisting(connection, scopeBytes: scopeBytes)
+            if format.version == offlineSessionVersion {
+                try validateFormat23(connection, scope: scope, omissionOnly: format.omissionOnly)
+                try DeliveryJournal<Contract>.validateLegacySources(in: connection, scope: scope)
+            }
+            return format
+        }
+
+        let database = try DeliverySQLite(url: url)
+        let reader = try create ? nil : DeliverySQLite(url: url, readOnly: true)
+        defer { reader?.close() }
+        // A writable first read can recover and unlink a hot journal. The read-only snapshot
+        // stays locked until the writable transaction has reserved the same database.
+        let priorVersion = try reader.map { reader in
+            try database.inspectBeforeFirstRead {
+                try reader.beginJournalInspection()
+                return try validate(reader).version
+            }
+        } ?? version
+        try database.enableCurrentJournalAccess()
+        try configureConnection(database, create: create, maximumBytes: limits.databaseBytes)
+        if create {
+            try database.transaction {
+                for statement in statements + upgrades.flatMap(\.statements) { try database.execute(statement) }
+                try database.execute("INSERT INTO journal_identity(id, scope) VALUES (1, ?)", [.blob(scopeBytes)])
+                try database.execute("PRAGMA user_version = \(Self.version)")
+            }
+        } else if priorVersion < version {
+            do {
+                try database.transaction {
+                    reader?.close()
+                    try upgrade(database, from: validate(database), maximumBytes: limits.contentBytes)
+                }
+            } catch let failure as DeliverySQLite.Failure where failure.code == SQLITE_FULL {
+                throw DeliveryJournalError.capacityExceeded
+            }
+        }
+        return database
+    }
+
+    private static func configureConnection(_ database: DeliverySQLite, create: Bool, maximumBytes: Int) throws {
+        if create { try database.execute("PRAGMA page_size = 4096") }
+        let journalMode = try database.query(create ? "PRAGMA journal_mode = DELETE" : "PRAGMA journal_mode") { try DeliverySQLite.text($0, 0) }
         guard journalMode == ["delete"] else { throw DeliveryJournalError.invalidConfiguration }
         try database.execute("PRAGMA synchronous = EXTRA")
         try database.execute("PRAGMA foreign_keys = ON")
@@ -121,51 +187,151 @@ enum DeliveryJournalSchema {
         guard let pageSize = try database.query("PRAGMA page_size", read: { sqlite3_column_int64($0, 0) }).first, pageSize > 0 else {
             throw DeliveryJournalError.corruptJournal
         }
-        let maximumPages = Int64(limits.databaseBytes) / pageSize
+        guard !create || pageSize == 4096 else { throw DeliveryJournalError.invalidConfiguration }
+        let maximumPages = Int64(maximumBytes) / pageSize
         // Only a checked integer derived from configuration is interpolated into this pragma.
         let acceptedPages = try database.query("PRAGMA max_page_count = \(maximumPages)") { sqlite3_column_int64($0, 0) }
         guard acceptedPages == [maximumPages] else { throw DeliveryJournalError.capacityExceeded }
-        try initializeStorage(database, scopeBytes: scopeBytes, create: create, priorVersion: priorVersion, maximumBytes: limits.contentBytes)
     }
 
-    private static func initializeStorage(
-        _ database: DeliverySQLite, scopeBytes: Data, create: Bool, priorVersion: Int64, maximumBytes: Int
-    ) throws {
-        if create {
-            try database.transaction {
-                for statement in statements + upgrades.flatMap(\.statements) { try database.execute(statement) }
-                try database.execute("INSERT INTO journal_identity(id, scope) VALUES (1, ?)", [.blob(scopeBytes)])
-                try database.execute("PRAGMA user_version = \(Self.version)")
-            }
-        } else if priorVersion < Self.version {
-            // This additive migration leaves every queued payload, source binding, receipt and cursor intact.
-            // Scope was verified before any pragma or schema mutation; SQLite rolls back all DDL on failure.
-            try database.transaction {
-                for upgrade in upgrades where priorVersion < upgrade.version {
-                    for statement in upgrade.statements { try database.execute(statement) }
-                }
-                try checkByteLimit(database, maximumBytes: maximumBytes)
-                try database.execute("PRAGMA user_version = \(Self.version)")
-            }
+    private static func upgrade(_ database: DeliverySQLite, from current: (version: Int64, omissionOnly: Bool), maximumBytes: Int) throws {
+        guard current.version < version else {
+            return
         }
+        let firstUpgrade = current.omissionOnly ? offlineSessionVersion : current.version + 1
+        for upgrade in upgrades where upgrade.version >= firstUpgrade && !(current.omissionOnly && upgrade.version == omissionVersion) {
+            for statement in upgrade.statements { try database.execute(statement) }
+        }
+        if current.omissionOnly || current.version == omissionVersion {
+            try preserveLegacyOmissionIdentities(database)
+        }
+        if current.omissionOnly {
+            try fenceOmissionOnlyClient(database)
+        }
+        try checkByteLimit(database, maximumBytes: maximumBytes)
+        try database.execute("PRAGMA user_version = \(Self.version)")
     }
 
-    private static func validateExisting(_ database: DeliverySQLite, scopeBytes: Data) throws -> Int64 {
+    private static func validateExisting(_ database: DeliverySQLite, scopeBytes: Data) throws -> (version: Int64, omissionOnly: Bool) {
         let storedVersion = try database.query("PRAGMA user_version") { sqlite3_column_int64($0, 0) }
-        guard storedVersion.count == 1, let prior = storedVersion.first, (17...Self.version).contains(prior) else {
+        // The unshipped formats 21 and 22 have different task and account-characteristic layouts.
+        guard storedVersion.count == 1, let prior = storedVersion.first,
+              (17...20).contains(prior) || (offlineSessionVersion...version).contains(prior) else {
             throw DeliveryJournalError.unsupportedFormat
         }
+        let omissionOnly = try prior == offlineSessionVersion && usesOmissionOnlySchema(database)
         let stored = try database.query("SELECT scope FROM journal_identity WHERE id = 1") { try DeliverySQLite.blob($0, 0) }
         guard stored == [scopeBytes] else { throw DeliveryJournalError.wrongScope }
-        return prior
+        return (prior, omissionOnly)
+    }
+
+    private static func usesOmissionOnlySchema(_ database: DeliverySQLite) throws -> Bool {
+        // Two format-23 journals share the format-20 base. Compare their authored DDL, including
+        // constraints and indexes, so a partial layout or a mix of both cannot select a migration.
+        let schema = try database.query("""
+            SELECT sql FROM main.sqlite_schema WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*'
+            """) { try DeliverySQLite.text($0, 0) }
+        let common = Set(statements + replayStatements + sliceStatements + reconciliationStatements)
+        let tablesAndIndexes = Set(schema)
+        if tablesAndIndexes == common.union(omissionStatements) {
+            return true
+        }
+        guard tablesAndIndexes == common.union(offlineSessionTables) else { throw DeliveryJournalError.unsupportedFormat }
+        return false
     }
 }
 
 
 extension DeliveryJournalSchema {
-    /// Additive tables in the order their formats introduced them; a new journal creates all of them.
+    /// A new journal applies every additive schema change in version order.
     private static let upgrades: [(version: Int64, statements: [String])] = [
-        (18, replayStatements), (19, sliceStatements), (20, reconciliationStatements)
+        (18, replayStatements), (19, sliceStatements), (20, reconciliationStatements),
+        (offlineSessionVersion, offlineSessionTables + [initializeStopReservation]), (taskOutcomeVersion, taskOutcomeStatements),
+        (inactiveSourceVersion, inactiveSourceStatements), (omissionVersion, omissionStatements),
+        (legacyOmissionIdentityVersion, legacyOmissionIdentityStatements), (version, pendingConsentStatements)
+    ]
+
+    // Only the upgrade inserts aliases. They survive queue acknowledgement so reconciliation can reuse them.
+    private static let legacyOmissionIdentityStatements = [
+        """
+        CREATE TABLE legacy_omission_identity (
+            evidence_id TEXT NOT NULL CHECK (length(evidence_id) = 36),
+            submission_id TEXT NOT NULL CHECK (length(submission_id) = 36),
+            PRIMARY KEY (evidence_id, submission_id)
+        ) STRICT, WITHOUT ROWID
+        """
+    ]
+
+    private static let inactiveSourceStatements = [
+        "ALTER TABLE source_state ADD COLUMN inactive INTEGER NOT NULL DEFAULT 0 CHECK (inactive IN (0, 1))",
+        // Materialize 0 in existing records so marking 1 later does not grow a row at the page limit.
+        "UPDATE source_state SET inactive = 0"
+    ]
+
+    private static let pendingConsentStatements = [
+        """
+        CREATE TABLE pending_consent (
+            enrollment_id TEXT PRIMARY KEY NOT NULL CHECK (length(enrollment_id) = 36),
+            command_id TEXT NOT NULL CHECK (length(command_id) = 36),
+            evidence BLOB NOT NULL CHECK (length(evidence) BETWEEN 1 AND \(maximumConsentMetadataBytes)),
+            pdf BLOB NOT NULL CHECK (length(pdf) BETWEEN 1 AND \(PendingConsentCommand.maximumPDFBytes))
+        ) STRICT, WITHOUT ROWID
+        """
+    ]
+
+    private static let taskOutcomeStatements = [
+        """
+        CREATE TABLE task_outcome_outbox (
+            task_id TEXT UNIQUE NOT NULL REFERENCES task_session(task_id) ON DELETE RESTRICT,
+            command BLOB NOT NULL CHECK (length(command) > 0),
+            confirmation BLOB NOT NULL DEFAULT (zeroblob(\(taskConfirmationBytes)))
+                CHECK (length(confirmation) = \(taskConfirmationBytes)),
+            acknowledgement BLOB NOT NULL DEFAULT (zeroblob(68)) CHECK (length(acknowledgement) = 68),
+            superseded INTEGER NOT NULL DEFAULT 0 CHECK (superseded IN (0, 1)),
+            CHECK (acknowledgement = zeroblob(68) OR (superseded = 0 AND confirmation <> zeroblob(\(taskConfirmationBytes))))
+        ) STRICT
+        """,
+        // The immutable response can span overflow pages. Updating an acknowledgement never rewrites those pages.
+        """
+        CREATE TABLE task_outcome_response (
+            task_id TEXT PRIMARY KEY NOT NULL REFERENCES task_outcome_outbox(task_id) ON DELETE RESTRICT,
+            content BLOB NOT NULL CHECK (length(content) BETWEEN 1 AND \(maximumPayloadBytes))
+        ) STRICT, WITHOUT ROWID
+        """
+    ]
+
+    private static let initializeStopReservation = "INSERT INTO collection_stop(id, content) VALUES (1, zeroblob(\(stopReservationBytes)))"
+
+    private static let offlineSessionTables = [
+        """
+        CREATE TABLE task_session (
+            task_id TEXT PRIMARY KEY NOT NULL CHECK (length(task_id) = 64),
+            enrollment_id TEXT NOT NULL CHECK (length(enrollment_id) = 36),
+            content BLOB NOT NULL CHECK (length(content) > 0)
+        ) STRICT, WITHOUT ROWID
+        """,
+        """
+        CREATE TABLE collection_stop (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            content BLOB NOT NULL CHECK (length(content) = \(stopReservationBytes))
+        ) STRICT
+        """
+    ]
+
+    /// Omission entries: source records collection refused or kept with omitted fields, awaiting upload.
+    private static let omissionStatements = [
+        """
+        CREATE TABLE collection_omission (
+            id TEXT PRIMARY KEY NOT NULL CHECK (length(id) = 36),
+            source_id TEXT NOT NULL REFERENCES source_state(source_id),
+            content BLOB NOT NULL CHECK (length(content) BETWEEN 1 AND 32768),
+            content_sha256 TEXT NOT NULL CHECK (length(content_sha256) = 64),
+            attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count BETWEEN 0 AND 1000000),
+            retry_after REAL NOT NULL DEFAULT 0 CHECK (retry_after BETWEEN 0 AND 253402300799),
+            blocked BLOB CHECK (blocked IS NULL OR length(blocked) BETWEEN 1 AND 128),
+            UNIQUE (source_id, content_sha256)
+        ) STRICT
+        """
     ]
 
     private static let reconciliationStatements = [

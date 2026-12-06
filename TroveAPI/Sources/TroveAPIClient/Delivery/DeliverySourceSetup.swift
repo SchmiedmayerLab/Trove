@@ -18,6 +18,8 @@ extension DeliveryJournal {
         public let localID: UUID
         public let queryDefinition: Data
         public let binding: Contract.SourceBinding?
+        /// The registration or a terminal server write refusal has disabled this installation.
+        public let isRevoked: Bool
         let scope: Scope
 
         /// Reuse this nonce for every registration attempt, including uncertain responses.
@@ -27,8 +29,16 @@ extension DeliveryJournal {
     /// Explicitly creates a new stream before its first HTTP request. Never use creation as a restoration fallback.
     /// Restore existing streams with `sourceSetups()`; duplicate creation never replaces a key or query.
     public func createSource(localID: UUID, queryDefinition: Data) throws -> SourceSetup {
+        let credential = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        return try createSource(localID: localID, queryDefinition: queryDefinition, installationCredential: credential)
+    }
+
+    /// Attach collection to an installation whose proof was retained before collection setup.
+    public func createSource(localID: UUID, queryDefinition: Data, installationCredential: Data) throws -> SourceSetup {
         try Task.checkCancellation()
-        guard (1...16_384).contains(queryDefinition.count) else { throw JournalError.invalidConfiguration }
+        guard (1...16_384).contains(queryDefinition.count), installationCredential.count == 32 else {
+            throw JournalError.invalidConfiguration
+        }
         return try database.transaction {
             let existing = try database.query("SELECT local_id FROM source_state WHERE local_id = ?", [.text(localID.uuidString.lowercased())]) {
                 try DeliverySQLite.text($0, 0)
@@ -36,13 +46,12 @@ extension DeliveryJournal {
             guard existing.isEmpty else { throw JournalError.sourceConflict }
             let count = try database.query("SELECT count(*) FROM source_state") { sqlite3_column_int64($0, 0) }
             guard let count = count.first, count < Self.maximumSources else { throw JournalError.capacityExceeded }
-            let credential = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
             try database.execute(
                 """
                 INSERT INTO source_state(local_id, installation_credential, next_sequence)
                 VALUES (?, ?, 1)
                 """,
-                [.text(localID.uuidString.lowercased()), .blob(credential)]
+                [.text(localID.uuidString.lowercased()), .blob(installationCredential)]
             )
             try insertQuery(id: localID, localID: localID, definition: queryDefinition)
             try checkByteLimit()
@@ -55,7 +64,7 @@ extension DeliveryJournal {
     public func sourceSetup(for localID: UUID) throws -> SourceSetup {
         try Task.checkCancellation()
         let rows = try database.query(
-            Self.sourceSetupSelection + " WHERE local_id = ?",
+            Self.sourceSetupSelection() + " WHERE local_id = ?",
             [.text(localID.uuidString.lowercased())]
         ) { try Self.decodeSetup($0, scope: scope) }
         guard let row = rows.first else { throw JournalError.unknownSource }
@@ -67,7 +76,7 @@ extension DeliveryJournal {
     public func sourceSetups() throws -> [SourceSetup] {
         try Task.checkCancellation()
         let rows = try database.query(
-            Self.sourceSetupSelection + " ORDER BY local_id LIMIT ?", [.integer(Self.maximumSources + 1)]
+            Self.sourceSetupSelection() + " ORDER BY local_id LIMIT ?", [.integer(Self.maximumSources + 1)]
         ) { statement in
             try Task.checkCancellation()
             return try Self.decodeSetup(statement, scope: scope)
@@ -161,13 +170,31 @@ extension DeliveryJournal {
     }
 
     func activeSource(_ sourceID: UUID) throws -> SourceSetup {
+        let setup = try confirmedSource(sourceID)
+        guard !setup.isRevoked else { throw JournalError.sourceRevoked }
+        try validateSource(setup)
+        return setup
+    }
+
+    /// Keeps the original binding and proof available for exact receipt recovery.
+    func recordInactiveInstallation(_ sourceID: UUID) throws {
+        try Task.checkCancellation()
+        try database.execute("UPDATE source_state SET inactive = 1 WHERE source_id = ?", [.text(sourceID.uuidString.lowercased())])
+        let setup = try confirmedSource(sourceID)
+        do {
+            try validateSource(setup)
+        } catch JournalError.sourceRevoked {
+            // The application has persisted its installation marker and retired pending account readings.
+        }
+    }
+
+    private func confirmedSource(_ sourceID: UUID) throws -> SourceSetup {
         try Task.checkCancellation()
         let rows = try database.query(
-            Self.sourceSetupSelection + " WHERE source_id = ?", [.text(sourceID.uuidString.lowercased())]
+            Self.sourceSetupSelection() + " WHERE source_id = ?", [.text(sourceID.uuidString.lowercased())]
         ) { try Self.decodeSetup($0, scope: scope) }
         guard let setup = rows.first else { throw JournalError.unknownSource }
-        guard let binding = setup.binding else { throw JournalError.corruptJournal }
-        guard try Contract.source(binding, localID: setup.localID, scope: scope).revokedAt == nil else { throw JournalError.sourceRevoked }
+        guard setup.binding != nil else { throw JournalError.corruptJournal }
         return setup
     }
 }
@@ -175,13 +202,20 @@ extension DeliveryJournal {
 
 extension DeliveryJournal {
     private static var maximumSources: Int64 { 512 }
-    private static var sourceSetupSelection: String { """
+    static func validateLegacySources(in database: DeliverySQLite, scope: Scope) throws {
+        _ = try database.query(sourceSetupSelection(legacy: true)) { statement in
+            _ = try decodeSetup(statement, scope: scope)
+        }
+    }
+
+    private static func sourceSetupSelection(legacy: Bool = false) -> String { """
         SELECT local_id,
             (SELECT definition FROM acquisition_query WHERE id = source_state.local_id AND local_id = source_state.local_id),
             binding, source_id, producer_system, length(privacy_key), typeof(privacy_key),
             length(installation_credential), typeof(installation_credential),
             (SELECT cursor FROM acquisition_query WHERE id = source_state.local_id AND local_id = source_state.local_id),
-            (SELECT conversion_instant FROM acquisition_query WHERE id = source_state.local_id AND local_id = source_state.local_id)
+            (SELECT conversion_instant FROM acquisition_query WHERE id = source_state.local_id AND local_id = source_state.local_id),
+            \(legacy ? "0" : "inactive")
         FROM source_state
         """ }
 
@@ -193,6 +227,7 @@ extension DeliveryJournal {
               keyType == "null" || (sqlite3_column_int64(statement, 5) == 32 && keyType == "blob"),
               (1...16_384).contains(sqlite3_column_bytes(statement, 1)) else { throw JournalError.corruptJournal }
         let query = try DeliverySQLite.blob(statement, 1)
+        var isRevoked = sqlite3_column_int(statement, 11) != 0
         var binding: Contract.SourceBinding?
         if sqlite3_column_type(statement, 2) != SQLITE_NULL {
             guard (1...16_384).contains(sqlite3_column_bytes(statement, 2)) else { throw JournalError.corruptJournal }
@@ -202,15 +237,16 @@ extension DeliveryJournal {
                 guard source.id.uuidString.lowercased() == (try DeliverySQLite.text(statement, 3)),
                       source.eventSystem.utf8.elementsEqual(try DeliverySQLite.text(statement, 4).utf8) else { throw JournalError.corruptJournal }
                 guard source.revokedAt != nil || sqlite3_column_int64(statement, 5) == 32 else { throw JournalError.corruptJournal }
+                isRevoked = isRevoked || source.revokedAt != nil
                 binding = decoded
             } catch {
                 throw JournalError.corruptJournal
             }
-        } else if sqlite3_column_type(statement, 3) != SQLITE_NULL || sqlite3_column_type(statement, 4) != SQLITE_NULL
+        } else if isRevoked || sqlite3_column_type(statement, 3) != SQLITE_NULL || sqlite3_column_type(statement, 4) != SQLITE_NULL
             || sqlite3_column_type(statement, 5) != SQLITE_NULL || sqlite3_column_type(statement, 9) != SQLITE_NULL
             || sqlite3_column_type(statement, 10) != SQLITE_NULL {
             throw JournalError.corruptJournal
         }
-        return SourceSetup(localID: localID, queryDefinition: query, binding: binding, scope: scope)
+        return SourceSetup(localID: localID, queryDefinition: query, binding: binding, isRevoked: isRevoked, scope: scope)
     }
 }

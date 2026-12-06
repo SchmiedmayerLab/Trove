@@ -119,6 +119,13 @@ extension HealthKitQueryDefinition {
             .required(profile: profile.rawValue, sourceTypeIdentifier: sourceTypeIdentifier)
         }
 
+        /// Measurement samples are skipped with an omission entry. A clinical record or CDA document is carried as its
+        /// unchanged source bytes and cannot be carried in part, so a refused document blocks its stream and stays
+        /// in HealthKit for a later build to read from the same anchor.
+        public var refusalPolicy: CollectionRefusalPolicy {
+            timeBasis == .measurementTime ? .omitRecord : .block
+        }
+
         /// The route toggle authorizes a workout companion; documents have their own source-bound profile scope.
         public var recordingProfile: String {
             self == .workoutRoute ? CollectionObservationProfile.healthKitRecording.rawValue : profile.rawValue

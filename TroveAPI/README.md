@@ -402,12 +402,16 @@ Publishing alone does not change these windows; participant adoption does.
 Withdrawal returns no windows. A collection snapshot is not an upload capability;
 the receiver rechecks every upload against current server authority.
 
-`ParticipantCollectionRefresh` discovers the complete enrollment set and retains
-all active plans atomically in the account/backend-bound delivery journal. Failed
-or partial discovery does not replace accepted plans. Known withdrawals are
-persisted immediately, including when a later plan request fails. Enrollment
-versions and observation times cannot move backward, and a delayed response cannot
-overwrite an intervening adoption or local stop.
+`ParticipantCollectionRefresh` discovers the complete enrollment set and retains all active plans atomically in the account/backend-bound delivery journal.
+Failed or partial discovery does not replace accepted plans.
+Known withdrawals are persisted immediately, including when a later plan request fails.
+When a study closes data collection, the journal stops collecting for its enrollment and continues sending queued records.
+A queued record leaves the journal when its submission proves that every targeted study has closed data collection.
+The proof binds the original bytes and exact consent and output targets to the submitting source and installation.
+A 410 without matching proof leaves the record and any attachments queued for retry.
+A record targeting an open study is admitted for that study when its open targets cover the submitted outputs.
+Incomplete coverage leaves the record queued.
+Enrollment versions and observation times cannot move backward, and a delayed response cannot overwrite an intervening adoption or local stop.
 
 `collectionState()` restores these plans without a network request or elapsed-time
 lease. `snapshot.active(at:)` excludes enrollments at their retained exclusive end. Observation time is not a lease, and resolved historical bounds never
@@ -658,9 +662,35 @@ One query delta can stage up to 128 independently identified events atomically;
 conversion or storage failure in any member rolls back the entire group and cursor.
 Stale checkpoint snapshots cannot stage another event. Failed transactions advance
 neither the cursor nor local queue ordering. Established journals must
-be opened explicitly and are never silently recreated. Journal format 20 upgrades
-formats 17 to 19 in place with additive tables, leaving queued work intact; earlier
+be opened explicitly and are never silently recreated. Journal format 23 upgrades
+formats 17 to 20 in place with additive tables, leaving queued work intact; earlier
 or unknown formats fail with `unsupportedFormat` without modification or deletion.
+
+### Omitted Records
+
+Each stream has a refusal policy, `CollectionRefusalPolicy`, for a source record its
+converter refuses. HealthKit measurement streams and the Withings route use
+`omitRecord`: the record is skipped and an omission entry is retained with the
+registered diagnostic code, the element it applies to, the record's native identity,
+stream and measured interval, and the consents whose windows select it. Clinical
+records, CDA documents and SensorKit use `block`: the cursor stays before the record
+and the stream stops, because a document is carried only as its unchanged source
+bytes and a SensorKit batch only as one unit with its replay evidence. A refusal of a
+stream's source type, graph or identity blocks the stream under either policy, so a
+configuration fault never turns into one omission per record. A record Grove converts with
+warnings is staged and also retained as a `fields-omitted` entry with each warning's
+code and location. An omission never contains a source value.
+
+Omissions commit in the staging transaction with the payloads and the cursor of the
+same page; an identical omission keeps its one entry. Their logical bytes count
+toward the journal budget, and `maximumOmissions` (4,096 by default) bounds their
+number; reaching either refuses the page without advancing the cursor. Each drain
+pass uploads ready entries per source with the installation headers through
+`submitParticipantOmissions`. A verified receipt removes the local entry; a
+transient failure defers it with the event backoff, and any other refusal blocks it
+and keeps it for inspection (`omissionStatus(for:)`, `hasBlockedOmissions()`).
+Omissions are separate from retractions, withdrawals and capacity refusals, which
+keep their own behavior.
 
 The caller owns source registration, FHIR transformation, authenticated transport
 and bounded source queries. Register an immutable query definition with each
@@ -716,7 +746,10 @@ discards work.
 Packing checks both base64 length and the complete encoded envelope, including
 consent intent and original entry addresses, and flushes before crossing a bound,
 changing source or kind, or encountering another version of a packed source record. A short,
-extra or malformed batch result list retains every member with backoff. Complete
+extra or malformed batch result list retains every member with backoff. The
+`EventBatchResponseLimit` client middleware, which the app's client includes, stops
+reading a batch response after 256 KiB before decoding it; the members then stay
+queued with backoff. Complete
 receipts are verified against their original positional commitments; one invalid
 receipt cannot retire another event. Any 401 in a batch stops that instance before
 storing the response's sibling receipts. Accepted receipts can still be recovered

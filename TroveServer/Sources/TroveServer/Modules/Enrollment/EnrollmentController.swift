@@ -16,6 +16,9 @@ extension Controller {
     ) async throws -> Operations.GetStudiesStudyIdEnrollments.Output {
         let studyId = try input.path.studyId.requireId()
         let enrollments = try await enrollmentService.listEnrollments(studyId: studyId)
-        return .ok(.init(body: .json(try enrollments.map { try .init($0) })))
+        let responses = try await Components.Schemas.EnrollmentResponse.list(
+            enrollments, on: enrollmentService.repository.database
+        )
+        return .ok(.init(body: .json(responses)))
     }
 }

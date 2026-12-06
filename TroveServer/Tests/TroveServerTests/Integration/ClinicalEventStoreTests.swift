@@ -442,7 +442,9 @@ extension ClinicalEventStoreTests {
             reviewedRevision: presentation.revision,
             presentationProof: .init(presentationID: presentation.presentationID, locale: presentation.locale, digest: presentation.digest),
             userResponses: .init(toggles: ["agree": true]),
-            pdfData: Data("%PDF-1.4 Synthetic consent evidence".utf8)
+            pdfData: Data("%PDF-1.4 Synthetic consent evidence".utf8),
+            reviewedBundleDigest: ConsentRequestFixtures.bundleDigest(on: app.db, enrollmentID: enrollmentID, revision: revision),
+            clientCapabilities: ConsentRequestFixtures.capabilities
         )
     }
 

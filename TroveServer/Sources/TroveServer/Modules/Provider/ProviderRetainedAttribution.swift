@@ -54,6 +54,7 @@ struct ProviderRetainedAttribution: Sendable {
         }
         let authorized = try await ProviderWorkerAuthority.Authorized(
             registrationID: connection.registrationID,
+            connection: connection,
             source: source,
             audit: self.worker.audit(participantID: connection.participantID, on: transaction),
             demands: demands
