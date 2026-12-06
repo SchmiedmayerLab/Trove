@@ -256,6 +256,14 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /studies/{studyId}/enrollments`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/enrollments/get`.
     func getStudiesStudyIdEnrollments(_ input: Operations.GetStudiesStudyIdEnrollments.Input) async throws -> Operations.GetStudiesStudyIdEnrollments.Output
+    /// Read participant status for study operations
+    ///
+    /// Requires interactive researcher membership and data-reader access in the study group. Ordered by enrollment ID. Pass nextAfter as after on the same study. Each page is a live, audited projection of task counts and collection delivery for the study. It reports only outputs, omissions and assignments of this study, and states no adherence judgment about collection.
+    ///
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/participants`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/participants/get(getStudyParticipantStatus)`.
+    func getStudyParticipantStatus(_ input: Operations.GetStudyParticipantStatus.Input) async throws -> Operations.GetStudyParticipantStatus.Output
     /// List all components for a study
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/components`.
@@ -1412,6 +1420,24 @@ extension APIProtocol {
     ) async throws -> Operations.GetStudiesStudyIdEnrollments.Output {
         try await getStudiesStudyIdEnrollments(Operations.GetStudiesStudyIdEnrollments.Input(
             path: path,
+            headers: headers
+        ))
+    }
+    /// Read participant status for study operations
+    ///
+    /// Requires interactive researcher membership and data-reader access in the study group. Ordered by enrollment ID. Pass nextAfter as after on the same study. Each page is a live, audited projection of task counts and collection delivery for the study. It reports only outputs, omissions and assignments of this study, and states no adherence judgment about collection.
+    ///
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/participants`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/participants/get(getStudyParticipantStatus)`.
+    public func getStudyParticipantStatus(
+        path: Operations.GetStudyParticipantStatus.Input.Path,
+        query: Operations.GetStudyParticipantStatus.Input.Query = .init(),
+        headers: Operations.GetStudyParticipantStatus.Input.Headers = .init()
+    ) async throws -> Operations.GetStudyParticipantStatus.Output {
+        try await getStudyParticipantStatus(Operations.GetStudyParticipantStatus.Input(
+            path: path,
+            query: query,
             headers: headers
         ))
     }

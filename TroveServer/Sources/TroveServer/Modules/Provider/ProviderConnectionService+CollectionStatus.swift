@@ -31,9 +31,13 @@ extension ProviderConnectionService {
 
     /// Reports one exact source's latest attempt, never a claim that every source on the account is caught up.
     static func collectionAttempt(_ connection: ProviderConnection, on database: any Database) async throws -> CollectionAttempt? {
+        try await collectionAttempt(connectionID: connection.id, nextAttempt: connection.nextAttempt, on: database)
+    }
+
+    static func collectionAttempt(connectionID: UUID, nextAttempt: Date, on database: any Database) async throws -> CollectionAttempt? {
         guard let row = try await ProviderSQL.sql(database)
             .raw("""
-                SELECT last_source_token, outcome, failure_kind FROM provider_worker_states WHERE connection_id = \(bind: connection.id)
+                SELECT last_source_token, outcome, failure_kind FROM provider_worker_states WHERE connection_id = \(bind: connectionID)
                 """)
             .first() else { return nil }
         let source = try row.decode(column: "last_source_token", as: String.self)
@@ -46,7 +50,7 @@ extension ProviderConnectionService {
         case "failed": outcome = try failureOutcome(row.decode(column: "failure_kind", as: String.self))
         default: throw ProviderFailure.unavailable
         }
-        return .init(sourceTypeIdentifier: source, outcome: outcome, nextAttempt: connection.nextAttempt)
+        return .init(sourceTypeIdentifier: source, outcome: outcome, nextAttempt: nextAttempt)
     }
 
     private static func failureOutcome(_ kind: String) throws -> CollectionAttempt.Outcome {

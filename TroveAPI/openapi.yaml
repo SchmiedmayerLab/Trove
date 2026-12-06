@@ -1099,6 +1099,36 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /studies/{studyId}/participants:
+    get:
+      operationId: getStudyParticipantStatus
+      tags: [Studies]
+      summary: Read participant status for study operations
+      description: >
+        Requires interactive researcher membership and data-reader access in the study group. Ordered by
+        enrollment ID. Pass nextAfter as after on the same study. Each page is a live, audited projection of
+        task counts and collection delivery for the study. It reports only outputs, omissions and assignments
+        of this study, and states no adherence judgment about collection.
+      parameters:
+        - $ref: '#/components/parameters/StudyId'
+        - name: after
+          in: query
+          schema: {type: string, format: uuid}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 25, default: 10}
+      responses:
+        '200':
+          description: Authorized participant status page
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: [no-store]}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StudyParticipantStatusPage'}
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
   /studies/{studyId}/components:
     parameters:
       - $ref: '#/components/parameters/DelegationId'
@@ -6650,6 +6680,159 @@ components:
         nodeCount:
           type: integer
           minimum: 1
+
+    StudyParticipantStatusPage:
+      type: object
+      additionalProperties: false
+      required: [studyId, computedAt, items]
+      properties:
+        studyId: {type: string, format: uuid}
+        computedAt:
+          type: string
+          format: date-time
+          description: The server time at which every item on this page was calculated.
+        items:
+          type: array
+          maxItems: 25
+          items: {$ref: '#/components/schemas/StudyParticipantStatus'}
+        nextAfter: {type: string, format: uuid}
+
+    StudyParticipantStatus:
+      type: object
+      additionalProperties: false
+      required: [enrollmentId, currentRevision, latestPublishedRevision, state]
+      description: >
+        Status of one enrollment. A withdrawn enrollment carries no consent, task or collection details.
+      properties:
+        enrollmentId: {type: string, format: uuid}
+        currentRevision: {type: integer}
+        latestPublishedRevision: {type: integer}
+        state: {type: string, enum: [awaitingConsent, active, ended, withdrawn]}
+        consent: {$ref: '#/components/schemas/StudyParticipantConsentStatus'}
+        tasks: {$ref: '#/components/schemas/StudyParticipantTaskStatus'}
+        collection:
+          type: array
+          maxItems: 512
+          description: >
+            One expected data window per collection requirement of the adopted consent, in the publication's
+            requirement order. An empty array means the adopted consent has no collection requirement.
+          items: {$ref: '#/components/schemas/StudyParticipantCollectionStatus'}
+
+    StudyParticipantConsentStatus:
+      type: object
+      additionalProperties: false
+      required: [consentId, publicationId, acceptedAt]
+      properties:
+        consentId: {type: string, format: uuid}
+        publicationId: {type: string, format: uuid}
+        acceptedAt: {type: string, format: date-time}
+
+    StudyParticipantTaskStatus:
+      type: object
+      additionalProperties: false
+      required: [watermark, computedThrough, due, completedDue, completed, completedOnTime, completedLate, missed, open, failed, excused, cancelled, upcoming]
+      description: >
+        Counts over the enrollment's materialized assignments. Every assignment is required work. An assignment
+        is due once its scheduled due time is at or before computedThrough. Assignments scheduled at or after the
+        enrollment end or the close of data collection, assignments still open when either ends, and unstarted
+        assignments that fell due during a study pause count as cancelled. Due excludes excused and cancelled assignments and keeps missed, failed and open ones,
+        so completedDue over due is the adherence ratio. Completed and failed include outcomes recorded before
+        the due time.
+      properties:
+        watermark:
+          type: integer
+          format: int64
+          description: The participant task stream version that includes every assignment and outcome counted here.
+        computedThrough:
+          type: string
+          format: date-time
+          description: >
+            The time the counts are evaluated at: the enrollment end or the close of data collection once it has
+            passed, otherwise computedAt.
+        assignedThrough:
+          type: string
+          format: date-time
+          description: >
+            Latest scheduled due time among the materialized assignments. Assignments are materialized ahead when
+            the participant app synchronizes; work scheduled later is not yet counted.
+        due: {type: integer, description: Adherence denominator.}
+        completedDue: {type: integer, description: Accepted completions included in due. Adherence numerator.}
+        completed: {type: integer}
+        completedOnTime:
+          type: integer
+          description: Completions accepted before the assignment's cutoff, or of an assignment without cutoff.
+        completedLate:
+          type: integer
+          description: Completions authored within the performance window and accepted at or after its cutoff.
+        missed:
+          type: integer
+          description: Due assignments without outcome whose cutoff has passed. They remain in due.
+        open:
+          type: integer
+          description: Due assignments without outcome whose performance window is still open.
+        failed: {type: integer}
+        excused: {type: integer}
+        cancelled: {type: integer}
+        upcoming:
+          type: integer
+          description: Assignments without outcome that are not yet due while the enrollment is open.
+
+    StudyParticipantCollectionStatus:
+      type: object
+      additionalProperties: false
+      required: [sourceKind, profile, requirement, expectedFrom, state, refusedRecords]
+      description: >
+        Delivery status of one expected data window. It describes what reached the study, not whether the
+        participant generated data: missing data and unknown sources never state non-adherence.
+      properties:
+        sourceKind: {type: string, enum: [participant-app, server-worker]}
+        sourceTypeIdentifier: {type: string}
+        profile: {type: string}
+        requirement: {type: string, enum: [required, optional]}
+        expectedFrom: {type: string, format: date-time}
+        expectedUntil:
+          type: string
+          format: date-time
+          description: >
+            End of the window, exclusive. A later adoption, the enrollment end and closed data collection end it.
+            Omitted while the window is open-ended.
+        state:
+          type: string
+          enum: [notExpected, noDataYet, delayed, knownFailure, delivered, unknown]
+          description: >
+            `notExpected`: the window has not started or is empty, so no data is expected.
+            `noDataYet`: the window started and nothing was accepted, and the source shows no delay or failure.
+            For an ended window, the participant app synchronized after its end or the provider was checked through it.
+            `delayed`: nothing was accepted, and either the window ended before the source synchronized or was
+            checked past its end, or the provider postponed collection of the stream. An open window becomes
+            delayed only through provider postponement.
+            `knownFailure`: a recorded failure affects the window; see failure. A source failure takes precedence
+            over delivery while the window is not complete.
+            `delivered`: at least one output of the window reached the study.
+            `unknown`: no source for the window is known, or its outputs could also belong to another provider
+            registration's window, so its delivery cannot be assessed.
+        failure:
+          type: string
+          enum: [sourceRevoked, providerDisconnected, reauthorizationRequired, providerError, recordsRefused]
+          description: >
+            Present only with knownFailure. `sourceRevoked`: every participant app source of the window's
+            repository was revoked before the window ended, or before the app synchronized past its end.
+            `providerDisconnected` and `reauthorizationRequired`: the provider connection cannot
+            collect. `providerError`: the last provider attempt for this source type failed. `recordsRefused`:
+            collection refused records of the window and none was accepted.
+        lastDeliveryAt:
+          type: string
+          format: date-time
+          description: Most recent time the study was granted a current output of this window that it may read.
+        acceptedThrough:
+          type: string
+          format: date-time
+          description: >
+            Provider sources only. End of contiguous completed provider scan coverage of the window, measuring
+            scan progress, not proof that every expected sample exists.
+        refusedRecords:
+          type: integer
+          description: Records of the window that collection refused for this study's consent.
 
     StudyTaskPage:
       type: object
