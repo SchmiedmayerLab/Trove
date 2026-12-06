@@ -1001,6 +1001,10 @@ outputs or references. `RECORDING_MAX_STORED_BYTES`,
 `RECORDING_MAX_SOURCE_BYTES` and `RECORDING_MAX_DOWNLOAD_BYTES` are independent.
 No setting authorizes collection, grants study access, or splits a source record.
 
-Larger options are bounded implementation choices, not measured memory guarantees. Complete-record and combined compressed
-recording/backlog workload evidence is needed when selecting deployment values;
-chunked storage measurements alone do not establish JSON graph memory use.
+The [synthetic client backlog run](../TroveAPI/README.md#collection-capacity)
+used envelopes up to 4,225,283 bytes and four records per batch. The
+default 6 MiB envelope and 16-record batch cover that workload. The
+96 MiB recording upload tests above kept server resident growth below
+64 MiB on Linux. These exercise journal packing and chunked transfer.
+Measure whole-record graph processing and combined compressed-recording
+and backlog behavior when selecting larger deployment values.
