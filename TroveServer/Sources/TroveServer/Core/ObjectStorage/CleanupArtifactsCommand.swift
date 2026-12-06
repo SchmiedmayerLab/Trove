@@ -12,36 +12,40 @@ import Vapor
 /// Uses restricted database and cleanup-capable storage credentials; not exposed through HTTP.
 struct CleanupArtifactsCommand: AsyncCommand {
     struct Signature: CommandSignature {
-        @Option(name: "limit", help: "Maximum artifacts to process (1–100; default 100).") var limit: Int?
+        @Option(name: "limit", help: "Maximum artifacts and export attempts per sweep (1–100 each; default 100).") var limit: Int?
     }
+
+    static let name = "cleanup-artifacts"
 
     let auditConfiguration: AuditConfiguration
 
     var help: String {
-        "Remove expired, unaccepted artifacts while retaining durable recovery records, and derived artifacts no kind reads."
+        "Remove expired unaccepted artifacts, unreferenced export objects and unused derived artifacts."
     }
 
     func run(using context: CommandContext, signature: Signature) async throws {
         let limit = signature.limit ?? 100
         guard (1...100).contains(limit) else { throw ArtifactStore.Failure.invalidCleanupBatch }
-        let storage = try ObjectStorageService(provider: S3ObjectStorageProvider(application: context.application, config: .init()))
-        let report: ArtifactCleanupReport
+        let database = context.application.db(.psql)
+        let provider = try S3ObjectStorageProvider(application: context.application, config: .init())
+        let storage = ObjectStorageService(provider: provider)
+        let failed: Int
         do {
-            report = try await ArtifactStore(database: context.application.db(.psql), storage: storage)
+            let artifacts = try await ArtifactStore(database: database, storage: storage)
                 .cleanup(limit: limit, auditContext: .artifactCleanup(configuration: auditConfiguration))
-        } catch {
-            try? await storage.shutdown()
-            throw error
-        }
-        context.console.print("Artifact cleanup: \(report.deleted) delete requests completed; \(report.failed) failed.")
-        do {
+            context.console.print("Artifact cleanup: \(artifacts.deleted) delete requests completed; \(artifacts.failed) failed.")
+            let attempts = try await StudyExportExecution.cleanup(on: database, limit: limit) { prefix in
+                try await provider.deletePrefix(prefix)
+            }
+            context.console.print("Study export cleanup: \(attempts.deleted) attempts swept; \(attempts.failed) failed.")
             let swept = try await DerivedArtifactCache(storage: storage).sweep()
             context.console.print("Derived artifact sweep: \(swept) unreachable entries deleted.")
+            failed = artifacts.failed + attempts.failed
         } catch {
             try? await storage.shutdown()
             throw error
         }
         try await storage.shutdown()
-        guard report.failed == 0 else { throw ServerError.internalServerError("Artifact cleanup requires retry") }
+        guard failed == 0 else { throw ServerError.internalServerError("Artifact cleanup requires retry") }
     }
 }

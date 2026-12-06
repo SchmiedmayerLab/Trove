@@ -186,7 +186,7 @@ class BackupRestoreTests(unittest.TestCase):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 checkpoint = object.__new__(RestoreCheckpoint)
                 checkpoint.evidence = Path(directory)
-                checkpoint.env = {"DATABASE_USERNAME": "restricted-fixture"}
+                cleanup_env = {"DATABASE_USERNAME": "restricted_cleanup_fixture"}
                 checkpoint.bucket = "owned"
                 checkpoint.summary = {}
                 checkpoint.assert_stopped = Mock()
@@ -200,15 +200,15 @@ class BackupRestoreTests(unittest.TestCase):
                                                                               "application/pdf", {})):
                     if failure:
                         with self.assertRaises(RuntimeError):
-                            checkpoint.check_artifact_cleanup(artifacts, retained)
+                            checkpoint.check_artifact_cleanup(artifacts, retained, cleanup_env=cleanup_env)
                         self.assertNotIn("interruptedArtifactRecovery", checkpoint.summary)
                     else:
-                        checkpoint.check_artifact_cleanup(artifacts, retained)
+                        checkpoint.check_artifact_cleanup(artifacts, retained, cleanup_env=cleanup_env)
                         self.assertEqual(checkpoint.run.call_count, 2)
                         self.assertEqual(checkpoint.summary["interruptedArtifactRecovery"]["cleanupAudits"], 8)
                         for call in checkpoint.run.call_args_list:
                             self.assertEqual(call.args[0][1:], ["cleanup-artifacts", "--limit", "100"])
-                            self.assertEqual(call.kwargs["env"], checkpoint.env)
+                            self.assertEqual(call.kwargs["env"], cleanup_env)
                         checkpoint.s3.return_value.put_object.assert_called_once()
 
     def test_missing_empty_oversized_symlink_and_changed_files_are_rejected(self):

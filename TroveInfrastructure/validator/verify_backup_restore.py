@@ -203,7 +203,8 @@ class RestoreCheckpoint(Checkpoint):
                                       ContentType="application/pdf")
         return artifacts
 
-    def check_artifact_cleanup(self, artifacts: tuple[InterruptedArtifact, ...], retained: list[BackupObject]) -> None:
+    def check_artifact_cleanup(self, artifacts: tuple[InterruptedArtifact, ...], retained: list[BackupObject],
+                               *, cleanup_env: dict[str, str]) -> None:
         self.assert_stopped()
         identifiers = ",".join(f"'{artifact.identifier}'" for artifact in artifacts)
         require(len(artifacts) == 4 and len({item.identifier for item in artifacts}) == 4,
@@ -220,7 +221,7 @@ class RestoreCheckpoint(Checkpoint):
                 self.sql(f"UPDATE stored_artifacts SET cleanup_after=now() - interval '1 second' "
                          f"WHERE id IN ({identifiers});")
             output = self.run([str(self.evidence / "TroveServer"), "cleanup-artifacts", "--limit", "100"],
-                              env=self.env, log=f"artifact-cleanup-{sweep}.log")
+                              env=cleanup_env, log=f"artifact-cleanup-{sweep}.log")
             (self.evidence / f"artifact-cleanup-{sweep}.stdout.log").write_bytes(output)
             require(self.sql(f"SELECT count(*) FROM stored_artifacts WHERE id IN ({identifiers}) "
                              "AND state='discarding' AND last_deleted_at IS NOT NULL AND cleanup_after > now();") == "4",
@@ -353,7 +354,9 @@ class RestoreCheckpoint(Checkpoint):
         require(all(not item["State"]["Running"] for item in json.loads(self.run(["docker", "inspect", *originals]))),
                 "Original stores are still available")
         interrupted_keys = {item.key for item in interrupted}
-        self.check_artifact_cleanup(interrupted, [item for item in objects if item["key"] not in interrupted_keys])
+        cleanup_login = self.provision_database_login(self.name + "_cleanup", "synthetic-" + uuid.uuid4().hex, cleanup=True)
+        self.check_artifact_cleanup(interrupted, [item for item in objects if item["key"] not in interrupted_keys],
+                                    cleanup_env={**self.env, **cleanup_login})
         self.assert_stopped()
         self.summary["restore"] = {"databaseSHA256": digest, "databaseBytes": dump.stat().st_size,
             "objects": len(objects), "objectBytes": sum(item["bytes"] for item in objects),

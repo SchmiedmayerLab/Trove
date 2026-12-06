@@ -65,6 +65,14 @@ update. Credential rotation requires a coordinated operator run and serving rest
 refreshing a Secret alone does not change existing process environments or passwords
 in PostgreSQL.
 
+## Artifact Cleanup
+
+Provision a distinct cleanup login with the same grant script and `DATABASE_RUNTIME_CLEANUP=true`.
+Provide its credentials only to the process that runs `TroveServer cleanup-artifacts`.
+The command checks that the login can claim abandoned export attempts and update artifact cleanup state.
+It uses the same database and object storage locations as the serving process.
+The backup and restore verifier provisions a separate cleanup login after it authorizes the restored database.
+
 ## Verification
 
 Install `TroveInfrastructure/tools/requirements.txt` with `--require-hashes` in a local Python environment
