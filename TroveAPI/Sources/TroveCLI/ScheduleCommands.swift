@@ -46,7 +46,7 @@ struct ListSchedules: AsyncParsableCommand {
     @Option(help: "The component ID.", transform: CLIInput.uuid) var component: UUID
 
     mutating func run() async throws {
-        let client = try connection.client()
+        let client = try await connection.client()
         try CLIInput.write(try await client.listSchedules(study, component: component, delegation: draft.delegation))
     }
 }
@@ -63,7 +63,7 @@ struct AddSchedule: AsyncParsableCommand {
 
     mutating func run() async throws {
         let input = try CLIInput.decode(Components.Schemas.ComponentScheduleInput.self, file: file)
-        let client = try connection.client()
+        let client = try await connection.client()
         try CLIInput.write(try await client.addSchedule(study, component: component, revision: revision, delegation: draft.delegation, input: input))
     }
 }
@@ -81,7 +81,7 @@ struct ReplaceSchedule: AsyncParsableCommand {
 
     mutating func run() async throws {
         let input = try CLIInput.decode(Components.Schemas.ComponentScheduleInput.self, file: file)
-        let client = try connection.client()
+        let client = try await connection.client()
         try CLIInput.write(try await client.replaceSchedule(
             study, component: component, schedule: schedule, revision: revision, delegation: draft.delegation, input: input
         ))

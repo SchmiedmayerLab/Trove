@@ -40,6 +40,21 @@ jobs:
           PACKAGE_PATH: ${{ inputs.path }}
           ARTIFACT_NAME: ${{ inputs.artifact-name }}
         run: bash scripts/check swift "$PACKAGE_PATH" "$ARTIFACT_NAME"
+      - name: Check generated Swift client and types against the API contract
+        if: inputs.path == 'TroveAPI'
+        working-directory: TroveAPI
+        run: |
+          set -eu
+          for target in client types; do
+            case "$target" in
+              client) checked=Sources/TroveAPIClient/Generated ;;
+              types) checked=Sources/TroveAPITypes/Generated ;;
+            esac
+            generated="$(mktemp -d)"
+            swift run --force-resolved-versions swift-openapi-generator generate openapi.yaml \
+              --config "openapi-generator-config-$target.yaml" --output-directory "$generated"
+            diff -ru --exclude='*.license' "$checked" "$generated"
+          done
       - name: Upload package diagnostics
         if: success() || failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
