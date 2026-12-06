@@ -8,6 +8,7 @@
 
 import Fluent
 import FluentPostgresDriver
+import FluentSQLiteDriver
 import Foundation
 import Grove
 import SQLKit
@@ -101,6 +102,21 @@ final class StudyRepository: Module, Sendable {
         } else {
             // SQLite has no row-level FOR UPDATE; acquire its writer lock before reading.
             try await sql.raw("UPDATE studies SET id = id WHERE id = \(bind: id)").run()
+        }
+        guard let study = try await Study.find(id, on: transaction) else {
+            throw ServerError.notFound(resource: "Study", identifier: id.uuidString)
+        }
+        return study
+    }
+
+    /// Keeps the study and its group stable until the caller's disclosure audit commits.
+    func studyForDisclosure(id: UUID, on transaction: any Database) async throws -> Study {
+        guard transaction.inTransaction else { throw AuditError.transactionRequired }
+        guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        if transaction is any PostgresDatabase {
+            _ = try await sql.raw("SELECT id FROM studies WHERE id = \(bind: id) FOR SHARE").first()
+        } else if !(transaction is any SQLiteDatabase) {
+            throw AuditError.unsupportedDatabase
         }
         guard let study = try await Study.find(id, on: transaction) else {
             throw ServerError.notFound(resource: "Study", identifier: id.uuidString)

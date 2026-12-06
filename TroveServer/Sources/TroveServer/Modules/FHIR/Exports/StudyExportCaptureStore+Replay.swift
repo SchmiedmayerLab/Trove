@@ -1,0 +1,56 @@
+// SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+// SPDX-License-Identifier: MIT
+
+import FluentSQLiteDriver
+import Foundation
+import SQLKit
+
+
+extension StudyExportCaptureStore {
+    struct Replay: Sendable {
+        private let sql: any SQLDatabase
+
+        nonisolated(nonsending) static func with(_ body: (Replay) async throws -> Void) async throws {
+            // An empty SQLite filename creates a private temporary database that SQLite deletes on close.
+            let connection = try await SQLiteConnection.open(storage: .file(path: ""))
+            let sql = connection.sql(queryLogLevel: nil)
+            do {
+                try await sql.raw("PRAGMA temp_store = FILE").run()
+                try await sql.raw("PRAGMA cache_size = -256").run()
+                // This index is discarded on any error, so it needs no rollback journal.
+                try await sql.raw("PRAGMA journal_mode = OFF").run()
+                try await sql.raw("""
+                    CREATE TABLE enrollment_ends (enrollment TEXT PRIMARY KEY, captured_end REAL) WITHOUT ROWID
+                    """)
+                    .run()
+                try await body(Replay(sql: sql))
+            } catch {
+                // The future overload submits cleanup even when the replay task is cancelled.
+                try? await connection.close().get()
+                throw error
+            }
+            try await connection.close().get()
+        }
+
+        func validateEnds(_ page: [(enrollment: UUID, end: Date?)]) async throws {
+            guard !page.isEmpty else {
+                return
+            }
+            var values: SQLQueryString = ""
+            for (index, entry) in page.enumerated() {
+                if index > 0 { values += ", " }
+                values += "(\(bind: entry.enrollment), \(bind: entry.end?.timeIntervalSinceReferenceDate))"
+            }
+            // IS compares the decoded seconds exactly and also treats two missing ends as equal.
+            // A mismatch returns no row, including between two entries in this same page.
+            let matches = try await sql.raw("""
+                INSERT INTO enrollment_ends (enrollment, captured_end) VALUES \(values)
+                ON CONFLICT (enrollment) DO UPDATE SET captured_end = excluded.captured_end
+                WHERE enrollment_ends.captured_end IS excluded.captured_end
+                RETURNING 1
+                """)
+                .all()
+            guard matches.count == page.count else { throw ServerError.unexpectedError }
+        }
+    }
+}

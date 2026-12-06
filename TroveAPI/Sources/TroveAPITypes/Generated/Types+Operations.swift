@@ -2771,7 +2771,7 @@ public enum Operations {
     }
     /// Capture the membership of a frozen study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A repeated requestId returns the same export; the same requestId with other versions receives 409.
+    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A repeated requestId with the same versions and normalized scope returns the same export. Reusing the ID with different versions or scope returns 409.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports`.
@@ -3143,9 +3143,9 @@ public enum Operations {
             }
         }
     }
-    /// Write the NDJSON file of a captured study export once
+    /// Prepare the archive of a captured study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. Executing a ready export returns its manifest without writing again.
+    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. Executing a ready export returns its manifest without writing again. With background preparation the server commits the request and returns before archive creation. Read the export manifest for preparation status. The worker rechecks the requester's current authority on each attempt and before making the archive available.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/execution`.
@@ -3173,6 +3173,21 @@ public enum Operations {
                 }
             }
             public var path: Operations.ExecuteStudyExport.Input.Path
+            /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/execution/POST/query`.
+            public struct Query: Sendable, Hashable {
+                /// Return the current manifest and let a worker prepare the archive. Set false to wait for synchronous preparation.
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/execution/POST/query/background`.
+                public var background: Swift.Bool?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - background: Return the current manifest and let a worker prepare the archive. Set false to wait for synchronous preparation.
+                public init(background: Swift.Bool? = nil) {
+                    self.background = background
+                }
+            }
+            public var query: Operations.ExecuteStudyExport.Input.Query
             /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/execution/POST/header`.
             public struct Headers: Sendable, Hashable {
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ExecuteStudyExport.AcceptableContentType>]
@@ -3189,12 +3204,15 @@ public enum Operations {
             ///
             /// - Parameters:
             ///   - path:
+            ///   - query:
             ///   - headers:
             public init(
                 path: Operations.ExecuteStudyExport.Input.Path,
+                query: Operations.ExecuteStudyExport.Input.Query = .init(),
                 headers: Operations.ExecuteStudyExport.Input.Headers = .init()
             ) {
                 self.path = path
+                self.query = query
                 self.headers = headers
             }
         }
@@ -3538,9 +3556,9 @@ public enum Operations {
             }
         }
     }
-    /// Download the NDJSON file of a ready study export
+    /// Download the tar archive of a ready study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409. The bytes are the stored file after its SHA-256 check.
+    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409. The download streams a stored tar archive with typed NDJSON, study definitions, a codebook, and a manifest of file checksums. Each stored segment is verified before it is streamed.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}/download`.
@@ -3719,6 +3737,951 @@ public enum Operations {
             public static var allCases: [Self] {
                 [
                     .binary,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Close browser archive downloads for the current session
+    ///
+    /// Requires the current interactive Keycloak account, client, issuer and session. Closes the session to new browser archive grants and cancels unreleased transfers before acknowledging the operation. An already accepted release may finish. Repeating this operation is safe. The operation grants no study access.
+    ///
+    ///
+    /// - Remark: HTTP `POST /exports/browser-downloads/close-session`.
+    /// - Remark: Generated from `#/paths//exports/browser-downloads/close-session/post(closeStudyExportBrowserDownloadSession)`.
+    public enum CloseStudyExportBrowserDownloadSession {
+        public static let id: Swift.String = "closeStudyExportBrowserDownloadSession"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/exports/browser-downloads/close-session/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CloseStudyExportBrowserDownloadSession.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CloseStudyExportBrowserDownloadSession.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.CloseStudyExportBrowserDownloadSession.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            public init(headers: Operations.CloseStudyExportBrowserDownloadSession.Input.Headers = .init()) {
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct NoContent: Sendable, Hashable {
+                /// Creates a new `NoContent`.
+                public init() {}
+            }
+            /// The session is closed to further browser archive releases
+            ///
+            /// - Remark: Generated from `#/paths//exports/browser-downloads/close-session/post(closeStudyExportBrowserDownloadSession)/responses/204`.
+            ///
+            /// HTTP response code: `204 noContent`.
+            case noContent(Operations.CloseStudyExportBrowserDownloadSession.Output.NoContent)
+            /// The session is closed to further browser archive releases
+            ///
+            /// - Remark: Generated from `#/paths//exports/browser-downloads/close-session/post(closeStudyExportBrowserDownloadSession)/responses/204`.
+            ///
+            /// HTTP response code: `204 noContent`.
+            public static var noContent: Self {
+                .noContent(.init())
+            }
+            /// The associated value of the enum case if `self` is `.noContent`.
+            ///
+            /// - Throws: An error if `self` is not `.noContent`.
+            /// - SeeAlso: `.noContent`.
+            public var noContent: Operations.CloseStudyExportBrowserDownloadSession.Output.NoContent {
+                get throws {
+                    switch self {
+                    case let .noContent(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "noContent",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//exports/browser-downloads/close-session/post(closeStudyExportBrowserDownloadSession)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Create a one-use browser archive grant
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/post(createStudyExportBrowserDownload)`.
+    public enum CreateStudyExportBrowserDownload {
+        public static let id: Swift.String = "createStudyExportBrowserDownload"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/POST/path/studyId`.
+                public var studyId: Components.Parameters.StudyId
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/POST/path/exportId`.
+                public var exportId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - studyId:
+                ///   - exportId:
+                public init(
+                    studyId: Components.Parameters.StudyId,
+                    exportId: Swift.String
+                ) {
+                    self.studyId = studyId
+                    self.exportId = exportId
+                }
+            }
+            public var path: Operations.CreateStudyExportBrowserDownload.Input.Path
+            /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CreateStudyExportBrowserDownload.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CreateStudyExportBrowserDownload.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.CreateStudyExportBrowserDownload.Input.Headers
+            /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.StudyExportBrowserArchive)
+            }
+            public var body: Operations.CreateStudyExportBrowserDownload.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.CreateStudyExportBrowserDownload.Input.Path,
+                headers: Operations.CreateStudyExportBrowserDownload.Input.Headers = .init(),
+                body: Operations.CreateStudyExportBrowserDownload.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.StudyExportBrowserGrant)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.StudyExportBrowserGrant {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.CreateStudyExportBrowserDownload.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.CreateStudyExportBrowserDownload.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// Browser archive transfer state
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/post(createStudyExportBrowserDownload)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.CreateStudyExportBrowserDownload.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.CreateStudyExportBrowserDownload.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/post(createStudyExportBrowserDownload)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Redeem the grant as a native browser attachment
+    ///
+    /// Uses the short-lived capability from the authenticated browser grant. Submit it only in the form body.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads/attachment`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/attachment/post(redeemStudyExportBrowserDownload)`.
+    public enum RedeemStudyExportBrowserDownload {
+        public static let id: Swift.String = "redeemStudyExportBrowserDownload"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/attachment/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/attachment/POST/path/studyId`.
+                public var studyId: Components.Parameters.StudyId
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/attachment/POST/path/exportId`.
+                public var exportId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - studyId:
+                ///   - exportId:
+                public init(
+                    studyId: Components.Parameters.StudyId,
+                    exportId: Swift.String
+                ) {
+                    self.studyId = studyId
+                    self.exportId = exportId
+                }
+            }
+            public var path: Operations.RedeemStudyExportBrowserDownload.Input.Path
+            /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/attachment/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RedeemStudyExportBrowserDownload.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RedeemStudyExportBrowserDownload.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.RedeemStudyExportBrowserDownload.Input.Headers
+            /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/attachment/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/attachment/POST/requestBody/content/application\/x-www-form-urlencoded`.
+                case urlEncodedForm(Components.Schemas.StudyExportBrowserCapability)
+            }
+            public var body: Operations.RedeemStudyExportBrowserDownload.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.RedeemStudyExportBrowserDownload.Input.Path,
+                headers: Operations.RedeemStudyExportBrowserDownload.Input.Headers = .init(),
+                body: Operations.RedeemStudyExportBrowserDownload.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/attachment/POST/responses/200/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/attachment/POST/responses/200/headers/Cache-Control`.
+                    @frozen public enum CacheControlPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/attachment/POST/responses/200/headers/Cache-Control`.
+                    public var cacheControl: Operations.RedeemStudyExportBrowserDownload.Output.Ok.Headers.CacheControlPayload
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/attachment/POST/responses/200/headers/Content-Disposition`.
+                    public var contentDisposition: Swift.String
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl:
+                    ///   - contentDisposition:
+                    public init(
+                        cacheControl: Operations.RedeemStudyExportBrowserDownload.Output.Ok.Headers.CacheControlPayload,
+                        contentDisposition: Swift.String
+                    ) {
+                        self.cacheControl = cacheControl
+                        self.contentDisposition = contentDisposition
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.RedeemStudyExportBrowserDownload.Output.Ok.Headers
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/attachment/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/attachment/POST/responses/200/content/application\/octet-stream`.
+                    case binary(OpenAPIRuntime.HTTPBody)
+                    /// The associated value of the enum case if `self` is `.binary`.
+                    ///
+                    /// - Throws: An error if `self` is not `.binary`.
+                    /// - SeeAlso: `.binary`.
+                    public var binary: OpenAPIRuntime.HTTPBody {
+                        get throws {
+                            switch self {
+                            case let .binary(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.RedeemStudyExportBrowserDownload.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                public init(
+                    headers: Operations.RedeemStudyExportBrowserDownload.Output.Ok.Headers,
+                    body: Operations.RedeemStudyExportBrowserDownload.Output.Ok.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Browser-managed tar attachment
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/attachment/post(redeemStudyExportBrowserDownload)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.RedeemStudyExportBrowserDownload.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.RedeemStudyExportBrowserDownload.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/attachment/post(redeemStudyExportBrowserDownload)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case binary
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/octet-stream":
+                    self = .binary
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .binary:
+                    return "application/octet-stream"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .binary,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Cancel an unreleased browser attachment
+    ///
+    /// Uses the short-lived capability from the authenticated browser grant. Submit it only in the form body.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads/cancel`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/cancel/post(cancelStudyExportBrowserDownload)`.
+    public enum CancelStudyExportBrowserDownload {
+        public static let id: Swift.String = "cancelStudyExportBrowserDownload"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/cancel/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/cancel/POST/path/studyId`.
+                public var studyId: Components.Parameters.StudyId
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/cancel/POST/path/exportId`.
+                public var exportId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - studyId:
+                ///   - exportId:
+                public init(
+                    studyId: Components.Parameters.StudyId,
+                    exportId: Swift.String
+                ) {
+                    self.studyId = studyId
+                    self.exportId = exportId
+                }
+            }
+            public var path: Operations.CancelStudyExportBrowserDownload.Input.Path
+            /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/cancel/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CancelStudyExportBrowserDownload.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CancelStudyExportBrowserDownload.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.CancelStudyExportBrowserDownload.Input.Headers
+            /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/cancel/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/cancel/POST/requestBody/content/application\/x-www-form-urlencoded`.
+                case urlEncodedForm(Components.Schemas.StudyExportBrowserCapability)
+            }
+            public var body: Operations.CancelStudyExportBrowserDownload.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.CancelStudyExportBrowserDownload.Input.Path,
+                headers: Operations.CancelStudyExportBrowserDownload.Input.Headers = .init(),
+                body: Operations.CancelStudyExportBrowserDownload.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct NoContent: Sendable, Hashable {
+                /// Creates a new `NoContent`.
+                public init() {}
+            }
+            /// Transfer control accepted
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/cancel/post(cancelStudyExportBrowserDownload)/responses/204`.
+            ///
+            /// HTTP response code: `204 noContent`.
+            case noContent(Operations.CancelStudyExportBrowserDownload.Output.NoContent)
+            /// Transfer control accepted
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/cancel/post(cancelStudyExportBrowserDownload)/responses/204`.
+            ///
+            /// HTTP response code: `204 noContent`.
+            public static var noContent: Self {
+                .noContent(.init())
+            }
+            /// The associated value of the enum case if `self` is `.noContent`.
+            ///
+            /// - Throws: An error if `self` is not `.noContent`.
+            /// - SeeAlso: `.noContent`.
+            public var noContent: Operations.CancelStudyExportBrowserDownload.Output.NoContent {
+                get throws {
+                    switch self {
+                    case let .noContent(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "noContent",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/cancel/post(cancelStudyExportBrowserDownload)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Read progress for the initiating session
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/get(getStudyExportBrowserDownload)`.
+    public enum GetStudyExportBrowserDownload {
+        public static let id: Swift.String = "getStudyExportBrowserDownload"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/GET/path/studyId`.
+                public var studyId: Components.Parameters.StudyId
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/GET/path/exportId`.
+                public var exportId: Swift.String
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/GET/path/downloadId`.
+                public var downloadId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - studyId:
+                ///   - exportId:
+                ///   - downloadId:
+                public init(
+                    studyId: Components.Parameters.StudyId,
+                    exportId: Swift.String,
+                    downloadId: Swift.String
+                ) {
+                    self.studyId = studyId
+                    self.exportId = exportId
+                    self.downloadId = downloadId
+                }
+            }
+            public var path: Operations.GetStudyExportBrowserDownload.Input.Path
+            /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.GetStudyExportBrowserDownload.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.GetStudyExportBrowserDownload.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.GetStudyExportBrowserDownload.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.GetStudyExportBrowserDownload.Input.Path,
+                headers: Operations.GetStudyExportBrowserDownload.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.StudyExportBrowserProgress)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.StudyExportBrowserProgress {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.GetStudyExportBrowserDownload.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.GetStudyExportBrowserDownload.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// Browser archive transfer state
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/get(getStudyExportBrowserDownload)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.GetStudyExportBrowserDownload.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.GetStudyExportBrowserDownload.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/get(getStudyExportBrowserDownload)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Authorize the final archive bytes for the initiating session
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/release`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/release/post(releaseStudyExportBrowserDownload)`.
+    public enum ReleaseStudyExportBrowserDownload {
+        public static let id: Swift.String = "releaseStudyExportBrowserDownload"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/release/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/release/POST/path/studyId`.
+                public var studyId: Components.Parameters.StudyId
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/release/POST/path/exportId`.
+                public var exportId: Swift.String
+                /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/release/POST/path/downloadId`.
+                public var downloadId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - studyId:
+                ///   - exportId:
+                ///   - downloadId:
+                public init(
+                    studyId: Components.Parameters.StudyId,
+                    exportId: Swift.String,
+                    downloadId: Swift.String
+                ) {
+                    self.studyId = studyId
+                    self.exportId = exportId
+                    self.downloadId = downloadId
+                }
+            }
+            public var path: Operations.ReleaseStudyExportBrowserDownload.Input.Path
+            /// - Remark: Generated from `#/paths/studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/release/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ReleaseStudyExportBrowserDownload.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ReleaseStudyExportBrowserDownload.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ReleaseStudyExportBrowserDownload.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.ReleaseStudyExportBrowserDownload.Input.Path,
+                headers: Operations.ReleaseStudyExportBrowserDownload.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct NoContent: Sendable, Hashable {
+                /// Creates a new `NoContent`.
+                public init() {}
+            }
+            /// Transfer control accepted
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/release/post(releaseStudyExportBrowserDownload)/responses/204`.
+            ///
+            /// HTTP response code: `204 noContent`.
+            case noContent(Operations.ReleaseStudyExportBrowserDownload.Output.NoContent)
+            /// Transfer control accepted
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/release/post(releaseStudyExportBrowserDownload)/responses/204`.
+            ///
+            /// HTTP response code: `204 noContent`.
+            public static var noContent: Self {
+                .noContent(.init())
+            }
+            /// The associated value of the enum case if `self` is `.noContent`.
+            ///
+            /// - Throws: An error if `self` is not `.noContent`.
+            /// - SeeAlso: `.noContent`.
+            public var noContent: Operations.ReleaseStudyExportBrowserDownload.Output.NoContent {
+                get throws {
+                    switch self {
+                    case let .noContent(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "noContent",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/release/post(releaseStudyExportBrowserDownload)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
                     .applicationProblemJson
                 ]
             }
@@ -4152,6 +5115,208 @@ public enum Operations {
             public static var allCases: [Self] {
                 [
                     .binary,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Read the source records omitted from a study's data
+    ///
+    /// Requires the same interactive researcher membership and explicit data-reader capability as study data pages. An omission states that collection refused a source record it could not convert, or kept a record while a converter could not carry some of its fields. It names the source record, its stream, its measured interval and the registered reasons, never the record's clinical content. The summary counts every omission of the study by stream, kind and reason; the page lists up to 100 entries, newest first. Omissions of a withdrawn enrollment are excluded, like its data. Withdrawals, retractions and capacity refusals are not omissions and do not appear here. The server commits disclosure intent before returning the page. before is an opaque cursor scoped to this study.
+    ///
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/data/omissions`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/data/omissions/get(getStudyOmissions)`.
+    public enum GetStudyOmissions {
+        public static let id: Swift.String = "getStudyOmissions"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/studies/{studyId}/data/omissions/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/data/omissions/GET/path/studyId`.
+                public var studyId: Components.Parameters.StudyId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - studyId:
+                public init(studyId: Components.Parameters.StudyId) {
+                    self.studyId = studyId
+                }
+            }
+            public var path: Operations.GetStudyOmissions.Input.Path
+            /// - Remark: Generated from `#/paths/studies/{studyId}/data/omissions/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/data/omissions/GET/query/limit`.
+                public var limit: Swift.Int?
+                /// - Remark: Generated from `#/paths/studies/{studyId}/data/omissions/GET/query/before`.
+                public var before: Swift.String?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - limit:
+                ///   - before:
+                public init(
+                    limit: Swift.Int? = nil,
+                    before: Swift.String? = nil
+                ) {
+                    self.limit = limit
+                    self.before = before
+                }
+            }
+            public var query: Operations.GetStudyOmissions.Input.Query
+            /// - Remark: Generated from `#/paths/studies/{studyId}/data/omissions/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.GetStudyOmissions.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.GetStudyOmissions.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.GetStudyOmissions.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - query:
+            ///   - headers:
+            public init(
+                path: Operations.GetStudyOmissions.Input.Path,
+                query: Operations.GetStudyOmissions.Input.Query = .init(),
+                headers: Operations.GetStudyOmissions.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.query = query
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/data/omissions/GET/responses/200/headers`.
+                public struct Headers: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/data/omissions/GET/responses/200/headers/Cache-Control`.
+                    @frozen public enum CacheControlPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case noStore = "no-store"
+                    }
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/data/omissions/GET/responses/200/headers/Cache-Control`.
+                    public var cacheControl: Operations.GetStudyOmissions.Output.Ok.Headers.CacheControlPayload
+                    /// Creates a new `Headers`.
+                    ///
+                    /// - Parameters:
+                    ///   - cacheControl:
+                    public init(cacheControl: Operations.GetStudyOmissions.Output.Ok.Headers.CacheControlPayload) {
+                        self.cacheControl = cacheControl
+                    }
+                }
+                /// Received HTTP response headers
+                public var headers: Operations.GetStudyOmissions.Output.Ok.Headers
+                /// - Remark: Generated from `#/paths/studies/{studyId}/data/omissions/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/data/omissions/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.StudyOmissionPage)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.StudyOmissionPage {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.GetStudyOmissions.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - headers: Received HTTP response headers
+                ///   - body: Received HTTP response body
+                public init(
+                    headers: Operations.GetStudyOmissions.Output.Ok.Headers,
+                    body: Operations.GetStudyOmissions.Output.Ok.Body
+                ) {
+                    self.headers = headers
+                    self.body = body
+                }
+            }
+            /// Omission counts and one page of entries after committed disclosure intent
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/data/omissions/get(getStudyOmissions)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.GetStudyOmissions.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.GetStudyOmissions.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/data/omissions/get(getStudyOmissions)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
                     .applicationProblemJson
                 ]
             }

@@ -64,6 +64,19 @@ struct StudyDataQuery: Sendable {
         guard (1...100).contains(limit) else { throw ServerError.badRequest("Study data page limit must be between 1 and 100") }
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
         let eligible = Self.eligibleOutputs(studyID: studyID, versions: versions, on: sql)
+        return try await Self.selectPage(eligible: eligible, before: before, limit: limit, on: sql)
+    }
+
+    func capturePage(studyID: UUID, versions: Versions, scope: ExportScope, before: UUID?) async throws -> Page {
+        guard database.inTransaction, let sql = database as? any SQLDatabase else { throw AuditError.transactionRequired }
+        let eligible = try Self.eligibleOutputs(studyID: studyID, versions: versions, on: sql, matching: scope.outputPredicate(on: sql))
+        return try await Self.selectPage(eligible: eligible, before: before, limit: 16, on: sql)
+    }
+}
+
+
+extension StudyDataQuery {
+    private static func selectPage(eligible: SQLQueryString, before: UUID?, limit: Int, on sql: any SQLDatabase) async throws -> Page {
         var boundary: SQLQueryString = ""
         if let before {
             let anchor = try await sql.raw("""
@@ -101,14 +114,13 @@ struct StudyDataQuery: Sendable {
         let outputs = try rows.map { try Output(row: $0) }
         return .init(outputs: outputs, nextBefore: groups.count > eventIDs.count ? outputs.last?.nodeID : nil)
     }
-}
 
-
-extension StudyDataQuery {
     /// One row per output even when several exact consent revisions grant it. The winning
     /// record version is selected across custody before study filtering: never substitute an
     /// older authorized version when the actual current version has no grant for this study.
-    static func eligibleOutputs(studyID: UUID, versions: Versions, on sql: any SQLDatabase) -> SQLQueryString {
+    static func eligibleOutputs(
+        studyID: UUID, versions: Versions, on sql: any SQLDatabase, matching predicate: SQLQueryString = "TRUE"
+    ) -> SQLQueryString {
         let current = ClinicalRecordStore.currentPredicate(on: sql)
         let selection: SQLQueryString = versions == .current ? current : "1 = 1"
         return """
@@ -126,7 +138,7 @@ extension StudyDataQuery {
             JOIN source_bindings s ON s.id = n.source_id AND s.participant_id = e.participant_id
             WHERE g.study_id = \(bind: studyID) AND e.withdrawn_at IS NULL
                 AND NOT \(ClinicalRecordStore.retracted("f.record_id"))
-                AND \(selection) AND \(ClinicalGraphStore.disclosurePredicate)
+                AND \(selection) AND \(ClinicalGraphStore.disclosurePredicate) AND (\(predicate))
             """
     }
 }

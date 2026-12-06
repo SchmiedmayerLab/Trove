@@ -31,8 +31,7 @@ extension StudyPointProjection {
         outputs: Set<String>,
         subject: BusinessIdentifier,
         id: UUID = UUID(),
-        recordingURLs: [String: String] = [:],
-        maximumBytes: Int = StudyExportLimits.standard.bundleBytes
+        recordingURLs: [String: String] = [:]
     ) throws -> Result {
         try project(
             event,
@@ -40,8 +39,7 @@ extension StudyPointProjection {
             subject: subject,
             receivesDeviceUnitIdentifiers: false,
             id: id,
-            recordingURLs: recordingURLs,
-            maximumBytes: maximumBytes
+            recordingURLs: recordingURLs
         )
     }
 }
@@ -53,8 +51,7 @@ extension StudyPointExport {
         grants: [Grant],
         context: Context,
         id: UUID = UUID(),
-        recordingURLs: [String: String] = [:],
-        maximumBytes: Int = StudyExportLimits.standard.bundleBytes
+        recordingURLs: [String: String] = [:]
     ) throws -> Result {
         try build(
             event,
@@ -62,8 +59,7 @@ extension StudyPointExport {
             context: context,
             receivesDeviceUnitIdentifiers: false,
             id: id,
-            recordingURLs: recordingURLs,
-            maximumBytes: maximumBytes
+            recordingURLs: recordingURLs
         )
     }
 }

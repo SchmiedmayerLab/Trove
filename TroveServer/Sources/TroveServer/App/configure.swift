@@ -151,7 +151,7 @@ public func configure(_ app: Application) async throws {
     guard app.environment.isServing else {
         return
     }
-    guard let tokenPolicy, let keycloak, let sourceKeyring else {
+    guard let keycloakConfig, let tokenPolicy, let keycloak, let sourceKeyring else {
         throw ServerError.internalServerError("Token verification is not configured")
     }
 
@@ -172,6 +172,7 @@ public func configure(_ app: Application) async throws {
         for: app, keycloak: keycloak, tokenPolicy: tokenPolicy, signingKeys: signingKeys, audit: auditConfiguration
     )
     app.lifecycle.use(AuthoringRetentionLifecycle())
+    await configureStudyExportWorker(for: app, keycloak: keycloakConfig, auditConfiguration: auditConfiguration)
     logger.info("Server configuration complete.")
 }
 
@@ -261,6 +262,7 @@ private func configuredStudyService(
     try StudyService(
         authoringExtractor: extractor ?? AuthoringExtractor(client: app.http.client.shared),
         authoringValidator: validator,
+        exportLeaseHeartbeat: DatabaseConfiguration.exportLeaseHeartbeat(for: app, studyDatabase: studies.database),
         exportLimits: collectionCapacity.export
     )
 }
@@ -276,6 +278,23 @@ private func repositories(for app: Application, studies: StudyRepository) -> Mod
     PublishedStudyRepository(database: app.db(.psql))
     EnrollmentRepository(database: app.db(.psql))
     ConsentRepository(database: app.db(.psql))
+}
+
+private func configureStudyExportWorker(
+    for app: Application, keycloak: KeycloakConfiguration, auditConfiguration: AuditConfiguration
+) async {
+    let loop = StudyExportWorkerLoop(
+        studies: app.grove[StudyService.self],
+        identity: .init(
+            researcherRole: keycloak.researcherRole,
+            participantRole: keycloak.participantRole,
+            clientPolicy: keycloak.clientPolicy,
+            auditConfiguration: auditConfiguration
+        )
+    )
+    let command = StudyExportWorkerLifecycle.Serve(serve: await app.servers.asyncCommand, loop: loop)
+    app.asyncCommands.use(command, as: "serve", isDefault: true)
+    app.lifecycle.use(StudyExportWorkerLifecycle(loop: loop))
 }
 
 /// The base path prefix for all API routes, derived from the OpenAPI spec.
@@ -301,32 +320,52 @@ private func configureAuthenticatedRoutes(
     try configureRoutes(
         for: app,
         middlewares: [ErrorMiddleware(logger: app.logger), auth],
+        browserDownloads: .init(
+            identity: .init(
+                researcherRole: keycloak.config.researcherRole,
+                participantRole: keycloak.config.participantRole,
+                clientPolicy: keycloak.config.clientPolicy,
+                auditConfiguration: audit
+            ),
+            authorizeSession: keycloak.checkBrowserSession
+        ),
         inferenceConnections: inferenceConnections
     )
 }
 
 /// Registers OpenAPI routes and the health endpoint.
 public func configureRoutes(for app: Application, middlewares: [any ServerMiddleware]) throws {
-    try configureRoutes(for: app, middlewares: middlewares, inferenceConnections: nil)
+    try configureRoutes(for: app, middlewares: middlewares, browserDownloads: .init())
 }
 
 func configureRoutes(
     for app: Application,
     middlewares: [any ServerMiddleware],
-    inferenceConnections: InferenceConnectionHTTPRuntime?
+    browserDownloads: StudyExportBrowserDownloads.Configuration = .init(),
+    inferenceConnections: InferenceConnectionHTTPRuntime? = nil,
+    routePrefix: String? = nil
 ) throws {
-    let controller = Controller(grove: app.grove, inferenceConnections: inferenceConnections)
-    let transport = VaporTransport(routesBuilder: app)
+    let controller = Controller(
+        grove: app.grove,
+        browserDownloads: .init(database: app.db, configuration: browserDownloads),
+        inferenceConnections: inferenceConnections
+    )
+    let routes: any RoutesBuilder = routePrefix.map { app.grouped(PathComponent(stringLiteral: $0)) } ?? app
+    let transport = VaporTransport(routesBuilder: routes)
     try controller.registerHandlers(
         on: transport,
         serverURL: try Servers.Server1.url(),
         configuration: .trove,
         middlewares: [InferenceCredentialCacheMiddleware()] + middlewares + [
+            StudyExportBrowserForm(),
             ClinicalRequestBodyMiddleware(limits: app.grove[ClinicalEventService.self].limits),
             InferenceRequestBodyMiddleware()
         ]
     )
 
+    guard routePrefix == nil else {
+        return
+    }
     let components = apiBasePath.split(separator: "/")
     app.get(components.map { PathComponent(stringLiteral: String($0)) } + ["health"]) { _ async in
         ["status": "ok"]

@@ -112,7 +112,7 @@ enum StudyProjectionFixture {
         entries[provenanceIndex]["resource"] = provenance
     }
 
-    private static func replaceKey(in entry: inout [String: Any], role: GroveIdentifierRole, discriminator: String) throws -> String {
+    static func replaceKey(in entry: inout [String: Any], role: GroveIdentifierRole, discriminator: String) throws -> String {
         var resource = try #require(entry["resource"] as? [String: Any])
         var identifiers = try #require(resource["identifier"] as? [[String: Any]])
         let index = try #require(identifiers.firstIndex { value in

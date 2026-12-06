@@ -50,6 +50,7 @@ enum TestDatabase {
             CreateTaskOccurrences().name,
             CreateCollectionOmissions().name,
             CreateStudyExports().name,
+            CreateStudyExportBrowserDownloads().name,
             CreateEnrollmentConsents().name,
             CreateAccountAttributeObservations().name,
             CreateNativeReconciliations().name,
@@ -71,7 +72,7 @@ enum TestDatabase {
         ].sorted()
     }
 
-    static func configure(for app: Application) async throws {
+    static func configure(for app: Application, repeatableReadDefault: Bool = false, postgresConnectionsPerEventLoop: Int = 2) async throws {
         guard let rawPort = Environment.get("TROVE_TEST_POSTGRES_PORT") else {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("trove-test-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -100,9 +101,12 @@ enum TestDatabase {
         let name = "trove_test_\(identifier)_core"
         try await admin.raw("CREATE DATABASE \(ident: name)").run()
         app.storage[CreatedDatabases.self] = [name]
+        if repeatableReadDefault {
+            try await admin.raw("ALTER DATABASE \(ident: name) SET default_transaction_isolation TO 'repeatable read'").run()
+        }
         // Two leases on the application's single loop preserve real concurrent-transaction tests.
-        app.databases.use(
-            .postgres(configuration: configuration(database: name), maxConnectionsPerEventLoop: 2), as: .psql, isDefault: true
+        DatabaseConfiguration.configurePostgres(
+            for: app, configuration: configuration(database: name), maxConnectionsPerEventLoop: postgresConnectionsPerEventLoop
         )
         guard let core = app.db as? any SQLDatabase else {
             throw Abort(.internalServerError, reason: "Timescale test driver unavailable")
@@ -166,7 +170,7 @@ enum TestDatabase {
                 func configuration(_ database: String) -> SQLPostgresConfiguration {
                     .init(hostname: "127.0.0.1", port: port, username: "trove_test", password: "trove_test", database: database, tls: .disable)
                 }
-                restarted.databases.use(.postgres(configuration: configuration(name), maxConnectionsPerEventLoop: 2), as: .psql)
+                DatabaseConfiguration.configurePostgres(for: restarted, configuration: configuration(name), maxConnectionsPerEventLoop: 2)
                 restarted.databases.use(.postgres(configuration: configuration("postgres")), as: adminID, isDefault: false)
                 restarted.storage[CreatedDatabases.self] = names
             } else {

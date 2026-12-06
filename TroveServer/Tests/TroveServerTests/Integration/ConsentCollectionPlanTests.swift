@@ -27,6 +27,35 @@ struct ConsentCollectionPlanTests {
         }
     }
 
+    @Test
+    func collectionPlanKeepsWindowsDuringPauseAndRemovesThemOnClosure() async throws {
+        try await TestApp.withApp(token: .participant(subject: "test-participant")) { app, token in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            let studyID = fixture.studyIDs[0]
+            let enrollmentID = fixture.enrollmentIDs[0]
+            let active = try await Self.read(enrollmentID, on: app, token: token)
+            #expect(active.studyExecution == .active)
+            try #require(!active.windows.isEmpty)
+
+            let sql = try Self.sql(app)
+            try await sql.raw("""
+                INSERT INTO study_lifecycles (study_id, version, paused_at)
+                VALUES (\(bind: studyID), 2, \(bind: Date()))
+                ON CONFLICT (study_id) DO UPDATE
+                SET version = study_lifecycles.version + 1, paused_at = excluded.paused_at
+                """)
+                .run()
+            let paused = try await Self.read(enrollmentID, on: app, token: token)
+            #expect(paused.studyExecution == .paused)
+            #expect(paused.windows == active.windows)
+
+            try await StudyLifecycleFixture.closeDataCollection(studyID, on: app.db)
+            let closed = try await Self.read(enrollmentID, on: app, token: token)
+            #expect(closed.studyExecution == .closed)
+            #expect(closed.windows.isEmpty)
+        }
+    }
+
     @Test(arguments: 0..<4)
     func acceptedReceiptUsesTheStoredTimelineInstant(_: Int) async throws {
         try await TestApp.withApp { app, _ in
@@ -262,7 +291,7 @@ extension ConsentCollectionPlanTests {
             try #require(response.status == .ok)
             #expect(response.headers.first(name: "Cache-Control") == "no-store")
             let json = try #require(JSONSerialization.jsonObject(with: Data(response.body.readableBytesView)) as? [String: Any])
-            #expect(Set(json.keys) == ["enrollmentId", "studyId", "title", "stateVersion", "asOf", "windows"])
+            #expect(Set(json.keys) == ["enrollmentId", "studyId", "title", "stateVersion", "asOf", "windows", "studyExecution"])
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .custom { value in
                 try TroveDateTranscoder().decode(value.singleValueContainer().decode(String.self))

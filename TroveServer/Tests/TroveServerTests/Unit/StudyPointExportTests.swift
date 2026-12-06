@@ -32,9 +32,9 @@ struct StudyPointExportTests {
         #expect(derived["policy"] as? [String] == ["urn:trove:study-point-view-v1", StudyDeviceUnitDisclosure.withheldPolicy])
         let source = try #require((derived["entity"] as? [[String: Any]])?.first?["what"] as? [String: Any])
         #expect(source["identifier"] as? [String: String] == ["system": "https://trove.example/study-grants", "value": grant.id.uuidString.lowercased()])
-        #expect(!String(decoding: result.json, as: UTF8.self).contains("participant-001"))
-        #expect(!String(decoding: result.json, as: UTF8.self).contains("other-study.example"))
-        #expect(!String(decoding: result.json, as: UTF8.self).contains("OTHER-STUDY"))
+        #expect(!String(decoding: try result.json, as: UTF8.self).contains("participant-001"))
+        #expect(!String(decoding: try result.json, as: UTF8.self).contains("other-study.example"))
+        #expect(!String(decoding: try result.json, as: UTF8.self).contains("OTHER-STUDY"))
         for entry in try Self.entries(result) {
             let resource = try #require(entry["resource"] as? [String: Any])
             if ["Observation", "Device"].contains(resource["resourceType"] as? String ?? "") {
@@ -42,7 +42,7 @@ struct StudyPointExportTests {
                 #expect((meta["security"] as? [[String: String]])?.first?["code"] == "R")
             }
         }
-        #expect(String(decoding: result.json, as: UTF8.self).contains(StudyProjectionFixture.decimal))
+        #expect(String(decoding: try result.json, as: UTF8.self).contains(StudyProjectionFixture.decimal))
         #expect(throws: (any Error).self) { try ExchangeRecord(validating: result.json) }
         try Self.expectClosedReferences(result)
     }
@@ -110,6 +110,51 @@ struct StudyPointExportTests {
                 return error?.status.code == 500 && error?.detail == "Study data export is unavailable"
             }
         }
+    }
+
+    @Test
+    func frozenContextCanStreamMoreThanTheLiveEntryLimit() throws {
+        let event = try StudyProjectionFixture.event()
+        let revisions = StudyPointExport.maximumEntries / 3 + 1
+        let grants = try (1...revisions).map { try Self.grant(output: event.outputs[0].fullURL, revision: String($0)) }
+        var context = try Self.context()
+        context.projectionIdentity = StudyProjectionIdentity(captureSeed: UUID(), event: UUID())
+        let record = try StudyPointExport.build(event, grants: grants, context: context)
+        #expect(record.projection.count > StudyPointExport.maximumEntries)
+        var plans = 0
+        try record.projection.write(to: { _ in }) { entry, _ in
+            if entry["resource"]?["resourceType"]?.string == "PlanDefinition" { plans += 1 }
+        }
+        #expect(plans == revisions)
+    }
+
+    @Test
+    func streamedDerivationMatchesCanonicalEntry() throws {
+        var context = try Self.context()
+        context.projectionIdentity = StudyProjectionIdentity(captureSeed: UUID(), event: UUID())
+        let event = try StudyProjectionFixture.event()
+        let grants = try (1...513).map { try Self.grant(output: event.outputs[0].fullURL, revision: String($0)) }
+        let record = try StudyPointExport.build(event, grants: grants, context: context)
+        let stream = try StudyExportProvenance(context: context)
+        let ordered = grants.map(\.id).sorted()
+        for id in ordered { try stream.appendGrant(id) }
+        #expect(throws: ServerError.self) { try stream.appendGrant(ordered[0]) }
+        for index in 0..<(record.projection.count - 1) {
+            let entry = try record.projection.entry(index)
+            try stream.appendTarget(StudyExportFHIRResources.Entry(entry, byteCount: 0).address)
+        }
+        let canonical = try record.projection.entry(record.projection.count - 1).encoded()
+        let finished = try stream.finish(policies: StudyPointExport.policies(receivesDeviceUnitIdentifiers: false))
+        for _ in 0..<2 {
+            var entry = Data()
+            try finished.write { chunk in
+                #expect(chunk.count <= StudyExportArchiveWriter.chunkSize)
+                entry.append(chunk)
+            }
+            #expect(entry == canonical)
+        }
+        let later = try #require(UUID(uuidString: "ffffffff-ffff-4fff-bfff-ffffffffffff"))
+        #expect(throws: ServerError.self) { try stream.appendGrant(later) }
     }
 
     @Test

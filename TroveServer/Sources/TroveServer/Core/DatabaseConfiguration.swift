@@ -18,6 +18,8 @@ public enum DatabaseConfiguration: Sendable {
     case postgres
     case inMemory
 
+    private static let exportLeaseID = DatabaseID(string: "export-lease")
+
     static func validatePrerequisites(serverVersion: Int, extensionVersion: String?, preloadLibraries: String) throws {
         let libraries = preloadLibraries.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         guard [17, 18].contains(serverVersion / 10000),
@@ -40,6 +42,34 @@ public enum DatabaseConfiguration: Sendable {
         return values[0] == 2 && (values[1] > 29 || values[1] == 29 && values[2] >= 2)
     }
 
+    static func configurePostgres(
+        for app: Application, configuration: SQLPostgresConfiguration, maxConnectionsPerEventLoop: Int = 1
+    ) {
+        var configuration = configuration
+        // Dates bind as UTC instants. A DATE column keeps the UTC calendar day only in a UTC session.
+        configuration.coreConfiguration.options.additionalStartupParameters.append(("TimeZone", "UTC"))
+        app.databases.use(
+            .postgres(configuration: configuration, maxConnectionsPerEventLoop: maxConnectionsPerEventLoop), as: .psql, isDefault: true
+        )
+        // Only the heartbeat uses this pool, on the study database's event loop.
+        app.databases.use(
+            .postgres(configuration: configuration, maxConnectionsPerEventLoop: 1), as: exportLeaseID, isDefault: false
+        )
+    }
+
+    static func exportLeaseHeartbeat(for app: Application, studyDatabase: any Database) throws -> StudyExportExecution {
+        guard let studySQL = studyDatabase as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        if studySQL.dialect.name == "sqlite" {
+            return StudyExportExecution(sql: studySQL)
+        }
+        guard studySQL.dialect.name == "postgresql",
+              app.databases.configuration(for: exportLeaseID) != nil,
+              let leaseSQL = app.databases.database(exportLeaseID, logger: app.logger, on: studyDatabase.eventLoop) as? any SQLDatabase else {
+            throw AuditError.unsupportedDatabase
+        }
+        return StudyExportExecution(sql: leaseSQL)
+    }
+
     public func configure(for app: Application) throws {
         switch self {
         case .inMemory:
@@ -57,7 +87,7 @@ public enum DatabaseConfiguration: Sendable {
                     ? .disable
                     : .require(try .init(configuration: transport.tls))
             )
-            app.databases.use(.postgres(configuration: sqlConfig), as: .psql, isDefault: true)
+            Self.configurePostgres(for: app, configuration: sqlConfig)
         }
     }
 

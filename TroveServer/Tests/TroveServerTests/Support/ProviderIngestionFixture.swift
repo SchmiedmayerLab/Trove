@@ -120,9 +120,15 @@ enum ProviderIngestionFixture {
         prepared: Prepared,
         authorization: ProviderFixture.Authorization,
         upstream: Upstream,
-        validator: FHIRValidationClient
+        validator: FHIRValidationClient,
+        converter: WithingsMeasurementClient.Converter? = nil
     ) throws -> ProviderIngestionService {
-        try .init(
+        var client = WithingsMeasurementClient(
+            transport: .init { endpoint, _, bearer, _ in try await upstream.reply(endpoint: endpoint, bearer: bearer) },
+            limits: .standard
+        )
+        if let converter { client.convert = converter }
+        return try .init(
             database: app.db,
             validator: validator,
             credentialService: .init(database: app.db, vault: prepared.vault, authorization: authorization),
@@ -133,10 +139,7 @@ enum ProviderIngestionFixture {
                 host: .init(operatingSystemName: "Linux", operatingSystemVersion: "6")
             ),
             limits: .standard,
-            client: WithingsMeasurementClient(
-                transport: .init { endpoint, _, bearer, _ in try await upstream.reply(endpoint: endpoint, bearer: bearer) },
-                limits: .standard
-            )
+            client: client
         )
     }
 }
