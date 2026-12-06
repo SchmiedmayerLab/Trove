@@ -27,14 +27,18 @@ struct ExportScope: Sendable {
 
     static let full = Value(tasksAndQuestionnaires: true, allMeasurements: true, clinicalDocuments: true)
 
-    /// Use the same closed catalog and time-basis rules that classify documents at validation.
+    /// Use the same closed catalog and time-basis rules that classify documents at validation. A clinical record's
+    /// attachments are documents of the same record.
     private static let documents: [Measurement] = [CollectionObservationProfile.clinicalDocument, .cdaDocument].flatMap { profile in
-        profile.nativeSources.compactMap {
-            let token = $0.sourceTypeIdentifier
+        profile.nativeSources.flatMap { source -> [Measurement] in
+            let token = source.sourceTypeIdentifier
             guard CollectionTimeBasis.required(profile: profile.rawValue, sourceTypeIdentifier: token) != .measurementTime else {
-                return nil
+                return []
             }
-            return Measurement(profile: profile.rawValue, sourceTypeIdentifier: token)
+            let attachment = FHIRRecordingProjection.clinicalAttachmentProfile
+            let attached = CollectionTimeBasis.required(profile: attachment, sourceTypeIdentifier: token) == .clinicalRecordDownload
+            return [Measurement(profile: profile.rawValue, sourceTypeIdentifier: token)]
+                + (attached ? [Measurement(profile: attachment, sourceTypeIdentifier: token)] : [])
         }
     }
 

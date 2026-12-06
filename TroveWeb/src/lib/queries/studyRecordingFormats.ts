@@ -8,7 +8,8 @@ export const recordingFormatSystem =
 
 /**
  * Download representations of the Grove payload-format registry entries the server stores and serves; this does not
- * admit collection. Source files are not admitted and have no entry.
+ * admit collection. A source file, the format of a clinical record's attachment, states the media type its source
+ * declared and is checked against the registry's pattern instead.
  */
 export const recordingMediaTypes = {
   "ambient-light-samples": ["text/csv"],
@@ -34,42 +35,80 @@ export const recordingMediaTypes = {
   "wrist-temperature-samples": ["text/csv"],
 } as const;
 
-export const recordingFormatSchema = z.enum(
-  Object.keys(recordingMediaTypes) as [
-    keyof typeof recordingMediaTypes,
-    ...Array<keyof typeof recordingMediaTypes>,
-  ],
-);
-export const recordingContentTypeSchema = z.enum([
-  "text/csv",
-  "application/json",
-  "application/octet-stream",
-  "application/fhir+json",
-  "application/fhir+json; fhirVersion=1.0",
-  "application/fhir+json; fhirVersion=4.0",
-  "application/hl7-cda+xml",
-]);
+/** One lowercase media type name: a type, a subtype or a parameter name of the registry's `source-file` pattern. */
+const mediaToken = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/;
+const mediaParameterValue = /^(?:[^\s";]+|"[^"]*")$/;
+
+/** The registry's `source-file` media type pattern: lowercase names, with optional parameters. */
+const isSourceFileMediaType = (contentType: string): boolean => {
+  const [base, ...parameters] = contentType.split("; ");
+  const names = base.split("/");
+  return (
+    names.length === 2 &&
+    names.every((name) => mediaToken.test(name)) &&
+    parameters.every((parameter) => {
+      const separator = parameter.indexOf("=");
+      return (
+        separator > 0 &&
+        mediaToken.test(parameter.slice(0, separator)) &&
+        mediaParameterValue.test(parameter.slice(separator + 1))
+      );
+    })
+  );
+};
+
+export const sourceFileFormat = "source-file";
+
+const fixedFormats = Object.keys(recordingMediaTypes) as Array<
+  keyof typeof recordingMediaTypes
+>;
+export const recordingFormatSchema = z.enum([
+  sourceFileFormat,
+  ...fixedFormats,
+] as const);
+export type RecordingFormat =
+  keyof typeof recordingMediaTypes | typeof sourceFileFormat;
+
+/** One header-safe media type the server could state; its pairing with a format is checked separately. */
+export const recordingContentTypeSchema = z
+  .string()
+  .min(3)
+  .max(256)
+  .regex(/^[\x20-\x7e]+$/);
 export type RecordingContentType = z.infer<typeof recordingContentTypeSchema>;
 
 export const recordingMediaMatchesFormat = (
-  format: keyof typeof recordingMediaTypes,
+  format: RecordingFormat,
   contentType: string,
 ): boolean =>
-  (recordingMediaTypes[format] as readonly string[]).includes(contentType);
+  format === sourceFileFormat ?
+    contentType.length <= 256 &&
+    /^[\x20-\x7e]+$/.test(contentType) &&
+    isSourceFileMediaType(contentType)
+  : (recordingMediaTypes[format] as readonly string[]).includes(contentType);
+
+const sourceFileExtensions: Record<string, string> = {
+  "application/pdf": ".pdf",
+  "image/jpeg": ".jpg",
+  "image/png": ".png",
+  "text/plain": ".txt",
+};
 
 /** Stable safe suffixes; neither the provider's document title nor a response filename becomes a local path. */
 export const recordingFileExtension = (
   contentType: RecordingContentType,
 ): string => {
-  switch (contentType) {
+  const base = contentType.split(";")[0];
+  switch (base) {
     case "text/csv":
       return ".csv";
     case "application/hl7-cda+xml":
       return ".xml";
-    case "application/octet-stream":
-      return ".bin";
-    default:
+    case "application/json":
+    case "application/fhir+json":
       return ".json";
+    default:
+      return sourceFileExtensions[base] ?? ".bin";
   }
 };
 
@@ -112,6 +151,8 @@ export const recordingOriginalMediaHeaderMatches = (
   try {
     const decoded = decodeURIComponent(header);
     if (!/^[\x20-\x7e]+$/.test(decoded)) return false;
+    // A source file's media type is stated exactly as its source declared it, parameters included.
+    if (decoded === expected) return true;
     return recordingResponseMediaMatches(decoded, expected);
   } catch {
     return false;

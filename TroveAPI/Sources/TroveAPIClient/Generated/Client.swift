@@ -2867,7 +2867,7 @@ public struct Client: APIProtocol {
                         xRecordingContentType: try converter.getRequiredHeaderFieldAsURI(
                             in: response.headerFields,
                             name: "X-Recording-Content-Type",
-                            as: Operations.GetStudyRecording.Output.Ok.Headers.XRecordingContentTypePayload.self
+                            as: Swift.String.self
                         )
                     )
                     let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)

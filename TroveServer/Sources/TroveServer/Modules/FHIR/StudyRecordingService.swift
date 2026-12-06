@@ -63,7 +63,8 @@ extension StudyService {
         eventID: UUID, media: StudyRecordingMedia, studyID: UUID, on transaction: any Database
     ) async throws {
         let receiving = try await StudyDeviceUnitDisclosure.receivingEvents([eventID], studyID: studyID, on: transaction)
-        guard receiving.contains(eventID) || StudyDeviceUnitDisclosure.releasesUnchanged(media.format) else {
+        guard receiving.contains(eventID)
+            || StudyDeviceUnitDisclosure.releasesUnchanged(media.format, isClinicalAttachment: media.isClinicalAttachment) else {
             throw ServerError.forbidden("This study does not receive device unit identifiers, which this recording format can carry")
         }
     }

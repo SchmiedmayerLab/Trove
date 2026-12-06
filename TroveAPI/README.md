@@ -287,6 +287,17 @@ not guessed or substituted. Original FHIR release, JSON numeric tokens and CDA X
 preserved in file-backed attachments. HealthKit supplies one complete `Data` per document;
 subsequent hashing, optional compression and upload read the staged file in bounded chunks.
 
+A clinical record with files stored in HealthKit, such as a clinical note's PDF, is exported
+with every file: Grove copies each one, and Trove stages it with its exact bytes and declared
+media type as a separate upload that a Clinical Record Attachment document references. The
+record's own document then carries its provider resource inline, and the record and its files
+share one collection decision. The cursor advances only after the record and all its files are
+staged. An empty file, or one above the queue's per-file budget, is not uploaded; the record's
+`fields-omitted` omission names each such file as `HKAttachment[<identifier>]` with
+`mobile-input.empty-recording-series` or `mobile-input.recording-payload-too-large`. A record
+that changed while it was copied, or with more than 16 files to upload, stops its stream
+without staging anything.
+
 CDA contents require a separate foreground review. Automatic passes skip their document-data
 queries and leave their cursors untouched; `catchUp(..., reviewDocuments: true)` runs the explicit
 HealthKit review flow after checking retained collection authority. Missing or denied document

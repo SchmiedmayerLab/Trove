@@ -10,7 +10,6 @@ import Foundation
 import GroveFHIRContract
 import ModelsR4
 import OpenAPIRuntime
-import TroveAPITypes
 
 
 struct StudyRecordingDownload: Sendable {
@@ -20,29 +19,36 @@ struct StudyRecordingDownload: Sendable {
 
 /// Saved-file metadata comes from immutable custody evidence, never a storage response or a request parameter.
 struct StudyRecordingMedia: Sendable {
-    typealias ContentType = Operations.GetStudyRecording.Output.Ok.Headers.XRecordingContentTypePayload
-
     let format: RegisteredRecordingFormat
-    let contentType: ContentType
+    let contentType: String
+    /// Whether the recording is a file HealthKit stores with a clinical record, the one document that carries a source file.
+    let isClinicalAttachment: Bool
 
     var contentDisposition: String {
-        let suffix: String = switch contentType {
-        case .textCsv: "csv"
-        case .applicationJson, .applicationFhirJson,
-             .applicationFhirJson_semi_FhirVersion_equals_1_0, .applicationFhirJson_semi_FhirVersion_equals_4_0: "json"
-        case .applicationOctetStream: "bin"
-        case .applicationHl7CdaXml: "xml"
+        let base = contentType.split(separator: ";", maxSplits: 1).first.map(String.init) ?? contentType
+        let suffix: String = switch base {
+        case "text/csv": "csv"
+        case "application/json", "application/fhir+json": "json"
+        case "application/hl7-cda+xml": "xml"
+        case "application/pdf": "pdf"
+        case "image/jpeg": "jpg"
+        case "image/png": "png"
+        case "text/plain": "txt"
+        default: "bin"
         }
         return "attachment; filename=recording.\(suffix)"
     }
 
-    init(format: RegisteredRecordingFormat, mediaType: String) throws {
-        // No Trove path admits a source file, whatever media type the registry would allow for one.
-        guard format != .sourceFile, format.admits(mediaType: mediaType), let contentType = ContentType(rawValue: mediaType) else {
+    init(format: RegisteredRecordingFormat, mediaType: String, isClinicalAttachment: Bool = false) throws {
+        // Only a clinical record's attachment carries a source file. Its source declares the media type, which must be one
+        // header-safe value of the registry's pattern.
+        guard format != .sourceFile || isClinicalAttachment, format.admits(mediaType: mediaType),
+              (3...256).contains(mediaType.utf8.count), mediaType.utf8.allSatisfy({ (0x20...0x7e).contains($0) }) else {
             throw ServerError.internalServerError("Recording media is unavailable")
         }
         self.format = format
-        self.contentType = contentType
+        contentType = mediaType
+        self.isClinicalAttachment = isClinicalAttachment
     }
 
     init(event: ValidatedExchangeEvent, outputFullURL: String) throws {
@@ -55,7 +61,11 @@ struct StudyRecordingMedia: Sendable {
               let media = content.attachment.contentType?.value?.string else {
             throw ServerError.internalServerError("Recording media is unavailable")
         }
-        try self.init(format: format, mediaType: media)
+        try self.init(format: format, mediaType: media, isClinicalAttachment: Self.isClinicalAttachment(document))
+    }
+
+    static func isClinicalAttachment(_ document: DocumentReference) -> Bool {
+        document.meta?.profile?.contains(Profile.healthkitClinicalRecordAttachment) == true
     }
 }
 

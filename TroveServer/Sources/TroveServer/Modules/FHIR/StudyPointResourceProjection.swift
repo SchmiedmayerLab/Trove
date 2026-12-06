@@ -79,6 +79,19 @@ struct StudyPointResourceProjection {
             contents[0] = .object(content)
             resource["content"] = .array(contents)
         }
+        if let relations = resource["relatesTo"]?.array {
+            // A clinical record attachment appends to its record's document, which this view references like a companion.
+            let retained = try relations.compactMap { relation -> StudyProjectionJSON? in
+                guard var members = relation.object, let address = relation["target"]?["reference"]?.string,
+                      resources[address]?["resourceType"]?.string == "DocumentReference" else { throw FHIRValidationClient.invalid }
+                guard !filtersClinicalOutputs || outputs.contains(address) else {
+                    return nil
+                }
+                members["target"] = try outputReference(address, type: "DocumentReference")
+                return .object(members)
+            }
+            resource["relatesTo"] = retained.isEmpty ? nil : .array(retained)
+        }
         if var context = resource["context"]?.object {
             let companions = try (context["related"]?.array ?? []).compactMap { reference -> StudyProjectionJSON? in
                 guard let address = reference["reference"]?.string,

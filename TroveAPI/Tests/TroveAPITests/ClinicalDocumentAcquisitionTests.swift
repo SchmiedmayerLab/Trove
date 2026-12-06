@@ -44,7 +44,7 @@ struct ClinicalDocumentAcquisitionTests {
                 host: .init(operatingSystemVersion: "27.2")
             ) { _, _ in
                 .init(added: [sample], deletedIDs: [], nextAnchor: QueryAnchor(HKQueryAnchor(fromValue: 1)), readDocument: {
-                    try await Self.stage($0, maximumByteCount: 4096)
+                    .file(try await Self.stage($0, maximumByteCount: 4096))
                 })
             }
             let eventID = try #require(page.eventIDs.first)
@@ -90,7 +90,7 @@ struct ClinicalDocumentAcquisitionTests {
                 ) { _, _ in
                     .init(added: [sample], deletedIDs: [], nextAnchor: QueryAnchor(HKQueryAnchor(fromValue: 1)), readDocument: { selected in
                         if mode == "cancelled" { throw CancellationError() }
-                        return try await Self.stage(selected, maximumByteCount: 1)
+                        return .file(try await Self.stage(selected, maximumByteCount: 1))
                     })
                 }
             }

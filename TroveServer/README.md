@@ -450,6 +450,17 @@ encoded as one URI component. Generated clients decode it automatically; direct
 HTTP clients decode it once before checking the registered media type.
 The filename suffix comes from that registered type.
 
+A file HealthKit stores with a clinical record arrives as a Clinical Record Attachment
+document in the registry's `source-file` format, one verified upload per file, beside the
+record's document. Admission accepts that format only under the HealthKit attachment profile
+and a clinical record's source type, checks the declared media type against the registry
+pattern, and verifies size, SHA-256 and the document's SHA-1 against the uploaded bytes. A
+record whose attachment is missing or differs is refused as a whole. Each attachment has its
+own grant under the record's requirement and download clock, a consent selects the record and
+all its files together, and downloads, withdrawal, retraction and exports apply to it as to
+any other recording. Like the record itself, its file is released unchanged to a study that
+does not receive device unit identifiers; the response states its declared media type.
+
 ## Study Audit Access
 
 `GET /api/v0/studies/{studyId}/audit-events?limit=50&before={auditEventId}`

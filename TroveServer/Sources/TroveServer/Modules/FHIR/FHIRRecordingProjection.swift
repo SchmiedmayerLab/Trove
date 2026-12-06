@@ -38,6 +38,12 @@ enum FHIRRecordingProjection {
         }
         return value
     }()
+    static let clinicalAttachmentProfile: String = {
+        guard let value = Profile.healthkitClinicalRecordAttachment.value?.url.absoluteString else {
+            preconditionFailure("The generated clinical attachment profile must have a canonical URI")
+        }
+        return value
+    }()
     static let formatSystem = Canonicals.root + "/mobile/CodeSystem/grove-payload-format"
     static let routeFormat = RegisteredRecordingFormat.locationTrackSamples.rawValue
 
@@ -69,7 +75,9 @@ enum FHIRRecordingProjection {
               let rawFormat = content.format?.code?.value?.string,
               let format = RegisteredRecordingFormat(rawValue: rawFormat),
               let mediaType = content.attachment.contentType?.value?.string,
-              (try? StudyRecordingMedia(format: format, mediaType: mediaType)) != nil else { throw FHIRValidationClient.invalid }
+              (try? StudyRecordingMedia(
+                  format: format, mediaType: mediaType, isClinicalAttachment: StudyRecordingMedia.isClinicalAttachment(document)
+              )) != nil else { throw FHIRValidationClient.invalid }
         switch source.repository {
         case .healthKit: return try healthKitDescriptor(document, source: source, format: format)
         case .sensorKit:
@@ -106,6 +114,7 @@ enum FHIRRecordingProjection {
         switch format {
         case .providerIssuedFHIRJSON: profile = Profile.healthkitClinicalRecordDocument
         case .cdaDocument: profile = Profile.healthkitCdaDocument
+        case .sourceFile: profile = Profile.healthkitClinicalRecordAttachment
         default: return nil
         }
         guard document.meta?.profile?.contains(profile) == true, let canonical = profile.value?.url.absoluteString,
@@ -136,7 +145,8 @@ enum FHIRRecordingProjection {
             try ClinicalRecordingAttachment.validate(document: document, declaration: external.declaration)
             return external.content.bounds
         }
-        guard let content = document.content.first, content.attachment.url == nil,
+        // A clinical record's attachment travels only as a verified transfer, never inside the record.
+        guard format != .sourceFile, let content = document.content.first, content.attachment.url == nil,
               let bytes = content.attachment.data?.value?.data(),
               !bytes.isEmpty, bytes.count <= FHIRValidationClient.maximumBytes else { throw FHIRValidationClient.invalid }
         if format.csvColumns == nil {
@@ -169,5 +179,18 @@ enum FHIRRecordingProjection {
         }
         guard !requiresPeriod, let first = bounds.first, let last = bounds.last else { throw FHIRValidationClient.invalid }
         return try .init(start: first, end: last)
+    }
+}
+
+
+extension FHIRRecordingProjection {
+    /// A clinical record's document and the files stored with it are one record: a consent selects all of them or none.
+    static func requireCompleteSelection(_ selected: Set<String>, outputs: [ClinicalGrantStore.Output]) throws {
+        guard outputs.contains(where: { $0.profile == clinicalAttachmentProfile }) else {
+            return
+        }
+        guard selected == Set(outputs.map(\.fullURL)) else {
+            throw ServerError.forbidden("A clinical record selection must include its document and every attachment")
+        }
     }
 }

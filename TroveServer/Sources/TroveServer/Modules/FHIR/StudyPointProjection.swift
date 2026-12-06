@@ -55,8 +55,7 @@ enum StudyPointProjection {
             // Scoped frozen exports may subset an already accepted event. Custody validation and
             // grant completeness still apply to the original event before any output is eligible.
             if !filtersClinicalOutputs {
-                try FHIRWorkoutProjection.requireCompleteSelection(outputs, outputs: point.collectionOutputs)
-                try FHIRHealthKitECGBoundary.requireCompleteSelection(outputs, outputs: point.collectionOutputs)
+                try ClinicalGrantStore.requireCompleteSelection(outputs, outputs: point.collectionOutputs)
             }
             let transform = StudyPointResourceProjection(
                 resources: try index(StudyProjectionJSON.read(record)),

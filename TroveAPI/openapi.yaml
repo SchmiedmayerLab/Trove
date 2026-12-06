@@ -774,17 +774,11 @@ paths:
                 type: string
             X-Recording-Content-Type:
               required: true
-              description: Original attachment media type validated against its registered Grove recording format, URI-component encoded by the OpenAPI simple header representation. Decode exactly once before interpreting the media type. The response body uses binary transport to preserve source bytes.
+              description: Original attachment media type validated against its registered Grove recording format, URI-component encoded by the OpenAPI simple header representation. Decode exactly once before interpreting the media type. A format with fixed media types states one of them; a clinical record attachment (source-file) states the media type its source declared, in printable ASCII. The response body uses binary transport to preserve source bytes.
               schema:
                 type: string
-                enum:
-                  - text/csv
-                  - application/json
-                  - application/octet-stream
-                  - application/fhir+json
-                  - 'application/fhir+json; fhirVersion=1.0'
-                  - 'application/fhir+json; fhirVersion=4.0'
-                  - application/hl7-cda+xml
+                minLength: 3
+                maxLength: 256
           content:
             application/octet-stream:
               schema:

@@ -4977,30 +4977,20 @@ public enum Operations {
                     public var cacheControl: Operations.GetStudyRecording.Output.Ok.Headers.CacheControlPayload
                     /// - Remark: Generated from `#/paths/studies/{studyId}/data/recordings/{grantId}/GET/responses/200/headers/Content-Disposition`.
                     public var contentDisposition: Swift.String
-                    /// - Remark: Generated from `#/paths/studies/{studyId}/data/recordings/{grantId}/GET/responses/200/headers/X-Recording-Content-Type`.
-                    @frozen public enum XRecordingContentTypePayload: String, Codable, Hashable, Sendable, CaseIterable {
-                        case textCsv = "text/csv"
-                        case applicationJson = "application/json"
-                        case applicationOctetStream = "application/octet-stream"
-                        case applicationFhirJson = "application/fhir+json"
-                        case applicationFhirJson_semi_FhirVersion_equals_1_0 = "application/fhir+json; fhirVersion=1.0"
-                        case applicationFhirJson_semi_FhirVersion_equals_4_0 = "application/fhir+json; fhirVersion=4.0"
-                        case applicationHl7CdaXml = "application/hl7-cda+xml"
-                    }
-                    /// Original attachment media type validated against its registered Grove recording format, URI-component encoded by the OpenAPI simple header representation. Decode exactly once before interpreting the media type. The response body uses binary transport to preserve source bytes.
+                    /// Original attachment media type validated against its registered Grove recording format, URI-component encoded by the OpenAPI simple header representation. Decode exactly once before interpreting the media type. A format with fixed media types states one of them; a clinical record attachment (source-file) states the media type its source declared, in printable ASCII. The response body uses binary transport to preserve source bytes.
                     ///
                     /// - Remark: Generated from `#/paths/studies/{studyId}/data/recordings/{grantId}/GET/responses/200/headers/X-Recording-Content-Type`.
-                    public var xRecordingContentType: Operations.GetStudyRecording.Output.Ok.Headers.XRecordingContentTypePayload
+                    public var xRecordingContentType: Swift.String
                     /// Creates a new `Headers`.
                     ///
                     /// - Parameters:
                     ///   - cacheControl:
                     ///   - contentDisposition:
-                    ///   - xRecordingContentType: Original attachment media type validated against its registered Grove recording format, URI-component encoded by the OpenAPI simple header representation. Decode exactly once before interpreting the media type. The response body uses binary transport to preserve source bytes.
+                    ///   - xRecordingContentType: Original attachment media type validated against its registered Grove recording format, URI-component encoded by the OpenAPI simple header representation. Decode exactly once before interpreting the media type. A format with fixed media types states one of them; a clinical record attachment (source-file) states the media type its source declared, in printable ASCII. The response body uses binary transport to preserve source bytes.
                     public init(
                         cacheControl: Operations.GetStudyRecording.Output.Ok.Headers.CacheControlPayload,
                         contentDisposition: Swift.String,
-                        xRecordingContentType: Operations.GetStudyRecording.Output.Ok.Headers.XRecordingContentTypePayload
+                        xRecordingContentType: Swift.String
                     ) {
                         self.cacheControl = cacheControl
                         self.contentDisposition = contentDisposition

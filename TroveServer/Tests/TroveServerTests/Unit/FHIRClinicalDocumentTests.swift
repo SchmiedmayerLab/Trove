@@ -34,7 +34,7 @@ struct FHIRClinicalDocumentTests {
         #expect(output.effectiveAt != (try input.document.date?.value?.asNSDate()))
         #expect(attachment.content.attachmentSHA1 == Data(Insecure.SHA1.hash(data: input.payload)))
         let media = try StudyRecordingMedia(event: event, outputFullURL: input.address)
-        #expect(media.contentType.rawValue == input.document.content.first?.attachment.contentType?.value?.string)
+        #expect(media.contentType == input.document.content.first?.attachment.contentType?.value?.string)
         let projected = try StudyPointProjection.project(
             event, outputs: [output.fullURL], subject: .init(system: IdentifierSystem("https://example.test/study-subject"), value: "synthetic")
         )
