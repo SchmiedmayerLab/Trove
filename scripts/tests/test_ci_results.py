@@ -25,11 +25,12 @@ assert SPEC is not None and SPEC.loader is not None
 GATE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(GATE)
 
-SELECTORS = ("api", "server", "web", "ios", "ios_ui", "infrastructure", "devstack")
+SELECTORS = ("api", "participant", "server", "web", "ios", "ios_ui", "infrastructure", "devstack")
 JOBS = ("changes", "api", "api-macos", "server", "web", "ios", "ios-ui", "infrastructure",
         "dev-stack", "native-line-coverage", "coverage", "secret-scan", "vulnerability-scan")
 EXPECTED = {
     "api": {"api", "api-macos", "coverage"},
+    "participant": {"api-macos"},
     "server": {"server", "dev-stack", "coverage"},
     "web": {"web", "dev-stack", "coverage"},
     "ios": {"ios", "native-line-coverage", "coverage"},
@@ -142,6 +143,11 @@ class CIResultTests(unittest.TestCase):
                               ("ios", "ios"), ("ios_ui", "ios-ui"), ("infrastructure", "infrastructure")):
             self.assertEqual(jobs[job]["needs"], "changes")
             self.assertEqual(jobs[job]["if"], f"needs.changes.outputs.{selector} == 'true'")
+        native = jobs["api-macos"]
+        self.assertEqual(native["if"], "needs.changes.outputs.api == 'true' || needs.changes.outputs.participant == 'true'")
+        participant = next(step for step in native["steps"] if step.get("working-directory") == "TroveParticipant")
+        self.assertEqual(participant["if"], "needs.changes.outputs.participant == 'true'")
+        self.assertEqual(participant["run"], "swift test --force-resolved-versions")
         self.assertEqual(jobs["dev-stack"]["needs"], "changes")
         self.assertEqual(" ".join(jobs["dev-stack"]["if"].split()), " || ".join(
             f"needs.changes.outputs.{name} == 'true'" for name in ("server", "web", "infrastructure", "devstack")
@@ -165,6 +171,7 @@ class CIResultTests(unittest.TestCase):
         for required in ("--include-lifecycle-corpus", "--env TROVE_REQUIRE_FULL_VALIDATOR=1",
                          "--env TROVE_TEST_VALIDATOR_ASSETS=", "--env TROVE_TEST_LIFECYCLE_CORPUS=",
                          "--env FHIR_VALIDATOR_URL=", "--env FHIR_VALIDATOR_IDENTITY",
+                         "--product trove", "export TROVE_TEST_CLI_PATH",
                          "docker network create --internal", "--publish 127.0.0.1:18080:8080",
                          "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges"):
             self.assertIn(required, commands)
@@ -213,7 +220,7 @@ class CIResultTests(unittest.TestCase):
         self.assertEqual(jobs["ios"]["with"]["destination"],
                          "platform=iOS Simulator,name=iPhone 18 Pro,OS=27.2")
         ui_test = next(step["run"] for step in jobs["ios-ui"]["steps"]
-                       if step.get("name") == "Run the real-stack UI test")
+                       if step.get("id") == "real-stack-ui")
         prepare = next(step["run"] for step in jobs["ios-ui"]["steps"]
                        if step.get("id") == "simulator")
         self.assertIn("com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro", prepare)

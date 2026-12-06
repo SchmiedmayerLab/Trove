@@ -34,6 +34,7 @@ jobs:
       # Manual and weekly runs exercise every Trove component independently of
       # changed-file selection. Pull requests and pushes keep their affected scope.
       api: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.api }}
+      participant: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.participant }}
       server: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.server }}
       web: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.web }}
       ios: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.ios }}
@@ -56,10 +57,21 @@ jobs:
               - "TroveInfrastructure/validator/**"
               - "TroveServer/**"
               - "TroveAPI/**"
+              - "TroveiOS/scripts/verify-synthetic-study-export.py"
               - ".dockerignore"
               - ".github/workflows/swift-package.yml"
               - ".github/workflows/build-and-test.yml"
               - "scripts/**"
+            participant:
+              - "TroveParticipant/**"
+              - "TroveAPI/Package.swift"
+              - "TroveAPI/openapi.yaml"
+              - "TroveAPI/openapi-generator-config-client.yaml"
+              - "TroveAPI/openapi-generator-config-types.yaml"
+              - "TroveAPI/Sources/CTroveDeliverySQLite/**"
+              - "TroveAPI/Sources/TroveAPIClient/**"
+              - "TroveAPI/Sources/TroveAPITypes/**"
+              - ".github/workflows/build-and-test.yml"
             web:
               - "TroveWeb/**"
               - "TroveAPI/openapi.yaml"
@@ -76,6 +88,7 @@ jobs:
               - "scripts/native-line-coverage.py"
               - ".github/workflows/build-and-test.yml"
             ios_ui:
+              - "scripts/check-cli.py"
               - "TroveiOS/**"
               - "TroveAPI/**"
               - "TroveServer/**"
@@ -107,7 +120,7 @@ jobs:
   api-macos:
     name: API (macOS)
     needs: changes
-    if: needs.changes.outputs.api == 'true'
+    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.participant == 'true'
     runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '["xcode-27"]' || '["self-hosted", "macOS"]') }}
     timeout-minutes: 45
     permissions:
@@ -122,11 +135,16 @@ jobs:
           DEVELOPER_DIR="$MD_APPLE_SDK_ROOT/Contents/Developer" bash scripts/check-xcode.sh
           echo "DEVELOPER_DIR=$MD_APPLE_SDK_ROOT/Contents/Developer" >> "$GITHUB_ENV"
       - name: Build and test the API package natively
+        if: needs.changes.outputs.api == 'true'
         working-directory: TroveAPI
         run: |
           set -euo pipefail
           swift build --build-tests --force-resolved-versions
           swift test --skip-build --force-resolved-versions
+      - name: Test the participant package natively
+        if: needs.changes.outputs.participant == 'true'
+        working-directory: TroveParticipant
+        run: swift test --force-resolved-versions
 
   server:
     name: Server
@@ -234,6 +252,10 @@ jobs:
         run: |
           chmod +x TroveiOS/scripts/start-ui-test-stack.sh
           TroveiOS/scripts/start-ui-test-stack.sh
+      - name: Exercise the native CLI against the macOS test stack
+        run: |
+          swift build --package-path TroveAPI --force-resolved-versions --product trove
+          python3 scripts/check-cli.py "$(swift build --package-path TroveAPI --show-bin-path)/trove" --stack --without-validator
       - name: Seed the UI-test study and participant
         run: |
           dev_password="$(jq -r '.users[] | select(.username == "alice@example.com") | .credentials[] | select(.type == "password") | .value' TroveInfrastructure/docker/keycloak/realm.json)"
@@ -252,7 +274,8 @@ jobs:
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
-      - name: Run the real-stack UI test
+      - name: Run the real-stack UI tests
+        id: real-stack-ui
         working-directory: TroveiOS
         env:
           TROVE_UI_SIMULATOR: ${{ steps.simulator.outputs.udid }}

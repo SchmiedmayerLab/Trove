@@ -124,12 +124,22 @@ if ! grep --quiet 'id="username"' "$authorization_response"; then
 fi
 
 server_log="$runtime_directory/server.log"
-# This consent-only fixture has no Questionnaires. Pin publication evidence to the
-# real manifest, but do not configure a worker or claim FHIR-validation coverage.
+# The consent-only fixture pins publication evidence without contacting a validator.
 validator_identity="sha256:$(shasum --algorithm 256 TroveInfrastructure/validator/manifest.json | awk '{print $1}')"
+validator_environment=(env -u FHIR_VALIDATOR_URL)
+if [[ "${TROVE_UI_TEST_BILINGUAL:-0}" == 1 ]]; then
+    if [[ ! "${FHIR_VALIDATOR_URL:-}" =~ ^http://127\.0\.0\.1:[0-9]+/validate$ ]]; then
+        echo "The bilingual UI fixture requires the pinned validator on an isolated loopback port." >&2
+        exit 1
+    fi
+    validator_environment=(env
+        "FHIR_VALIDATOR_URL=$FHIR_VALIDATOR_URL"
+        "TROVE_STUDY_CANONICAL_BASE=https://ui-study.example.test"
+    )
+fi
 (
     cd TroveServer
-    exec env -u FHIR_VALIDATOR_URL \
+    exec "${validator_environment[@]}" \
         APP_ENVIRONMENT=development \
         TROVE_UI_TEST_MODE=true \
         FHIR_VALIDATOR_IDENTITY="$validator_identity" \
@@ -141,7 +151,6 @@ validator_identity="sha256:$(shasum --algorithm 256 TroveInfrastructure/validato
         KEYCLOAK_CLIENT_SECRET="$server_client_secret" \
         KEYCLOAK_RESEARCHER_ROLE=trove-researcher \
         KEYCLOAK_PARTICIPANT_ROLE=trove-participant \
-        TROVE_STUDY_CANONICAL_BASE=http://localhost:8080/fhir \
         "${server_command[@]}" serve \
             --env testing \
             --hostname 127.0.0.1 \
