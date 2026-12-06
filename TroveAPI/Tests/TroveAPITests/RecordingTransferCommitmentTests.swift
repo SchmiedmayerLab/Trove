@@ -71,7 +71,7 @@ struct RecordingTransferCommitmentTests {
         declaration.sourceTypeIdentifier = "unknown-sensor"
         #expect(throws: (any Error).self) { try RecordingTransferCommitment(declaration) }
         declaration.sourceTypeIdentifier = entry.sourceToken
-        declaration.format = RegisteredRecordingFormat.clinicalDocument.rawValue
+        declaration.format = RegisteredRecordingFormat.cdaDocument.rawValue
         #expect(throws: (any Error).self) { try RecordingTransferCommitment(declaration) }
     }
 

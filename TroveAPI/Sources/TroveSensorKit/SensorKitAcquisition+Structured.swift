@@ -31,7 +31,7 @@ extension SensorKitAcquisition {
         let end: Date?
     }
 
-    /// Preserves native sleep-session identity under the registered source's governed namespace.
+    /// Collects sleep sessions. The native session identifier enters the local retry identity and is not uploaded.
     @available(iOS 26, *)
     public func collectSleepSessions(
         _ batch: GroveSensorKit.SensorKit.AnchoredBatch<SRSleepSession.SafeRepresentation>,
@@ -41,15 +41,11 @@ extension SensorKitAcquisition {
         host: HostDevice
     ) async throws -> Page {
         try await checkSession()
-        let setup = try await journal.sourceSetup(for: localID)
-        guard let registration = setup.binding, !registration.isRevoked,
-              registration.source.repositoryKind == .sensorkit else { throw AcquisitionError.invalidBatch }
-        let namespace = try IdentifierSystem(registration.source.identifierRoot + "/NamingSystem/sensorkit-sleep-session")
         return try await collectStructured(
             batch, sensor: .sleepSessions, context: QueryContext(localID: localID, queryID: queryID, application: application, host: host)
         ) { sample in
             PreparedSample(
-                prepared: try SensorKitPreparedStructuredRecord(sleepSession: sample, identifierSystem: namespace),
+                prepared: try SensorKitPreparedStructuredRecord(sleepSession: sample),
                 start: sample.startDate,
                 end: sample.startDate.addingTimeInterval(sample.duration)
             )
@@ -120,10 +116,11 @@ extension SensorKitAcquisition {
         prepare: @Sendable (Sample) throws -> PreparedSample
     ) async throws -> Page {
         try await checkSession()
-        guard batch.samples.count <= 128, let replayToken = batch.info.replayToken, let token = SensorKitCatalog.sourceToken(for: sensor),
+        guard batch.samples.count <= 128, let token = SensorKitCatalog.sourceToken(for: sensor),
               let entry = SensorKitCatalog.current.entry(sourceToken: token),
               let canonical = entry.implementedOutput?.observation?.primaryProfile,
               let profile = CollectionObservationProfile(rawValue: canonical) else { throw AcquisitionError.invalidBatch }
+        let replayToken = batch.info.replayToken
         let facts = try SensorKitBatchSnapshot(
             application: context.application,
             host: context.host,

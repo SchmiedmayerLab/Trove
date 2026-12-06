@@ -4,28 +4,31 @@
 import { z } from "zod";
 
 export const recordingFormatSystem =
-  "https://grovealliance.org/fhir/sensor/CodeSystem/grove-recording-format";
+  "https://grovealliance.org/fhir/mobile/CodeSystem/grove-payload-format";
 
-/** Download representations from Grove's closed recording-format registry; this does not admit collection. */
+/**
+ * Download representations of the Grove payload-format registry entries the server stores and serves; this does not
+ * admit collection. Source files are not admitted and have no entry.
+ */
 export const recordingMediaTypes = {
   "ambient-light-samples": ["text/csv"],
   "ambient-pressure-samples": ["text/csv"],
   "beat-interval-series": ["text/csv"],
-  "clinical-document": ["application/hl7-cda+xml"],
+  "cda-document": ["application/hl7-cda+xml"],
   "device-motion-samples": ["text/csv"],
-  "fhir-collection-bundle": ["application/fhir+json"],
-  "fhir-resource": [
-    "application/fhir+json; fhirVersion=1.0",
-    "application/fhir+json; fhirVersion=4.0",
-  ],
   "headphone-settings-samples": ["text/csv"],
   "heart-rate-samples": ["text/csv"],
   "location-track-samples": ["text/csv"],
-  "native-recording": ["application/json"],
+  "native-recording-json": ["application/json"],
   "odometer-samples": ["text/csv"],
   "pedometer-samples": ["text/csv"],
   "photoplethysmogram-samples": ["application/octet-stream"],
-  "provider-recording": ["application/json"],
+  "provider-issued-fhir-json": [
+    "application/fhir+json; fhirVersion=1.0",
+    "application/fhir+json; fhirVersion=4.0",
+  ],
+  "provider-response-json": ["application/json"],
+  "sensor-sample-collection-bundle": ["application/fhir+json"],
   "triaxial-acceleration-samples": ["text/csv"],
   "triaxial-rotation-samples": ["text/csv"],
   "wrist-temperature-samples": ["text/csv"],

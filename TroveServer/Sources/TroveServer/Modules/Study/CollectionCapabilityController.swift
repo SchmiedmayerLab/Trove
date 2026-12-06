@@ -44,7 +44,7 @@ enum NativeCollectionCapabilities {
         profile: CollectionObservationProfile, source: HealthKitSourceDefinition
     ) throws -> Components.Schemas.CollectionCapability {
         let temporal: Components.Schemas.CollectionCapability.EffectiveTimePayload
-        if profile == .healthKitRecording || profile == .clinicalDocument || profile == .electrocardiogram {
+        if profile.isDocument || profile == .electrocardiogram {
             temporal = .interval
         } else if let measurement = profile.measurement {
             temporal = switch measurement.effective {
@@ -65,7 +65,7 @@ enum NativeCollectionCapabilities {
             displayNameGerman: german,
             effectiveTime: temporal,
             supportsWorkoutRoutes: profile == .workout,
-            isOriginalRecording: profile == .healthKitRecording || profile == .clinicalDocument,
+            isOriginalRecording: profile.isDocument,
             timeBasis: CollectionTimeBasis.required(profile: profile.rawValue, sourceTypeIdentifier: source.sourceTypeIdentifier)
         )
     }

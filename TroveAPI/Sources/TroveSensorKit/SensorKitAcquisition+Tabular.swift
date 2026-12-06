@@ -47,7 +47,7 @@ extension SensorKitAcquisition {
         facts: SensorKitBatchSnapshot
     ) async throws -> Page where Sample.SafeRepresentation: SensorKitTabularSample {
         try await checkSession()
-        guard batch.info.replayToken != nil, let entry = SensorKitCatalog.current.entry(for: sensor),
+        guard let entry = SensorKitCatalog.current.entry(for: sensor),
               entry.sourceToken == Sample.SafeRepresentation.groveSourceToken else { throw AcquisitionError.invalidBatch }
         return try await collectTabularSlices(batch, sensor: sensor, localID: localID, queryID: queryID, facts: facts)
     }

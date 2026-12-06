@@ -30,7 +30,7 @@ extension SensorKitAcquisition {
             continuation.yield(bytes)
             continuation.finish()
         }
-        let file = try await RecordingFile.stage(chunks: chunks, maximumByteCount: Int64(maximumByteCount))
+        let file = try await RecordingFile.stage(chunks: chunks, maximumByteCount: maximumByteCount)
         let path = "recordings/\(sourceID.uuid.uuidString.lowercased()).bin"
         let record = try SensorKitPPGRecord(
             sourceRecordID: sourceID,

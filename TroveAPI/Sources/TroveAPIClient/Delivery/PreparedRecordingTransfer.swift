@@ -29,7 +29,7 @@ public struct PreparedRecordingTransfer: Sendable {
         guard !consentIDs.isEmpty else {
             throw RecordingTransferCommitment.Failure.invalidDeclaration
         }
-        let compressed = try file.zstandardCompressedIfSmaller(maximumByteCount: file.byteCount)
+        let compressed = try file.zstandardCompressed()
         let stored = compressed ?? file
         let sourceDigest = try Self.digest(file)
         let storedDigest = try compressed.map(Self.digest) ?? sourceDigest

@@ -8,12 +8,32 @@
 
 #if canImport(HealthKit)
 
+import CoreLocation
 import Foundation
 import GroveFHIRContract
 import GroveHealthKit
 import GroveHealthKitFHIR
 import HealthKit
 import TroveAPIClient
+
+
+/// The locations of one route, read from HealthKit only when the recording writer requests the next one.
+private struct RouteLocations: AsyncSequence, Sendable {
+    struct AsyncIterator: AsyncIteratorProtocol {
+        var locations: HKWorkoutRouteQueryDescriptor.Results.AsyncIterator
+
+        mutating func next() async throws -> CLLocation? {
+            try await locations.next()
+        }
+    }
+
+    let route: HKWorkoutRoute
+    let healthStore: HKHealthStore
+
+    func makeAsyncIterator() -> AsyncIterator {
+        AsyncIterator(locations: HKWorkoutRouteQueryDescriptor(route).results(for: healthStore).makeAsyncIterator())
+    }
+}
 
 
 extension HealthKitAcquisition {
@@ -102,7 +122,7 @@ extension HealthKitAcquisition {
             return Delta(added: changes.added, deletedIDs: changes.deleted.map(\.uuid), nextAnchor: anchor, readRoute: { route in
                 try await HealthKitRecordingFile.workoutRoute(
                     route,
-                    locations: HKWorkoutRouteQueryDescriptor(route).results(for: healthKit.healthStore),
+                    locations: RouteLocations(route: route, healthStore: healthKit.healthStore),
                     relativePath: "recordings/\(route.uuid.uuidString.lowercased()).csv",
                     maximumByteCount: maximumRecordingBytes
                 )

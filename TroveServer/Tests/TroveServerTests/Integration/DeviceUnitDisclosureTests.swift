@@ -361,7 +361,7 @@ extension DeviceUnitDisclosureTests {
             totalUnlockDurationSeconds: 3,
             nativeRecording: try SensorKitNativeRecording(
                 title: "Synthetic native recording",
-                format: .nativeRecording,
+                format: .nativeRecordingJSON,
                 payload: .sidecar(path: path, bytes: bytes),
                 admission: .verifiedSanitizedInput
             )
@@ -375,7 +375,7 @@ extension DeviceUnitDisclosureTests {
             outputFullUrl: output,
             profile: SensorKitContract.recordingDocumentProfile,
             sourceTypeIdentifier: token,
-            format: RegisteredRecordingFormat.nativeRecording.rawValue,
+            format: RegisteredRecordingFormat.nativeRecordingJSON.rawValue,
             effectiveAt: start,
             effectiveEnd: end,
             content: .init(

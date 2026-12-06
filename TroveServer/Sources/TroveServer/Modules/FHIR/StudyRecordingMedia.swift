@@ -37,7 +37,8 @@ struct StudyRecordingMedia: Sendable {
     }
 
     init(format: RegisteredRecordingFormat, mediaType: String) throws {
-        guard format.registeredContentTypes.contains(mediaType), let contentType = ContentType(rawValue: mediaType) else {
+        // No Trove path admits a source file, whatever media type the registry would allow for one.
+        guard format != .sourceFile, format.admits(mediaType: mediaType), let contentType = ContentType(rawValue: mediaType) else {
             throw ServerError.internalServerError("Recording media is unavailable")
         }
         self.format = format
@@ -55,5 +56,17 @@ struct StudyRecordingMedia: Sendable {
             throw ServerError.internalServerError("Recording media is unavailable")
         }
         try self.init(format: format, mediaType: media)
+    }
+}
+
+
+extension RegisteredRecordingFormat {
+    /// Whether the registry admits `mediaType` for this format: one of the media types it names, or, for a format whose
+    /// media type the source or the producer declares, a value its pattern matches as a whole.
+    func admits(mediaType: String) -> Bool {
+        guard let pattern = sourceDeclaredContentType?.pattern ?? declaredReleaseContentTypePattern else {
+            return registeredContentTypes.contains(mediaType)
+        }
+        return mediaType.range(of: pattern, options: .regularExpression) == mediaType.startIndex..<mediaType.endIndex
     }
 }

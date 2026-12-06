@@ -7,7 +7,7 @@ import Crypto
 import Foundation
 import GroveFHIRContract
 import GroveHealthKit
-import GroveHealthKitFHIR
+@testable import GroveHealthKitFHIR
 import HealthKit
 import Testing
 @testable import TroveAPIClient
@@ -16,6 +16,14 @@ import Testing
 
 struct ClinicalDocumentAcquisitionTests {
     private typealias Fixture = HeartRatePlannerFixture
+
+    /// Stages a clinical record without stored files; the public path counts them through Health data, which macOS lacks.
+    private static func stage(_ selected: HKSample, maximumByteCount: Int) async throws -> HealthKitRecordingFile {
+        let record = try #require(selected as? HKClinicalRecord)
+        return try await HealthKitRecordingFile.clinicalRecord(
+            record, relativePath: "documents/source.json", maximumByteCount: maximumByteCount, attachmentCount: { 0 }
+        )
+    }
 
     @Test(arguments: ["1.0.2", "4.0.1"])
     func sourceDownloadWindowStagesTheWholeOriginalFileWithoutReinterpretingCareDates(version: String) async throws {
@@ -35,9 +43,8 @@ struct ClinicalDocumentAcquisitionTests {
                 application: .init(name: "Trove Test", bundleIdentifier: "org.trove.test", version: "1"),
                 host: .init(operatingSystemVersion: "27.2")
             ) { _, _ in
-                .init(added: [sample], deletedIDs: [], nextAnchor: QueryAnchor(HKQueryAnchor(fromValue: 1)), readDocument: { selected in
-                    let record = try #require(selected as? HKClinicalRecord)
-                    return try await HealthKitRecordingFile.clinicalRecord(record, relativePath: "documents/source.json", maximumByteCount: 4096)
+                .init(added: [sample], deletedIDs: [], nextAnchor: QueryAnchor(HKQueryAnchor(fromValue: 1)), readDocument: {
+                    try await Self.stage($0, maximumByteCount: 4096)
                 })
             }
             let eventID = try #require(page.eventIDs.first)
@@ -83,8 +90,7 @@ struct ClinicalDocumentAcquisitionTests {
                 ) { _, _ in
                     .init(added: [sample], deletedIDs: [], nextAnchor: QueryAnchor(HKQueryAnchor(fromValue: 1)), readDocument: { selected in
                         if mode == "cancelled" { throw CancellationError() }
-                        let record = try #require(selected as? HKClinicalRecord)
-                        return try await HealthKitRecordingFile.clinicalRecord(record, relativePath: "documents/source.json", maximumByteCount: 1)
+                        return try await Self.stage(selected, maximumByteCount: 1)
                     })
                 }
             }
@@ -117,7 +123,7 @@ struct ClinicalDocumentAcquisitionTests {
 
     @Test
     func automaticPassDoesNotPromptForCDADocumentsOrAcknowledgeTheirCursors() async throws {
-        let stream = try HealthKitQueryDefinition.Stream(.healthKitRecording, sourceTypeIdentifier: HKDocumentType(.CDA).identifier)
+        let stream = try HealthKitQueryDefinition.Stream(.cdaDocument, sourceTypeIdentifier: HKDocumentType(.CDA).identifier)
         let definition = try HealthKitQueryDefinition(stream: stream, kind: .live, start: Fixture.liveStart)
         try await DeliveryFixture.withJournal(query: definition.encoded()) { journal, _ in
             var plan = Fixture.plan(start: 100, end: 150)

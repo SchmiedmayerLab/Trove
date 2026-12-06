@@ -29,8 +29,8 @@ extension CollectionTimeBasis {
             return .clinicalRecordDownload
         }
         if sourceTypeIdentifier == HKDocumentType(.CDA).identifier,
-           source.profiles.contains(Profile.healthkitRecordingDocument),
-           profile == Profile.healthkitRecordingDocument.value?.url.absoluteString {
+           source.profiles.contains(Profile.healthkitCdaDocument),
+           profile == Profile.healthkitCdaDocument.value?.url.absoluteString {
             return .cdaSourceDocumentPeriod
         }
         return .measurementTime

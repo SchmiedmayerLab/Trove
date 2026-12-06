@@ -17,7 +17,11 @@ public struct HealthKitDocumentSelectionTime: Sendable {
     public let end: Date
 
     public init(entities: [ProvenanceEntity], expectedBasis: CollectionTimeBasis) throws {
-        guard expectedBasis != .measurementTime else { throw Failure.invalidSourceTime }
+        let sourceBasis: HealthKitSourceDocumentTime.Basis = switch expectedBasis {
+        case .clinicalRecordDownload: .clinicalRecordDownload
+        case .cdaSourceDocumentPeriod: .cdaDocumentAppSupplied
+        case .measurementTime: throw Failure.invalidSourceTime
+        }
         let values = entities.flatMap { entity in
             (entity.extension ?? []).filter { $0.url == HealthKitSourceDocumentTime.extensionURL }.map { (entity, $0) }
         }
@@ -27,7 +31,7 @@ public struct HealthKitDocumentSelectionTime: Sendable {
               let basisValue = children.first(where: { $0.url.value?.url.absoluteString == "basis" }),
               let periodValue = children.first(where: { $0.url.value?.url.absoluteString == "period" }),
               basisValue.extension?.isEmpty != false, periodValue.extension?.isEmpty != false,
-              case .code(let code) = basisValue.value, code.value?.string == expectedBasis.rawValue,
+              case .code(let code) = basisValue.value, code.value?.string == sourceBasis.rawValue,
               case .period(let period) = periodValue.value,
               let start = period.start?.value, let end = period.end?.value,
               start.time != nil, end.time != nil, start.timeZone != nil, end.timeZone != nil else {
