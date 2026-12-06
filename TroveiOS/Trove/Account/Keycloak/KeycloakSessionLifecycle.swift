@@ -8,6 +8,7 @@
 
 import Foundation
 import Observation
+import TroveAPIClient
 
 
 struct KeycloakSessionSnapshot: Hashable, Sendable {
@@ -28,13 +29,32 @@ enum KeycloakSessionScope {
 @MainActor
 @Observable
 final class KeycloakSessionLifecycle {
+    enum Restoration: Equatable {
+        case pending
+        case unavailable
+        case restored(KeycloakSessionSnapshot)
+    }
+
+    private(set) var restoration: Restoration = .pending
     private(set) var generation = UUID()
-    private(set) var snapshot: KeycloakSessionSnapshot?
+    @ObservationIgnored private(set) var collectionFence = ParticipantCollectionRefresh.SessionFence()
+    private(set) var snapshot: KeycloakSessionSnapshot? {
+        willSet {
+            collectionFence.invalidate()
+            collectionFence = .init()
+        }
+    }
+
+    @ObservationIgnored var cancelAuthorization: (() -> Void)?
 
     @discardableResult
     func invalidate() -> UUID {
-        generation = UUID()
         snapshot = nil
+        generation = UUID()
+        restoration = .unavailable
+        let cancel = cancelAuthorization
+        cancelAuthorization = nil
+        cancel?()
         return generation
     }
 
@@ -46,10 +66,20 @@ final class KeycloakSessionLifecycle {
         guard snapshot == expected else { throw CancellationError() }
     }
 
-    func install(subject: String, issuer: URL, for expected: UUID) throws {
+    func install(subject: String, issuer: URL, for expected: UUID, restoring: Bool = false) throws {
         try requireGeneration(expected)
+        guard !restoring || restoration == .pending else { throw CancellationError() }
         guard !subject.isEmpty else { throw KeycloakAccountError.missingIDToken }
-        snapshot = .init(generation: expected, issuer: issuer, subject: subject)
+        let installed = KeycloakSessionSnapshot(generation: expected, issuer: issuer, subject: subject)
+        cancelAuthorization = nil
+        snapshot = installed
+        restoration = restoring ? .restored(installed) : .unavailable
+    }
+
+    func finishRestorationWithoutSession(for expected: UUID) {
+        if generation == expected, restoration == .pending {
+            restoration = .unavailable
+        }
     }
 
     func perform<Value>(for expected: UUID, _ operation: @MainActor () async throws -> Value) async throws -> Value {

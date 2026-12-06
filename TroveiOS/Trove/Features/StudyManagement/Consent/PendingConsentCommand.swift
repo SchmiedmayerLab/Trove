@@ -11,38 +11,30 @@ import OpenAPIRuntime
 import TroveAPIClient
 
 
-/// Retained only for its authenticated session; never regenerated while the outcome is uncertain.
-struct PendingConsentCommand: Sendable, Equatable {
-    static let maximumPDFBytes = 10_000_000
-
-    let session: KeycloakSessionSnapshot
-    let enrollmentID: String
-    let commandID: UUID
-    let reviewedRevision: Int
-    let presentation: Components.Schemas.ConsentPresentationReference
-    let enrollmentETag: String
-    let expectedEnrollmentVersion: Int64
-    let responses: Components.Schemas.UserResponses
-    let pdf: Data
-
+extension PendingConsentCommand {
     func input() -> Operations.PostParticipantEnrollmentsEnrollmentIdConsents.Input {
-        .init(
-            path: .init(enrollmentId: enrollmentID),
-            headers: .init(idempotencyKey: commandID.uuidString, ifMatch: enrollmentETag),
-            body: .multipartForm([
-                .presentation(.init(payload: .init(body: presentation))),
-                .reviewedRevision(.init(payload: .init(body: reviewedRevision))),
-                .consentData(.init(payload: .init(body: responses))),
-                .consentPDF(.init(payload: .init(body: HTTPBody(pdf)), filename: "consent.pdf"))
-            ])
+        var parts: [Operations.PostParticipantEnrollmentsEnrollmentIdConsents.Input.Body.MultipartFormPayload] = [
+            .presentation(.init(payload: .init(body: evidence.presentation))),
+            .reviewedRevision(.init(payload: .init(body: evidence.reviewedRevision))),
+            .consentData(.init(payload: .init(body: evidence.responses))),
+            .clientCapabilities(.init(payload: .init(body: evidence.clientCapabilities))),
+            .consentPDF(.init(payload: .init(body: HTTPBody(pdf)), filename: "consent.pdf"))
+        ]
+        if let reviewedBundleSHA256 = evidence.reviewedBundleSHA256 {
+            parts.append(.reviewedBundleSha256(.init(payload: .init(body: HTTPBody(Data(reviewedBundleSHA256.utf8))))))
+        }
+        return .init(
+            path: .init(enrollmentId: evidence.enrollmentID.uuidString),
+            headers: .init(idempotencyKey: evidence.commandID.uuidString, ifMatch: evidence.enrollmentETag),
+            body: .multipartForm(MultipartBody(parts))
         )
     }
 
     func validates(_ receipt: Components.Schemas.ConsentRecordResponse) -> Bool {
         UUID(uuidString: receipt.id) != nil
-            && receipt.enrollmentId == enrollmentID && receipt.revision == reviewedRevision
-            && receipt.presentation == presentation && receipt.userResponses == responses
-            && expectedEnrollmentVersion > 0 && expectedEnrollmentVersion < Int64.max
-            && receipt.acceptedEnrollmentVersion == expectedEnrollmentVersion + 1
+            && UUID(uuidString: receipt.enrollmentId) == evidence.enrollmentID && receipt.revision == evidence.reviewedRevision
+            && receipt.presentation == evidence.presentation && receipt.userResponses == evidence.responses
+            && evidence.expectedEnrollmentVersion > 0 && evidence.expectedEnrollmentVersion < Int64.max
+            && receipt.acceptedEnrollmentVersion == evidence.expectedEnrollmentVersion + 1
     }
 }

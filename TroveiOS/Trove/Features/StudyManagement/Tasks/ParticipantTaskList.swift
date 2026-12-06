@@ -1,0 +1,98 @@
+//
+// This source file is part of the Trove open-source project
+// SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+//
+// SPDX-License-Identifier: MIT
+//
+
+import SwiftUI
+import TroveAPIClient
+
+
+struct ParticipantTaskList: View {
+    let study: TroveAPIModule.SavedTaskStudy
+
+    @Environment(TroveAPIModule.self) private var api
+    @State private var snapshot: TroveAPIModule.ParticipantTaskSnapshot?
+    @State private var isRefreshing = false
+    @State private var refreshFailed = false
+
+    var body: some View {
+        List {
+            if let items = snapshot?.items {
+                if refreshFailed {
+                    Text("Showing saved tasks. Pull to refresh when you reconnect.")
+                        .foregroundStyle(.secondary)
+                }
+                if items.isEmpty {
+                    ContentUnavailableView("No Tasks", systemImage: "checklist")
+                }
+                ForEach(items, id: \.id) { assignment in
+                    NavigationLink {
+                        ParticipantQuestionnaireTask(assignment: assignment, study: study.study)
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text("Questionnaire")
+                            Text(assignment.dueAt, format: .dateTime)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } else if isRefreshing {
+                ProgressView()
+            } else {
+                ContentUnavailableView("Tasks Unavailable", systemImage: "wifi.exclamationmark")
+            }
+        }
+        .navigationTitle("Study Tasks")
+        .task(id: api.sessionSnapshot) {
+            snapshot = nil
+            refreshFailed = false
+            await loadCachedTasks()
+            await refresh()
+        }
+        .refreshable { await refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: .participantTasksDidChange)) { _ in
+            catchingTask { await loadCachedTasks() }
+        }
+    }
+
+    private func loadCachedTasks() async {
+        guard let session = api.sessionSnapshot else {
+            return
+        }
+        let cached = try? await api.cachedParticipantTasks(enrollment: study.enrollment, for: session)
+        if !Task.isCancelled, api.sessionSnapshot == session { snapshot = cached }
+    }
+
+    private func refresh() async {
+        guard !isRefreshing, let session = api.sessionSnapshot else {
+            return
+        }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        do {
+            try await api.refreshParticipantTasks(study: study, for: session)
+            await loadCachedTasks()
+            guard !Task.isCancelled, api.sessionSnapshot == session else {
+                return
+            }
+            refreshFailed = false
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled, api.sessionSnapshot == session else {
+                return
+            }
+            switch error {
+            case TroveAPIModule.ParticipantTasksError.rejected(401), TroveAPIModule.ParticipantTasksError.rejected(403),
+                 TroveAPIModule.ParticipantTasksError.rejected(404), DeliveryJournalError.sourceRevoked:
+                snapshot = nil
+            default:
+                break
+            }
+            refreshFailed = true
+        }
+    }
+}

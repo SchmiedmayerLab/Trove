@@ -37,7 +37,9 @@ event admission. The separate validator and receiver checks cover those paths.
 Health Data sets up the device as a HealthKit source, reviews Health access, starts
 Health's per-document approval for the clinical documents that accepted studies
 request, and syncs available data. Background capture runs locally under the saved
-study collection settings; a foreground sync refreshes them once. The saved settings
+study collection settings. A foreground sync refreshes them, and so do background
+opportunities with network connectivity and the server's content-free refresh
+notifications; a refresh that fails keeps the saved settings. The saved settings
 remain visible offline, and withdrawal stops collection on this device before
 contacting the study. The status reports pending data, changed settings, revoked
 sources, full local storage and data that could not be processed safely; the last

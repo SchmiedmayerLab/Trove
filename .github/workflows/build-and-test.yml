@@ -264,6 +264,8 @@ jobs:
             -onlyUsePackageVersionsFromResolvedFile \
             -destination "platform=iOS Simulator,id=$TROVE_UI_SIMULATOR" \
             -only-testing:TroveUITests/TroveUITests/testParticipantCanSignInEnrollAndWithdraw \
+            -only-testing:TroveUITests/TroveUITests/testReturningAccountRetriesProfileAndReachesStudies \
+            -only-testing:TroveUITests/TroveUITests/testLogoutWhileProfileRetryIsPending \
             -parallel-testing-enabled NO \
             -enableCodeCoverage YES \
             -derivedDataPath .derivedData \
@@ -276,7 +278,7 @@ jobs:
           2>&1 | tee "$RUNNER_TEMP/trove-ui-xcodebuild.log" | xcbeautify
           xcrun xcresulttool get test-results summary --path Trove-iOS-UI-Tests.xcresult \
             | jq --exit-status '
-                .result == "Passed" and .totalTestCount == 1 and .passedTests == 1
+                .result == "Passed" and .totalTestCount == 3 and .passedTests == 3
                 and .failedTests == 0 and .skippedTests == 0 and .expectedFailures == 0'
       - name: Verify the consent receipts and retained PDFs
         run: |

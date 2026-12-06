@@ -32,14 +32,22 @@ struct EnrollmentView: View {
             criteriaSection
             detailsSection
             enrollmentSection
-            if let enrollment = enrollments.latestEnrollment(forStudy: item.studyId) {
+            if let enrollment = enrollments.latestEnrollment(forStudy: item.studyId),
+               let studyID = UUID(uuidString: enrollment.studyId), let enrollmentID = UUID(uuidString: enrollment.id) {
                 EnrollmentConsentSection(
                     enrollment: enrollment,
-                    latestRevision: item.revision,
+                    study: .init(study: studyID, enrollment: enrollmentID, title: title),
                     locale: account?.details?.language,
                     isEnabled: enrollments.state.isLoaded && !enrollments.isMutating,
                     review: $consentReview
                 )
+            }
+            if let activeEnrollment, !enrollments.isWithdrawalPending(for: activeEnrollment),
+               let study = UUID(uuidString: activeEnrollment.studyId), let enrollment = UUID(uuidString: activeEnrollment.id) {
+                NavigationLink("Study Tasks") {
+                    ParticipantTaskList(study: TroveAPIModule.SavedTaskStudy(study: study, enrollment: enrollment, title: title))
+                }
+                .accessibilityIdentifier("EnrollmentStudyTasks")
             }
             invitationSection
             Section {

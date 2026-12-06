@@ -20,6 +20,10 @@ final class SensorDataRuntime {
     static let backgroundTaskIdentifier = "org.trove.sensorkit.collection"
     private let model: HealthDataModel
     private let isEnabled: @MainActor () -> Bool
+    private let recording: SensorDataConfiguration.Recording
+    private let scheduler: BGTaskScheduler?
+    private let isRestoringSession: @MainActor () -> Bool
+    private var isForeground: @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }
     private var monitoring: Task<Void, Never>?
     private var foregroundPass: Task<Void, Never>?
     private var backgroundPass: Task<Void, Never>?
@@ -27,34 +31,44 @@ final class SensorDataRuntime {
     private var registrationAttempted = false
     private var backgroundRegistered = false
 
-    init(model: HealthDataModel, isEnabled: @escaping @MainActor () -> Bool) {
+    init(
+        model: HealthDataModel,
+        recording: SensorDataConfiguration.Recording = .system,
+        scheduler: BGTaskScheduler? = .shared,
+        isRestoringSession: @escaping @MainActor () -> Bool = { false },
+        isEnabled: @escaping @MainActor () -> Bool
+    ) {
         self.model = model
+        self.recording = recording
+        self.scheduler = scheduler
+        self.isRestoringSession = isRestoringSession
         self.isEnabled = isEnabled
     }
 
-    func start(notificationCenter: NotificationCenter = .default) {
+    func start(
+        notificationCenter: NotificationCenter = .default,
+        isForeground: @escaping @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }
+    ) {
         guard !started else {
             return
         }
         started = true
+        self.isForeground = isForeground
         registerBackgroundTask()
-        let sessions = Observations { [model] in model.sessionSnapshot }
+        let sessions = Observations { [model, isRestoringSession] in
+            let session = model.sessionSnapshot
+            return (session, session == nil && isRestoringSession())
+        }
         let statuses = Observations { [model] in model.status }
         let foregrounds = notificationCenter.notifications(named: UIApplication.didBecomeActiveNotification)
         monitoring = Task { [weak self] in
             await withTaskGroup(of: Void.self) { group in
                 group.addTask { @MainActor [weak self] in
-                    for await session in sessions {
+                    for await (session, restoring) in sessions where !restoring {
                         guard let self else {
                             return
                         }
-                        self.foregroundPass?.cancel()
-                        self.backgroundPass?.cancel()
-                        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.backgroundTaskIdentifier)
-                        try? await SensorDataConfiguration.stopRecording()
-                        if session != nil {
-                            self.requestPass()
-                        }
+                        await self.sessionChanged(to: session)
                     }
                 }
                 group.addTask { @MainActor [weak self] in
@@ -67,15 +81,38 @@ final class SensorDataRuntime {
                 }
             }
         }
-        requestPass()
+    }
+
+    private func sessionChanged(to observed: KeycloakSessionSnapshot?) async {
+        guard isCurrent(observed) else {
+            return
+        }
+        foregroundPass?.cancel()
+        backgroundPass?.cancel()
+        scheduler?.cancel(taskRequestWithIdentifier: Self.backgroundTaskIdentifier)
+        let checkSession: @MainActor @Sendable () throws -> Void = {
+            guard self.isCurrent(observed) else { throw CancellationError() }
+        }
+        if let observed {
+            try? await model.reconcileSensorRecording(for: observed, recording: recording, checkSession: checkSession)
+        } else {
+            try? await recording.stopUnpermitted(checkSession: checkSession)
+        }
+        if isCurrent(observed), observed != nil {
+            requestPass()
+        }
+    }
+
+    private func isCurrent(_ observed: KeycloakSessionSnapshot?) -> Bool {
+        started && !Task.isCancelled && model.sessionSnapshot == observed && (observed != nil || !isRestoringSession())
     }
 
     private func registerBackgroundTask() {
-        guard !registrationAttempted else {
+        guard !registrationAttempted, let scheduler else {
             return
         }
         registrationAttempted = true
-        backgroundRegistered = BGTaskScheduler.shared.register(
+        backgroundRegistered = scheduler.register(
             forTaskWithIdentifier: Self.backgroundTaskIdentifier, using: .main
         ) { [weak self] task in
             Task { @MainActor in
@@ -100,7 +137,7 @@ final class SensorDataRuntime {
         monitoring = nil
         foregroundPass = nil
         backgroundPass = nil
-        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.backgroundTaskIdentifier)
+        scheduler?.cancel(taskRequestWithIdentifier: Self.backgroundTaskIdentifier)
     }
 
     private func requestPass() {
@@ -108,7 +145,7 @@ final class SensorDataRuntime {
             return
         }
         scheduleBackground()
-        guard UIApplication.shared.applicationState == .active, foregroundPass == nil else {
+        guard isForeground(), foregroundPass == nil else {
             return
         }
         foregroundPass = Task { [weak self, model] in
@@ -143,7 +180,7 @@ final class SensorDataRuntime {
         request.requiresNetworkConnectivity = false
         request.requiresExternalPower = false
         // Scheduling can be unavailable or disabled. The next foreground remains an acquisition opportunity.
-        try? BGTaskScheduler.shared.submit(request)
+        try? scheduler?.submit(request)
     }
 
     deinit {

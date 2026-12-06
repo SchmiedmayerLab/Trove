@@ -4,6 +4,8 @@
 <!-- SPDX-License-Identifier: MIT -->
 <plist version="1.0">
 <dict>
+    <key>aps-environment</key>
+    <string>$(TROVE_APS_ENVIRONMENT)</string>
     <key>com.apple.developer.healthkit</key>
     <true/>
     <key>com.apple.developer.healthkit.access</key>

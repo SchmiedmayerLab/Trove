@@ -14,13 +14,16 @@ import OpenAPIRuntime
 struct BearerAuthMiddleware: ClientMiddleware {
     let tokenProvider: @Sendable () async throws -> String
     let validateSession: @Sendable () async throws -> Void
+    let onUnauthorized: @Sendable () async throws -> Void
 
     init(
         tokenProvider: @escaping @Sendable () async throws -> String,
-        validateSession: @escaping @Sendable () async throws -> Void
+        validateSession: @escaping @Sendable () async throws -> Void,
+        onUnauthorized: @escaping @Sendable () async throws -> Void = {}
     ) {
         self.tokenProvider = tokenProvider
         self.validateSession = validateSession
+        self.onUnauthorized = onUnauthorized
     }
 
     func intercept(
@@ -41,6 +44,9 @@ struct BearerAuthMiddleware: ClientMiddleware {
         mutableRequest.headerFields[.authorization] = "Bearer \(token)"
         let response = try await next(mutableRequest, body, baseURL)
         try await validateSession()
+        if response.0.status == .unauthorized {
+            try await onUnauthorized()
+        }
         // A response already received can reconcile a mutation even if its view task ended.
         return response
     }

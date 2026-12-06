@@ -2,19 +2,19 @@
   "sourceLanguage": "en",
   "strings": {
     "NSHealthShareUsageDescription": {
-      "comment": "System permission prompt explaining the study-scoped read access requested by the participant app.",
+      "comment": "System permission prompt for Health data requested for studies or explicitly saved to the participant account.",
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Trove reads the health data you authorize for your enrolled studies, including any requested history and workout routes."
+            "value": "Trove reads the health data you authorize for your enrolled studies, including any requested history and workout routes. You can also choose to save characteristics from Health to your Trove account."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Trove liest die von dir freigegebenen Gesundheitsdaten für deine Studien, einschließlich angeforderter früherer Daten und Trainingsrouten."
+            "value": "Trove liest die von dir freigegebenen Gesundheitsdaten für deine Studien, einschließlich angeforderter früherer Daten und Trainingsrouten. Du kannst auch Merkmale aus Health in deinem Trove-Konto speichern."
           }
         }
       }

@@ -8,6 +8,7 @@
 
 import Fluent
 import Foundation
+import TroveAPITypes
 
 
 /// Consent and publication artifacts always belong to one study, even before acceptance.
@@ -33,7 +34,7 @@ struct ArtifactReference: Sendable {
             switch self {
             case .taskResponse: FHIRValidationClient.maximumBytes
             case .consent: 10 * 1024 * 1024
-            case .publication: 50 * 1024 * 1024
+            case .publication: PublicationArchiveBudget.maximumZIPBytes
             case .recording: Int(Int32.max)
             }
         }

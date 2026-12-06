@@ -12,6 +12,8 @@ import SwiftUI
 
 struct AccountSetupHeader: View {
     @Environment(Account.self) private var account
+    @Environment(KeycloakAccountService.self) private var service
+    @Environment(TroveAccountStorage.self) private var storage
     @Environment(\.accountSetupState) private var setupState
 
     var body: some View {
@@ -23,7 +25,12 @@ struct AccountSetupHeader: View {
                 .accessibilityHidden(true)
             Text("Trove")
                 .font(.largeTitle.bold())
-            if account.signedIn, case .presentingExistingAccount = setupState {
+            if let details = account.details, details.isIncomplete,
+               let snapshot = service.sessionSnapshot, snapshot.subject == details.accountId {
+                if let loadState = storage.profileLoadState(for: snapshot) {
+                    profileStatus(loadState, for: snapshot)
+                }
+            } else if account.signedIn, case .presentingExistingAccount = setupState {
                 Text("You are signed in. Complete the remaining details to participate in studies.")
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
@@ -35,5 +42,24 @@ struct AccountSetupHeader: View {
         }
         .padding(.top, 32)
         .padding(.horizontal)
+    }
+
+    @ViewBuilder
+    private func profileStatus(_ state: TroveAccountStorage.ProfileLoadState, for snapshot: KeycloakSessionSnapshot) -> some View {
+        if state == .loading {
+            ProgressView("Loading your profile…")
+                .accessibilityIdentifier("account-profile-loading")
+        } else {
+            Text("Your profile has not loaded yet. Check your connection and try again.")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+        }
+        Button("Retry loading profile") {
+            Task {
+                await service.retryLoadingProfile(for: snapshot)
+            }
+        }
+        .buttonStyle(.bordered)
+        .disabled(state == .loading)
     }
 }
