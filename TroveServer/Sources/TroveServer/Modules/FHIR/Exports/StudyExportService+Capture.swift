@@ -110,22 +110,29 @@ extension StudyService {
     ) async throws {
         let studyID = writer.header.studyID
         guard let sql = query.database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
-        let eligible = try StudyDataQuery.eligibleOutputs(studyID: studyID, versions: versions, on: sql, matching: scope.outputPredicate(on: sql))
+        let selection = try scope.outputPredicate(on: sql)
         let authorities = StudyDataQuery.RowSelectionAuthorities()
-        var before: UUID?
-        repeat {
+        var candidates = try await StudyDataQuery.CaptureEvents(studyID: studyID, versions: versions, scope: scope, on: sql)
+        while true {
             try Task.checkCancellation()
-            let page = try await query.capturePage(studyID: studyID, versions: versions, scope: scope, before: before)
-            let ends = try await owners.snapshots(for: page.outputs.map { ($0.enrollmentID, $0.participantID) })
-            let events = Dictionary(grouping: page.outputs, by: \.eventID)
+            let candidateEvents = try await candidates.next()
+            guard !candidateEvents.isEmpty else { break }
+            let outputs = try await query.captureOutputs(events: candidateEvents, studyID: studyID, versions: versions, scope: scope)
+            guard !outputs.isEmpty else { continue }
+            let ends = try await owners.snapshots(for: outputs.map { ($0.enrollmentID, $0.participantID) })
+            let events = Dictionary(grouping: outputs, by: \.eventID)
             let receiving = try await StudyDeviceUnitDisclosure.receivingEvents(Set(events.keys), studyID: studyID, on: query.database)
-            let firstPages = try await query.captureFirstGrantPages(page.outputs, studyID: studyID, eligible: eligible)
+            // Grant pages join only this page's outputs, never the study's complete eligible set.
+            let eligible = StudyDataQuery.eligibleOutputs(
+                studyID: studyID, versions: versions, on: sql, matching: "(\(selection)) AND n.id IN (\(binds: outputs.map(\.nodeID)))"
+            )
+            let firstPages = try await query.captureFirstGrantPages(outputs, studyID: studyID, eligible: eligible)
             var seen = Set<UUID>()
-            for first in page.outputs where seen.insert(first.eventID).inserted {
-                guard let outputs = events[first.eventID], let enrollment = ends[first.enrollmentID] else { throw ServerError.unexpectedError }
-                let ids = outputs.map(\.nodeID)
+            for first in outputs where seen.insert(first.eventID).inserted {
+                guard let eventOutputs = events[first.eventID], let enrollment = ends[first.enrollmentID] else { throw ServerError.unexpectedError }
+                let ids = eventOutputs.map(\.nodeID)
                 let event = try await StudyDataExportStore(database: query.database).retainedEvent(id: first.eventID)
-                try await writer.appendEvent(outputs, enrollment: enrollment, receiving: receiving.contains(first.eventID)) { after in
+                try await writer.appendEvent(eventOutputs, enrollment: enrollment, receiving: receiving.contains(first.eventID)) { after in
                     let grants = if let after {
                         try await query.captureGrantPage(nodeIDs: ids, studyID: studyID, eligible: eligible, after: after)
                     } else {
@@ -133,14 +140,14 @@ extension StudyService {
                     }
                     if !grants.isEmpty {
                         try await self.checkExportRows(
-                            outputs, event: event, grants: grants, scope: scope, studyID: studyID, query: query, authorities: authorities
+                            eventOutputs, event: event, grants: grants, scope: scope, studyID: studyID, query: query, authorities: authorities
                         )
                     }
                     return grants
                 }
             }
-            before = page.nextBefore
-        } while before != nil
+        }
+        try await candidates.close()
     }
 
     // swiftlint:disable:next function_parameter_count
