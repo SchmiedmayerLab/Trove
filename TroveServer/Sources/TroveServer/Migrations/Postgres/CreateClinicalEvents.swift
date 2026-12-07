@@ -55,6 +55,7 @@ struct CreateClinicalEvents: AsyncMigration {
             try await sql.raw("CREATE INDEX clinical_point_time ON clinical_point_facts (profile, effective_at, node_id)").run()
             try await sql.raw("CREATE INDEX study_grant_enrollment ON study_data_grants (enrollment_id, node_id)").run()
             try await sql.raw("CREATE INDEX study_grant_study ON study_data_grants (study_id, node_id)").run()
+            try await sql.raw("CREATE INDEX study_grant_order ON study_data_grants (study_id, received_at, event_id)").run()
             try await protectRecords(on: sql, postgres: transaction is any PostgresDatabase)
         }
     }
@@ -75,6 +76,7 @@ struct CreateClinicalEvents: AsyncMigration {
             .field("node_count", .int, .required, .sql(unsafeRaw: "CHECK (node_count BETWEEN 1 AND 512)"))
             .unique(on: "identifier_system", "identifier_value", name: "clinical_event_identity")
             .unique(on: "id", "source_id", name: "clinical_event_source")
+            .unique(on: "id", "received_at", name: "clinical_event_received")
             .create()
     }
 
@@ -167,57 +169,6 @@ struct CreateClinicalEvents: AsyncMigration {
     }
 
 
-    private func createGrants(on database: any Database) async throws {
-        try await database.schema("study_data_grants")
-            .id()
-            .field("node_id", .uuid, .required)
-            .field("source_id", .uuid, .required)
-            .field("participant_id", .uuid, .required)
-            .field("study_id", .uuid, .required)
-            .field("enrollment_id", .uuid, .required)
-            .field("consent_id", .uuid, .required)
-            .field("publication_id", .uuid, .required)
-            .field("revision", .int, .required, .sql(unsafeRaw: "CHECK (revision > 0)"))
-            .field("accepted_at", .datetime, .required)
-            .unique(on: "node_id", "enrollment_id", "consent_id", name: "study_grant_consent")
-            .foreignKey(
-                ["publication_id", "study_id", "revision"],
-                references: "published_studies",
-                ["id", "study_id", "revision"],
-                onDelete: .restrict,
-                name: "study_grant_publication_fk"
-            )
-            .foreignKey(
-                ["consent_id", "enrollment_id", "revision"],
-                references: "enrollment_consents",
-                ["id", "enrollment_id", "revision"],
-                onDelete: .restrict,
-                name: "study_grant_consent_fk"
-            )
-            .foreignKey(
-                ["node_id", "source_id"],
-                references: "clinical_point_facts",
-                ["node_id", "source_id"],
-                onDelete: .restrict,
-                name: "study_grant_point_fk"
-            )
-            .foreignKey(
-                ["source_id", "participant_id"],
-                references: "source_bindings",
-                ["id", "participant_id"],
-                onDelete: .restrict,
-                name: "study_grant_source_fk"
-            )
-            .foreignKey(
-                ["enrollment_id", "study_id", "participant_id"],
-                references: "enrollments",
-                ["id", "study_id", "participant_id"],
-                onDelete: .restrict,
-                name: "study_grant_enrollment_fk"
-            )
-            .create()
-    }
-
     /// Receiver capability bounds, not a replacement for complete FHIR validation.
     private func boundedText(_ column: String, maximum: Int = 512) -> DatabaseSchema.FieldConstraint {
         .sql(unsafeRaw: "CHECK (length(\(column)) BETWEEN 1 AND \(maximum))")
@@ -290,5 +241,80 @@ extension CreateClinicalEvents {
                     AND value_code_system IS NULL AND value_code IS NULL)
             )
             """)
+    }
+}
+
+
+extension CreateClinicalEvents {
+    private func createGrants(on database: any Database) async throws {
+        try await grantedEvent(database.schema("study_data_grants"))
+            .id()
+            .field("node_id", .uuid, .required)
+            .field("source_id", .uuid, .required)
+            .field("participant_id", .uuid, .required)
+            .field("study_id", .uuid, .required)
+            .field("enrollment_id", .uuid, .required)
+            .field("consent_id", .uuid, .required)
+            .field("publication_id", .uuid, .required)
+            .field("revision", .int, .required, .sql(unsafeRaw: "CHECK (revision > 0)"))
+            .field("accepted_at", .datetime, .required)
+            .unique(on: "node_id", "enrollment_id", "consent_id", name: "study_grant_consent")
+            .foreignKey(
+                ["publication_id", "study_id", "revision"],
+                references: "published_studies",
+                ["id", "study_id", "revision"],
+                onDelete: .restrict,
+                name: "study_grant_publication_fk"
+            )
+            .foreignKey(
+                ["consent_id", "enrollment_id", "revision"],
+                references: "enrollment_consents",
+                ["id", "enrollment_id", "revision"],
+                onDelete: .restrict,
+                name: "study_grant_consent_fk"
+            )
+            .foreignKey(
+                ["node_id", "source_id"],
+                references: "clinical_point_facts",
+                ["node_id", "source_id"],
+                onDelete: .restrict,
+                name: "study_grant_point_fk"
+            )
+            .foreignKey(
+                ["source_id", "participant_id"],
+                references: "source_bindings",
+                ["id", "participant_id"],
+                onDelete: .restrict,
+                name: "study_grant_source_fk"
+            )
+            .foreignKey(
+                ["enrollment_id", "study_id", "participant_id"],
+                references: "enrollments",
+                ["id", "study_id", "participant_id"],
+                onDelete: .restrict,
+                name: "study_grant_enrollment_fk"
+            )
+            .create()
+    }
+
+    /// Copies of the granted event's identity and receipt time, so a study's grants can be walked in page order.
+    private func grantedEvent(_ schema: SchemaBuilder) -> SchemaBuilder {
+        schema
+            .field("event_id", .uuid, .required)
+            .field("received_at", .datetime, .required)
+            .foreignKey(
+                ["node_id", "event_id", "source_id"],
+                references: "clinical_event_nodes",
+                ["id", "event_id", "source_id"],
+                onDelete: .restrict,
+                name: "study_grant_node_fk"
+            )
+            .foreignKey(
+                ["event_id", "received_at"],
+                references: "clinical_events",
+                ["id", "received_at"],
+                onDelete: .restrict,
+                name: "study_grant_event_fk"
+            )
     }
 }

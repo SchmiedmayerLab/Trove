@@ -417,10 +417,12 @@ extension DatabaseRuntimePrivilegesTests {
             .run()
         try await sql.raw("""
             INSERT INTO study_data_grants (id, node_id, source_id, participant_id, study_id, enrollment_id,
-                consent_id, publication_id, revision, accepted_at)
-            VALUES (\(bind: UUID()), \(bind: nodeID), \(bind: sourceID), \(bind: enrollment.$participant.id),
+                consent_id, publication_id, revision, accepted_at, event_id, received_at)
+            SELECT \(bind: UUID()), \(bind: nodeID), \(bind: sourceID), \(bind: enrollment.$participant.id),
                 \(bind: publication.$study.id), \(bind: enrollment.requireID()),
-                \(bind: consent.requireID()), \(bind: publication.requireID()), \(bind: publication.revision), CURRENT_TIMESTAMP)
+                \(bind: consent.requireID()), \(bind: publication.requireID()), \(bind: publication.revision), CURRENT_TIMESTAMP,
+                id, received_at
+            FROM clinical_events WHERE id = \(bind: eventID)
             """)
             .run()
         for table in ["clinical_events", "clinical_event_representations", "clinical_event_nodes", "clinical_point_facts", "study_data_grants"] {
