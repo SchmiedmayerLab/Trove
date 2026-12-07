@@ -85,7 +85,7 @@ struct CreateCollectionOmissions: AsyncMigration {
     private func createReasons(on database: any Database) async throws {
         let schema = database.schema("collection_omission_reasons")
             .field("omission_id", .uuid, .required, .references("collection_omissions", "id", onDelete: .restrict))
-            .field("ordinal", .int, .required, .sql(unsafeRaw: "CHECK (ordinal BETWEEN 0 AND 31)"))
+            .field("ordinal", .int, .required, .sql(unsafeRaw: "CHECK (ordinal BETWEEN 0 AND 128)"))
             .field("code", .string, .required, .sql(unsafeRaw: "CHECK (length(code) BETWEEN 1 AND 128)"))
             .field("location", .string, .required, .sql(unsafeRaw: "CHECK (length(location) BETWEEN 1 AND 256)"))
             .compositeIdentifier(over: "omission_id", "ordinal")

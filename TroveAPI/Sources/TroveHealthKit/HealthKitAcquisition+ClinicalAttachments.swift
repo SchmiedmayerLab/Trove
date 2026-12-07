@@ -32,8 +32,9 @@ extension HealthKitAcquisition {
 
 #if !os(watchOS)
 extension HealthKitAcquisition {
-    /// A clinical record and every file HealthKit stores with it. Each file within the recording byte limit is staged with
-    /// its exact bytes as its own recording; a file Trove cannot carry is named, with its reason, in the record's omission.
+    /// A clinical record and every file HealthKit stores with it. The record's provider resource is staged as its own
+    /// recording, as for a record without files; each file within the recording byte limit is staged with its exact bytes
+    /// as its own recording; a file Trove cannot carry is named, with its reason, in the record's omission.
     struct ClinicalRecordFiles: Sendable {
         /// One file as `HKObject.copyAttachments(from:into:)` copied it, with its size and digests.
         struct Copy: Sendable {
@@ -52,21 +53,30 @@ extension HealthKitAcquisition {
             let relativePath: String
         }
 
-        /// A record bundle binds at most this many uploaded recordings, so a record with more files stops its stream.
-        static let maximumStagedFiles = 16
+        /// A record bundle binds the record's resource and at most this many uploaded files, so a record with more files
+        /// stops its stream.
+        static let maximumStagedFiles = 128
 
         let record: HKClinicalRecord
+        /// The record's provider resource, staged for export with its files.
+        let resource: HealthKitRecordingFile
         let staged: [Staged]
         let omissions: [CollectionOmission.Reason]
 
         var exportRecord: HealthKitFHIRExporter.Record {
-            .clinicalRecord(record, attachments: staged.map(\.attachment))
+            .clinicalRecord(resource, attachments: staged.map(\.attachment))
         }
 
-        /// Stages each copy within `maximumByteCount` under `documents/<record>/<attachment>`. An empty file or one above
-        /// the limit is not staged and becomes an omission reason; any other failure throws, so no record leaves without
-        /// a file it could carry.
-        init(record: HKClinicalRecord, copies: [Copy], maximumByteCount: Int) throws {
+        /// Stages each copy within `maximumByteCount` under `documents/<record>/<attachment>` beside `resource`, the
+        /// record's staged provider resource. An empty file or one above the limit is not staged and becomes an omission
+        /// reason; any other failure throws, so no record leaves without a file it could carry.
+        init(record: HKClinicalRecord, resource: HealthKitRecordingFile, copies: [Copy], maximumByteCount: Int) throws {
+            // A record that cannot carry every file is refused before any file is staged. An omission states at most
+            // `CollectionOmission.maximumReasons`; one is kept for the exporter's own warning.
+            let stageable = copies.filter { (1...maximumByteCount).contains($0.byteCount) }.count
+            guard stageable <= Self.maximumStagedFiles, copies.count - stageable < CollectionOmission.maximumReasons else {
+                throw EventDeliveryJournal.JournalError.capacityExceeded
+            }
             var staged: [Staged] = []
             var omissions: [CollectionOmission.Reason] = []
             for copy in copies {
@@ -87,17 +97,14 @@ extension HealthKitAcquisition {
                     relativePath: path
                 ))
             }
-            // An omission states at most 32 reasons; one is kept for the exporter's own warning.
-            guard staged.count <= Self.maximumStagedFiles, omissions.count < 32 else {
-                throw EventDeliveryJournal.JournalError.capacityExceeded
-            }
             self.record = record
+            self.resource = resource
             self.staged = staged
             self.omissions = omissions
         }
 
-        /// Copies every file HealthKit stores with `record` and stages them, or returns `nil` for a record without files.
-        /// The copies live in a private temporary directory only until they are staged.
+        /// Copies every file HealthKit stores with `record` and stages them with the record's resource, or returns `nil`
+        /// for a record without files. The copies live in a private temporary directory only until they are staged.
         static func read(_ record: HKClinicalRecord, from healthStore: HKHealthStore, maximumByteCount: Int) async throws -> Self? {
             let directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("trove-clinical-\(UUID().uuidString.lowercased())", isDirectory: true)
@@ -107,8 +114,12 @@ extension HealthKitAcquisition {
             guard !copies.isEmpty else {
                 return nil
             }
+            let resource = try await HealthKitRecordingFile.clinicalRecordResource(
+                record, relativePath: "documents/\(record.uuid.uuidString.lowercased()).json", maximumByteCount: maximumByteCount
+            )
             return try Self(
                 record: record,
+                resource: resource,
                 copies: copies.map { copy in
                     Copy(identifier: copy.attachment.identifier, url: copy.url, byteCount: copy.byteCount, sha1: copy.sha1, sha256: copy.sha256) {
                         HealthKitFHIRExporter.Record.ClinicalAttachment(copy.attachment, payload: $0)
@@ -125,8 +136,32 @@ extension HealthKitAcquisition {
         }
     }
 
-    /// The payload of a clinical record exported with its files: the record's document and one uploaded recording per
-    /// attachment document, all selected by the record's download time and targeted together.
+    /// One staged file and the document output that references it.
+    private struct Upload {
+        let file: RecordingFile
+        let path: String
+        let url: String
+        let profile: String
+        let format: RegisteredRecordingFormat
+
+        func transfer(sourceType: String, start: Date, end: Date, consents: [UUID]) throws -> PreparedRecordingTransfer {
+            try PreparedRecordingTransfer(
+                file: file,
+                attachmentPath: path,
+                outputFullURL: url,
+                profile: profile,
+                sourceTypeIdentifier: sourceType,
+                format: format,
+                effectiveAt: start,
+                effectiveEnd: end,
+                consentIDs: consents
+            )
+        }
+    }
+
+    /// The payload of a clinical record exported with its files: one uploaded recording for the record's document, as for
+    /// a record without files, and one per attachment document, all selected by the record's download time and targeted
+    /// together.
     static func clinicalRecordPayload(
         for record: ExchangeRecord,
         files: ClinicalRecordFiles,
@@ -143,7 +178,8 @@ extension HealthKitAcquisition {
         let primary = documents.filter { claims($0.1, stream.recordingProfile) }
         let attachments = documents.filter { claims($0.1, attachmentProfile) }
         let staged = Dictionary(files.staged.map { ($0.relativePath, $0) }) { first, _ in first }
-        guard primary.count == 1, let (_, document) = primary.first, primary.count + attachments.count == documents.count,
+        guard primary.count == 1, let (primaryURL, document) = primary.first, primary.count + attachments.count == documents.count,
+              document.content.first?.attachment.url?.value?.url.absoluteString == files.resource.relativePath,
               record.outputFullURLs.count == documents.count, Set(record.outputFullURLs) == Set(documents.map(\.0)),
               attachments.count == staged.count, staged.count == files.staged.count else {
             throw AcquisitionError.unsupportedDelta
@@ -157,24 +193,22 @@ extension HealthKitAcquisition {
             return nil
         }
         let sourceType = try sampleType(for: stream).identifier
-        var paths: Set<String> = []
-        let transfers = try attachments.map { url, attachment in
+        var paths: Set<String> = [files.resource.relativePath]
+        let resource = Upload(
+            file: files.resource.file,
+            path: files.resource.relativePath,
+            url: primaryURL,
+            profile: stream.recordingProfile,
+            format: files.resource.format
+        )
+        let uploads = try [resource] + attachments.map { url, attachment in
             guard let path = attachment.content.first?.attachment.url?.value?.url.absoluteString, let file = staged[path],
                   paths.insert(path).inserted else {
                 throw AcquisitionError.unsupportedDelta
             }
-            return try PreparedRecordingTransfer(
-                file: file.file,
-                attachmentPath: path,
-                outputFullURL: url,
-                profile: attachmentProfile,
-                sourceTypeIdentifier: sourceType,
-                format: .sourceFile,
-                effectiveAt: start,
-                effectiveEnd: end,
-                consentIDs: consents
-            )
+            return Upload(file: file.file, path: path, url: url, profile: attachmentProfile, format: .sourceFile)
         }
+        let transfers = try uploads.map { try $0.transfer(sourceType: sourceType, start: start, end: end, consents: consents) }
         let payload = EventDeliveryJournal.Payload(
             bytes: record.json,
             targets: consents.map { .init(consentID: $0, outputFullURLs: record.outputFullURLs) },

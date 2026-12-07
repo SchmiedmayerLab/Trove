@@ -84,7 +84,7 @@ struct CollectionOmissionEntry: Sendable, Equatable {
     ) throws {
         guard (1...512).contains(profile.utf8.count), (1...512).contains(sourceTypeIdentifier.utf8.count),
               (1...1024).contains(recordSystem.utf8.count), (1...256).contains(recordValue.utf8.count),
-              (1...32).contains(reasons.count), Set(reasons).count == reasons.count,
+              (1...129).contains(reasons.count), Set(reasons).count == reasons.count,
               reasons.allSatisfy({
                   (1...128).contains($0.code.utf8.count) && Self.isRegisteredCode($0.code) && (1...256).contains($0.location.utf8.count)
               }),

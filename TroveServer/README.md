@@ -461,8 +461,11 @@ The filename suffix comes from that registered type.
 
 A file HealthKit stores with a clinical record arrives as a Clinical Record Attachment
 document in the registry's `source-file` format, one verified upload per file, beside the
-record's document. Admission accepts that format only under the HealthKit attachment profile
-and a clinical record's source type, checks the declared media type against the registry
+record's document, which references the record's provider resource as another verified upload,
+as it does for a record without files. A record binds its resource and at most 128 files, and
+an omission names at most 129 reasons, enough for every file left out of such a record.
+Admission accepts that format only under the HealthKit attachment profile and a clinical
+record's source type, checks the declared media type against the registry
 pattern, and verifies size, SHA-256 and the document's SHA-1 against the uploaded bytes. A
 record whose attachment is missing or differs is refused as a whole. Each attachment has its
 own grant under the record's requirement and download clock, a consent selects the record and

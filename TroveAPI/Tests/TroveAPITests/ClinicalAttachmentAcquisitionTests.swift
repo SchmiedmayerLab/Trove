@@ -38,10 +38,10 @@ struct ClinicalAttachmentAcquisitionTests {
         Data((0..<count).map { UInt8(truncatingIfNeeded: $0 &* step &+ 11) })
     }
 
-    /// Copies `files` the way `HKObject.copyAttachments(from:into:)` does and stages them for `record`.
+    /// Copies `files` the way `HKObject.copyAttachments(from:into:)` does and stages them with `record`'s resource.
     private static func stage(
         _ files: [File], record: HKClinicalRecord, maximumByteCount: Int, corruptFirst: Bool = false
-    ) throws -> Files {
+    ) async throws -> Files {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -58,7 +58,14 @@ struct ClinicalAttachmentAcquisitionTests {
                 .init(identifier: file.identifier, name: file.name, contentType: file.contentType, creationDate: file.creation, payload: payload)
             }
         }
-        return try Files(record: record, copies: copies, maximumByteCount: maximumByteCount)
+        let resource = try await HealthKitRecordingFile.clinicalRecordResource(
+            record, relativePath: resourcePath(record), maximumByteCount: maximumByteCount
+        )
+        return try Files(record: record, resource: resource, copies: copies, maximumByteCount: maximumByteCount)
+    }
+
+    private static func resourcePath(_ record: HKClinicalRecord) -> String {
+        "documents/\(record.uuid.uuidString.lowercased()).json"
     }
 
     private static func collect(
@@ -88,7 +95,9 @@ struct ClinicalAttachmentAcquisitionTests {
                 ) { _, _ in
                     .init(added: [sample], deletedIDs: [], nextAnchor: QueryAnchor(HKQueryAnchor(fromValue: 1)), readDocument: { selected in
                         let record = try #require(selected as? HKClinicalRecord)
-                        return .clinicalRecord(try Self.stage(files, record: record, maximumByteCount: maximumByteCount, corruptFirst: corruptFirst))
+                        return .clinicalRecord(
+                            try await Self.stage(files, record: record, maximumByteCount: maximumByteCount, corruptFirst: corruptFirst)
+                        )
                     })
                 })
             } catch {
@@ -108,6 +117,19 @@ struct ClinicalAttachmentAcquisitionTests {
         }
     }
 
+    /// The record's resource is staged with its exact bytes as a provider-issued FHIR recording of the record's document.
+    private static func expectResource(
+        _ id: UUID, declaration: Components.Schemas.RecordingTransferDeclaration, record: HKClinicalRecord, in journal: EventDeliveryJournal
+    ) async throws {
+        #expect(declaration.attachmentPath == resourcePath(record))
+        #expect(declaration.format == RegisteredRecordingFormat.providerIssuedFHIRJSON.rawValue)
+        #expect(declaration.profile == Profile.healthkitClinicalRecordDocument.value?.url.absoluteString)
+        #expect(declaration.content.sourceSHA256 == SHA256.hash(data: ClinicalDocumentFixture.bytes).map { String(format: "%02x", $0) }.joined())
+        if declaration.content.encoding == .identity {
+            #expect(try Data(contentsOf: await journal.recordingURL(for: id)) == ClinicalDocumentFixture.bytes)
+        }
+    }
+
     @Test
     func recordAndEveryAttachmentAreStagedTogetherWithTheirExactBytes() async throws {
         try await Self.collect(Self.files) { journal, sample, _, result in
@@ -118,11 +140,17 @@ struct ClinicalAttachmentAcquisitionTests {
             let attachments = documents.filter { $0.document.meta?.profile?.contains(Profile.healthkitClinicalRecordAttachment) == true }
             let primary = try #require(documents.first { $0.document.meta?.profile?.contains(Profile.healthkitClinicalRecordDocument) == true })
             #expect(documents.count == 4 && attachments.count == 3)
-            #expect(primary.document.content.first?.attachment.data?.value?.data() == ClinicalDocumentFixture.bytes)
+            // The record's resource is an upload, as for a record without files; nothing travels inline.
+            #expect(primary.document.content.first?.attachment.data == nil)
+            #expect(primary.document.content.first?.attachment.url?.value?.url.absoluteString == Self.resourcePath(sample))
             #expect(Set(attempt.commitment.targetIntent.targets.flatMap(\.outputFullURLs)) == Set(documents.map(\.url)))
-            #expect(attempt.recordings.count == 3)
+            #expect(attempt.recordings.count == 4)
             for stored in attempt.recordings {
                 let declaration = try #require(try await journal.recordingTransfer(for: stored.id)).commitment.declaration
+                if declaration.outputFullUrl == primary.url {
+                    try await Self.expectResource(stored.id, declaration: declaration, record: sample, in: journal)
+                    continue
+                }
                 let attachment = try #require(attachments.first { $0.url == declaration.outputFullUrl })
                 let path = try #require(attachment.document.content.first?.attachment.url?.value?.url.absoluteString)
                 let file = try #require(Self.files.first { path.hasSuffix("/" + $0.identifier.uuidString.lowercased()) })
@@ -151,7 +179,7 @@ struct ClinicalAttachmentAcquisitionTests {
             let eventID = try #require(page.eventIDs.first)
             let attempt = try #require(try await journal.prepareAttempt(eventID))
             let documents = try Self.documents(attempt.bytes)
-            #expect(documents.count == 4 && attempt.recordings.count == 3)
+            #expect(documents.count == 4 && attempt.recordings.count == 4)
             let id = try #require(try await journal.pendingOmissionIDs().first)
             let omission = try #require(try await journal.omission(id))
             #expect(omission.kind == .fieldsOmitted && omission.recordValue == sample.uuid.uuidString.lowercased())
@@ -169,11 +197,32 @@ struct ClinicalAttachmentAcquisitionTests {
         }
     }
 
-    @Test(arguments: ["changed", "too-many"])
+    @Test
+    func recordAtTheFileLimitsIsStagedWithEveryFileAndEveryOmittedFile() async throws {
+        let staged = (0..<Files.maximumStagedFiles).map { File(name: "\($0)", contentType: .data, bytes: Data([UInt8($0)]), creation: Fixture.date(91)) }
+        let omitted = (1..<CollectionOmission.maximumReasons).map { File(name: "e\($0)", contentType: .data, bytes: Data(), creation: Fixture.date(92)) }
+        try await Self.collect(staged + omitted) { journal, _, _, result in
+            let eventID = try #require(try result.get().eventIDs.first)
+            let attempt = try #require(try await journal.prepareAttempt(eventID))
+            #expect(try Self.documents(attempt.bytes).count == Files.maximumStagedFiles + 1)
+            #expect(attempt.recordings.count == Files.maximumStagedFiles + 1)
+            let id = try #require(try await journal.pendingOmissionIDs().first)
+            let omission = try #require(try await journal.omission(id))
+            #expect(omission.reasons.filter { $0.location.hasPrefix("HKAttachment[") }.count == omitted.count)
+            #expect(omission.reasons.count <= CollectionOmission.maximumReasons)
+        }
+    }
+
+    @Test(arguments: ["changed", "too-many", "too-many-omitted"])
     func recordThatCannotCarryEveryFileStopsItsStreamWithoutStagingAnything(mode: String) async throws {
-        let files = mode == "too-many"
-            ? (0...Files.maximumStagedFiles).map { File(name: "\($0)", contentType: .data, bytes: Data([UInt8($0)]), creation: Fixture.date(91)) }
-            : Self.files
+        let files: [File] = switch mode {
+        case "too-many":
+            (0...Files.maximumStagedFiles).map { File(name: "\($0)", contentType: .data, bytes: Data([UInt8($0)]), creation: Fixture.date(91)) }
+        case "too-many-omitted":
+            (0..<CollectionOmission.maximumReasons).map { File(name: "\($0)", contentType: .data, bytes: Data(), creation: Fixture.date(91)) }
+        default:
+            Self.files
+        }
         try await Self.collect(files, corruptFirst: mode == "changed") { journal, _, before, result in
             if case .success = result { Issue.record("A record that cannot carry every file was staged") }
             let cursor = try await journal.checkpoint(for: DeliveryFixture.sourceID).cursor

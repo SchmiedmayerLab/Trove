@@ -27,7 +27,7 @@ extension RecordingTransferService {
         guard !bindings.isEmpty else {
             return []
         }
-        guard bindings.count <= 16, Set(bindings.map(\.attachmentPath)).count == bindings.count,
+        guard bindings.count <= 129, Set(bindings.map(\.attachmentPath)).count == bindings.count,
               Set(try bindings.map { try $0.transferId.requireId() }).count == bindings.count,
               Set(try bindings.map { try $0.artifactId.requireId() }).count == bindings.count else { throw FHIRValidationClient.invalid }
         guard let graph = try? ExchangeGraph(validating: bytes, kind: .active) else { throw FHIRValidationClient.invalid }

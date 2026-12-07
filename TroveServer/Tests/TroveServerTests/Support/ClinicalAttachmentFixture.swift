@@ -13,8 +13,8 @@ import TroveAPITypes
 import VaporTesting
 
 
-/// A clinical note exported by Trove's acquisition with three stored files, rekeyed to a test source. The record's
-/// document carries the provider resource; each file is an attachment document that references its uploaded recording.
+/// A clinical note exported by Trove's acquisition with stored files, rekeyed to a test source. The record's document
+/// references its uploaded provider resource; each file is an attachment document that references its uploaded recording.
 struct ClinicalAttachmentFixture: Sendable {
     struct Attachment: Sendable {
         let recording: RecordingAttachmentFixture
@@ -22,30 +22,42 @@ struct ClinicalAttachmentFixture: Sendable {
         let contentType: String
     }
 
-    /// The uploads of a record's files, declared over the record's download clock. `alter` uploads changed bytes under
-    /// their own digests, so only the record's attachment hash can refuse them.
+    /// How an upload departs from the record, so admission must refuse it.
+    enum Alteration: Sendable {
+        /// The files' bytes change under their own digests, so only the record's attachment hashes can refuse them.
+        case files
+        /// The resource's bytes change under their own digests, so only the record's document hash can refuse them.
+        case resource
+        /// The resource is declared as a file under the attachment profile.
+        case resourceDeclaredAsFile
+    }
+
+    /// The uploads of a record's resource and files, declared over the record's download clock, changed as `alter` says.
     private struct Upload {
         let record: Data
         let resources: [String: ResourceProxy]
         let directory: URL
         let consent: UUID
         let compressed: Bool
-        let alter: Bool
+        let alter: Alteration?
 
         func attachment(_ document: DocumentReference, address: String) throws -> Attachment {
             let content = try #require(document.content.first?.attachment)
             let path = try #require(content.url?.value?.url.absoluteString)
             let bytes = try Data(contentsOf: directory.appendingPathComponent(path))
             let period = try #require(try FHIRRecordingSourcePeriod.period(document, fullURL: address, resources: resources))
+            let isFile = document.meta?.profile?.contains(Profile.healthkitClinicalRecordAttachment) == true
+            let file = isFile || alter == .resourceDeclaredAsFile
+            let profile = file ? FHIRRecordingProjection.clinicalAttachmentProfile : Profile.healthkitClinicalRecordDocument.value?.url.absoluteString
             var source = bytes
-            if alter { source[source.startIndex] ^= 0xFF }
+            if alter == (isFile ? .files : .resource) { source[source.startIndex] ^= 0xFF }
             let stored = try compressed ? RecordingAttachmentFixture.compress(source) : source
             let declaration = Components.Schemas.RecordingTransferDeclaration(
                 attachmentPath: path,
                 outputFullUrl: address,
-                profile: FHIRRecordingProjection.clinicalAttachmentProfile,
+                profile: try #require(profile),
                 sourceTypeIdentifier: ClinicalAttachmentFixture.clinicalType,
-                format: RegisteredRecordingFormat.sourceFile.rawValue,
+                format: (file ? RegisteredRecordingFormat.sourceFile : .providerIssuedFHIRJSON).rawValue,
                 effectiveAt: try #require(period.start?.value).asNSDate(),
                 effectiveEnd: try #require(period.end?.value).asNSDate(),
                 content: .init(
@@ -70,6 +82,8 @@ struct ClinicalAttachmentFixture: Sendable {
     let source: ClinicalEventStoreTests.Fixture
     let record: Data
     let primary: String
+    /// The upload of the record's provider resource.
+    let resource: Attachment
     let attachments: [Attachment]
     let targets: [Components.Schemas.EventTarget]
 
@@ -87,9 +101,11 @@ struct ClinicalAttachmentFixture: Sendable {
         try await ClinicalEventStoreTests.prepare(on: app, requirements: [[requirement()], [requirement()]])
     }
 
-    static func make(source: ClinicalEventStoreTests.Fixture, compressed: Bool = false, alter: Bool = false) throws -> Self {
+    static func make(
+        source: ClinicalEventStoreTests.Fixture, name: String = "clinical-record-attachments", compressed: Bool = false, alter: Alteration? = nil
+    ) throws -> Self {
         let directory = try #require(Bundle.module.url(forResource: "HealthKitClinicalDocuments", withExtension: nil))
-            .appendingPathComponent("clinical-record-attachments")
+            .appendingPathComponent(name)
         let url = directory.appendingPathComponent("bundle.json")
         let original = try ExchangeGraph(validating: Data(contentsOf: url), kind: .active)
         let subjects = (original.bundle.entry ?? []).compactMap { entry -> Identifier? in
@@ -116,7 +132,7 @@ struct ClinicalAttachmentFixture: Sendable {
         let documents = resources.compactMap { address, resource -> (String, DocumentReference)? in
             if case .documentReference(let document) = resource { (address, document) } else { nil }
         }
-        let primary = try #require(documents.first { $0.1.meta?.profile?.contains(Profile.healthkitClinicalRecordDocument) == true }?.0)
+        let primary = try #require(documents.first { $0.1.meta?.profile?.contains(Profile.healthkitClinicalRecordDocument) == true })
         let consent = source.consentIDs[0]
         let upload = Upload(record: record, resources: resources, directory: directory, consent: consent, compressed: compressed, alter: alter)
         let attachments = try documents
@@ -125,20 +141,22 @@ struct ClinicalAttachmentFixture: Sendable {
         return .init(
             source: source,
             record: record,
-            primary: primary,
+            primary: primary.0,
+            resource: try upload.attachment(primary.1, address: primary.0),
             attachments: attachments.sorted { $0.recording.declaration.attachmentPath < $1.recording.declaration.attachmentPath },
             targets: [.init(consentId: consent.uuidString, outputFullUrls: try ExchangeRecord(validating: record).outputFullURLs)]
         )
     }
 
-    /// Uploads every attachment and submits the record with the bindings `bind` selects.
+    /// Uploads every attachment and the record's resource, and submits the record with the bindings `bind` selects, the
+    /// resource's last.
     func submit(
         on app: Application,
         token: String?,
         bind: ([Components.Schemas.RecordingAttachmentBinding]) -> [Components.Schemas.RecordingAttachmentBinding] = { $0 }
     ) async throws -> Components.Schemas.EventBatchResult {
         var bindings: [Components.Schemas.RecordingAttachmentBinding] = []
-        for attachment in attachments {
+        for attachment in attachments + [resource] {
             let receipt = try await ClinicalRecordingAttachmentTests.upload(attachment.recording, source: source, on: app, token: token)
             bindings.append(.init(
                 attachmentPath: attachment.recording.declaration.attachmentPath, transferId: receipt.transferId, artifactId: receipt.artifactId

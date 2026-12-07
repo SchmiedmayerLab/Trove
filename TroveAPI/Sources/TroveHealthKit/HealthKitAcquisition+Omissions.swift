@@ -70,7 +70,8 @@ extension HealthKitAcquisition {
     }
 
     /// The omission of fields a collected record does not carry, targeted at the consents its payload targets. Each file
-    /// of a clinical record that was not carried is one of its reasons, never dropped to fit the limit of 32.
+    /// of a clinical record that was not carried is one of its reasons, never dropped to fit the reason limit; at most 32
+    /// of the exporter's own warnings are kept.
     static func fieldOmission(
         _ warnings: [ProducerDiagnostic],
         sample: HKSample,
@@ -86,14 +87,14 @@ extension HealthKitAcquisition {
             return reason
         })
         .sorted { ($0.code, $0.location) < ($1.code, $1.location) }
-        guard omittedFiles.count <= 32 else { throw EventDeliveryJournal.JournalError.capacityExceeded }
+        guard omittedFiles.count < CollectionOmission.maximumReasons else { throw EventDeliveryJournal.JournalError.capacityExceeded }
         return OmissionDraft(
             kind: .fieldsOmitted,
             stream: stream,
             sampleID: sample.uuid,
             start: sample.startDate,
             end: effectiveEnd(of: sample, stream: stream),
-            reasons: Array(reasons.prefix(32 - omittedFiles.count)) + omittedFiles,
+            reasons: Array(reasons.prefix(min(32, CollectionOmission.maximumReasons - omittedFiles.count))) + omittedFiles,
             consentIDs: consents
         )
     }

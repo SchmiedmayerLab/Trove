@@ -6273,11 +6273,12 @@ components:
           $ref: '#/components/schemas/EventReceiptLookup'
         recordings:
           type: array
-          maxItems: 16
+          maxItems: 129
           description: >
-            Exact uploaded artifacts for this record's relative recording attachments. Paths, transfer IDs and artifact
-            IDs must be distinct. The receiver verifies ownership, the retained declaration, decoded content and current
-            consent before retaining artifacts with clinical custody. Omit for records without external recordings.
+            Exact uploaded artifacts for this record's relative recording attachments, such as a clinical record's
+            resource and up to 128 files stored with it. Paths, transfer IDs and artifact IDs must be distinct. The
+            receiver verifies ownership, the retained declaration, decoded content and current consent before
+            retaining artifacts with clinical custody. Omit for records without external recordings.
           items:
             $ref: '#/components/schemas/RecordingAttachmentBinding'
         entryFullUrls:
@@ -6387,7 +6388,7 @@ components:
         reasons:
           type: array
           minItems: 1
-          maxItems: 32
+          maxItems: 129
           items:
             $ref: '#/components/schemas/CollectionOmissionReason'
 

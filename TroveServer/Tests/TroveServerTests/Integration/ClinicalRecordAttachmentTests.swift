@@ -21,7 +21,8 @@ struct ClinicalRecordAttachmentTests {
             #expect(fixture.attachments.count == 3 && grants.count == 4)
             let sql = try #require(app.db as? any SQLDatabase)
             let retained = try #require(try await sql.raw("SELECT COUNT(*) AS count FROM clinical_recording_attachments").first())
-            #expect(try retained.decode(column: "count", as: Int.self) == 3)
+            // The record's resource is a verified upload as well.
+            #expect(try retained.decode(column: "count", as: Int.self) == 4)
             let study = fixture.source.studyIDs[0]
             let reader = try await StudyRecordingFixture.readerToken()
             let client = try RecordingTransferHTTPTests.client(app, token: reader)
@@ -29,17 +30,20 @@ struct ClinicalRecordAttachmentTests {
             let resources = try StudyDataFixture.resources(#require(page.records.first))
             let documents = resources.filter { $0["resourceType"] as? String == "DocumentReference" }
             #expect(documents.count == 4)
-            for attachment in fixture.attachments {
+            // The record's resource and every file download byte for byte from the study view.
+            for attachment in [fixture.resource] + fixture.attachments {
                 let declaration = attachment.recording.declaration
                 let grant = try #require(grants[declaration.outputFullUrl])
                 let location = StudyRecordingLocation.path(studyID: study, grantID: grant, versions: .current)
                 let document = try #require(documents.first { Self.attachment(of: $0)["url"] as? String == location })
                 let derived = Self.attachment(of: document)
-                // The view links the file to its record's document by the document's view address.
-                let relation = try #require((document["relatesTo"] as? [[String: Any]])?.first)
-                let target = try #require((relation["target"] as? [String: Any])?["reference"] as? String)
-                #expect(relation["code"] as? String == "appends")
-                #expect(documents.contains { $0["id"] as? String == target.replacingOccurrences(of: "urn:uuid:", with: "") })
+                if declaration.outputFullUrl != fixture.primary {
+                    // The view links the file to its record's document by the document's view address.
+                    let relation = try #require((document["relatesTo"] as? [[String: Any]])?.first)
+                    let target = try #require((relation["target"] as? [String: Any])?["reference"] as? String)
+                    #expect(relation["code"] as? String == "appends")
+                    #expect(documents.contains { $0["id"] as? String == target.replacingOccurrences(of: "urn:uuid:", with: "") })
+                }
                 let response = try await client.getStudyRecording(.init(path: .init(studyId: study.uuidString, grantId: grant.uuidString))).ok
                 #expect(response.headers.xRecordingContentType == attachment.contentType)
                 let bytes = try await Data(collecting: response.body.binary, upTo: 1024 * 1024)
@@ -48,19 +52,41 @@ struct ClinicalRecordAttachmentTests {
                 #expect(Data(Insecure.SHA1.hash(data: bytes)).base64EncodedString() == derived["hash"] as? String)
                 #expect(derived["size"] as? Int == attachment.bytes.count && derived["contentType"] as? String == attachment.contentType)
             }
-            #expect(try await StudyRecordingFixture.disclosureCount(on: app) == 3)
+            #expect(try await StudyRecordingFixture.disclosureCount(on: app) == 4)
         }
     }
 
-    @Test(arguments: ["missing", "altered", "foreign-path"])
+    @Test
+    func recordWithTheMostFilesIsAdmittedWithItsResourceAndEveryFile() async throws {
+        try await TestApp.withApp(token: .participant(subject: "test-participant"), validator: ClinicalEventBatchTests.validator()) { app, token in
+            let source = try await ClinicalAttachmentFixture.source(on: app)
+            let fixture = try ClinicalAttachmentFixture.make(source: source, name: "clinical-record-attachments-limit")
+            #expect(fixture.attachments.count == 128)
+            let result = try await fixture.submit(on: app, token: token)
+            guard case .EventReceipt = result else {
+                Issue.record("A record with 128 files and its resource was not admitted")
+                return
+            }
+            let sql = try #require(app.db as? any SQLDatabase)
+            let retained = try #require(try await sql.raw("SELECT COUNT(*) AS count FROM clinical_recording_attachments").first())
+            #expect(try retained.decode(column: "count", as: Int.self) == 129)
+            #expect(try await fixture.grants(study: source.studyIDs[0], on: app).count == 129)
+        }
+    }
+
+    @Test(arguments: ["missing", "missing-resource", "altered", "altered-resource", "resource-as-file", "foreign-path"])
     func incompleteOrAlteredRecordIsRefusedAndNothingIsRetained(reason: String) async throws {
         try await TestApp.withApp(token: .participant(subject: "test-participant"), validator: ClinicalEventBatchTests.validator()) { app, token in
             let source = try await ClinicalAttachmentFixture.source(on: app)
-            let fixture = try ClinicalAttachmentFixture.make(source: source, alter: reason == "altered")
+            let alterations: [String: ClinicalAttachmentFixture.Alteration] = [
+                "altered": .files, "altered-resource": .resource, "resource-as-file": .resourceDeclaredAsFile
+            ]
+            let fixture = try ClinicalAttachmentFixture.make(source: source, alter: alterations[reason])
             let result = try await fixture.submit(on: app, token: token) { bindings in
                 switch reason {
-                case "missing": Array(bindings.dropLast())
-                case "foreign-path": [bindings[1], bindings[0], bindings[2]].enumerated().map { index, binding in
+                case "missing": Array(bindings.dropFirst())
+                case "missing-resource": Array(bindings.dropLast())
+                case "foreign-path": ([bindings[1], bindings[0]] + bindings.dropFirst(2)).enumerated().map { index, binding in
                     .init(attachmentPath: bindings[index].attachmentPath, transferId: binding.transferId, artifactId: binding.artifactId)
                 }
                 default: bindings
@@ -184,9 +210,12 @@ struct ClinicalRecordAttachmentTests {
                 omission(tooLarge, "HKSample"),
                 omission(tooLarge, file, kind: .recordRefused)
             ]
-            let results = try await CollectionOmissionTests.submit(rejected + accepted, fixture: source, on: app)
-            #expect(results.map(\.status) == [400, 400, 400, 403, nil, nil, nil])
-            #expect(try await CollectionOmissionTests.count("collection_omissions", on: app) == 3)
+            // An omission names up to 128 files of a record and one more reason.
+            let (most, tooMany) = (Self.omittedFiles(128, of: omission(tooLarge, file)), Self.omittedFiles(129, of: omission(tooLarge, file)))
+            let results = try await CollectionOmissionTests.submit(rejected + [tooMany] + accepted + [most], fixture: source, on: app)
+            #expect(results.map(\.status) == [400, 400, 400, 403, 400, nil, nil, nil, nil])
+            #expect(try await CollectionOmissionTests.count("collection_omissions", on: app) == 4)
+            #expect(try await CollectionOmissionTests.count("collection_omission_reasons", on: app) == 132)
         }
     }
 }
@@ -218,6 +247,15 @@ extension ClinicalRecordAttachmentTests {
         )
         omission.record.effectiveEnd = omission.record.effectiveStart.addingTimeInterval(5)
         return omission
+    }
+
+    /// `omission` naming `count` files left out of the record, and the files' withheld metadata.
+    private static func omittedFiles(_ count: Int, of omission: Components.Schemas.CollectionOmission) -> Components.Schemas.CollectionOmission {
+        var value = omission
+        let code = "mobile-input.recording-payload-too-large"
+        value.record.reasons = (0..<count).map { _ in .init(code: code, location: "HKAttachment[\(UUID().uuidString.lowercased())]") }
+            + [.init(code: "mobile-omission.unmodeled-metadata", location: "HKAttachment.metadata")]
+        return value
     }
 
     private static func attachment(of document: [String: Any]) -> [String: Any] {
