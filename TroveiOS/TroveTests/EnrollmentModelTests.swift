@@ -303,7 +303,8 @@ extension EnrollmentModelTests {
             currentRevision: 1,
             stateVersion: version,
             enrolledAt: Date(timeIntervalSince1970: 1),
-            withdrawnAt: withdrawn ? Date(timeIntervalSince1970: 2) : nil
+            withdrawnAt: withdrawn ? Date(timeIntervalSince1970: 2) : nil,
+            studyExecution: .active
         )
     }
 }
