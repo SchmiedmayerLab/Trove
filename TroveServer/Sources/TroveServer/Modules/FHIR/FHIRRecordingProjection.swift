@@ -193,4 +193,13 @@ extension FHIRRecordingProjection {
             throw ServerError.forbidden("A clinical record selection must include its document and every attachment")
         }
     }
+
+    /// Beside a clinical record's file uploads, the record's document references its resource as an upload too.
+    static func requireUploadedResource(_ outputs: [ValidatedExchangeEvent.Output], recordings: [ClinicalRecordingAttachment]) throws {
+        guard outputs.contains(where: { $0.profile == clinicalAttachmentProfile }) else {
+            return
+        }
+        let uploaded = Set(recordings.map { $0.declaration.output.fullURL })
+        guard outputs.allSatisfy({ $0.value != .recording || uploaded.contains($0.fullURL) }) else { throw FHIRValidationClient.invalid }
+    }
 }

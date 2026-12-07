@@ -148,6 +148,31 @@ struct ClinicalAttachmentFixture: Sendable {
         )
     }
 
+    /// The record in the shape before its resource was an upload: the record's document carries the resource inline.
+    func inliningResource() throws -> Self {
+        var bundle = try #require(JSONSerialization.jsonObject(with: record) as? [String: Any])
+        var entries = try #require(bundle["entry"] as? [[String: Any]])
+        let index = try #require(entries.firstIndex { $0["fullUrl"] as? String == primary })
+        var document = try #require(entries[index]["resource"] as? [String: Any])
+        var content = try #require(document["content"] as? [[String: Any]])
+        var attachment = try #require(content.first?["attachment"] as? [String: Any])
+        attachment["url"] = nil
+        attachment["data"] = resource.bytes.base64EncodedString()
+        content[0]["attachment"] = attachment
+        document["content"] = content
+        entries[index]["resource"] = document
+        bundle["entry"] = entries
+        let bytes = try JSONSerialization.data(withJSONObject: bundle, options: [.sortedKeys, .withoutEscapingSlashes])
+        return .init(
+            source: source,
+            record: try ExchangeRecord(validating: bytes).json,
+            primary: primary,
+            resource: resource,
+            attachments: attachments,
+            targets: targets
+        )
+    }
+
     /// Uploads every attachment and the record's resource, and submits the record with the bindings `bind` selects, the
     /// resource's last.
     func submit(

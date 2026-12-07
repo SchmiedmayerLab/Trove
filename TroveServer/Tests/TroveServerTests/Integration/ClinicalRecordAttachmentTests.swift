@@ -74,18 +74,19 @@ struct ClinicalRecordAttachmentTests {
         }
     }
 
-    @Test(arguments: ["missing", "missing-resource", "altered", "altered-resource", "resource-as-file", "foreign-path"])
+    @Test(arguments: ["missing", "missing-resource", "inline-resource", "altered", "altered-resource", "resource-as-file", "foreign-path"])
     func incompleteOrAlteredRecordIsRefusedAndNothingIsRetained(reason: String) async throws {
         try await TestApp.withApp(token: .participant(subject: "test-participant"), validator: ClinicalEventBatchTests.validator()) { app, token in
             let source = try await ClinicalAttachmentFixture.source(on: app)
             let alterations: [String: ClinicalAttachmentFixture.Alteration] = [
                 "altered": .files, "altered-resource": .resource, "resource-as-file": .resourceDeclaredAsFile
             ]
-            let fixture = try ClinicalAttachmentFixture.make(source: source, alter: alterations[reason])
+            let made = try ClinicalAttachmentFixture.make(source: source, alter: alterations[reason])
+            let fixture = reason == "inline-resource" ? try made.inliningResource() : made
             let result = try await fixture.submit(on: app, token: token) { bindings in
                 switch reason {
                 case "missing": Array(bindings.dropFirst())
-                case "missing-resource": Array(bindings.dropLast())
+                case "missing-resource", "inline-resource": Array(bindings.dropLast())
                 case "foreign-path": ([bindings[1], bindings[0]] + bindings.dropFirst(2)).enumerated().map { index, binding in
                     .init(attachmentPath: bindings[index].attachmentPath, transferId: binding.transferId, artifactId: binding.artifactId)
                 }

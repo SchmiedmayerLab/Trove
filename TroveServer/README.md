@@ -467,7 +467,8 @@ an omission names at most 129 reasons, enough for every file left out of such a 
 Admission accepts that format only under the HealthKit attachment profile and a clinical
 record's source type, checks the declared media type against the registry
 pattern, and verifies size, SHA-256 and the document's SHA-1 against the uploaded bytes. A
-record whose attachment is missing or differs is refused as a whole. Each attachment has its
+record whose attachment or resource upload is missing or differs, or whose document carries
+the resource inline beside file uploads, is refused as a whole. Each attachment has its
 own grant under the record's requirement and download clock, a consent selects the record and
 all its files together, and downloads, withdrawal, retraction and exports apply to it as to
 any other recording. Like the record itself, its file is released unchanged to a study that
