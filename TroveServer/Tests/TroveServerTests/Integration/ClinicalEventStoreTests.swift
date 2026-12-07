@@ -207,9 +207,9 @@ struct ClinicalEventStoreTests {
             await #expect {
                 try await sql.raw("""
                     INSERT INTO study_data_grants (id, node_id, source_id, participant_id, study_id, enrollment_id,
-                        consent_id, publication_id, revision, accepted_at)
+                        consent_id, publication_id, revision, accepted_at, event_id, received_at)
                     SELECT \(bind: UUID()), g.node_id, g.source_id, g.participant_id, g.study_id, g.enrollment_id,
-                        other.consent_id, g.publication_id, g.revision, g.accepted_at
+                        other.consent_id, g.publication_id, g.revision, g.accepted_at, g.event_id, g.received_at
                     FROM study_data_grants g JOIN study_data_grants other ON other.node_id = g.node_id AND other.enrollment_id <> g.enrollment_id
                     WHERE g.enrollment_id = \(bind: fixture.enrollmentIDs[0])
                     """)
@@ -241,9 +241,9 @@ struct ClinicalEventStoreTests {
                 await #expect {
                     try await sql.raw("""
                         INSERT INTO study_data_grants (id, node_id, source_id, participant_id, study_id, enrollment_id,
-                            consent_id, publication_id, revision, accepted_at)
+                            consent_id, publication_id, revision, accepted_at, event_id, received_at)
                         SELECT \(bind: UUID()), g.node_id, g.source_id, \(bind: participantID), g.study_id, c.enrollment_id,
-                            c.id, g.publication_id, c.revision, g.accepted_at
+                            c.id, g.publication_id, c.revision, g.accepted_at, g.event_id, g.received_at
                         FROM study_data_grants g JOIN enrollment_consents c ON c.enrollment_id = \(bind: enrollmentID)
                         WHERE g.enrollment_id = \(bind: fixture.enrollmentIDs[0])
                         """)
