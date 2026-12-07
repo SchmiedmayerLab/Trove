@@ -177,10 +177,10 @@ extension SensorRecordingRowWindowTests {
         let sql = try #require(app.db as? any SQLDatabase), forged = UUID()
         try await sql.raw("""
             INSERT INTO study_data_grants (id, node_id, source_id, participant_id, study_id, enrollment_id,
-                consent_id, publication_id, revision, accepted_at)
+                consent_id, publication_id, revision, accepted_at, event_id, received_at)
             SELECT \(bind: forged), n.id, s.source_id, s.participant_id, s.study_id, s.enrollment_id,
-                s.consent_id, s.publication_id, s.revision, s.accepted_at
-            FROM study_data_grants s, clinical_event_nodes n
+                s.consent_id, s.publication_id, s.revision, s.accepted_at, n.event_id, event.received_at
+            FROM study_data_grants s, clinical_event_nodes n JOIN clinical_events event ON event.id = n.event_id
             WHERE s.study_id = \(bind: study) AND n.full_url = \(bind: fullURL)
             LIMIT 1
             """)
