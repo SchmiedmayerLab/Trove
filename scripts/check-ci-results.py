@@ -28,7 +28,7 @@ COMPONENTS = {
     "ios_ui": "ios-ui",
     "infrastructure": "infrastructure",
 }
-SELECTORS = {*COMPONENTS, "devstack"}
+SELECTORS = {*COMPONENTS, "devstack", "participant"}
 JOBS = {"changes", *COMPONENTS.values(), "api-macos", "dev-stack", "native-line-coverage", "coverage", "secret-scan", "vulnerability-scan"}
 
 
@@ -65,8 +65,8 @@ def verify(value: object) -> list[str]:
         selected[name] = raw == "true"
 
     required = {"changes", "secret-scan", "vulnerability-scan", *(job for selector, job in COMPONENTS.items() if selected[selector])}
-    if selected["api"]:
-        # The Apple-only acquisition targets and tests are part of the API package.
+    if selected["api"] or selected["participant"]:
+        # The macOS job runs the Apple-only API tests and the participant package tests.
         required.add("api-macos")
     if any(selected[name] for name in ("server", "web", "infrastructure", "devstack")):
         required.add("dev-stack")
