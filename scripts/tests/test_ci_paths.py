@@ -16,7 +16,7 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SELECTORS = {"api", "server", "web", "ios", "ios_ui", "infrastructure", "devstack"}
+SELECTORS = {"api", "participant", "server", "web", "ios", "ios_ui", "infrastructure", "devstack"}
 
 
 class CIPathTests(unittest.TestCase):
@@ -116,8 +116,20 @@ class CIPathTests(unittest.TestCase):
 
     def test_component_sources_and_shared_api_select_their_consumers(self) -> None:
         cases = {
-            "TroveAPI/openapi.yaml": {"api", "server", "web", "ios", "ios_ui"},
+            "TroveAPI/openapi.yaml": {"api", "participant", "server", "web", "ios", "ios_ui"},
             "TroveAPI/Package.resolved": {"api", "server", "ios", "ios_ui"},
+            "TroveAPI/README.md": {"api", "server", "ios", "ios_ui"},
+            "TroveAPI/Tests/TroveAPITests/NewTest.swift": {"api", "server", "ios", "ios_ui"},
+            "TroveAPI/Sources/TroveAPIServer/Generated/Server.swift": {"api", "server", "ios", "ios_ui"},
+            "TroveAPI/Package.swift": {"api", "participant", "server", "ios", "ios_ui"},
+            "TroveAPI/openapi-generator-config-client.yaml": {"api", "participant", "server", "ios", "ios_ui"},
+            "TroveAPI/Sources/CTroveDeliverySQLite/shim.h": {"api", "participant", "server", "ios", "ios_ui"},
+            "TroveAPI/Sources/TroveAPIClient/Generated/Client.swift": {"api", "participant", "server", "ios", "ios_ui"},
+            "TroveAPI/Sources/TroveAPITypes/Generated/Types.swift": {"api", "participant", "server", "ios", "ios_ui"},
+            "TroveAPI/openapi-generator-config-types.yaml": {"api", "participant", "server", "ios", "ios_ui"},
+            "TroveAPI/openapi-generator-config-server.yaml": {"api", "server", "ios", "ios_ui"},
+            "TroveParticipant/Package.resolved": {"participant"},
+            "TroveParticipant/Sources/TroveParticipant/NewModel.swift": {"participant"},
             "TroveServer/Sources/NewEndpoint.swift": {"server", "ios_ui"},
             "TroveServer/Tests/NewTests.swift": {"server", "ios_ui"},
             "TroveWeb/src/NewView.tsx": {"web"},
