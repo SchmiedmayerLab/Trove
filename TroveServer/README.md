@@ -327,6 +327,15 @@ result denies the whole export. Execution writes one NDJSON file once; later
 downloads return the same bytes. The executed file, at most the configured page byte
 limit, stays stored with its export job.
 
+Creation selects the export's clinical events once, in descending receipt time and
+event ID order, after it has locked every selected participant and enrollment. On
+PostgreSQL the selection is one snapshot behind a transaction-local cursor. Creation
+holds these locks until it commits, so event acceptance, retraction, withdrawal and
+consent changes for those participants wait. Each page of events reads its outputs
+again as currently eligible and leaves out an output that is no longer eligible. An
+event that becomes eligible only after the selection, such as by a retraction
+reversal, is not added.
+
 Task occurrences are exported in the experimental Grove Study Exchange
 (`org.grovealliance.fhir.study`): one `grove-study-questionnaire-task` Task per
 occurrence and, for a completed one, its accepted `grove-questionnaire-response`
