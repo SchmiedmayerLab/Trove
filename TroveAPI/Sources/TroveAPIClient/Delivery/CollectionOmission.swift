@@ -55,7 +55,7 @@ public struct CollectionOmission: Codable, Sendable, Equatable {
     public static let maximumReasons = 129
     /// The most UTF-8 bytes of all reason codes and locations together, so a stored omission stays within the journal's
     /// 32 KiB entry.
-    static let maximumReasonBytes = 22_000
+    public static let maximumReasonBytes = 22_000
 
     public let kind: Kind
     public let profile: String

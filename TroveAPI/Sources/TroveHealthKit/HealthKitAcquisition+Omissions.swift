@@ -70,8 +70,8 @@ extension HealthKitAcquisition {
     }
 
     /// The omission of fields a collected record does not carry, targeted at the consents its payload targets. Each file
-    /// of a clinical record that was not carried is one of its reasons, never dropped to fit the reason limit; at most 32
-    /// of the exporter's own warnings are kept.
+    /// of a clinical record that was not carried is one of its reasons, never dropped to fit the reason limits; at most 32
+    /// of the exporter's own warnings are kept, in order, while they fit the reasons and bytes the files leave.
     static func fieldOmission(
         _ warnings: [ProducerDiagnostic],
         sample: HKSample,
@@ -88,13 +88,20 @@ extension HealthKitAcquisition {
         })
         .sorted { ($0.code, $0.location) < ($1.code, $1.location) }
         guard omittedFiles.count < CollectionOmission.maximumReasons else { throw EventDeliveryJournal.JournalError.capacityExceeded }
+        var remainingBytes = CollectionOmission.maximumReasonBytes - omittedFiles.reduce(0) { $0 + byteCount(of: $1) }
+        var kept: [CollectionOmission.Reason] = []
+        for reason in reasons.prefix(min(32, CollectionOmission.maximumReasons - omittedFiles.count)) {
+            guard byteCount(of: reason) <= remainingBytes else { break }
+            remainingBytes -= byteCount(of: reason)
+            kept.append(reason)
+        }
         return OmissionDraft(
             kind: .fieldsOmitted,
             stream: stream,
             sampleID: sample.uuid,
             start: sample.startDate,
             end: effectiveEnd(of: sample, stream: stream),
-            reasons: Array(reasons.prefix(min(32, CollectionOmission.maximumReasons - omittedFiles.count))) + omittedFiles,
+            reasons: kept + omittedFiles,
             consentIDs: consents
         )
     }
@@ -107,6 +114,10 @@ extension HealthKitAcquisition {
             location.append(character)
         }
         return try? CollectionOmission.Reason(code: diagnostic.code, location: location.isEmpty ? "HKSample" : location)
+    }
+
+    private static func byteCount(of reason: CollectionOmission.Reason) -> Int {
+        reason.code.utf8.count + reason.location.utf8.count
     }
 
     private static func effectiveEnd(of sample: HKSample, stream: HealthKitQueryDefinition.Stream) -> Date? {
