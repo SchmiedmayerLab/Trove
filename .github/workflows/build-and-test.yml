@@ -146,7 +146,7 @@ jobs:
     # xcodebuild.yml v0.5 has no strict package resolution option and tolerates errors in
     # its resolution step, so this job does not enforce the iOS Package.resolved. The
     # real-stack UI job resolves strictly but does not prove this job used the same graph.
-    uses: SchmiedmayerLab/.github/.github/workflows/xcodebuild.yml@fb9dd6c658af3d5b6073b986655cb093ea5821c3 # v0.5.23
+    uses: SchmiedmayerLab/.github/.github/workflows/xcodebuild.yml@552992682d8d39fae86d2fdeabddc47520573512 # v0.5.26
     permissions:
       contents: read
     with:
@@ -464,7 +464,7 @@ jobs:
         needs.web.result == 'success' ||
         needs.dev-stack.result == 'success'
       )
-    uses: SchmiedmayerLab/.github/.github/workflows/coverage.yml@fb9dd6c658af3d5b6073b986655cb093ea5821c3 # v0.5.23
+    uses: SchmiedmayerLab/.github/.github/workflows/coverage.yml@552992682d8d39fae86d2fdeabddc47520573512 # v0.5.26
     permissions:
       actions: read
       contents: read
