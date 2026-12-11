@@ -34,7 +34,7 @@ struct ClientParityTests {
     private static let claimedCorrelation = UUID()
 
     @Test
-    func webAndCLIReturnTheSameResultsDenialsAndAuditFields() async throws {
+    func serverGivesWebAndCLIClientIdentitiesIdenticalResultsDenialsAndAuditFields() async throws {
         let app = try await TestApp.makeApplication()
         do {
             let authority = GrantorAuthorityProvider { actor in
