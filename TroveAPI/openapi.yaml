@@ -7876,6 +7876,7 @@ components:
 
     StudyPatchInput:
       type: object
+      additionalProperties: false
       description: Partial update for a study. All fields are optional.
       properties:
         enrollmentPeriod:
@@ -8135,6 +8136,7 @@ components:
 
     ComponentScheduleInput:
       type: object
+      additionalProperties: false
       description: Request body for creating or updating a component schedule
       required:
         - scheduleDefinition
@@ -8536,6 +8538,7 @@ components:
 
     InformationalComponentInput:
       type: object
+      additionalProperties: false
       description: Request body for creating or updating an informational component
       required:
         - name
@@ -8584,6 +8587,7 @@ components:
 
     QuestionnaireComponentInput:
       type: object
+      additionalProperties: false
       description: Request body for creating or updating a questionnaire component
       required:
         - name
@@ -8759,6 +8763,7 @@ components:
 
     HealthDataComponentData:
       type: object
+      additionalProperties: false
       description: A health data component for collecting health metrics
       required:
         - sampleTypes
@@ -8767,6 +8772,7 @@ components:
           $ref: '#/components/schemas/SampleTypesCollection'
         historicalDataCollection:
           type: object
+          additionalProperties: false
           description: Configuration for collecting historical health data
           properties:
             enabled:
@@ -8777,6 +8783,7 @@ components:
 
     HealthDataComponentInput:
       type: object
+      additionalProperties: false
       description: Request body for creating or updating a health data component
       required:
         - name

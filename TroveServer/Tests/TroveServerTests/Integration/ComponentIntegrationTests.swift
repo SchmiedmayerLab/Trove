@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: MIT
 //
 
+import Fluent
 import Foundation
 import Testing
 import TroveAPIServer
@@ -140,6 +141,87 @@ struct ComponentIntegrationTests {
             #expect(try await Component.query(on: app.db).count() == 0)
             #expect(try await Study.find(studyId, on: app.db)?.draftRevision == draftRevision)
         }
+    }
+
+    /// Unknown members of component, schedule and study draft inputs, at the top level and inside their data,
+    /// are rejected with a problem response before any change; the same inputs without them are accepted.
+    @Test
+    func unknownMembersOfDraftInputsAreRejected() async throws {
+        try await TestApp.withApp { app, token in
+            let group = try await GroupFixtures.createGroup(on: app.db)
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
+            let studyId = try study.requireId()
+            let informational = try await ComponentFixtures.createInformationalComponent(on: app.db, studyId: studyId).requireId()
+            let base = "\(apiBasePath)/studies/\(studyId)"
+            let healthData: [String: Any] = [
+                "name": "Heart Rate",
+                "data": ["sampleTypes": ["HKQuantityType;HKQuantityTypeIdentifierHeartRate"], "historicalDataCollection": ["enabled": false]]
+            ]
+            let information: [String: Any] = ["name": "Welcome", "data": ["en-US": ["title": "Title", "content": "Content"]]]
+            let schedule: [String: Any] = [
+                "scheduleDefinition": ["type": "repeated", "pattern": ["type": "daily", "hour": 9]],
+                "completionPolicy": "anytime",
+                "notification": false
+            ]
+            let questionnaire: [String: Any] = ["name": "Survey", "data": ["questionnaire": "{}"]]
+            let rejected: [(HTTPMethod, String, [String: Any])] = [
+                (.POST, "\(base)/components/health-data", Self.adding(["customNamespace": true], to: healthData)),
+                (.POST, "\(base)/components/health-data", Self.adding(["customNamespace": true], to: healthData, at: ["data"])),
+                (.POST, "\(base)/components/health-data", Self.adding(["customNamespace": true], to: healthData, at: ["data", "historicalDataCollection"])),
+                (.POST, "\(base)/components/informational", Self.adding(["customNamespace": true], to: information)),
+                (.POST, "\(base)/components/informational", Self.adding(["customNamespace": true], to: information, at: ["data", "en-US"])),
+                (.POST, "\(base)/components/questionnaire", Self.adding(["customNamespace": true], to: questionnaire)),
+                (.POST, "\(base)/components/questionnaire", Self.adding(["customNamespace": true], to: questionnaire, at: ["data"])),
+                (.POST, "\(base)/components/\(informational)/schedules", Self.adding(["customNamespace": true], to: schedule)),
+                (.PATCH, base, ["icon": "heart", "customNamespace": true]),
+                (.PATCH, base, ["details": ["sourceLanguage": "en-US", "content": ["en-US": ["title": "Study", "customNamespace": true]]]]),
+                (.PATCH, base, ["details": ["sourceLanguage": "en-US", "content": ["en-US": ["title": "Study"]], "customNamespace": true]]),
+                (.PATCH, base, ["consent": ["en-US": ["title": "Consent", "content": "Text", "customNamespace": true]]])
+            ]
+            let before = try await Self.draftState(studyId: studyId, on: app.db)
+            for (method, path, body) in rejected {
+                let response = try await app.sendRequest(method, path, beforeRequest: { req in
+                    req.bearerAuth(token)
+                    req.headers.replaceOrAdd(name: "If-Match", value: "\"\(before.revision)\"")
+                    try req.encodeJSONBody(body)
+                })
+                #expect(response.status == .badRequest, "\(method) \(path) \(body)")
+                #expect(response.headers.contentType?.description.hasPrefix("application/problem+json") == true, "\(path)")
+                #expect(!response.body.string.contains("customNamespace\":true"), "\(path)")
+            }
+            let after = try await Self.draftState(studyId: studyId, on: app.db)
+            #expect(after.revision == before.revision && after.components == before.components && after.schedules == before.schedules)
+
+            let accepted: [(HTTPMethod, String, [String: Any], HTTPStatus)] = [
+                (.POST, "\(base)/components/health-data", healthData, .created),
+                (.POST, "\(base)/components/informational", information, .created),
+                (.POST, "\(base)/components/\(informational)/schedules", schedule, .created),
+                (.PATCH, base, ["icon": "heart"], .ok)
+            ]
+            for (method, path, body, status) in accepted {
+                let revision = try await Self.draftState(studyId: studyId, on: app.db).revision
+                let response = try await app.sendRequest(method, path, beforeRequest: { req in
+                    req.bearerAuth(token)
+                    req.headers.replaceOrAdd(name: "If-Match", value: "\"\(revision)\"")
+                    try req.encodeJSONBody(body)
+                })
+                #expect(response.status == status, "\(method) \(path)")
+            }
+        }
+    }
+
+    private static func adding(_ member: [String: Any], to body: [String: Any], at path: [String] = []) -> [String: Any] {
+        guard let key = path.first else {
+            return body.merging(member) { current, _ in current }
+        }
+        var body = body
+        body[key] = adding(member, to: body[key] as? [String: Any] ?? [:], at: Array(path.dropFirst()))
+        return body
+    }
+
+    private static func draftState(studyId: UUID, on database: any Database) async throws -> (revision: UUID, components: Int, schedules: Int) {
+        let study = try #require(try await Study.find(studyId, on: database))
+        return (study.draftRevision, try await Component.query(on: database).count(), try await ComponentSchedule.query(on: database).count())
     }
 
     @Test

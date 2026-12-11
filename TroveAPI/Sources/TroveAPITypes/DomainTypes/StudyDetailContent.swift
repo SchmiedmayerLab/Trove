@@ -20,4 +20,14 @@ public struct StudyDetailContent: Codable, Sendable, Hashable {
         self.explanationText = explanationText
         self.shortExplanationText = shortExplanationText
     }
+
+    /// Rejects unknown members, like the generated request schemas.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        title = try container.decode(String.self, forKey: .title)
+        shortTitle = try container.decodeIfPresent(String.self, forKey: .shortTitle)
+        explanationText = try container.decodeIfPresent(String.self, forKey: .explanationText)
+        shortExplanationText = try container.decodeIfPresent(String.self, forKey: .shortExplanationText)
+        try decoder.rejectUnknownMembers(["title", "shortTitle", "explanationText", "shortExplanationText"])
+    }
 }

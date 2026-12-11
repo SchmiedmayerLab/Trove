@@ -9578,6 +9578,66 @@ extension Components {
                 case enrollmentConditions
                 case readinessFacts
             }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.enrollmentPeriod = try container.decodeIfPresent(
+                    Components.Schemas.EnrollmentPeriod.self,
+                    forKey: .enrollmentPeriod
+                )
+                self.collectionRequirements = try container.decodeIfPresent(
+                    [Components.Schemas.CollectionRequirement].self,
+                    forKey: .collectionRequirements
+                )
+                self.receivesDeviceUnitIdentifiers = try container.decodeIfPresent(
+                    Swift.Bool.self,
+                    forKey: .receivesDeviceUnitIdentifiers
+                )
+                self.locales = try container.decodeIfPresent(
+                    [Components.Schemas.LocalizationKey].self,
+                    forKey: .locales
+                )
+                self.icon = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .icon
+                )
+                self.details = try container.decodeIfPresent(
+                    Components.Schemas.StudyDetailData.self,
+                    forKey: .details
+                )
+                self.participationCriterion = try container.decodeIfPresent(
+                    Components.Schemas.ParticipationCriterion.self,
+                    forKey: .participationCriterion
+                )
+                self.consent = try container.decodeIfPresent(
+                    Components.Schemas.StudyConsent.self,
+                    forKey: .consent
+                )
+                self.visibility = try container.decodeIfPresent(
+                    Components.Schemas.StudyVisibility.self,
+                    forKey: .visibility
+                )
+                self.enrollmentConditions = try container.decodeIfPresent(
+                    Components.Schemas.EnrollmentConditions.self,
+                    forKey: .enrollmentConditions
+                )
+                self.readinessFacts = try container.decodeIfPresent(
+                    Components.Schemas.StudyReadinessFacts.self,
+                    forKey: .readinessFacts
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "enrollmentPeriod",
+                    "collectionRequirements",
+                    "receivesDeviceUnitIdentifiers",
+                    "locales",
+                    "icon",
+                    "details",
+                    "participationCriterion",
+                    "consent",
+                    "visibility",
+                    "enrollmentConditions",
+                    "readinessFacts"
+                ])
+            }
         }
         /// Full study response
         ///
@@ -9993,6 +10053,31 @@ extension Components {
                 case completionPolicy
                 case notification
                 case reminderTime
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.scheduleDefinition = try container.decode(
+                    Components.Schemas.ScheduleDefinition.self,
+                    forKey: .scheduleDefinition
+                )
+                self.completionPolicy = try container.decode(
+                    Components.Schemas.AllowedCompletionPolicy.self,
+                    forKey: .completionPolicy
+                )
+                self.notification = try container.decode(
+                    Swift.Bool.self,
+                    forKey: .notification
+                )
+                self.reminderTime = try container.decodeIfPresent(
+                    Components.Schemas.ScheduleTime.self,
+                    forKey: .reminderTime
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "scheduleDefinition",
+                    "completionPolicy",
+                    "notification",
+                    "reminderTime"
+                ])
             }
         }
         /// A schedule defining when a component should be presented to the participant
@@ -10976,6 +11061,21 @@ extension Components {
                 case name
                 case data
             }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.name = try container.decode(
+                    Swift.String.self,
+                    forKey: .name
+                )
+                self.data = try container.decode(
+                    Components.Schemas.InformationalComponentData.self,
+                    forKey: .data
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "name",
+                    "data"
+                ])
+            }
         }
         /// Response containing informational component with ID and name
         ///
@@ -11046,6 +11146,26 @@ extension Components {
                 case name
                 case data
                 case administrationLanguages
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.name = try container.decode(
+                    Swift.String.self,
+                    forKey: .name
+                )
+                self.data = try container.decode(
+                    Components.Schemas.QuestionnaireContent.self,
+                    forKey: .data
+                )
+                self.administrationLanguages = try container.decodeIfPresent(
+                    Components.Schemas.AdministrationLanguages.self,
+                    forKey: .administrationLanguages
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "name",
+                    "data",
+                    "administrationLanguages"
+                ])
             }
         }
         /// Languages in which participants may answer the Questionnaire, each the base language or a translation language of the resource as written there. Omission admits the base language only. Publication requires each admitted language to have complete translations and an approval for the exact resource.
@@ -11453,6 +11573,21 @@ extension Components {
                     case enabled
                     case startDate
                 }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.enabled = try container.decodeIfPresent(
+                        Swift.Bool.self,
+                        forKey: .enabled
+                    )
+                    self.startDate = try container.decodeIfPresent(
+                        Components.Schemas.ExportSessionStartDate.self,
+                        forKey: .startDate
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "enabled",
+                        "startDate"
+                    ])
+                }
             }
             /// Configuration for collecting historical health data
             ///
@@ -11473,6 +11608,21 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case sampleTypes
                 case historicalDataCollection
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.sampleTypes = try container.decode(
+                    Components.Schemas.SampleTypesCollection.self,
+                    forKey: .sampleTypes
+                )
+                self.historicalDataCollection = try container.decodeIfPresent(
+                    Components.Schemas.HealthDataComponentData.HistoricalDataCollectionPayload.self,
+                    forKey: .historicalDataCollection
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "sampleTypes",
+                    "historicalDataCollection"
+                ])
             }
         }
         /// Request body for creating or updating a health data component
@@ -11500,6 +11650,21 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case name
                 case data
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.name = try container.decode(
+                    Swift.String.self,
+                    forKey: .name
+                )
+                self.data = try container.decode(
+                    Components.Schemas.HealthDataComponentData.self,
+                    forKey: .data
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "name",
+                    "data"
+                ])
             }
         }
         /// Response containing health data component with ID and name

@@ -18,4 +18,13 @@ public struct InformationalContent: Hashable, Codable, Sendable {
         self.lede = lede
         self.content = content
     }
+
+    /// Rejects unknown members, like the generated request schemas.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        title = try container.decode(String.self, forKey: .title)
+        lede = try container.decodeIfPresent(String.self, forKey: .lede)
+        content = try container.decode(String.self, forKey: .content)
+        try decoder.rejectUnknownMembers(["title", "lede", "content"])
+    }
 }

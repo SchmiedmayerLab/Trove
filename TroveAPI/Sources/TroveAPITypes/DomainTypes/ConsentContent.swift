@@ -16,4 +16,12 @@ public struct ConsentContent: Codable, Sendable, Hashable {
         self.title = title
         self.content = content
     }
+
+    /// Rejects unknown members, like the generated request schemas.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        title = try container.decode(String.self, forKey: .title)
+        content = try container.decode(String.self, forKey: .content)
+        try decoder.rejectUnknownMembers(["title", "content"])
+    }
 }

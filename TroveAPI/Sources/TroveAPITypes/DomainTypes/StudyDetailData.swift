@@ -49,6 +49,7 @@ extension StudyDetailData: Codable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let sourceLanguage = try container.decode(LanguageTag.self, forKey: .sourceLanguage)
         let content = try container.decode([LanguageTag: StudyDetailContent].self, forKey: .content)
+        try decoder.rejectUnknownMembers(["sourceLanguage", "content"])
         guard let details = Self(sourceLanguage: sourceLanguage, content: content) else {
             throw DecodingError.dataCorruptedError(
                 forKey: .content,
