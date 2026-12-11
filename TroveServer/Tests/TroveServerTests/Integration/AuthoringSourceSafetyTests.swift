@@ -505,7 +505,12 @@ extension AuthoringJobTests {
                 }
                 return (value as? [Any])?.map(extend) ?? value
             }
-            let extended = try JSONSerialization.data(withJSONObject: extend(try JSONSerialization.jsonObject(with: stored)))
+            // A diagnostic is a strict generated type, so the stored read must not go through the generated decoder.
+            var candidate = try #require(try JSONSerialization.jsonObject(with: stored) as? [String: Any])
+            candidate["diagnostics"] = (candidate["diagnostics"] as? [Any] ?? []) + [
+                ["severity": "information", "source": "trove", "rule": "stored", "path": "", "message": "Stored finding"]
+            ]
+            let extended = try JSONSerialization.data(withJSONObject: extend(candidate))
             try await sql.raw("UPDATE authoring_jobs SET candidate = \(bind: extended) WHERE id = \(bind: jobID)").run()
             let (status, body) = try await requests.send(.GET, "/authoring-jobs/\(jobID)")
             #expect(status == .ok)
