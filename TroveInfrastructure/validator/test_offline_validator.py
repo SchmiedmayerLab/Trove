@@ -151,6 +151,9 @@ class ExternalPackageTests(unittest.TestCase):
         status, result = self.validate(worker.ROUTES[2], pair(questionnaire(), resource))
         self.assertEqual(status, 422)
         self.assert_not_evaluated(result, "VALIDATION_VAL_PROFILE_UNKNOWN_ERROR")
+        # The admission route has no incomplete status; a check it could not run makes it unavailable, never valid.
+        status, result = self.validate(worker.ROUTES[3], json.dumps(resource).encode())
+        self.assertEqual((status, result["valid"], result.get("code")), (503, False, "validator_unavailable"))
 
 
 if __name__ == "__main__":

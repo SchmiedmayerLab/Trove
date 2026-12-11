@@ -357,6 +357,14 @@ class ResponseStructureValidationTests(unittest.TestCase):
         status, response = self.validate()
         self.assertEqual((status, response["valid"], response["code"]), (503, False, "validator_unavailable"))
 
+    def test_a_check_the_engine_could_not_run_is_unavailable_at_any_severity(self):
+        for severity in ("warning", "information"):
+            with self.subTest(severity=severity):
+                self.validator.engine.validate.return_value = outcome(
+                    official_issue(severity, "VALIDATION_VAL_PROFILE_UNKNOWN_ERROR", "QuestionnaireResponse.meta.profile[1]"))
+                status, response = self.validate()
+                self.assertEqual((status, response["valid"], response["code"]), (503, False, "validator_unavailable"))
+
     def test_warnings_do_not_reject(self):
         self.validator.engine.validate.return_value = outcome(official_issue("warning", "Some_Warning", "QuestionnaireResponse"))
         self.assertEqual(self.validate()[0], 200)

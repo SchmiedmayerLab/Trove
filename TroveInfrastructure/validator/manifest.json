@@ -191,7 +191,7 @@
       "sha256": "1e6b4ea35b05cfcf46598eef2c408c129187304de80fa0995d5b9e5bca6efb76"
     }
   ],
-  "workerSHA256": "8c69241faf4da0891d64887fd8f00b4a45d1984935676d1c004e2e0571ed4d26",
+  "workerSHA256": "b683d48dfccb1621f27e9f4c21d4c4b3f6b5c786658466f86c4070426fb95041",
   "runtimeImages": {
     "base": "cgr.dev/chainguard/wolfi-base:latest@sha256:2e22ccbdda930c47e6b315a6a41a7480c595fc0a0ddfadda0fad58b1edb86e54",
     "packages": [

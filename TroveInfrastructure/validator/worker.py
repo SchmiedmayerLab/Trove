@@ -429,11 +429,12 @@ class Validator:
             outcome = self.engine.validate(raw)
         except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError):
             return 503, dict(self.response(raw, code="validator_unavailable"), purpose=purpose)
-        errors = [item for item in (issue_diagnostic(issue, {}) for issue in outcome["issue"])
-                  if item["severity"] == "error" and item["rule"] not in PAIR_ONLY]
-        if any(item["rule"] in NOT_EVALUATED for item in errors):
-            # A check the engine could not run establishes neither validity nor a rejection of the answers.
+        findings = [item for item in (issue_diagnostic(issue, {}) for issue in outcome["issue"]) if item["rule"] not in PAIR_ONLY]
+        if any(item["rule"] in NOT_EVALUATED for item in findings):
+            # A check the engine could not run establishes neither validity nor a rejection of the answers, whatever
+            # severity the engine gives it; the pair route reports the same findings as incomplete.
             return 503, dict(self.response(raw, code="validator_unavailable"), purpose=purpose)
+        errors = [item for item in findings if item["severity"] == "error"]
         if errors:
             return 422, dict(self.response(raw, code="invalid_fhir"), purpose=purpose)
         return 200, dict(self.response(raw, valid=True), purpose=purpose)
