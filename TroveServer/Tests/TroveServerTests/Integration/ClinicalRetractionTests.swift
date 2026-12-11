@@ -318,7 +318,9 @@ extension ClinicalRetractionTests {
         }
     }
 
-    static func retraction(source: SourceBinding, sequence: Int = 3) throws -> ValidatedExchangeEvent {
+    static func retraction(
+        source: SourceBinding, sequence: Int = 3, record: ValidatedExchangeEvent.Identifier? = nil
+    ) throws -> ValidatedExchangeEvent {
         let base = try ClinicalRecordStoreTests.event(source: source, sequence: sequence, version: nil, writer: nil)
         let system = base.eventIdentifierSystem.replacingOccurrences(of: "grove-record-version-v0", with: "grove-record-retraction-v0")
         return .init(
@@ -332,7 +334,7 @@ extension ClinicalRetractionTests {
             nodes: [.init(ordinal: 0, fullURL: "urn:uuid:retraction", resourceType: "Provenance")],
             outputs: [],
             retraction: .init(
-                sourceRecordIdentifier: base.outputs[0].sourceRecordIdentifier
+                sourceRecordIdentifier: record ?? base.outputs[0].sourceRecordIdentifier
             )
         )
     }
