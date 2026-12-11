@@ -9,6 +9,9 @@
 
 /// Note: This type is mapped from Components.Schemas.StudyDetailContent via typeOverrides in the OpenAPI generator config files.
 public struct StudyDetailContent: Codable, Sendable, Hashable {
+    /// The members its schema declares; a request body with any other member is rejected.
+    public static let members: Set<String> = ["title", "shortTitle", "explanationText", "shortExplanationText"]
+
     public var title: String
     public var shortTitle: String?
     public var explanationText: String?
@@ -28,6 +31,6 @@ public struct StudyDetailContent: Codable, Sendable, Hashable {
         shortTitle = try container.decodeIfPresent(String.self, forKey: .shortTitle)
         explanationText = try container.decodeIfPresent(String.self, forKey: .explanationText)
         shortExplanationText = try container.decodeIfPresent(String.self, forKey: .shortExplanationText)
-        try decoder.rejectUnknownMembers(["title", "shortTitle", "explanationText", "shortExplanationText"])
+        try decoder.rejectUnknownMembers(Self.members)
     }
 }

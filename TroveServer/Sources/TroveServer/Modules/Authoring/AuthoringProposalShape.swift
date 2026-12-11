@@ -13,12 +13,18 @@ import TroveAPITypes
 /// A model reply or a stored candidate decodes without it: a reply with an additional member is still a usable
 /// proposal, and a stored candidate stays readable after a schema change.
 struct AuthoringProposalShape: Decodable {
+    static let members: Set<String> = ["componentId", "instrument", "citations", "unresolved", "scenarios"]
+
     struct Instrument: Decodable {
+        static let members: Set<String> = ["name", "data", "administrationLanguages"]
+
         struct Content: Decodable {
+            static let members: Set<String> = ["questionnaire"]
+
             let questionnaire: String
 
             init(from decoder: any Decoder) throws {
-                try decoder.rejectUnknownMembers(["questionnaire"])
+                try decoder.rejectUnknownMembers(Self.members)
                 questionnaire = try decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .questionnaire)
             }
 
@@ -32,7 +38,7 @@ struct AuthoringProposalShape: Decodable {
         let administrationLanguages: Components.Schemas.AdministrationLanguages?
 
         init(from decoder: any Decoder) throws {
-            try decoder.rejectUnknownMembers(["name", "data", "administrationLanguages"])
+            try decoder.rejectUnknownMembers(Self.members)
             let container = try decoder.container(keyedBy: CodingKeys.self)
             name = try container.decode(String.self, forKey: .name)
             data = try container.decode(Content.self, forKey: .data)
@@ -45,6 +51,8 @@ struct AuthoringProposalShape: Decodable {
     }
 
     struct Citation: Decodable {
+        static let members: Set<String> = ["linkId", "option", "language", "location", "quote"]
+
         let linkId: String
         let option: String?
         let language: String
@@ -52,7 +60,7 @@ struct AuthoringProposalShape: Decodable {
         let quote: String
 
         init(from decoder: any Decoder) throws {
-            try decoder.rejectUnknownMembers(["linkId", "option", "language", "location", "quote"])
+            try decoder.rejectUnknownMembers(Self.members)
             let container = try decoder.container(keyedBy: CodingKeys.self)
             linkId = try container.decode(String.self, forKey: .linkId)
             option = try container.decodeIfPresent(String.self, forKey: .option)
@@ -67,13 +75,19 @@ struct AuthoringProposalShape: Decodable {
     }
 
     struct Scenario: Decodable {
+        static let members: Set<String> = ["name", "response", "expected"]
+
         struct Behavior: Decodable {
+            static let members: Set<String> = ["path", "instance", "state"]
+
             struct Instance: Decodable {
+                static let members: Set<String> = ["path", "index"]
+
                 let path: String
                 let index: Int
 
                 init(from decoder: any Decoder) throws {
-                    try decoder.rejectUnknownMembers(["path", "index"])
+                    try decoder.rejectUnknownMembers(Self.members)
                     let container = try decoder.container(keyedBy: CodingKeys.self)
                     path = try container.decode(String.self, forKey: .path)
                     index = try container.decode(Int.self, forKey: .index)
@@ -89,7 +103,7 @@ struct AuthoringProposalShape: Decodable {
             let state: Components.Schemas.AuthoringBehavior.StatePayload
 
             init(from decoder: any Decoder) throws {
-                try decoder.rejectUnknownMembers(["path", "instance", "state"])
+                try decoder.rejectUnknownMembers(Self.members)
                 let container = try decoder.container(keyedBy: CodingKeys.self)
                 path = try container.decode(String.self, forKey: .path)
                 instance = try container.decode([Instance].self, forKey: .instance)
@@ -106,7 +120,7 @@ struct AuthoringProposalShape: Decodable {
         let expected: [Behavior]
 
         init(from decoder: any Decoder) throws {
-            try decoder.rejectUnknownMembers(["name", "response", "expected"])
+            try decoder.rejectUnknownMembers(Self.members)
             let container = try decoder.container(keyedBy: CodingKeys.self)
             name = try container.decode(String.self, forKey: .name)
             response = try container.decode(String.self, forKey: .response)
@@ -125,7 +139,7 @@ struct AuthoringProposalShape: Decodable {
 
     init(from decoder: any Decoder) throws {
         // A request names the target component; a model reply may carry any value, which the caller replaces.
-        try decoder.rejectUnknownMembers(["componentId", "instrument", "citations", "unresolved", "scenarios"])
+        try decoder.rejectUnknownMembers(Self.members)
         let container = try decoder.container(keyedBy: CodingKeys.self)
         instrument = try container.decode(Instrument.self, forKey: .instrument)
         citations = try container.decode([Citation].self, forKey: .citations)
@@ -170,14 +184,18 @@ struct AuthoringProposalShape: Decodable {
 /// The health data component member of a request body, read only to reject members it does not declare.
 struct HealthDataComponentShape: Decodable {
     struct Content: Decodable {
+        static let members: Set<String> = ["sampleTypes", "historicalDataCollection"]
+
         struct History: Decodable {
+            static let members: Set<String> = ["enabled", "startDate"]
+
             init(from decoder: any Decoder) throws {
-                try decoder.rejectUnknownMembers(["enabled", "startDate"])
+                try decoder.rejectUnknownMembers(Self.members)
             }
         }
 
         init(from decoder: any Decoder) throws {
-            try decoder.rejectUnknownMembers(["sampleTypes", "historicalDataCollection"])
+            try decoder.rejectUnknownMembers(Self.members)
             _ = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(History.self, forKey: .historicalDataCollection)
         }
 

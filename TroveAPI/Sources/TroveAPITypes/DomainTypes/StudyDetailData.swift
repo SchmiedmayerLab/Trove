@@ -11,6 +11,9 @@
 ///
 /// Note: This type is mapped from Components.Schemas.StudyDetailData via typeOverrides in the OpenAPI generator config files.
 public struct StudyDetailData: Hashable, Sendable {
+    /// The members its schema declares; a request body with any other member is rejected.
+    public static let members: Set<String> = ["sourceLanguage", "content"]
+
     /// The language the details were written in; ``content`` always contains it.
     public let sourceLanguage: LanguageTag
     /// The details in each language.
@@ -49,7 +52,7 @@ extension StudyDetailData: Codable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let sourceLanguage = try container.decode(LanguageTag.self, forKey: .sourceLanguage)
         let content = try container.decode([LanguageTag: StudyDetailContent].self, forKey: .content)
-        try decoder.rejectUnknownMembers(["sourceLanguage", "content"])
+        try decoder.rejectUnknownMembers(Self.members)
         guard let details = Self(sourceLanguage: sourceLanguage, content: content) else {
             throw DecodingError.dataCorruptedError(
                 forKey: .content,
