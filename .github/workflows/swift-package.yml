@@ -122,7 +122,8 @@ jobs:
           set -euo pipefail
           docker run --rm --network none --read-only --user 10001:10001 \
             --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 4g --cpus 2 \
-            --tmpfs /tmp:size=2g,mode=1777,nosuid,nodev --env HOME=/tmp \
+            --tmpfs /tmp:size=2g,mode=1777,noexec,nosuid,nodev \
+            --ulimit fsize=268435456 --ulimit nofile=256 \
             --env TROVE_TEST_VALIDATOR_ASSETS=/opt/validator \
             --volume "$GITHUB_WORKSPACE/TroveInfrastructure/validator:/checks:ro" \
             --entrypoint python3 "$FHIR_VALIDATOR_IMAGE" \
