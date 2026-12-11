@@ -8831,7 +8831,7 @@ extension Components {
                 case icon
             }
         }
-        /// Study detail fields in one language
+        /// Study detail fields in one language. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
         ///
         /// - Remark: Generated from `#/components/schemas/StudyDetailContent`.
         public typealias StudyDetailContent = TroveAPITypes.StudyDetailContent
@@ -11047,7 +11047,7 @@ extension Components {
             case duringEvent = "duringEvent"
             case anytime = "anytime"
         }
-        /// Content for a single locale in an informational component
+        /// Content for a single locale in an informational component. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
         ///
         /// - Remark: Generated from `#/components/schemas/InformationalContent`.
         public typealias InformationalContent = TroveAPITypes.InformationalContent
@@ -11135,7 +11135,7 @@ extension Components {
         ///
         /// - Remark: Generated from `#/components/schemas/QuestionnaireContent`.
         public typealias QuestionnaireContent = TroveAPITypes.QuestionnaireContent
-        /// Request body for creating or updating a questionnaire component
+        /// Request body for creating or updating a questionnaire component. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
         ///
         /// - Remark: Generated from `#/components/schemas/QuestionnaireComponentInput`.
         public struct QuestionnaireComponentInput: Codable, Hashable, Sendable {
@@ -11166,26 +11166,6 @@ extension Components {
                 case name
                 case data
                 case administrationLanguages
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.name = try container.decode(
-                    Swift.String.self,
-                    forKey: .name
-                )
-                self.data = try container.decode(
-                    Components.Schemas.QuestionnaireContent.self,
-                    forKey: .data
-                )
-                self.administrationLanguages = try container.decodeIfPresent(
-                    Components.Schemas.AdministrationLanguages.self,
-                    forKey: .administrationLanguages
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "name",
-                    "data",
-                    "administrationLanguages"
-                ])
             }
         }
         /// Languages in which participants may answer the Questionnaire, each the base language or a translation language of the resource as written there. Omission admits the base language only. Publication requires each admitted language to have complete translations and an approval for the exact resource.
@@ -11563,7 +11543,7 @@ extension Components {
                 ])
             }
         }
-        /// A health data component for collecting health metrics
+        /// A health data component for collecting health metrics. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
         ///
         /// - Remark: Generated from `#/components/schemas/HealthDataComponentData`.
         public struct HealthDataComponentData: Codable, Hashable, Sendable {
@@ -11593,21 +11573,6 @@ extension Components {
                     case enabled
                     case startDate
                 }
-                public init(from decoder: any Swift.Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.enabled = try container.decodeIfPresent(
-                        Swift.Bool.self,
-                        forKey: .enabled
-                    )
-                    self.startDate = try container.decodeIfPresent(
-                        Components.Schemas.ExportSessionStartDate.self,
-                        forKey: .startDate
-                    )
-                    try decoder.ensureNoAdditionalProperties(knownKeys: [
-                        "enabled",
-                        "startDate"
-                    ])
-                }
             }
             /// Configuration for collecting historical health data
             ///
@@ -11628,21 +11593,6 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case sampleTypes
                 case historicalDataCollection
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.sampleTypes = try container.decode(
-                    Components.Schemas.SampleTypesCollection.self,
-                    forKey: .sampleTypes
-                )
-                self.historicalDataCollection = try container.decodeIfPresent(
-                    Components.Schemas.HealthDataComponentData.HistoricalDataCollectionPayload.self,
-                    forKey: .historicalDataCollection
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "sampleTypes",
-                    "historicalDataCollection"
-                ])
             }
         }
         /// Request body for creating or updating a health data component
@@ -12330,7 +12280,7 @@ extension Components {
                 case invitationCode
             }
         }
-        /// Localized consent form content (title and markdown body)
+        /// Localized consent form content (title and markdown body). Request bodies that add members are rejected; stored and response data may carry members a later version adds.
         ///
         /// - Remark: Generated from `#/components/schemas/ConsentContent`.
         public struct ConsentContent: Codable, Hashable, Sendable {
@@ -12355,21 +12305,6 @@ extension Components {
             public enum CodingKeys: String, CodingKey {
                 case title
                 case content
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.title = try container.decode(
-                    Swift.String.self,
-                    forKey: .title
-                )
-                self.content = try container.decode(
-                    Swift.String.self,
-                    forKey: .content
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "title",
-                    "content"
-                ])
             }
         }
         /// Locale-keyed map of consent content
@@ -14984,26 +14919,6 @@ extension Components {
                 case instance
                 case state
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.path = try container.decode(
-                    Swift.String.self,
-                    forKey: .path
-                )
-                self.instance = try container.decode(
-                    [Components.Schemas.QuestionnaireScenarioInstance].self,
-                    forKey: .instance
-                )
-                self.state = try container.decode(
-                    Components.Schemas.AuthoringBehavior.StatePayload.self,
-                    forKey: .state
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "path",
-                    "instance",
-                    "state"
-                ])
-            }
         }
         /// - Remark: Generated from `#/components/schemas/AuthoringScenario`.
         public struct AuthoringScenario: Codable, Hashable, Sendable {
@@ -15037,28 +14952,8 @@ extension Components {
                 case response
                 case expected
             }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.name = try container.decode(
-                    Swift.String.self,
-                    forKey: .name
-                )
-                self.response = try container.decode(
-                    Swift.String.self,
-                    forKey: .response
-                )
-                self.expected = try container.decode(
-                    [Components.Schemas.AuthoringBehavior].self,
-                    forKey: .expected
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "name",
-                    "response",
-                    "expected"
-                ])
-            }
         }
-        /// A proposed questionnaire with its citations and synthetic scenarios. The request body is at most 2 MiB. A new proposal replaces an unapplied candidate whose review has finished.
+        /// A proposed questionnaire with its citations and synthetic scenarios. The request body is at most 2 MiB. A new proposal replaces an unapplied candidate whose review has finished. A request that adds members to the proposal, its citations or scenarios is rejected; stored and response proposals may carry members a later version adds.
         ///
         ///
         /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput`.
@@ -15112,36 +15007,6 @@ extension Components {
                     case location
                     case quote
                 }
-                public init(from decoder: any Swift.Decoder) throws {
-                    let container = try decoder.container(keyedBy: CodingKeys.self)
-                    self.linkId = try container.decode(
-                        Swift.String.self,
-                        forKey: .linkId
-                    )
-                    self.option = try container.decodeIfPresent(
-                        Swift.String.self,
-                        forKey: .option
-                    )
-                    self.language = try container.decode(
-                        Swift.String.self,
-                        forKey: .language
-                    )
-                    self.location = try container.decode(
-                        Swift.String.self,
-                        forKey: .location
-                    )
-                    self.quote = try container.decode(
-                        Swift.String.self,
-                        forKey: .quote
-                    )
-                    try decoder.ensureNoAdditionalProperties(knownKeys: [
-                        "linkId",
-                        "option",
-                        "language",
-                        "location",
-                        "quote"
-                    ])
-                }
             }
             /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/citations`.
             public typealias CitationsPayload = [Components.Schemas.AuthoringCandidateInput.CitationsPayloadPayload]
@@ -15180,36 +15045,6 @@ extension Components {
                 case citations
                 case unresolved
                 case scenarios
-            }
-            public init(from decoder: any Swift.Decoder) throws {
-                let container = try decoder.container(keyedBy: CodingKeys.self)
-                self.componentId = try container.decode(
-                    Swift.String.self,
-                    forKey: .componentId
-                )
-                self.instrument = try container.decode(
-                    Components.Schemas.QuestionnaireComponentInput.self,
-                    forKey: .instrument
-                )
-                self.citations = try container.decode(
-                    Components.Schemas.AuthoringCandidateInput.CitationsPayload.self,
-                    forKey: .citations
-                )
-                self.unresolved = try container.decode(
-                    [Swift.String].self,
-                    forKey: .unresolved
-                )
-                self.scenarios = try container.decode(
-                    [Components.Schemas.AuthoringScenario].self,
-                    forKey: .scenarios
-                )
-                try decoder.ensureNoAdditionalProperties(knownKeys: [
-                    "componentId",
-                    "instrument",
-                    "citations",
-                    "unresolved",
-                    "scenarios"
-                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/AuthoringCandidate`.

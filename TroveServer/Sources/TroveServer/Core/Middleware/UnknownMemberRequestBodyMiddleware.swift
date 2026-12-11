@@ -9,28 +9,31 @@ import TroveAPIServer
 import TroveAPITypes
 
 
-/// Rejects unknown members in request bodies whose schema maps to hand-written content types.
+/// Rejects unknown members in request bodies whose schemas are also read from storage or returned in responses.
 ///
-/// The generated decoding of these bodies rejects unknown members of generated schemas but cannot mark the request,
-/// so the hand-written content types (study details, consent, informational and questionnaire content) tolerate them
-/// there, as they do in stored rows and responses. This middleware decodes the exact body once more with
+/// Generated decoding rejects unknown members of every schema with `additionalProperties: false`, wherever it runs, so
+/// the contract keeps that keyword only on schemas that appear in request bodies alone. The schemas shared with stored
+/// rows and responses (hand-written content types, the health data component content and the authoring proposal)
+/// tolerate unknown members by default. This middleware decodes the exact body with shapes for those schemas and
 /// `CodingUserInfoKey.rejectsUnknownMembers` set before the generated decoding runs.
 struct UnknownMemberRequestBodyMiddleware: ServerMiddleware {
     /// A questionnaire may reach the validator's limit; JSON escaping can double its size inside the request.
     static let limit = 2 * FHIRValidationClient.maximumBytes
 
-    static func schema(for operationID: String) -> (any Decodable.Type)? {
+    static func shapes(for operationID: String) -> [any Decodable.Type] {
         switch operationID {
         case Operations.PatchStudiesStudyId.id:
-            Components.Schemas.StudyPatchInput.self
+            [Components.Schemas.StudyPatchInput.self]
         case Operations.PostStudiesStudyIdComponentsInformational.id, Operations.PutStudiesStudyIdComponentsInformationalComponentId.id:
-            Components.Schemas.InformationalComponentInput.self
+            [Components.Schemas.InformationalComponentInput.self]
         case Operations.PostStudiesStudyIdComponentsQuestionnaire.id, Operations.PutStudiesStudyIdComponentsQuestionnaireComponentId.id:
-            Components.Schemas.QuestionnaireComponentInput.self
+            [AuthoringProposalShape.Instrument.self]
+        case Operations.PostStudiesStudyIdComponentsHealthData.id, Operations.PutStudiesStudyIdComponentsHealthDataComponentId.id:
+            [HealthDataComponentShape.self]
         case Operations.CreateAuthoringCandidate.id:
-            Components.Schemas.AuthoringCandidateInput.self
+            [AuthoringProposalShape.self]
         default:
-            nil
+            []
         }
     }
 
@@ -41,9 +44,14 @@ struct UnknownMemberRequestBodyMiddleware: ServerMiddleware {
         operationID: String,
         next: (HTTPRequest, HTTPBody?, ServerRequestMetadata) async throws -> (HTTPResponse, HTTPBody?)
     ) async throws -> (HTTPResponse, HTTPBody?) {
-        guard let schema = Self.schema(for: operationID), let body else {
+        let shapes = Self.shapes(for: operationID)
+        guard !shapes.isEmpty, let body else {
             return try await next(request, body, metadata)
         }
+        // Only researchers, directly or through a delegated draft editor, reach these operations; refuse others
+        // before buffering their body.
+        let context = try AuthContext.requireCurrent()
+        guard context.roles.contains(context.researcherRole) else { throw ServerError.forbidden }
         let bytes: Data
         do {
             bytes = try await BoundedRequestBody.collect(body, upTo: Self.limit)
@@ -62,7 +70,9 @@ struct UnknownMemberRequestBodyMiddleware: ServerMiddleware {
             try transcoder.decode(try decoder.singleValueContainer().decode(String.self))
         }
         do {
-            _ = try decoder.decode(schema, from: bytes)
+            for shape in shapes {
+                _ = try decoder.decode(shape, from: bytes)
+            }
         } catch {
             throw ServerError.invalidRequestBody
         }

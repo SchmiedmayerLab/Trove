@@ -4,22 +4,44 @@
 
 import Foundation
 import TroveAPIServer
+import TroveAPITypes
 
 
-/// Reads a proposal from a model reply or a stored candidate, ignoring members it does not use.
+/// Reads a proposal from a request body, a model reply or a stored candidate.
 ///
-/// The generated proposal types reject unknown members wherever they decode. Request bodies keep that
-/// rejection; a model reply with an additional member is still a usable proposal, and a stored candidate
-/// stays readable after a schema change, so both read through these shapes and convert to the generated types.
+/// A request body sets `CodingUserInfoKey.rejectsUnknownMembers`, so a member these shapes do not declare is rejected.
+/// A model reply or a stored candidate decodes without it: a reply with an additional member is still a usable
+/// proposal, and a stored candidate stays readable after a schema change.
 struct AuthoringProposalShape: Decodable {
     struct Instrument: Decodable {
         struct Content: Decodable {
             let questionnaire: String
+
+            init(from decoder: any Decoder) throws {
+                try decoder.rejectUnknownMembers(["questionnaire"])
+                questionnaire = try decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .questionnaire)
+            }
+
+            private enum CodingKeys: String, CodingKey {
+                case questionnaire
+            }
         }
 
         let name: String
         let data: Content
         let administrationLanguages: Components.Schemas.AdministrationLanguages?
+
+        init(from decoder: any Decoder) throws {
+            try decoder.rejectUnknownMembers(["name", "data", "administrationLanguages"])
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            name = try container.decode(String.self, forKey: .name)
+            data = try container.decode(Content.self, forKey: .data)
+            administrationLanguages = try container.decodeIfPresent(Components.Schemas.AdministrationLanguages.self, forKey: .administrationLanguages)
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case name, data, administrationLanguages
+        }
     }
 
     struct Citation: Decodable {
@@ -28,6 +50,20 @@ struct AuthoringProposalShape: Decodable {
         let language: String
         let location: String
         let quote: String
+
+        init(from decoder: any Decoder) throws {
+            try decoder.rejectUnknownMembers(["linkId", "option", "language", "location", "quote"])
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            linkId = try container.decode(String.self, forKey: .linkId)
+            option = try container.decodeIfPresent(String.self, forKey: .option)
+            language = try container.decode(String.self, forKey: .language)
+            location = try container.decode(String.self, forKey: .location)
+            quote = try container.decode(String.self, forKey: .quote)
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case linkId, option, language, location, quote
+        }
     }
 
     struct Scenario: Decodable {
@@ -35,22 +71,71 @@ struct AuthoringProposalShape: Decodable {
             struct Instance: Decodable {
                 let path: String
                 let index: Int
+
+                init(from decoder: any Decoder) throws {
+                    try decoder.rejectUnknownMembers(["path", "index"])
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    path = try container.decode(String.self, forKey: .path)
+                    index = try container.decode(Int.self, forKey: .index)
+                }
+
+                private enum CodingKeys: String, CodingKey {
+                    case path, index
+                }
             }
 
             let path: String
             let instance: [Instance]
             let state: Components.Schemas.AuthoringBehavior.StatePayload
+
+            init(from decoder: any Decoder) throws {
+                try decoder.rejectUnknownMembers(["path", "instance", "state"])
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                path = try container.decode(String.self, forKey: .path)
+                instance = try container.decode([Instance].self, forKey: .instance)
+                state = try container.decode(Components.Schemas.AuthoringBehavior.StatePayload.self, forKey: .state)
+            }
+
+            private enum CodingKeys: String, CodingKey {
+                case path, instance, state
+            }
         }
 
         let name: String
         let response: String
         let expected: [Behavior]
+
+        init(from decoder: any Decoder) throws {
+            try decoder.rejectUnknownMembers(["name", "response", "expected"])
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            name = try container.decode(String.self, forKey: .name)
+            response = try container.decode(String.self, forKey: .response)
+            expected = try container.decode([Behavior].self, forKey: .expected)
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case name, response, expected
+        }
     }
 
     let instrument: Instrument
     let citations: [Citation]
     let unresolved: [String]
     let scenarios: [Scenario]
+
+    init(from decoder: any Decoder) throws {
+        // A request names the target component; a model reply may carry any value, which the caller replaces.
+        try decoder.rejectUnknownMembers(["componentId", "instrument", "citations", "unresolved", "scenarios"])
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        instrument = try container.decode(Instrument.self, forKey: .instrument)
+        citations = try container.decode([Citation].self, forKey: .citations)
+        unresolved = try container.decode([String].self, forKey: .unresolved)
+        scenarios = try container.decode([Scenario].self, forKey: .scenarios)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case instrument, citations, unresolved, scenarios
+    }
 
     func proposal(componentID: String) -> Components.Schemas.AuthoringCandidateInput {
         .init(
@@ -78,6 +163,35 @@ struct AuthoringProposalShape: Decodable {
                 )
             }
         )
+    }
+}
+
+
+/// The health data component member of a request body, read only to reject members it does not declare.
+struct HealthDataComponentShape: Decodable {
+    struct Content: Decodable {
+        struct History: Decodable {
+            init(from decoder: any Decoder) throws {
+                try decoder.rejectUnknownMembers(["enabled", "startDate"])
+            }
+        }
+
+        init(from decoder: any Decoder) throws {
+            try decoder.rejectUnknownMembers(["sampleTypes", "historicalDataCollection"])
+            _ = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(History.self, forKey: .historicalDataCollection)
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case historicalDataCollection
+        }
+    }
+
+    init(from decoder: any Decoder) throws {
+        _ = try decoder.container(keyedBy: CodingKeys.self).decode(Content.self, forKey: .data)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case data
     }
 }
 

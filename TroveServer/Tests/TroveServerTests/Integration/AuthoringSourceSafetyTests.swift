@@ -431,7 +431,7 @@ extension AuthoringJobTests {
         }
     }
 
-    /// A proposal with an unknown member at the top level, in a citation, scenario or expected state is refused
+    /// A proposal with an unknown member at the top level, in the instrument or its content, a citation, scenario or expected state is refused
     /// before review and leaves the job without a candidate; the same proposal without it is reviewed, and the
     /// stored candidate still reads after members are added to every object in it.
     @Test
@@ -458,6 +458,18 @@ extension AuthoringJobTests {
                 changed[key] = items
                 variants.append(changed)
             }
+            var instrument = encoded
+            var instrumentFields = try #require(instrument["instrument"] as? [String: Any])
+            instrumentFields["confidence"] = 1
+            instrument["instrument"] = instrumentFields
+            variants.append(instrument)
+            var content = encoded
+            var contentFields = try #require(content["instrument"] as? [String: Any])
+            var questionnaire = try #require(contentFields["data"] as? [String: Any])
+            questionnaire["confidence"] = 1
+            contentFields["data"] = questionnaire
+            content["instrument"] = contentFields
+            variants.append(content)
             var behavior = encoded
             var scenarios = try #require(behavior["scenarios"] as? [[String: Any]])
             var expected = try #require(scenarios[0]["expected"] as? [[String: Any]])

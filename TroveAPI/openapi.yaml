@@ -7579,8 +7579,7 @@ components:
 
     StudyDetailContent:
       type: object
-      additionalProperties: false
-      description: Study detail fields in one language
+      description: Study detail fields in one language. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
       required:
         - title
       properties:
@@ -8508,8 +8507,7 @@ components:
 
     InformationalContent:
       type: object
-      additionalProperties: false
-      description: Content for a single locale in an informational component
+      description: Content for a single locale in an informational component. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
       required:
         - title
         - content
@@ -8574,7 +8572,6 @@ components:
 
     QuestionnaireContent:
       type: object
-      additionalProperties: false
       description: >
         One FHIR Questionnaire holding its base language and every translation.
         The server stores, publishes and exports these exact bytes.
@@ -8591,8 +8588,7 @@ components:
 
     QuestionnaireComponentInput:
       type: object
-      additionalProperties: false
-      description: Request body for creating or updating a questionnaire component
+      description: Request body for creating or updating a questionnaire component. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
       required:
         - name
         - data
@@ -8767,8 +8763,7 @@ components:
 
     HealthDataComponentData:
       type: object
-      additionalProperties: false
-      description: A health data component for collecting health metrics
+      description: A health data component for collecting health metrics. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
       required:
         - sampleTypes
       properties:
@@ -8776,7 +8771,6 @@ components:
           $ref: '#/components/schemas/SampleTypesCollection'
         historicalDataCollection:
           type: object
-          additionalProperties: false
           description: Configuration for collecting historical health data
           properties:
             enabled:
@@ -9070,8 +9064,7 @@ components:
 
     ConsentContent:
       type: object
-      additionalProperties: false
-      description: Localized consent form content (title and markdown body)
+      description: Localized consent form content (title and markdown body). Request bodies that add members are rejected; stored and response data may carry members a later version adds.
       required:
         - title
         - content
@@ -9826,7 +9819,6 @@ components:
           type: string
     AuthoringBehavior:
       type: object
-      additionalProperties: false
       required: [path, instance, state]
       properties:
         path: {type: string}
@@ -9838,7 +9830,6 @@ components:
           enum: [enabled, disabled]
     AuthoringScenario:
       type: object
-      additionalProperties: false
       required: [name, response, expected]
       properties:
         name: {type: string}
@@ -9851,10 +9842,11 @@ components:
           items: {$ref: '#/components/schemas/AuthoringBehavior'}
     AuthoringCandidateInput:
       type: object
-      additionalProperties: false
       description: >
         A proposed questionnaire with its citations and synthetic scenarios. The request body is at
         most 2 MiB. A new proposal replaces an unapplied candidate whose review has finished.
+        A request that adds members to the proposal, its citations or scenarios is rejected; stored and
+        response proposals may carry members a later version adds.
       required: [componentId, instrument, citations, unresolved, scenarios]
       properties:
         componentId: {type: string, format: uuid}
@@ -9866,7 +9858,6 @@ components:
           maxItems: 256
           items:
             type: object
-            additionalProperties: false
             required: [linkId, language, location, quote]
             properties:
               linkId: {type: string}

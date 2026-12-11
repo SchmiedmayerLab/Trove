@@ -133,6 +133,10 @@ struct CLIInputTests {
         #expect(try JSONDecoder().decode(ConsentContent.self, from: response).title == "Consent")
         let details = Data(#"{"sourceLanguage":"en","content":{"en":{"title":"Example Study","extra":1}},"extra":1}"#.utf8)
         #expect(try JSONDecoder().decode(StudyDetailData.self, from: details).source.title == "Example Study")
+        let healthData = Data(#"{"sampleTypes":[],"historicalDataCollection":{"enabled":false,"extra":1},"extra":1}"#.utf8)
+        #expect(try JSONDecoder().decode(Components.Schemas.HealthDataComponentData.self, from: healthData).sampleTypes.isEmpty)
+        let instrument = Data(#"{"name":"Survey","data":{"questionnaire":"{}","extra":1},"extra":1}"#.utf8)
+        #expect(try JSONDecoder().decode(Components.Schemas.QuestionnaireComponentInput.self, from: instrument).name == "Survey")
     }
 
     @Test

@@ -17,7 +17,7 @@ extension CodingUserInfoKey {
 
 extension Decoder {
     /// Rejects an object member outside `knownKeys` when ``CodingUserInfoKey/rejectsUnknownMembers`` is set.
-    func rejectUnknownMembers(_ knownKeys: Set<String>) throws {
+    public func rejectUnknownMembers(_ knownKeys: Set<String>) throws {
         guard userInfo[.rejectsUnknownMembers] as? Bool == true else {
             return
         }

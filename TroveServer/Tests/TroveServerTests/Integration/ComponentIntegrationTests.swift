@@ -181,6 +181,7 @@ struct ComponentIntegrationTests {
                 (.POST, "\(base)/components/\(questionnaireID)/schedules", Self.adding(["customNamespace": true], to: schedule)),
                 (.PUT, "\(base)/components/health-data/\(healthDataID)", Self.adding(["customNamespace": true], to: healthData, at: ["data"])),
                 (.PUT, "\(base)/components/informational/\(informational)", Self.adding(["customNamespace": true], to: information)),
+                (.PUT, "\(base)/components/informational/\(informational)", Self.adding(["customNamespace": true], to: information, at: ["data", "en-US"])),
                 (.PUT, "\(base)/components/questionnaire/\(questionnaireID)", Self.adding(["customNamespace": true], to: questionnaire, at: ["data"])),
                 (.PUT, "\(base)/components/\(informational)/schedules/\(scheduleID)", Self.adding(["customNamespace": true], to: schedule)),
                 (.POST, studies, Self.adding(["customNamespace": true], to: created)),
