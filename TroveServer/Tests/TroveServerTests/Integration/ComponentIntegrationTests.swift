@@ -8,6 +8,7 @@
 
 import Fluent
 import Foundation
+import SQLKit
 import Testing
 import TroveAPIServer
 @testable import TroveServer
@@ -227,6 +228,76 @@ struct ComponentIntegrationTests {
                 #expect(response.status == status, "\(method) \(path)")
             }
         }
+    }
+
+    /// Stored study details, consent and component content with a member their types do not declare still read,
+    /// while a request carrying the same member is refused.
+    @Test
+    func storedContentWithUnknownMembersStillReads() async throws {
+        try await TestApp.withApp { app, token in
+            let group = try await GroupFixtures.createGroup(on: app.db)
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
+            let studyId = try study.requireId()
+            study.consent[.enUS] = ConsentContent(title: "Consent", content: "Text")
+            try await study.save(on: app.db)
+            let informational = try await ComponentFixtures.createInformationalComponent(on: app.db, studyId: studyId).requireId()
+            let questionnaire = try await ComponentFixtures.createQuestionnaireComponent(on: app.db, studyId: studyId).requireId()
+            for column in ["details", "consent"] {
+                try await Self.addStoredMember(table: "studies", column: column, id: studyId, on: app.db)
+            }
+            for id in [informational, questionnaire] {
+                try await Self.addStoredMember(table: "components", column: "data", id: id, on: app.db)
+            }
+            let base = "\(apiBasePath)/studies/\(studyId)"
+            for path in [base, "\(base)/components/informational/\(informational)", "\(base)/components/questionnaire/\(questionnaire)"] {
+                let response = try await app.sendRequest(.GET, path, beforeRequest: { $0.bearerAuth(token) })
+                #expect(response.status == .ok, "\(path)")
+                #expect(!response.body.string.contains("storedNamespace"), "\(path)")
+            }
+            let stored = try #require(try await Study.find(studyId, on: app.db))
+            #expect(stored.consent[.enUS]?.title == "Consent")
+
+            let revision = stored.draftRevision
+            let refused = try await app.sendRequest(.PATCH, base, beforeRequest: { req in
+                req.bearerAuth(token)
+                req.headers.replaceOrAdd(name: "If-Match", value: "\"\(revision)\"")
+                try req.encodeJSONBody(["consent": ["en-US": ["title": "Consent", "content": "Text", "storedNamespace": true]]])
+            })
+            #expect(refused.status == .badRequest)
+            #expect(try await Study.find(studyId, on: app.db)?.draftRevision == revision)
+        }
+    }
+
+    /// Adds `storedNamespace` to every stored content object: study details and their entries, consent and
+    /// informational entries, and questionnaire content.
+    private static func addStoredMember(table: String, column: String, id: UUID, on database: any Database) async throws {
+        let sql = try #require(database as? any SQLDatabase)
+        let postgres = sql.dialect.name == "postgresql"
+        let row = try #require(try await sql.raw("""
+            SELECT CAST(\(ident: column) AS TEXT) AS value FROM \(ident: table) WHERE id = \(bind: id)
+            """)
+            .first())
+        let text = try row.decode(column: "value", as: String.self)
+        func extend(_ value: Any) -> Any {
+            if var object = value as? [String: Any] {
+                object = object.mapValues(extend)
+                if !Set(object.keys).isDisjoint(with: ["title", "questionnaire", "sourceLanguage"]) {
+                    object["storedNamespace"] = true
+                }
+                return object
+            }
+            if let array = value as? [Any] {
+                return array.map(extend)
+            }
+            return value
+        }
+        let extended = extend(try JSONSerialization.jsonObject(with: Data(text.utf8)))
+        let updated = String(decoding: try JSONSerialization.data(withJSONObject: extended), as: UTF8.self)
+        #expect(updated.contains("storedNamespace"), "\(table).\(column)")
+        let write: SQLQueryString = postgres
+            ? "UPDATE \(ident: table) SET \(ident: column) = CAST(\(bind: updated) AS JSONB) WHERE id = \(bind: id)"
+            : "UPDATE \(ident: table) SET \(ident: column) = \(bind: updated) WHERE id = \(bind: id)"
+        try await sql.raw(write).run()
     }
 
     private static func adding(_ member: [String: Any], to body: [String: Any], at path: [String] = []) -> [String: Any] {

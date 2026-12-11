@@ -432,7 +432,8 @@ extension AuthoringJobTests {
     }
 
     /// A proposal with an unknown member at the top level, in a citation, scenario or expected state is refused
-    /// before review and leaves the job without a candidate; the same proposal without it is reviewed.
+    /// before review and leaves the job without a candidate; the same proposal without it is reviewed, and the
+    /// stored candidate still reads after members are added to every object in it.
     @Test
     func candidateWithUnknownMembersIsRefusedBeforeReview() async throws {
         let extractor = AuthoringExtractor { _, _ in .synthetic(try Self.passages()) }
@@ -479,6 +480,29 @@ extension AuthoringJobTests {
             #expect(unchanged.status == "extracted" && unchanged.candidate == nil)
             let reviewed = try await requests.job("/authoring-jobs/\(jobID)/candidate", body: proposal)
             #expect(reviewed.candidate?.validation == "valid")
+
+            // The stored candidate stays readable with members its types do not declare.
+            let sql = try #require(app.db as? any SQLDatabase)
+            let row = try #require(try await sql.raw("SELECT candidate FROM authoring_jobs WHERE id = \(bind: jobID)").first())
+            let stored = try #require(try row.decode(column: "candidate", as: Data?.self))
+            func extend(_ value: Any) -> Any {
+                if var object = value as? [String: Any] {
+                    object = object.mapValues(extend)
+                    object["storedNamespace"] = true
+                    return object
+                }
+                return (value as? [Any])?.map(extend) ?? value
+            }
+            let extended = try JSONSerialization.data(withJSONObject: extend(try JSONSerialization.jsonObject(with: stored)))
+            try await sql.raw("UPDATE authoring_jobs SET candidate = \(bind: extended) WHERE id = \(bind: jobID)").run()
+            let (status, body) = try await requests.send(.GET, "/authoring-jobs/\(jobID)")
+            #expect(status == .ok)
+            #expect(!String(decoding: body, as: UTF8.self).contains("storedNamespace"))
+            let reread = try JSONDecoder().decode(JobSummary.self, from: body)
+            #expect(reread.candidate?.validation == reviewed.candidate?.validation)
+            #expect(reread.candidate?.questionnaireDigest == reviewed.candidate?.questionnaireDigest)
+            // The review digest binds the exact stored bytes, so it changes with them.
+            #expect(reread.reviewSHA256 != nil && reread.reviewSHA256 != reviewed.reviewSHA256)
         }
     }
 

@@ -361,7 +361,8 @@ func configureRoutes(
         middlewares: [InferenceCredentialCacheMiddleware()] + middlewares + [
             StudyExportBrowserForm(),
             ClinicalRequestBodyMiddleware(limits: app.grove[ClinicalEventService.self].limits),
-            InferenceRequestBodyMiddleware()
+            InferenceRequestBodyMiddleware(),
+            UnknownMemberRequestBodyMiddleware()
         ]
     )
 

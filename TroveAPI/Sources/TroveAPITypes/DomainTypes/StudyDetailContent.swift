@@ -21,7 +21,7 @@ public struct StudyDetailContent: Codable, Sendable, Hashable {
         self.shortExplanationText = shortExplanationText
     }
 
-    /// Rejects unknown members, like the generated request schemas.
+    /// Rejects unknown members only in request bodies, which set `CodingUserInfoKey.rejectsUnknownMembers`.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         title = try container.decode(String.self, forKey: .title)

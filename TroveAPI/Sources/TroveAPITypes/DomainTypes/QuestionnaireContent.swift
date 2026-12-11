@@ -18,7 +18,7 @@ public struct QuestionnaireContent: Hashable, Codable, Sendable {
         self.questionnaire = questionnaire
     }
 
-    /// Rejects members other than `questionnaire`, like the generated request schemas.
+    /// Rejects members other than `questionnaire` only in request bodies, which set `CodingUserInfoKey.rejectsUnknownMembers`.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         questionnaire = try container.decode(String.self, forKey: .questionnaire)
