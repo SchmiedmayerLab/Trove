@@ -7579,6 +7579,7 @@ components:
 
     StudyDetailContent:
       type: object
+      additionalProperties: false
       description: Study detail fields in one language
       required:
         - title
@@ -8506,6 +8507,7 @@ components:
 
     InformationalContent:
       type: object
+      additionalProperties: false
       description: Content for a single locale in an informational component
       required:
         - title
@@ -8571,6 +8573,7 @@ components:
 
     QuestionnaireContent:
       type: object
+      additionalProperties: false
       description: >
         One FHIR Questionnaire holding its base language and every translation.
         The server stores, publishes and exports these exact bytes.
@@ -9066,6 +9069,7 @@ components:
 
     ConsentContent:
       type: object
+      additionalProperties: false
       description: Localized consent form content (title and markdown body)
       required:
         - title

@@ -195,8 +195,11 @@ struct ComponentIntegrationTests {
             let accepted: [(HTTPMethod, String, [String: Any], HTTPStatus)] = [
                 (.POST, "\(base)/components/health-data", healthData, .created),
                 (.POST, "\(base)/components/informational", information, .created),
+                (.POST, "\(base)/components/questionnaire", questionnaire, .created),
                 (.POST, "\(base)/components/\(informational)/schedules", schedule, .created),
-                (.PATCH, base, ["icon": "heart"], .ok)
+                (.PATCH, base, ["icon": "heart"], .ok),
+                (.PATCH, base, ["details": ["sourceLanguage": "en-US", "content": ["en-US": ["title": "Study"]]]], .ok),
+                (.PATCH, base, ["consent": ["en-US": ["title": "Consent", "content": "Text"]]], .ok)
             ]
             for (method, path, body, status) in accepted {
                 let revision = try await Self.draftState(studyId: studyId, on: app.db).revision
