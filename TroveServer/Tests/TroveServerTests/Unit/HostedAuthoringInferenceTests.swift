@@ -263,6 +263,22 @@ struct HostedAuthoringInferenceTests {
         let plain = try await proposal(from: modelJSON)
         #expect(try await proposal(from: extended) == plain)
 
+        // Every mapped member reaches the proposal: administration languages, an option citation and an instance.
+        let complete = modelJSON
+            .replacingOccurrences(of: #""data": {"#, with: #""administrationLanguages": ["en"], "data": {"#)
+            .replacingOccurrences(of: #"\"text\":\"Sleep well?\"}"#, with: #"\"text\":\"Sleep well?\",\"answerOption\":[{\"valueString\":\"Sleep well?\"}]}"#)
+            .replacingOccurrences(of: #""quote":"Sleep well?"}]"#, with: #""quote":"Sleep well?"},{"linkId":"sleep","option":"Sleep well?","language":"en","location":"p1","quote":"Sleep well?"}]"#)
+            .replacingOccurrences(of: #""instance":[]"#, with: #""instance":[{"path":"sleep","index":0}]"#)
+        let completeExtended = complete
+            .replacingOccurrences(of: #""index":0}]"#, with: #""index":0,"note":"x"}]"#)
+        #expect(completeExtended != complete)
+        let full = try await proposal(from: complete)
+        #expect(full.instrument.administrationLanguages == ["en"])
+        #expect(full.citations.last?.option == "Sleep well?")
+        #expect(full.scenarios.first?.expected.first?.instance.map(\.path) == ["sleep"])
+        #expect(full.scenarios.first?.expected.first?.instance.map(\.index) == [0])
+        #expect(try await proposal(from: completeExtended) == full)
+
         let broken = [
             modelJSON.replacingOccurrences(of: #""name": "Sleep", "#, with: ""),
             modelJSON.replacingOccurrences(of: #""questionnaire": ""#, with: #""questionnaire": 1, "ignored": ""#),

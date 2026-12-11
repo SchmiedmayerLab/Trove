@@ -83,8 +83,13 @@ struct HostedAuthoringInference: Sendable {
 
         struct Scenario: Decodable {
             struct Behavior: Decodable {
+                struct Instance: Decodable {
+                    let path: String
+                    let index: Int
+                }
+
                 let path: String
-                let instance: [Components.Schemas.QuestionnaireScenarioInstance]
+                let instance: [Instance]
                 let state: Components.Schemas.AuthoringBehavior.StatePayload
             }
 
@@ -114,7 +119,13 @@ struct HostedAuthoringInference: Sendable {
                     .init(
                         name: scenario.name,
                         response: scenario.response,
-                        expected: scenario.expected.map { .init(path: $0.path, instance: $0.instance, state: $0.state) }
+                        expected: scenario.expected.map { behavior in
+                            .init(
+                                path: behavior.path,
+                                instance: behavior.instance.map { .init(path: $0.path, index: $0.index) },
+                                state: behavior.state
+                            )
+                        }
                     )
                 }
             )
