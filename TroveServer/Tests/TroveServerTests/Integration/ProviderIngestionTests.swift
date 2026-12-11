@@ -144,4 +144,62 @@ struct ProviderIngestionTests {
             }
         }
     }
+
+    /// Each provider audit record names the service's registration and targets the connection, or its link intent or
+    /// checkpoint, that holds the authorizing remote account; the linking participant is the actor or the worker's initiator.
+    @Test
+    func providerAuditIdentifiesTheServiceAndTheAuthorizingAccount() async throws {
+        try await TestApp.withApp { app, _ in
+            let authorization = ProviderFixture.Authorization()
+            let prepared = try await ProviderIngestionFixture.prepare(on: app, authorization: authorization)
+            let upstream = ProviderIngestionFixture.Upstream(measuredAt: Date().addingTimeInterval(-30))
+            let worker = try ProviderIngestionFixture.worker(
+                on: app, prepared: prepared, authorization: authorization, upstream: upstream, validator: ClinicalEventBatchTests.validator()
+            )
+            _ = try await worker.run(connectionID: prepared.connection.id, sourceToken: "getmeas:1")
+            #expect(await upstream.requests == 1)
+
+            let sql = try ProviderSQL.sql(app.db)
+            let rows = try await sql.raw("""
+                SELECT audit.action, audit.provider_registration_id, audit.participant_id, audit.actor_subject, audit.initiator_subject,
+                    COALESCE(checkpoint.connection_id, connection.id, intent.connection_id) AS connection_id
+                FROM audit_events AS audit
+                LEFT JOIN provider_checkpoints AS checkpoint ON checkpoint.id = audit.target_id
+                LEFT JOIN provider_connections AS connection ON connection.id = audit.target_id
+                LEFT JOIN provider_link_intents AS intent ON intent.id = audit.target_id
+                WHERE audit.scope_kind = 'participant_provider'
+                """)
+                .all()
+            let actions = try Set(rows.map { try $0.decode(column: "action", as: String.self) })
+            #expect(actions.isSuperset(of: ["provider.link.completed", "provider.fetch.dispatched", "provider.page.staged", "provider.page.accepted"]))
+            let participant = ClinicalEventStoreTests.participant.subject
+            for row in rows {
+                let action = try row.decode(column: "action", as: String.self)
+                #expect(try row.decode(column: "provider_registration_id", as: UUID.self) == prepared.connection.registrationID, "\(action)")
+                #expect(try row.decode(column: "connection_id", as: UUID?.self) == prepared.connection.id, "\(action)")
+                let actor = try row.decode(column: "actor_subject", as: String.self)
+                let initiator = try row.decode(column: "initiator_subject", as: String?.self)
+                let worker = ["provider.fetch.dispatched", "provider.page.staged", "provider.page.accepted"].contains(action)
+                #expect(actor == (worker ? "provider-worker" : participant), "\(action)")
+                #expect(initiator == (worker ? participant : nil), "\(action)")
+            }
+
+            let registration = try #require(try await sql.raw("""
+                SELECT configuration FROM provider_registrations WHERE id = \(bind: prepared.connection.registrationID)
+                """)
+                .first())
+            let configuration: ProviderRegistration = try ProviderSQL.decode(registration.decode(column: "configuration", as: String.self))
+            #expect(configuration.provider == .withings)
+            let connectionRow = try #require(try await sql.raw("""
+                SELECT * FROM provider_connections WHERE id = \(bind: prepared.connection.id)
+                """)
+                .first())
+            let connection = try ProviderConnection(row: connectionRow)
+            let account = try prepared.vault.open(connection.accountEnvelope, context: connection.accountContext)
+            #expect(String(decoding: account, as: UTF8.self) == (await authorization.accountID))
+            let participantID = try #require(try await sql.raw("SELECT participant_id FROM provider_connections").first())
+                .decode(column: "participant_id", as: UUID.self)
+            #expect(try rows.allSatisfy { try $0.decode(column: "participant_id", as: UUID.self) == participantID })
+        }
+    }
 }
