@@ -60,11 +60,65 @@ struct HostedAuthoringInference: Sendable {
         case invalidProposal
     }
 
+    /// The model's reply. Request bodies reject unknown members; a reply with additional members is still
+    /// a usable proposal, so these shapes read only the members the proposal needs.
     private struct ModelOutput: Decodable {
-        let instrument: Components.Schemas.QuestionnaireComponentInput
-        let citations: Proposal.CitationsPayload
+        struct Instrument: Decodable {
+            struct Content: Decodable {
+                let questionnaire: String
+            }
+
+            let name: String
+            let data: Content
+            let administrationLanguages: Components.Schemas.AdministrationLanguages?
+        }
+
+        struct Citation: Decodable {
+            let linkId: String
+            let option: String?
+            let language: String
+            let location: String
+            let quote: String
+        }
+
+        struct Scenario: Decodable {
+            struct Behavior: Decodable {
+                let path: String
+                let instance: [Components.Schemas.QuestionnaireScenarioInstance]
+                let state: Components.Schemas.AuthoringBehavior.StatePayload
+            }
+
+            let name: String
+            let response: String
+            let expected: [Behavior]
+        }
+
+        let instrument: Instrument
+        let citations: [Citation]
         let unresolved: [String]
-        let scenarios: [Components.Schemas.AuthoringScenario]
+        let scenarios: [Scenario]
+
+        func proposal(componentID: UUID) -> Proposal {
+            Proposal(
+                componentId: componentID.uuidString,
+                instrument: .init(
+                    name: instrument.name,
+                    data: .init(questionnaire: instrument.data.questionnaire),
+                    administrationLanguages: instrument.administrationLanguages
+                ),
+                citations: citations.map {
+                    .init(linkId: $0.linkId, option: $0.option, language: $0.language, location: $0.location, quote: $0.quote)
+                },
+                unresolved: unresolved,
+                scenarios: scenarios.map { scenario in
+                    .init(
+                        name: scenario.name,
+                        response: scenario.response,
+                        expected: scenario.expected.map { .init(path: $0.path, instance: $0.instance, state: $0.state) }
+                    )
+                }
+            )
+        }
     }
 
     private static let instructions = """
@@ -127,13 +181,7 @@ struct HostedAuthoringInference: Sendable {
         guard let output = try? JSONDecoder().decode(ModelOutput.self, from: bytes) else {
             throw Rejection.invalidProposal
         }
-        let proposal = Proposal(
-            componentId: componentID.uuidString,
-            instrument: output.instrument,
-            citations: output.citations,
-            unresolved: output.unresolved,
-            scenarios: output.scenarios
-        )
+        let proposal = output.proposal(componentID: componentID)
         do {
             try AuthoringCitations.check(proposal, passages: passages)
         } catch {

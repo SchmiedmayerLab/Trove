@@ -245,6 +245,46 @@ struct HostedAuthoringInferenceTests {
         await rejects(adapter(generation(text: modelJSON, usage: overspent)), as: .tokenLimit, reported: overspent)
     }
 
+    /// A reply with members the proposal does not use yields the same proposal, so they do not cost a paid attempt.
+    /// A missing or wrongly typed member still rejects the reply.
+    @Test
+    func additionalReplyMembersYieldTheSameProposal() async throws {
+        let additions = [
+            (#""instrument": {"name": "Sleep", "data": {"#, #""instrument": {"name": "Sleep", "description": "x", "data": {"note": "x", "#),
+            (#""quote":"Sleep well?"}"#, #""quote":"Sleep well?","confidence":0.9}"#),
+            (#"{"name":"Example","#, #"{"name":"Example","notes":"x","#),
+            (#""state":"enabled"}"#, #""state":"enabled","reason":"x"}"#)
+        ]
+        var extended = modelJSON
+        for (original, replacement) in additions {
+            #expect(extended.contains(original))
+            extended = extended.replacingOccurrences(of: original, with: replacement)
+        }
+        let plain = try await proposal(from: modelJSON)
+        #expect(try await proposal(from: extended) == plain)
+
+        let broken = [
+            modelJSON.replacingOccurrences(of: #""name": "Sleep", "#, with: ""),
+            modelJSON.replacingOccurrences(of: #""questionnaire": ""#, with: #""questionnaire": 1, "ignored": ""#),
+            modelJSON.replacingOccurrences(of: #""state":"enabled""#, with: #""state":"visible""#),
+            modelJSON.replacingOccurrences(of: #""quote":"Sleep well?""#, with: #""quote":7"#)
+        ]
+        for text in broken {
+            #expect(text != modelJSON)
+            await rejects(adapter(generation(text: text, usage: usage)), as: .invalidProposal, reported: usage)
+        }
+    }
+
+    private func proposal(from text: String) async throws -> HostedAuthoringInference.Proposal {
+        try await adapter(generation(text: text, usage: usage)).propose(
+            passages: [passage],
+            document: document,
+            componentID: component,
+            accounting: .init(reserve: { _, _ in }, releaseUnattempted: {}, reconcile: { _ in }),
+            authorize: {}
+        )
+    }
+
     @Test
     func rejectsOversizedAndUncitedOutput() async {
         await rejects(adapter(generation(text: modelJSON, usage: usage), outputBytes: 8), as: .outputLimit, reported: usage)
