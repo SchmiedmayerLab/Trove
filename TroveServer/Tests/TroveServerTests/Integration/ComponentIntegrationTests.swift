@@ -116,6 +116,32 @@ struct ComponentIntegrationTests {
         }
     }
 
+    /// A component type without a route is rejected and changes nothing.
+    @Test
+    func unknownComponentTypeIsRejected() async throws {
+        try await TestApp.withApp { app, token in
+            let group = try await GroupFixtures.createGroup(on: app.db)
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
+            let studyId = try study.requireId()
+            let draftRevision = study.draftRevision
+            let body: [String: Any] = [
+                "name": "Custom",
+                "data": ["sampleTypes": ["HKQuantityType;HKQuantityTypeIdentifierHeartRate"], "historicalDataCollection": ["enabled": false]]
+            ]
+
+            try await app.test(.POST, "\(apiBasePath)/studies/\(studyId)/components/custom-survey", beforeRequest: { req in
+                req.bearerAuth(token)
+                req.headers.replaceOrAdd(name: "If-Match", value: "\"\(draftRevision)\"")
+                try req.encodeJSONBody(body)
+            }) { response in
+                #expect(response.status == .notFound)
+            }
+
+            #expect(try await Component.query(on: app.db).count() == 0)
+            #expect(try await Study.find(studyId, on: app.db)?.draftRevision == draftRevision)
+        }
+    }
+
     @Test
     func deleteStudyCascadesComponents() async throws {
         try await TestApp.withApp { app, token in
