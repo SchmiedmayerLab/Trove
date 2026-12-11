@@ -276,6 +276,62 @@ struct DelegationStageTests {
             )
         }
     }
+
+    /// A live edit grant whose grantor holds every study role still cannot export, enroll, send invitations,
+    /// publish, change the lifecycle, excuse tasks, delegate further or administer credentials through any route.
+    @Test
+    func delegatedGrantsCannotExportEnrollOrSendInvitations() async throws {
+        try await Self.withStudy { app, keys, study, grant in
+            let studyID = try study.requireId()
+            let groupID = study.$group.id
+            let token = try await TestApp.signToken(
+                keys: keys,
+                subject: "grantor",
+                roles: [TestApp.researcherRole, TestApp.participantRole],
+                groups: ["/Test Group/admin", "/Test Group/data-reader", "/Test Group/principal-investigator", "/Test Group/audit-reader"],
+                clientID: "trove-draft-editor"
+            )
+            let export: [String: Any] = ["requestId": UUID().uuidString, "versions": ["schema": 1]]
+            let operations: [(HTTPMethod, String, [String: Any])] = [
+                (.POST, "/studies/\(studyID)/exports", export),
+                (.POST, "/studies/\(studyID)/exports/\(UUID())/execution", [:]),
+                (.GET, "/studies/\(studyID)/exports/\(UUID())/download", [:]),
+                (.POST, "/studies/\(studyID)/exports/\(UUID())/browser-downloads", [:]),
+                (.POST, "/studies/\(studyID)/invitation-codes", ["count": 1]),
+                (.DELETE, "/studies/\(studyID)/invitation-codes/\(UUID())", [:]),
+                (.POST, "/participant/studies/\(studyID)/enrollments", [:]),
+                (.GET, "/studies/\(studyID)/participants", [:]),
+                (.POST, "/studies/\(studyID)/tasks/\(UUID())/excusal", [:]),
+                (.POST, "/studies/\(studyID)/publish", ["validationId": UUID().uuidString]),
+                (.POST, "/studies/\(studyID)/lifecycle-transitions", ["action": "pause"]),
+                (.POST, "/studies/\(studyID)/delegations", ["clientId": "trove-draft-editor", "preset": "editStudyDraft"]),
+                (.POST, "/studies/\(studyID)/components/\(UUID())/language-approvals", [:]),
+                (.POST, "/groups/\(groupID)/inference-connections", ["routeId": "registered", "label": "Draft"]),
+                (.POST, "/groups/\(groupID)/inference-connections/\(UUID())/rotate-credential", ["credential": "synthetic-key"]),
+                (.POST, "/groups/\(groupID)/inference-connections/\(UUID())/policy-approvals", [:]),
+                (.GET, "/platform/inference/credentials", [:])
+            ]
+            let before = try await Self.auditCount(app)
+            for (method, path, body) in operations {
+                try await app.test(method, apiBasePath + path, beforeRequest: { request in
+                    request.bearerAuth(token)
+                    request.headers.replaceOrAdd(name: "Trove-Delegation-ID", value: grant.id.uuidString)
+                    request.headers.replaceOrAdd(name: "If-Match", value: "\"\(study.draftRevision)\"")
+                    if method != .GET && method != .DELETE { try request.encodeJSONBody(body) }
+                }) { response in
+                    #expect(response.status == .forbidden, "\(method) \(path)")
+                    #expect(!response.body.string.contains(studyID.uuidString), "\(path)")
+                }
+            }
+            #expect(try await Self.auditCount(app) == before)
+            let sql = try #require(app.db as? any SQLDatabase)
+            for table in ["study_export_jobs", "invitation_codes", "enrollments", "study_delegations", "inference_connections"] {
+                let row = try #require(try await sql.raw("SELECT COUNT(*) AS count FROM \(ident: table)").first())
+                #expect(try row.decode(column: "count", as: Int.self) == (table == "study_delegations" ? 1 : 0), "\(table)")
+            }
+            #expect(try await Study.find(studyID, on: app.db)?.draftRevision == study.draftRevision)
+        }
+    }
 }
 
 
