@@ -7856,6 +7856,7 @@ components:
 
     StudyCreateInput:
       type: object
+      additionalProperties: false
       description: Request body for creating a new study
       required:
         - title
@@ -9825,6 +9826,7 @@ components:
           type: string
     AuthoringBehavior:
       type: object
+      additionalProperties: false
       required: [path, instance, state]
       properties:
         path: {type: string}
@@ -9836,6 +9838,7 @@ components:
           enum: [enabled, disabled]
     AuthoringScenario:
       type: object
+      additionalProperties: false
       required: [name, response, expected]
       properties:
         name: {type: string}
@@ -9848,6 +9851,7 @@ components:
           items: {$ref: '#/components/schemas/AuthoringBehavior'}
     AuthoringCandidateInput:
       type: object
+      additionalProperties: false
       description: >
         A proposed questionnaire with its citations and synthetic scenarios. The request body is at
         most 2 MiB. A new proposal replaces an unapplied candidate whose review has finished.
@@ -9862,6 +9866,7 @@ components:
           maxItems: 256
           items:
             type: object
+            additionalProperties: false
             required: [linkId, language, location, quote]
             properties:
               linkId: {type: string}

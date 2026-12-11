@@ -143,7 +143,7 @@ struct ComponentIntegrationTests {
         }
     }
 
-    /// Unknown members of component, schedule and study draft inputs, at the top level and inside their data,
+    /// Unknown members of study, component, schedule and study draft inputs, at the top level and inside their data,
     /// are rejected with a problem response before any change; the same inputs without them are accepted.
     @Test
     func unknownMembersOfDraftInputsAreRejected() async throws {
@@ -152,7 +152,12 @@ struct ComponentIntegrationTests {
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
             let studyId = try study.requireId()
             let informational = try await ComponentFixtures.createInformationalComponent(on: app.db, studyId: studyId).requireId()
+            let healthDataID = try await ComponentFixtures.createHealthDataComponent(on: app.db, studyId: studyId).requireId()
+            let questionnaireID = try await ComponentFixtures.createQuestionnaireComponent(on: app.db, studyId: studyId).requireId()
+            let scheduleID = try await ComponentFixtures.createSchedule(on: app.db, componentId: informational).requireId()
             let base = "\(apiBasePath)/studies/\(studyId)"
+            let studies = "\(apiBasePath)/groups/\(try group.requireId())/studies"
+            let created: [String: Any] = ["title": "Second study", "sourceLanguage": "en-US", "icon": "heart"]
             let healthData: [String: Any] = [
                 "name": "Heart Rate",
                 "data": ["sampleTypes": ["HKQuantityType;HKQuantityTypeIdentifierHeartRate"], "historicalDataCollection": ["enabled": false]]
@@ -172,7 +177,12 @@ struct ComponentIntegrationTests {
                 (.POST, "\(base)/components/informational", Self.adding(["customNamespace": true], to: information, at: ["data", "en-US"])),
                 (.POST, "\(base)/components/questionnaire", Self.adding(["customNamespace": true], to: questionnaire)),
                 (.POST, "\(base)/components/questionnaire", Self.adding(["customNamespace": true], to: questionnaire, at: ["data"])),
-                (.POST, "\(base)/components/\(informational)/schedules", Self.adding(["customNamespace": true], to: schedule)),
+                (.POST, "\(base)/components/\(questionnaireID)/schedules", Self.adding(["customNamespace": true], to: schedule)),
+                (.PUT, "\(base)/components/health-data/\(healthDataID)", Self.adding(["customNamespace": true], to: healthData, at: ["data"])),
+                (.PUT, "\(base)/components/informational/\(informational)", Self.adding(["customNamespace": true], to: information)),
+                (.PUT, "\(base)/components/questionnaire/\(questionnaireID)", Self.adding(["customNamespace": true], to: questionnaire, at: ["data"])),
+                (.PUT, "\(base)/components/\(informational)/schedules/\(scheduleID)", Self.adding(["customNamespace": true], to: schedule)),
+                (.POST, studies, Self.adding(["customNamespace": true], to: created)),
                 (.PATCH, base, ["icon": "heart", "customNamespace": true]),
                 (.PATCH, base, ["details": ["sourceLanguage": "en-US", "content": ["en-US": ["title": "Study", "customNamespace": true]]]]),
                 (.PATCH, base, ["details": ["sourceLanguage": "en-US", "content": ["en-US": ["title": "Study"]], "customNamespace": true]]),
@@ -191,12 +201,18 @@ struct ComponentIntegrationTests {
             }
             let after = try await Self.draftState(studyId: studyId, on: app.db)
             #expect(after.revision == before.revision && after.components == before.components && after.schedules == before.schedules)
+            #expect(try await Study.query(on: app.db).count() == 1)
 
             let accepted: [(HTTPMethod, String, [String: Any], HTTPStatus)] = [
                 (.POST, "\(base)/components/health-data", healthData, .created),
                 (.POST, "\(base)/components/informational", information, .created),
                 (.POST, "\(base)/components/questionnaire", questionnaire, .created),
-                (.POST, "\(base)/components/\(informational)/schedules", schedule, .created),
+                (.POST, "\(base)/components/\(questionnaireID)/schedules", schedule, .created),
+                (.PUT, "\(base)/components/health-data/\(healthDataID)", healthData, .ok),
+                (.PUT, "\(base)/components/informational/\(informational)", information, .ok),
+                (.PUT, "\(base)/components/questionnaire/\(questionnaireID)", questionnaire, .ok),
+                (.PUT, "\(base)/components/\(informational)/schedules/\(scheduleID)", schedule, .ok),
+                (.POST, studies, created, .created),
                 (.PATCH, base, ["icon": "heart"], .ok),
                 (.PATCH, base, ["details": ["sourceLanguage": "en-US", "content": ["en-US": ["title": "Study"]]]], .ok),
                 (.PATCH, base, ["consent": ["en-US": ["title": "Consent", "content": "Text"]]], .ok)

@@ -431,6 +431,57 @@ extension AuthoringJobTests {
         }
     }
 
+    /// A proposal with an unknown member at the top level, in a citation, scenario or expected state is refused
+    /// before review and leaves the job without a candidate; the same proposal without it is reviewed.
+    @Test
+    func candidateWithUnknownMembersIsRefusedBeforeReview() async throws {
+        let extractor = AuthoringExtractor { _, _ in .synthetic(try Self.passages()) }
+        try await TestApp.withApp(validator: Self.validator, grantorAuthority: Self.liveAuthority, authoringExtractor: extractor) { app, token in
+            let study = try await Self.study(in: app)
+            let requests = try StudyRequests(app: app, token: #require(token), study: study.requireId())
+            let target = try await ComponentFixtures.createQuestionnaireComponent(on: app.db, studyId: study.requireId())
+            var proposal = try Self.weeklyProposal()
+            proposal.componentId = try target.requireId().uuidString
+            let created = try await requests.job("/authoring-jobs", body: try Self.source(document: "weekly"), revision: study.draftRevision)
+            let jobID = try created.id.requireId()
+            #expect(try await requests.job("/authoring-jobs/\(jobID)/extraction").status == "extracted")
+            let encoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(proposal)) as? [String: Any])
+            var variants: [[String: Any]] = []
+            var top = encoded
+            top["confidence"] = 1
+            variants.append(top)
+            for key in ["citations", "scenarios"] {
+                var changed = encoded
+                var items = try #require(changed[key] as? [[String: Any]])
+                items[0]["confidence"] = 1
+                changed[key] = items
+                variants.append(changed)
+            }
+            var behavior = encoded
+            var scenarios = try #require(behavior["scenarios"] as? [[String: Any]])
+            var expected = try #require(scenarios[0]["expected"] as? [[String: Any]])
+            expected[0]["confidence"] = 1
+            scenarios[0]["expected"] = expected
+            behavior["scenarios"] = scenarios
+            variants.append(behavior)
+            for body in variants {
+                try await app.test(.POST, "\(requests.base)/authoring-jobs/\(jobID)/candidate", beforeRequest: { request in
+                    request.bearerAuth(token)
+                    try request.encodeJSONBody(body)
+                }) { response in
+                    #expect(response.status == .badRequest)
+                    #expect(response.headers.contentType?.description.hasPrefix("application/problem+json") == true)
+                }
+            }
+            let (read, data) = try await requests.send(.GET, "/authoring-jobs/\(jobID)")
+            #expect(read == .ok)
+            let unchanged = try JSONDecoder().decode(JobSummary.self, from: data)
+            #expect(unchanged.status == "extracted" && unchanged.candidate == nil)
+            let reviewed = try await requests.job("/authoring-jobs/\(jobID)/candidate", body: proposal)
+            #expect(reviewed.candidate?.validation == "valid")
+        }
+    }
+
     @Test(arguments: [false, true])
     func delegatedHTTPApplyRequiresAnActiveGrant(revoked: Bool) async throws {
         let extractor = AuthoringExtractor { _, _ in .synthetic(try Self.passages()) }

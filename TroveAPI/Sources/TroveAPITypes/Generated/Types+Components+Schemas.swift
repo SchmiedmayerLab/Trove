@@ -9490,6 +9490,26 @@ extension Components {
                 case sourceLanguage
                 case icon
             }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.title = try container.decode(
+                    Swift.String.self,
+                    forKey: .title
+                )
+                self.sourceLanguage = try container.decode(
+                    Components.Schemas.LanguageTag.self,
+                    forKey: .sourceLanguage
+                )
+                self.icon = try container.decode(
+                    Swift.String.self,
+                    forKey: .icon
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "title",
+                    "sourceLanguage",
+                    "icon"
+                ])
+            }
         }
         /// Partial update for a study. All fields are optional.
         ///
@@ -14964,6 +14984,26 @@ extension Components {
                 case instance
                 case state
             }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.path = try container.decode(
+                    Swift.String.self,
+                    forKey: .path
+                )
+                self.instance = try container.decode(
+                    [Components.Schemas.QuestionnaireScenarioInstance].self,
+                    forKey: .instance
+                )
+                self.state = try container.decode(
+                    Components.Schemas.AuthoringBehavior.StatePayload.self,
+                    forKey: .state
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "path",
+                    "instance",
+                    "state"
+                ])
+            }
         }
         /// - Remark: Generated from `#/components/schemas/AuthoringScenario`.
         public struct AuthoringScenario: Codable, Hashable, Sendable {
@@ -14996,6 +15036,26 @@ extension Components {
                 case name
                 case response
                 case expected
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.name = try container.decode(
+                    Swift.String.self,
+                    forKey: .name
+                )
+                self.response = try container.decode(
+                    Swift.String.self,
+                    forKey: .response
+                )
+                self.expected = try container.decode(
+                    [Components.Schemas.AuthoringBehavior].self,
+                    forKey: .expected
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "name",
+                    "response",
+                    "expected"
+                ])
             }
         }
         /// A proposed questionnaire with its citations and synthetic scenarios. The request body is at most 2 MiB. A new proposal replaces an unapplied candidate whose review has finished.
@@ -15052,6 +15112,36 @@ extension Components {
                     case location
                     case quote
                 }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.linkId = try container.decode(
+                        Swift.String.self,
+                        forKey: .linkId
+                    )
+                    self.option = try container.decodeIfPresent(
+                        Swift.String.self,
+                        forKey: .option
+                    )
+                    self.language = try container.decode(
+                        Swift.String.self,
+                        forKey: .language
+                    )
+                    self.location = try container.decode(
+                        Swift.String.self,
+                        forKey: .location
+                    )
+                    self.quote = try container.decode(
+                        Swift.String.self,
+                        forKey: .quote
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "linkId",
+                        "option",
+                        "language",
+                        "location",
+                        "quote"
+                    ])
+                }
             }
             /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/citations`.
             public typealias CitationsPayload = [Components.Schemas.AuthoringCandidateInput.CitationsPayloadPayload]
@@ -15090,6 +15180,36 @@ extension Components {
                 case citations
                 case unresolved
                 case scenarios
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.componentId = try container.decode(
+                    Swift.String.self,
+                    forKey: .componentId
+                )
+                self.instrument = try container.decode(
+                    Components.Schemas.QuestionnaireComponentInput.self,
+                    forKey: .instrument
+                )
+                self.citations = try container.decode(
+                    Components.Schemas.AuthoringCandidateInput.CitationsPayload.self,
+                    forKey: .citations
+                )
+                self.unresolved = try container.decode(
+                    [Swift.String].self,
+                    forKey: .unresolved
+                )
+                self.scenarios = try container.decode(
+                    [Components.Schemas.AuthoringScenario].self,
+                    forKey: .scenarios
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "componentId",
+                    "instrument",
+                    "citations",
+                    "unresolved",
+                    "scenarios"
+                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/AuthoringCandidate`.
