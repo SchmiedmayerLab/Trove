@@ -116,6 +116,19 @@ jobs:
             -t "trove-fhir-validator:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/validator-context"
           echo "FHIR_VALIDATOR_IMAGE=$(docker image inspect "trove-fhir-validator:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --format '{{.Id}}')" >> "$GITHUB_ENV"
           echo "FHIR_VALIDATOR_IDENTITY=sha256:$(sha256sum "$manifest" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
+      - name: Check resources that need unpinned packages with the offline validator
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --read-only --user 10001:10001 \
+            --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 4g --cpus 2 \
+            --tmpfs /tmp:size=2g,mode=1777,nosuid,nodev --env HOME=/tmp \
+            --env TROVE_TEST_VALIDATOR_ASSETS=/opt/validator \
+            --volume "$GITHUB_WORKSPACE/TroveInfrastructure/validator:/checks:ro" \
+            --entrypoint python3 "$FHIR_VALIDATOR_IMAGE" \
+            -B -m unittest discover -s /checks -p test_offline_validator.py -v 2>&1 | tee "$RUNNER_TEMP/offline-validator.log"
+          # The checks skip without assets; a skip here means they did not run.
+          if grep -q 'skipped' "$RUNNER_TEMP/offline-validator.log"; then exit 1; fi
       - name: Start the isolated offline validator
         shell: bash
         run: |
