@@ -113,6 +113,37 @@ struct ClinicalRetractionTests {
         }
     }
 
+    /// An omission neither suppresses an accepted record nor counts as its retraction,
+    /// and a retraction leaves the omission evidence unchanged without creating any.
+    @Test
+    func retractionAndOmissionStaySeparate() async throws {
+        try await TestApp.withApp { app, _ in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            let record = try ClinicalRecordStoreTests.event(source: fixture.source, sequence: 1, version: "1")
+            _ = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                try await ClinicalEventStore(database: app.db).accept(
+                    record, sourceID: fixture.source.id, targets: fixture.targets(for: record), installation: fixture.installation
+                )
+            }
+            let omission = CollectionOmissionTests.omission(source: fixture.source, consents: fixture.consentIDs)
+            let receipt = try #require(try await CollectionOmissionTests.submit([omission], fixture: fixture, on: app).first?.receipt)
+            try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                let store = ClinicalEventStore(database: app.db)
+                for study in fixture.studyIDs { #expect(try await store.effectiveGrantCount(studyID: study) == 1) }
+                #expect(try await Self.count("clinical_record_retractions", on: app.db) == 0)
+                _ = try await store.accept(
+                    Self.retraction(source: fixture.source), sourceID: fixture.source.id, targets: [], installation: fixture.installation
+                )
+                for study in fixture.studyIDs { #expect(try await store.effectiveGrantCount(studyID: study) == 0) }
+            }
+            #expect(try await Self.count("clinical_record_retractions", on: app.db) == 1)
+            #expect(try await Self.count("collection_omissions", on: app.db) == 1)
+            #expect(try await Self.count("collection_omission_targets", on: app.db) == 2)
+            #expect(try await CollectionOmissionTests.auditCount("collection.omission.accepted", on: app) == 1)
+            #expect(try await CollectionOmissionTests.submit([omission], fixture: fixture, on: app).first?.receipt == receipt)
+        }
+    }
+
     @Test
     func withdrawalDoesNotBlockRestrictionButRevocationDoes() async throws {
         try await TestApp.withApp { app, _ in
