@@ -117,6 +117,66 @@ struct InferenceConnectionServiceTests {
         }
     }
 
+    /// A suffix of a credential shorter than eight bytes would reveal half of it or more, so none is stored or reported.
+    @Test
+    func credentialsShorterThanEightBytesHaveNoSuffix() async throws {
+        let fixture = Fixture(revokeOnSecondSend: false)
+        try await TestApp.withApp { app, _ in
+            let group = try await GroupFixtures.createGroup(on: app.db, id: Fixture.teamID, name: "Inference").requireId()
+            let service = try await Self.service(fixture, database: app.db)
+            let sql = try #require(app.db as? any SQLDatabase)
+            try await AuthContext.$current.withValue(Self.actor(investigator: true)) {
+                let connection = try await service.create(groupID: group, routeID: "registered", label: "Study authoring")
+                for (credential, suffix) in [("k", nil), ("seven-7", nil), ("eight-88", "t-88"), ("short", nil)] as [(String, String?)] {
+                    let revision = try await service.rotate(groupID: group, connectionID: connection, credential: Data(credential.utf8))
+                    let metadata = try await service.metadata(groupID: group, connectionID: connection)
+                    #expect(metadata.credentialRevision == revision)
+                    #expect(metadata.lastFour == suffix, "\(credential.utf8.count) bytes")
+                }
+                let stored = try await sql.raw("SELECT last_four FROM inference_credential_versions").all()
+                    .map { try $0.decode(column: "last_four", as: String?.self) }
+                #expect(stored.count == 4)
+                #expect(stored.compactMap(\.self) == ["t-88"])
+            }
+        }
+    }
+
+    /// An approval whose validity ended admits nothing, and the connection reports that it awaits a new approval.
+    @Test
+    func approvalPastItsValidityEndAdmitsNothing() async throws {
+        let fixture = Fixture(revokeOnSecondSend: false)
+        try await TestApp.withApp { app, _ in
+            let group = try await GroupFixtures.createGroup(on: app.db, id: Fixture.teamID, name: "Inference").requireId()
+            let service = try await Self.service(fixture, database: app.db)
+            let connection = try await AuthContext.$current.withValue(Self.actor()) {
+                try await service.create(groupID: group, routeID: "registered", label: "Study authoring")
+            }
+            _ = try await AuthContext.$current.withValue(Self.actor()) {
+                try await service.rotate(groupID: group, connectionID: connection, credential: Data("synthetic-first".utf8))
+            }
+            let end = Date().addingTimeInterval(5)
+            let approval = try await AuthContext.$current.withValue(Self.actor(investigator: true)) {
+                try await service.approvePolicy(groupID: group, connectionID: connection, request: Self.approval(validUntil: end))
+            }
+            let admitted = try await app.db.transaction {
+                try await service.approvedCredential(groupID: group, connectionID: connection, on: $0) { _, _ in Self.actor().auditContext }
+            }
+            #expect(admitted.approvalID == approval.id)
+
+            try await Task.sleep(until: .now + .seconds(max(0, end.timeIntervalSinceNow) + 0.2), clock: .continuous)
+            await #expect(throws: InferenceConnectionService.Failure.unavailable) {
+                try await app.db.transaction {
+                    try await service.approvedCredential(groupID: group, connectionID: connection, on: $0) { _, _ in Self.actor().auditContext }
+                }
+            }
+            let expired = try await AuthContext.$current.withValue(Self.actor(investigator: true)) {
+                try await service.metadata(groupID: group, connectionID: connection)
+            }
+            #expect(expired.status == .awaitingApproval && expired.approval == nil)
+            #expect(fixture.starts == 1)
+        }
+    }
+
     @Test
     func admissionRequiresSeparateCurrentApprovalAndEnabledConnection() async throws {
         let fixture = Fixture(revokeOnSecondSend: false)
