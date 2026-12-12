@@ -141,19 +141,21 @@ extension RecordingTransferCommitment {
                     || declaration.sourceTypeIdentifier == SampleType.workoutRoute.hkSampleType.identifier
             case .beatIntervalSeries:
                 return declaration.sourceTypeIdentifier == SampleType.heartbeatSeries.hkSampleType.identifier
-            case .clinicalDocument:
-                return CollectionTimeBasis.required(profile: declaration.profile, sourceTypeIdentifier: declaration.sourceTypeIdentifier)
-                    == .cdaSourceDocumentPeriod
             default: return false
             }
         }
-        if format == .fhirResource,
+        if format == .cdaDocument,
+           CollectionTimeBasis.required(profile: declaration.profile, sourceTypeIdentifier: declaration.sourceTypeIdentifier)
+            == .cdaSourceDocumentPeriod {
+            return true
+        }
+        if format == .providerIssuedFHIRJSON,
            CollectionTimeBasis.required(profile: declaration.profile, sourceTypeIdentifier: declaration.sourceTypeIdentifier)
             == .clinicalRecordDownload {
             return true
         }
         if declaration.profile == Profile.groveSensorRecordingDocument.value?.url.absoluteString {
-            guard format == .providerRecording, let token = declaration.sourceTypeIdentifier else {
+            guard format == .providerResponseJSON, let token = declaration.sourceTypeIdentifier else {
                 return false
             }
             return ProviderCapabilities.Provider.allCases.contains { provider in

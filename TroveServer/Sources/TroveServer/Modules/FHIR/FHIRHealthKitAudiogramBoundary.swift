@@ -14,7 +14,7 @@ enum FHIRHealthKitAudiogramBoundary {
         let frequency: Decimal
     }
 
-    static var url: String { Canonicals.healthKitAudiogramTestDetails.value?.url.absoluteString ?? "" }
+    static let url = Canonicals.root + "/healthkit/StructureDefinition/healthkit-audiogram-sensitivity-test"
 
     static func validate(_ observation: Observation, measurement: FHIRMeasurementDefinition) throws {
         guard measurement.profile == Profile.healthkitAudiogramPanel, observation.value == nil,

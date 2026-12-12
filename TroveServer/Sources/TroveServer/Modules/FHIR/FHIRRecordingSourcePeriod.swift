@@ -56,9 +56,11 @@ enum FHIRRecordingSourcePeriod {
         guard let source = try FHIRSourceTypeEvidence.extract(document.extension ?? []), source.repository == .healthKit else {
             return .measurementTime
         }
-        let profile = document.meta?.profile?.contains(Profile.healthkitClinicalRecordDocument) == true
-            ? Profile.healthkitClinicalRecordDocument : Profile.healthkitRecordingDocument
-        guard let canonical = profile.value?.url.absoluteString else { throw FHIRValidationClient.invalid }
+        let profiles = [Profile.healthkitClinicalRecordDocument, Profile.healthkitCdaDocument].filter { document.meta?.profile?.contains($0) == true }
+        guard profiles.count <= 1 else { throw FHIRValidationClient.invalid }
+        guard let canonical = (profiles.first ?? Profile.healthkitRecordingDocument).value?.url.absoluteString else {
+            throw FHIRValidationClient.invalid
+        }
         return CollectionTimeBasis.required(profile: canonical, sourceTypeIdentifier: source.identifier)
     }
 }

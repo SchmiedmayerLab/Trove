@@ -123,11 +123,13 @@ describe("recording representations", () => {
     },
   );
   it.each([
-    ["native-recording", "text/csv"],
+    ["native-recording-json", "text/csv"],
     ["unknown", "text/csv"],
-    ["fhir-resource", "application/fhir+json"],
-    ["fhir-resource", "application/fhir+json; fhirVersion=3.0"],
-    ["clinical-document", "text/html"],
+    ["native-recording", "application/json"],
+    ["source-file", "application/octet-stream"],
+    ["provider-issued-fhir-json", "application/fhir+json"],
+    ["provider-issued-fhir-json", "application/fhir+json; fhirVersion=3.0"],
+    ["cda-document", "text/html"],
     ["photoplethysmogram-samples", "application/json"],
   ])(
     "refuses unsupported format/media combinations %s / %s",

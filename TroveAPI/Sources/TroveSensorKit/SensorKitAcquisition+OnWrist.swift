@@ -30,10 +30,10 @@ extension SensorKitAcquisition {
         at instant: Date = .now
     ) async throws -> Page {
         try await checkSession()
-        guard batch.samples.count <= 128, let replayToken = batch.info.replayToken,
-              let token = SensorKitCatalog.sourceToken(for: .onWristState) else {
+        guard batch.samples.count <= 128, let token = SensorKitCatalog.sourceToken(for: .onWristState) else {
             throw AcquisitionError.invalidBatch
         }
+        let replayToken = batch.info.replayToken
         let facts = try SensorKitBatchSnapshot(
             application: application,
             host: host,

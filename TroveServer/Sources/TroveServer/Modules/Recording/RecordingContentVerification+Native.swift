@@ -27,7 +27,7 @@ extension RecordingContentVerification {
         switch content.encoding {
         case .identity: source = stored
         case .zstd:
-            source = try stored.zstandardDecompressed(byteCount: content.sourceByteCount, maximumWindowByteCount: maximumWindowByteCount)
+            source = try stored.zstandardDecompressed(decompressedByteCount: content.sourceByteCount, maximumWindowByteCount: maximumWindowByteCount)
         }
         guard source.byteCount == content.sourceByteCount else { throw FHIRValidationClient.invalid }
         let hashes = try digest(source)
@@ -39,7 +39,7 @@ extension RecordingContentVerification {
 
     private static func storedFile(_ body: HTTPBody, maximumByteCount: Int) async throws -> RecordingFile {
         do {
-            return try await RecordingFile.stage(chunks: body, maximumByteCount: Int64(maximumByteCount))
+            return try await RecordingFile.stage(chunks: body, maximumByteCount: maximumByteCount)
         } catch {
             try Task.checkCancellation()
             if error is CancellationError { throw CancellationError() }

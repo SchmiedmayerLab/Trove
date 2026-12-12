@@ -87,4 +87,20 @@ final class Participant: Model, @unchecked Sendable {
         self.language = language
         self.phoneNumber = phoneNumber
     }
+
+    /// Whole years from the date of birth to `now`, both read as calendar dates in UTC, the time zone a date of birth
+    /// is stored in, so the age near a birthday does not depend on the server's time zone. A year counts once `now`
+    /// reaches the birthday's month and day, so a February 29 birthday completes a year on March 1 in common years.
+    func age(at now: Date) -> Int? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let birth = calendar.dateComponents([.year, .month, .day], from: dateOfBirth)
+        let today = calendar.dateComponents([.year, .month, .day], from: now)
+        guard let birthYear = birth.year, let birthMonth = birth.month, let birthDay = birth.day,
+              let year = today.year, let month = today.month, let day = today.day else {
+            return nil
+        }
+        let reachedBirthday = (month, day) >= (birthMonth, birthDay)
+        return year - birthYear - (reachedBirthday ? 0 : 1)
+    }
 }

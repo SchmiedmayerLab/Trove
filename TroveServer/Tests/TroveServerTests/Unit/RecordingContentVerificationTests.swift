@@ -167,7 +167,7 @@ extension RecordingContentVerificationTests {
     }
 
     private static func compressed(_ bytes: Data) throws -> Data {
-        var compressor = try Zstd.StreamCompressor(sourceByteCount: Int64(bytes.count), maximumOutputByteCount: Int64(bytes.count + 1024))
+        var compressor = try Zstd.StreamCompressor(sourceByteCount: bytes.count, maximumCompressedByteCount: bytes.count + 1024)
         var output = Data()
         try compressor.write(bytes) { output.append($0) }
         try compressor.finish { output.append($0) }

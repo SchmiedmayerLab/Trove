@@ -24,7 +24,7 @@ enum FHIRHealthKitECGBoundary {
     static let leadCode = "131329"
     static let classificationSystem = Canonicals.root + "/healthkit/CodeSystem/healthkit-ecg-classification"
     static let algorithmVersionSystem = Canonicals.root + "/healthkit/CodeSystem/healthkit-ecg-algorithm-version"
-    static let dataAbsentReasonURL = Canonicals.dataAbsentReason.value?.url.absoluteString ?? ""
+    static let dataAbsentReasonURL = "http://hl7.org/fhir/StructureDefinition/data-absent-reason"
     static let unreadableSymptomsCode = "unknown"
 
     /// The waveform: one lead of millivolt samples, one classification, at most one algorithm version, and symptoms

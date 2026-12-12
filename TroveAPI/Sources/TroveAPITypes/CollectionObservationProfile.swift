@@ -34,6 +34,7 @@ public struct CollectionObservationProfile: RawRepresentable, CaseIterable, Hash
     public static let gad7 = Self(knownProfile: Profile.healthkitGad7Assessment)
     public static let phq9 = Self(knownProfile: Profile.healthkitPhq9Assessment)
     public static let clinicalDocument = Self(knownProfile: Profile.healthkitClinicalRecordDocument)
+    public static let cdaDocument = Self(knownProfile: Profile.healthkitCdaDocument)
     public static let food = Self(knownProfile: Profile.healthkitFoodCorrelation)
     public static let healthKitRecording = Self(knownProfile: Profile.healthkitRecordingDocument)
     public static let audiogram = Self(knownProfile: Profile.healthkitAudiogramPanel)
@@ -61,7 +62,7 @@ public struct CollectionObservationProfile: RawRepresentable, CaseIterable, Hash
         .map { Self(knownProfile: $0) }
         let structured: [Self] = [
             .sleepStage, .workout, .bloodPressure, .stateOfMind, .gad7, .phq9, .audiogram, .electrocardiogram, .healthKitRecording, .clinicalDocument,
-            .food, .onWrist
+            .cdaDocument, .food, .onWrist
         ]
         let sensors = SensorKitCollectionCapabilities.sources.flatMap { source in
             SensorKitCollectionCapabilities.outputs(for: source.sourceToken).map { Self($0.profile) }
@@ -79,10 +80,13 @@ public struct CollectionObservationProfile: RawRepresentable, CaseIterable, Hash
         if self == .electrocardiogram {
             return FHIRMeasurementCatalog.healthKitSources.filter { $0.profiles.contains(Profile.healthkitEcgObservation) }
         }
+        if self == .cdaDocument {
+            return FHIRMeasurementCatalog.healthKitSources.filter { $0.profiles.contains(Profile.healthkitCdaDocument) }
+        }
         if self == .healthKitRecording {
-            let identifiers = [SampleType.heartbeatSeries.hkSampleType.identifier, HKDocumentType(.CDA).identifier]
             return FHIRMeasurementCatalog.healthKitSources.filter {
-                identifiers.contains($0.sourceTypeIdentifier) && $0.profiles.contains(Profile.healthkitRecordingDocument)
+                $0.sourceTypeIdentifier == SampleType.heartbeatSeries.hkSampleType.identifier
+                    && $0.profiles.contains(Profile.healthkitRecordingDocument)
             }
         }
         let sources = Self.quantitySources + Self.categorySources
@@ -126,9 +130,14 @@ public struct CollectionObservationProfile: RawRepresentable, CaseIterable, Hash
         [.heartRate, .bodyWeight, .sleepStage, .workout].contains(self)
     }
 
+    /// Whether the profile carries original recording or clinical document bytes rather than structured values.
+    public var isDocument: Bool {
+        self == .healthKitRecording || self == .clinicalDocument || self == .cdaDocument
+    }
+
     /// Whether the contract requires a whole period. Dual-shape query versions handle both forms explicitly.
     public var isInterval: Bool {
-        self == .sleepStage || self == .workout || self == .healthKitRecording || self == .clinicalDocument || self == .electrocardiogram
+        self == .sleepStage || self == .workout || self.isDocument || self == .electrocardiogram
             || measurement?.effective == .period
             || (!sensorKitSources.isEmpty && sensorKitSources.allSatisfy { source in
                 SensorKitCollectionCapabilities.outputs(for: source.sourceToken)
@@ -240,7 +249,7 @@ public struct CollectionObservationProfile: RawRepresentable, CaseIterable, Hash
 
     /// Receiver and consent checks preserve the actual effective datatype, including dual-shape profiles.
     public func permitsEffectiveTime(hasEnd: Bool) -> Bool {
-        if self == .healthKitRecording || self == .clinicalDocument || self == .electrocardiogram {
+        if isDocument || self == .electrocardiogram {
             return hasEnd
         }
         let sensors = sensorKitSources

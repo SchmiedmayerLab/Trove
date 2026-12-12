@@ -359,7 +359,7 @@ describe("opaque recording downloads", () => {
       downloadStudyRecording(
         {
           ...recording,
-          format: "clinical-document",
+          format: "cda-document",
           contentType: "application/hl7-cda+xml",
         },
         new AbortController().signal,

@@ -52,7 +52,7 @@ enum RecordingTransferBinding {
         let dates = TroveDateTranscoder()
         guard document.resourceType == "DocumentReference", document.meta.profile.contains(declaration.profile),
               document.content.count == 1, let content = document.content.first,
-              content.format.system == Canonicals.root + "/sensor/CodeSystem/grove-recording-format",
+              content.format.system == Canonicals.root + "/mobile/CodeSystem/grove-payload-format",
               content.format.code == declaration.format,
               content.attachment.url == file.relativePath, content.attachment.data == nil,
               content.attachment.size == declaration.content.sourceByteCount else { throw DeliveryJournalError.eventIdentityMismatch }

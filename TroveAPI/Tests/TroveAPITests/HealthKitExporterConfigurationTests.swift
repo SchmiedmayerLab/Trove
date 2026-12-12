@@ -54,6 +54,8 @@ struct HealthKitExporterConfigurationTests {
 
     /// Grove derives the readable sync identifier's system from the native one, so the native system must name an
     /// authority. The server roots every source under its issuer URL; a root without an authority is refused.
+    /// Grove refuses it only while the sync identifier is disclosed, so this also pins that disclosure. (A sample built
+    /// in a test process has no source bundle identifier, so the disclosed text itself cannot be observed here.)
     @Test
     func exporterRefusesAnIdentifierRootWithoutAuthority() async throws {
         try await Self.withExporterInputs(identifierRoot: "urn:uuid:19e5294b-859b-4670-8c58-9f34f5417cd1") { source, privacy in

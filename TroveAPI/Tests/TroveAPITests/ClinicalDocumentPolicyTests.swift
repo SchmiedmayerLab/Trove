@@ -30,7 +30,7 @@ struct ClinicalDocumentPolicyTests {
             profile: CollectionObservationProfile.healthKitRecording.rawValue, sourceTypeIdentifier: "unknown"
         ) == .measurementTime)
         #expect(throws: HealthKitQueryDefinition.DefinitionError.invalidDefinition) {
-            try HealthKitQueryDefinition.Stream(.healthKitRecording)
+            try HealthKitQueryDefinition.Stream(.clinicalDocument)
         }
     }
 

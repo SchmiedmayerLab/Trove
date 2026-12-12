@@ -37,8 +37,8 @@ struct RecordingContentVerification: Sendable {
                 while let chunk = try await input.next() { try source.read(chunk) }
             case .zstd:
                 var decoder = try Zstd.StreamDecompressor(
-                    compressedByteCount: Int64(declaration.content.storedByteCount),
-                    decodedByteCount: Int64(declaration.content.sourceByteCount),
+                    compressedByteCount: declaration.content.storedByteCount,
+                    decompressedByteCount: declaration.content.sourceByteCount,
                     maximumWindowByteCount: maximumWindowByteCount
                 )
                 while let chunk = try await input.next() { try decoder.write(chunk) { try source.read($0) } }

@@ -30,8 +30,9 @@ extension HealthKitAcquisition {
 
     /// The symptoms HealthKit associates with `ecg`. The waveform names each one by identity; each remains its own
     /// record, collected only through its own consented stream. Reading never prompts for permission.
-    private static func symptoms(of ecg: HKElectrocardiogram, healthKit: GroveHealthKit.HealthKit) async throws -> [HKCategorySample]? {
-        // swiftlint:disable:previous discouraged_optional_collection
+    private static func symptoms(
+        of ecg: HKElectrocardiogram, healthKit: GroveHealthKit.HealthKit
+    ) async throws -> HealthKitFHIRExporter.Record.ElectrocardiogramSymptoms {
         guard ecg.symptomsStatus == .present else {
             return []
         }
@@ -44,12 +45,13 @@ extension HealthKitAcquisition {
         return readableSymptoms(symptoms, status: ecg.symptomsStatus)
     }
 
-    /// The symptoms Grove names for an ECG with `status`, or `nil` when it reports symptoms that none of the reads
+    /// The symptoms Grove names for an ECG with `status`, or unreadable when it reports symptoms that none of the reads
     /// returned. Symptom types need their own read authorization and HealthKit does not reveal a denied read, so no
     /// sample for a present status means they could not be read: the ECG still uploads, stating its symptoms unknown.
-    static func readableSymptoms(_ samples: [HKCategorySample], status: HKElectrocardiogram.SymptomsStatus) -> [HKCategorySample]? {
-        // swiftlint:disable:previous discouraged_optional_collection
-        status == .present && samples.isEmpty ? nil : samples
+    static func readableSymptoms(
+        _ samples: [HKCategorySample], status: HKElectrocardiogram.SymptomsStatus
+    ) -> HealthKitFHIRExporter.Record.ElectrocardiogramSymptoms {
+        status == .present && samples.isEmpty ? .unreadable : .samples(samples)
     }
 
     /// HealthKit read types a stream needs. The ECG's correlated symptom types are requested so its waveform can name

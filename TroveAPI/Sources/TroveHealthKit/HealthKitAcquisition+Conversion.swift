@@ -80,6 +80,7 @@ extension HealthKitAcquisition {
         var options = HealthKitFHIRExporter.Options()
         options.route = stream == .workoutRoute ? .authorized : .omit
         options.nativeIdentifier = .authorized(system: try source.nativeRecordIdentifierSystem())
+        options.syncIdentifier = .authorized
         // Trove preserves all source metadata, identifying and custom keys included; no study narrows it.
         options.metadata = .all
         return try HealthKitFHIRExporter(
@@ -157,7 +158,7 @@ extension HealthKitAcquisition {
             let record = try await inputRecord(sample, stream: stream, delta: delta)
             switch record {
             case .fileRecording(let recording): input.recordings[sample.uuid] = recording
-            case .electrocardiogram(_, _, let symptoms): input.companions.formUnion((symptoms ?? []).map(\.uuid))
+            case .electrocardiogram(_, _, .samples(let symptoms)): input.companions.formUnion(symptoms.map(\.uuid))
             default: break
             }
             input.records.append(record)
@@ -250,7 +251,7 @@ extension HealthKitAcquisition {
         nativeConsents: Set<UUID>,
         recording: HealthKitRecordingFile?
     ) throws -> (payload: EventDeliveryJournal.Payload, declarations: [Components.Schemas.RecordingTransferDeclaration])? {
-        if stream == .workoutRoute || stream.profile == .healthKitRecording || stream.profile == .clinicalDocument {
+        if stream == .workoutRoute || stream.profile.isDocument {
             guard let recording else { throw AcquisitionError.unsupportedDelta }
             return try recordingPayload(for: record, recording: recording, stream: stream, snapshot: snapshot, nativeConsents: nativeConsents).map {
                 ($0.payload, [$0.declaration])

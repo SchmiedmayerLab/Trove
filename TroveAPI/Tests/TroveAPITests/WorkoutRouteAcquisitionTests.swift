@@ -201,7 +201,7 @@ extension WorkoutRouteAcquisitionTests {
         let reference = try #require(attempt.recordings.first)
         let transfer = try #require(try await journal.recordingTransfer(for: reference.id))
         let content = transfer.commitment.declaration.content
-        let file = try RecordingFile.stage(copying: await journal.recordingURL(for: reference.id), maximumByteCount: Int64(reference.byteCount))
+        let file = try RecordingFile.stage(copying: await journal.recordingURL(for: reference.id), maximumByteCount: Int(reference.byteCount))
         var storedHash = SHA256(), sourceHash = SHA256(), attachmentHash = Insecure.SHA1()
         var decodedBytes = 0
         func receive(_ bytes: Data) {
@@ -215,7 +215,9 @@ extension WorkoutRouteAcquisitionTests {
             try file.readChunks(receive)
         case .zstd:
             var decoder = try Zstd.StreamDecompressor(
-                compressedByteCount: content.storedByteCount, decodedByteCount: content.sourceByteCount, maximumWindowByteCount: 8 * 1024 * 1024
+                compressedByteCount: Int(content.storedByteCount),
+                decompressedByteCount: Int(content.sourceByteCount),
+                maximumWindowByteCount: 8 * 1024 * 1024
             )
             try file.readChunks { try decoder.write($0, to: receive) }
             try decoder.finish()

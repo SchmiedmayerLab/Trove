@@ -18,8 +18,8 @@ struct PublicationSchemaVersionTests {
 
     /// The exact archive form of a version 6 policy, as publications before requirement levels wrote it.
     private static let version6 = """
-        {"collectionWindow":"retained-measurement-window","contractRevision":"8c18d9b8ba36eff3f6003c65cdc9cae74a6d3228",\
-        "contractVersion":"0.8.2","enrollmentPeriod":{"calendar":"gregorian","timeZone":"UTC"},\
+        {"collectionWindow":"retained-measurement-window","contractRevision":"805da4180ac1c42e8d5383a0e74d0f1e91a62a83",\
+        "contractVersion":"0.9.0","enrollmentPeriod":{"calendar":"gregorian","timeZone":"UTC"},\
         "receivesDeviceUnitIdentifiers":false,"requirements":[{"includeWorkoutRoutes":false,\
         "profile":"https://grovealliance.org/fhir/mobile/StructureDefinition/grove-mobile-heart-rate","sourceKind":"participant-app"}],\
         "revision":1,"schemaVersion":6,"studyID":"6C2B1F0E-6E8B-4C33-9D0B-0D4C49A50A11","valueShape":"profiled-observation"}

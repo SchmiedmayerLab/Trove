@@ -132,11 +132,11 @@ struct WithingsMeasurementClient: ProviderAcquisitionClient {
             measures: measures.sorted { $0.type < $1.type }
         ))
         let instant = try await request.conversionInstant(String(group.grpid), fingerprintBytes)
-        let results = try WithingsFHIR.convert(.init(
+        let results = try ProviderFHIRConverter.convert(WithingsMeasureGroup(
             id: String(group.grpid),
             date: date,
             measures: measures.map { .init(type: $0.type, value: $0.value, unit: $0.unit) }
-        ), context: .init(
+        ), context: ProviderConversionContext(
             producer: request.producer,
             scope: request.scope,
             instant: instant,

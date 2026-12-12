@@ -17,10 +17,10 @@ struct RecordingUploadBody: AsyncSequence, Sendable {
     typealias Element = ArraySlice<UInt8>
 
     struct AsyncIterator: AsyncIteratorProtocol {
-        var reader: RecordingFile.ChunkReader
+        var chunks: RecordingFile.Chunks.AsyncIterator
 
         mutating func next() async throws -> Element? {
-            guard let bytes = try reader.readNextChunk() else {
+            guard let bytes = try await chunks.next() else {
                 return nil
             }
             return Array(bytes)[...]
@@ -32,7 +32,7 @@ struct RecordingUploadBody: AsyncSequence, Sendable {
     var body: HTTPBody { .init(self, length: .known(Int64(file.byteCount)), iterationBehavior: .multiple) }
 
     init(url: URL, byteCount: Int64, sha256: String) throws {
-        file = try RecordingFile.stage(copying: url, maximumByteCount: byteCount)
+        file = try RecordingFile.stage(copying: url, maximumByteCount: Int(byteCount))
         guard Int64(file.byteCount) == byteCount else { throw RecordingTransferDrainer.Failure.fileChanged }
         var digest = SHA256()
         try file.readChunks { digest.update(data: $0) }
@@ -41,5 +41,5 @@ struct RecordingUploadBody: AsyncSequence, Sendable {
         }
     }
 
-    func makeAsyncIterator() -> AsyncIterator { .init(reader: file.makeChunkReader()) }
+    func makeAsyncIterator() -> AsyncIterator { .init(chunks: file.chunks.makeAsyncIterator()) }
 }
