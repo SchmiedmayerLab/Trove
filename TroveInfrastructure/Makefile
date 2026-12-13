@@ -22,12 +22,24 @@ help: ## Show this help message
 # Local development (KIND)
 # ---------------------------------------------------------------------------
 
-dev: ## Create KIND cluster and bootstrap ArgoCD + apps
-	@kind get clusters 2>/dev/null | grep -q '^$(KIND_CLUSTER)$$' || kind create cluster --name $(KIND_CLUSTER) --config tools/kind-config.yaml
-	python3 tools/setup.py $(if $(BRANCH),--branch $(BRANCH))
+dev: ## Create kind cluster and bootstrap Argo CD and apps
+	@set -e; \
+	kubeconfig=$$(mktemp); \
+	trap 'rm -f "$$kubeconfig"' EXIT; \
+	clusters=$$(kind get clusters); \
+	if printf '%s\n' "$$clusters" | grep -Fxq '$(KIND_CLUSTER)'; then \
+		kind get kubeconfig --name '$(KIND_CLUSTER)' > "$$kubeconfig"; \
+	else \
+		kind create cluster --name '$(KIND_CLUSTER)' --config tools/kind-config.yaml --kubeconfig "$$kubeconfig"; \
+	fi; \
+	KUBECONFIG="$$kubeconfig" python3 tools/setup.py $(if $(BRANCH),--branch $(BRANCH))
 
-dev-status: ## Show ArgoCD Application sync status
-	kubectl get applications -n argocd
+dev-status: ## Show local Argo CD Application sync status
+	@set -e; \
+	kubeconfig=$$(mktemp); \
+	trap 'rm -f "$$kubeconfig"' EXIT; \
+	kind get kubeconfig --name '$(KIND_CLUSTER)' > "$$kubeconfig"; \
+	kubectl --kubeconfig "$$kubeconfig" get applications -n argocd
 
 dev-down: ## Delete KIND cluster
 	kind delete cluster --name $(KIND_CLUSTER)
@@ -85,9 +97,9 @@ argocd-password: ## Print ArgoCD admin password
 # Validation & Testing
 # ---------------------------------------------------------------------------
 
-OVERLAYS := infrastructure/dev infrastructure/prod apps/dev apps/prod \
-            bootstrap/dev bootstrap/prod argocd-apps/dev argocd-apps/prod
-ROOT_APPLICATIONS := argocd-apps/dev/root-app.yaml argocd-apps/prod/root-app.yaml
+OVERLAYS := infrastructure/dev infrastructure/prod infrastructure/aws apps/dev apps/prod apps/gke apps/aws \
+            bootstrap/dev bootstrap/prod argocd-apps/dev argocd-apps/prod argocd-apps/aws
+ROOT_APPLICATIONS := argocd-apps/dev/root-app.yaml argocd-apps/prod/root-app.yaml argocd-apps/aws/root-app.yaml
 
 validate: ## Validate all Kustomize overlays build cleanly
 	@failed=0; \
@@ -121,4 +133,9 @@ lint: ## Run kubeconform schema validation (with CRD schemas) on all overlays
 	if [ $$failed -ne 0 ]; then exit 1; fi
 
 test: ## Run smoke test (requires running cluster from 'make dev')
-	bash tools/smoke-test.sh
+	@set -e; \
+	kubeconfig=$$(mktemp); \
+	trap 'rm -f "$$kubeconfig"' EXIT; \
+	kind get kubeconfig --name '$(KIND_CLUSTER)' > "$$kubeconfig"; \
+	test -s "$$kubeconfig"; \
+	KUBECONFIG="$$kubeconfig" bash tools/smoke-test.sh

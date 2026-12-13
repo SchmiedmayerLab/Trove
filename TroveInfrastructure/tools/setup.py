@@ -27,12 +27,15 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 ARGOCD_CHART_VERSION = "10.18.0"
 APPLICATION_SYNC_TIMEOUT = int(os.environ.get("APPLICATION_SYNC_TIMEOUT", "1200"))
 TARGET_REVISION_PLACEHOLDER = '"__TARGET_REVISION__"'
 KIND_API_CIDR_PLACEHOLDER = '"__KIND_API_CIDR__"'
+KIND_API_PORT = "6443/tcp"
+KIND_INGRESS_PORTS = {"30080/tcp": "80", "30443/tcp": "443"}
 
 
 # ---------------------------------------------------------------------------
@@ -97,6 +100,72 @@ def verify_checkout_revision(revision: str) -> None:
 
 def header(msg: str):
     print(f"\n{'=' * 60}\n  {msg}\n{'=' * 60}\n")
+
+
+def selected_kind_api() -> tuple[str, str, str]:
+    result = kubectl("config", "view", "--minify", "-o", "json", capture_output=True, text=True)
+    config = json.loads(result.stdout)
+    context, = config["contexts"]
+    cluster, = config["clusters"]
+    name = config["current-context"]
+    if (not name.startswith("kind-") or name == "kind-" or context["name"] != name
+            or context["context"]["cluster"] != name or cluster["name"] != name):
+        raise ValueError("Expected the current kubeconfig context and cluster to share a kind-<name> name")
+
+    try:
+        server = urlsplit(cluster["cluster"]["server"])
+        address = ipaddress.ip_address(server.hostname)
+        port = server.port
+    except ValueError:
+        raise ValueError("Expected an HTTPS kind API server with a loopback IP and explicit port") from None
+    if (server.scheme != "https" or not address.is_loopback or not port
+            or server.username is not None or server.path not in ("", "/") or server.query or server.fragment
+            or cluster["cluster"].get("proxy-url")):
+        raise ValueError("Expected an HTTPS kind API server with a loopback IP and explicit port, without a proxy")
+    return name.removeprefix("kind-"), str(address), str(port)
+
+
+def verify_kind_bindings() -> None:
+    if os.environ.get("HELM_KUBECONTEXT") or os.environ.get("HELM_KUBEAPISERVER"):
+        raise ValueError("Unset HELM_KUBECONTEXT and HELM_KUBEAPISERVER so Helm uses the verified kind kubeconfig")
+    if os.environ.get("KIND_EXPERIMENTAL_PROVIDER") not in (None, "", "docker"):
+        raise ValueError("Docker is required to verify kind API and ingress bindings")
+    cluster, api_address, api_port = selected_kind_api()
+    nodes = run(["kind", "get", "nodes", "--name", cluster], capture_output=True, text=True).stdout.split()
+    if not nodes:
+        raise ValueError("kind returned no nodes for the selected cluster")
+    result = run(
+        ["docker", "inspect", "--type", "container", "--format", "{{json .NetworkSettings.Ports}}", *nodes],
+        capture_output=True, text=True,
+    )
+    bindings = result.stdout.splitlines()
+    if len(bindings) != len(nodes):
+        raise ValueError("Docker did not return port bindings for all kind nodes")
+
+    found_ingress = set()
+    found_api = False
+    for node, ports in zip(nodes, bindings):
+        for container_port, published in (json.loads(ports) or {}).items():
+            ingress_port = KIND_INGRESS_PORTS.get(container_port)
+            for binding in published or []:
+                host_port = binding["HostPort"]
+                is_ingress_host_port = host_port in KIND_INGRESS_PORTS.values()
+                if container_port != KIND_API_PORT and ingress_port is None and not is_ingress_host_port:
+                    continue
+                host_ip = ipaddress.ip_address(binding["HostIp"])
+                if not host_ip.is_loopback:
+                    raise ValueError(f"{node} publishes {container_port} on non-loopback {host_ip} (host port {host_port})")
+                if is_ingress_host_port and host_port != ingress_port:
+                    raise ValueError(f"{node} maps host port {host_port} to {container_port}")
+                if host_port == ingress_port:
+                    found_ingress.add(container_port)
+                if container_port == KIND_API_PORT and (str(host_ip), host_port) == (api_address, api_port):
+                    found_api = True
+
+    if not found_api:
+        raise ValueError("The current kubeconfig API server does not match a Docker 6443/tcp binding")
+    if found_ingress != set(KIND_INGRESS_PORTS):
+        raise ValueError("Expected Docker ingress mappings 80 -> 30080/tcp and 443 -> 30443/tcp")
 
 
 def kind_api_cidr() -> str:
@@ -258,6 +327,12 @@ def main():
             print("Push your branch first: git push -u origin HEAD")
             sys.exit(1)
     print(f"  Revision: {revision}")
+
+    if args.env == "dev":
+        try:
+            verify_kind_bindings()
+        except (AttributeError, KeyError, TypeError, ValueError, subprocess.CalledProcessError, OSError) as error:
+            sys.exit(f"Refusing dev bootstrap: {error}. Preserve cluster data before recreating it.")
 
     step_install_argocd(args.env)
     step_configure_repository()

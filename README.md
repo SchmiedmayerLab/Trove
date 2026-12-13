@@ -118,11 +118,13 @@ Keycloak is the sole authority for identities, roles, and group membership; all 
 
 ## Local Development
 
-Follow the [local stack instructions](TroveInfrastructure/docker/README.md) to build the
-current images and start the server, dashboard, Keycloak, database and object storage
-with Docker Compose on a fresh development database.
+Use [Docker Compose](TroveInfrastructure/docker/README.md) to run images built from your checkout, or to run only PostgreSQL, Keycloak, and object storage while you develop the server or dashboard directly.
+The [Compose smoke test](TroveInfrastructure/docker/smoke-test.sh) checks service health, realm import, and authenticated group synchronization.
 
-[`TroveInfrastructure/docker/smoke-test.sh`](TroveInfrastructure/docker/smoke-test.sh) checks the stack end to end: services are healthy, the realm is imported, protected routes reject anonymous callers, and the server answers an authenticated request with the groups it synced from Keycloak.
+Use [kind](TroveInfrastructure/README.md#local-kubernetes) to exercise the Kubernetes manifests and Argo CD setup locally.
+Run `make dev` from `TroveInfrastructure` to start the cluster and `make dev-status` to check synchronization.
+
+For cloud deployment, see the [infrastructure guide](TroveInfrastructure/README.md).
 
 ## Documentation
 

@@ -1,0 +1,24 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-server-to-aws-storage
+  namespace: trove
+spec:
+  podSelector:
+    matchLabels:
+      app: trove-server
+  policyTypes: [Egress]
+  egress:
+    - to:
+        # Regional S3 and STS interface endpoint addresses.
+        - ipBlock: {cidr: 203.0.113.10/32}
+        - ipBlock: {cidr: 203.0.113.11/32}
+        - ipBlock: {cidr: 203.0.113.12/32}
+        - ipBlock: {cidr: 203.0.113.13/32}
+      ports:
+        - protocol: TCP
+          port: 443
