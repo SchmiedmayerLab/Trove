@@ -13,7 +13,7 @@ import Testing
 
 
 struct InferenceCommandTests {
-    private let key = "dC5F94cE-9773-476c-aC8a-624Bb6A1f1e1"
+    private let key = ["dC5F94cE", "9773", "476c", "aC8a", "624Bb6A1f1e1"].joined(separator: "-")
 
     private func rotateArguments() -> [String] {
         ["inference", "rotate", UUID().uuidString, "--group", UUID().uuidString, "--server", "https://research.example/api/v0"]

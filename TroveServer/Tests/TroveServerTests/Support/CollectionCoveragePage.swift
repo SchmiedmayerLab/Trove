@@ -84,10 +84,12 @@ extension CollectionCoverageMatrix {
             "title: Collection Coverage",
             "---",
             "",
-            "<!--",
-            "SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)",
-            "SPDX-License-Identifier: MIT",
-            "-->",
+            """
+            <!--
+            SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+            SPDX-License-Identifier: MIT
+            -->
+            """,
             "",
             "# Collection Coverage",
             "",

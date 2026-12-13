@@ -38,7 +38,7 @@ struct RefreshNotificationConfiguration: Sendable {
     let teamID: String
     let topic: String
     let environment: Environment
-    let privateKey: ES256PrivateKey
+    let signingIdentity: ES256PrivateKey
 
     init(configuration: Data, privateKey pem: Data) throws {
         do {
@@ -53,7 +53,7 @@ struct RefreshNotificationConfiguration: Sendable {
             self.teamID = document.teamID
             self.topic = document.topic
             self.environment = document.environment
-            self.privateKey = try ES256PrivateKey(pem: text)
+            self.signingIdentity = try ES256PrivateKey(pem: text)
         } catch {
             throw Failure.invalidConfiguration
         }

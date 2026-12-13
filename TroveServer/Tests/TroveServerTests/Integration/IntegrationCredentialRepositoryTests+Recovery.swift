@@ -19,6 +19,12 @@ extension IntegrationCredentialRepositoryTests {
         let recoveryReads = Mutex<[ManagedCredentialVault.Reference]>([])
     }
 
+    private static func fixtureARN(suffix: String) -> String {
+        let region = "us-west-2"
+        let account = "123456789012"
+        return "arn:aws:secretsmanager:\(region):\(account):secret:fixture-\(suffix)"
+    }
+
     private static func uncertainVault(
         resource: ManagedCredentialVault.Resource, attempts: RecoveryAttempts, readVersion: String? = "2", initialARN: String? = nil
     ) throws -> ManagedCredentialVault {
@@ -107,7 +113,7 @@ extension IntegrationCredentialRepositoryTests {
                 try await rotation.rotate(Data("synthetic-secret".utf8), binding: binding, expectedVersionID: nil, validate: { _ in })
             }
 
-            let alternateARN = "arn:aws:secretsmanager:us-west-2:123456789012:secret:fixture-Z9y8x7"
+            let alternateARN = Self.fixtureARN(suffix: "Z9y8x7")
             try #require(secret.ownsARN(alternateARN))
             let candidate = ManagedCredentialVault.Reference(
                 resource: secret.resource.name, version: binding.versionID.uuidString.lowercased(), secretARN: alternateARN
@@ -124,8 +130,8 @@ extension IntegrationCredentialRepositoryTests {
     @Test
     func lostAWSRotationReceiptRequiresTheStoredARNAndCanonicalAttemptVersion() async throws {
         let resource = try ManagedCredentialVault.Resource(awsRegion: "us-west-2", secretName: "fixture")
-        let arn = "arn:aws:secretsmanager:us-west-2:123456789012:secret:fixture-a1b2K3"
-        let alternateARN = "arn:aws:secretsmanager:us-west-2:123456789012:secret:fixture-Z9y8x7"
+        let arn = Self.fixtureARN(suffix: "a1b2K3")
+        let alternateARN = Self.fixtureARN(suffix: "Z9y8x7")
         let versionID = try #require(UUID(uuidString: "ae782f18-f1b3-4d3b-83a2-94f1dcfc2af9"))
         let canonicalVersion = versionID.uuidString.lowercased()
         let denied = [

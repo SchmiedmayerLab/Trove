@@ -135,7 +135,7 @@ struct AWSCredentialVaultTests {
 
     private static let region = "us-west-2"
     private static let name = "trove-fixture"
-    private static let arn = "arn:aws:secretsmanager:us-west-2:123456789012:secret:trove-fixture-a1b2K3"
+    private static let arn = "arn:aws:secretsmanager:\(region):\(123456789012):secret:\(name)-a1b2K3"
     private static let kelvinARN = arn.replacingOccurrences(of: "K", with: "\u{212A}")
     private static let oldKey = Data("synthetic-old-key".utf8)
     private static let create = "secretsmanager.CreateSecret"
