@@ -66,6 +66,8 @@ cp -p "$script_dir/LICENSE.Apache-2.0" "$context/licenses/"
 # Dpkg-format inventory of the two source packages represented by files in this
 # image. Trixie is the package build suite and the required operand ABI.
 printf 'ID=debian\nVERSION_ID="13"\nVERSION_CODENAME=trixie\n' > "$context/inventory/etc/os-release"
+# The Debian scanner identifies the package inventory by this version marker.
+printf '13\n' > "$context/inventory/etc/debian_version"
 for package in "$extension" "$loader"; do
     control=$(ar -p "$2/$package.deb" control.tar.xz | tar -xJOf - ./control)
     grep -Fxq "Package: $package" <<< "$control"
