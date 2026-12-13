@@ -55,6 +55,7 @@ enum TestDatabase {
             CreateAccountAttributeObservations().name,
             CreateNativeReconciliations().name,
             CreateTaskCompletions().name,
+            CreateTaskObservationDerivations().name,
             ProtectTaskHistory().name,
             CreateStudyLifecycles().name,
             CreateAuditEvents().name,
