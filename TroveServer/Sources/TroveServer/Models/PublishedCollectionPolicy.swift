@@ -217,8 +217,7 @@ struct PublishedCollectionPolicy: Codable, Sendable, Hashable {
     /// Unknown policy fails; an empty array explicitly means no collection.
     func validatedRequirements(studyID: UUID, revision: Int) throws -> [CollectionRequirement] {
         guard Self.readableSchemaVersions.contains(schemaVersion), schemaVersion == 7 || unavailableRequirements.isEmpty,
-              contractVersion == FHIRValidationClient.contractVersion,
-              contractRevision == FHIRValidationClient.contractRevision,
+              CollectionContract.supportsPolicy(version: contractVersion, revision: contractRevision),
               self.studyID == studyID, self.revision == revision,
               revision > 0, valueShape == "profiled-observation", collectionWindow == "retained-measurement-window" else {
             throw ServerError.internalServerError("Exact collection policy is unavailable")

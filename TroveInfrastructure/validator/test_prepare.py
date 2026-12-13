@@ -17,6 +17,16 @@ import prepare
 
 
 class PrepareTests(unittest.TestCase):
+    def test_prepare_rejects_missing_and_ambiguous_sources_before_creating_context(self):
+        for manifest in ({}, {"guideSnapshot": {}, "guideRelease": {}}):
+            with self.subTest(manifest=manifest), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "manifest.json").write_text(json.dumps(manifest))
+                args = ["prepare.py", "--grove-fhir", str(root), "--output", str(root / "output")]
+                with patch.object(prepare, "HERE", root), patch("sys.argv", args), self.assertRaisesRegex(ValueError, "exactly one"):
+                    prepare.main()
+                self.assertFalse((root / "output").exists())
+
     def test_offline_context_requires_transitive_package_dependencies(self):
         with tempfile.TemporaryDirectory() as directory:
             cache = Path(directory)
@@ -97,9 +107,11 @@ class PrepareTests(unittest.TestCase):
                                          b"reviewed" if explicit else b"cached")
                 self.assertEqual(cached.read_bytes(), b"cached")
 
-    def test_explicit_packages_use_repository_checksums_not_input_metadata(self):
-        for changed in (None, "bootstrap.tgz", "guide.tgz"):
-            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as directory:
+    def test_packages_use_repository_checksums_and_locked_sources(self):
+        for snapshot, explicit, changed in ((False, True, None), (False, True, "bootstrap.tgz"),
+                                            (False, True, "guide.tgz"), (True, False, None),
+                                            (True, False, "guide.tgz"), (True, True, None)):
+            with self.subTest(snapshot=snapshot, explicit=explicit, changed=changed), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 artifacts = root / "artifacts"
                 packages = artifacts / "packages"
@@ -132,12 +144,24 @@ class PrepareTests(unittest.TestCase):
                     "guides": [{"file": "guide.tgz", "sha256": digests["guide"],
                                 "packageId": "guide", "source": "guide-source"}],
                 }
+                if snapshot:
+                    del manifest["guideRelease"]
+                    manifest["guideSnapshot"] = {"packageVersion": "0.8.0"}
+                if not explicit:
+                    tools = root / "checkout/.build/fhir-tools"
+                    tools.mkdir(parents=True)
+                    (artifacts / "validator_cli.jar").rename(tools / "validator_cli.jar")
+                    (packages / "bootstrap.tgz").rename(tools / "bootstrap.tgz")
+                    packages = root / "snapshot/reviewed-contract"
+                    packages.mkdir(parents=True)
+                    (artifacts / "packages/guide.tgz").rename(packages / "guide.tgz")
                 (root / "manifest.json").write_text(json.dumps(manifest))
                 if changed:
                     (packages / changed).write_bytes(b"changed")
                 output = root / "output"
-                args = ["prepare.py", "--grove-fhir", str(root / "checkout"),
-                        "--artifacts", str(artifacts), "--output", str(output)]
+                args = ["prepare.py", "--grove-fhir", str(root / "checkout"), "--output", str(output)]
+                if explicit:
+                    args += ["--artifacts", str(artifacts)]
                 with patch.object(prepare, "HERE", root), patch("sys.argv", args), \
                      patch.object(prepare.subprocess, "run", return_value=SimpleNamespace(stdout=archive.getvalue())):
                     if changed:

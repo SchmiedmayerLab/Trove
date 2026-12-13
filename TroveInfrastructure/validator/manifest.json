@@ -1,11 +1,8 @@
 {
-  "contractRevision": "805da4180ac1c42e8d5383a0e74d0f1e91a62a83",
-  "sourceArchiveSHA256": "fa201a7c58c9311efe5a7ad18d64218b4c6345bfc3a80ebce56aa83474f3d3af",
-  "guideRelease": {
-    "repository": "SchmiedmayerLab/grove-fhir",
-    "tag": "0.9.0",
-    "sourceRevision": "805da4180ac1c42e8d5383a0e74d0f1e91a62a83",
-    "releaseID": 461904228
+  "contractRevision": "aa185b756bc707fdaf3d202fa69f8061df9c2d6d",
+  "sourceArchiveSHA256": "9c6b7043aad9adaee0769633dfaf204b421b0520b90778a087ddf804b5ad998d",
+  "guideSnapshot": {
+    "packageVersion": "0.9.0"
   },
   "validatorVersion": "7.0.6",
   "validatorSHA256": "2686590539f0b3ba7683149b25d78249f6886c04e2c326e884c5049d8947df89",
@@ -128,67 +125,67 @@
       "source": "mobile",
       "packageId": "org.grovealliance.fhir.mobile",
       "file": "mobile-0.9.0.tgz",
-      "sha256": "31f3842a8a660728355b795c574b6bb36481934bf9c86e7b6c7e2a3279db6e6e"
+      "sha256": "316a865a5126009877babf67165655cced99660b9292b10aab895f6f387d50f3"
     },
     {
       "source": "questionnaire",
       "packageId": "org.grovealliance.fhir.questionnaire",
       "file": "questionnaire-0.9.0.tgz",
-      "sha256": "f769a0995153cba574f8985d1ce8877a599cabe0b1000f88bcd71b2c131ada7a"
+      "sha256": "46509c3b68efc672e6d67eba367c9befdc1bba83914dec527566d2e5816add8a"
     },
     {
       "source": "sensor",
       "packageId": "org.grovealliance.fhir.sensor",
       "file": "sensor-0.9.0.tgz",
-      "sha256": "f6cd8c46879a477d612ce05cce1a31b64195160d841194a1424749e40f845260"
+      "sha256": "ba86f1f93c68d498c468c4fd87b98a907692993b388fcb6c2c2c18f00d924e09"
     },
     {
       "source": "clinical-records",
       "packageId": "org.grovealliance.fhir.clinical-records",
       "file": "clinical-records-0.9.0.tgz",
-      "sha256": "ceea92cbacab4e2d7d0403aa95a5bfa77d7a1f11218546163b87743890edbd0e"
+      "sha256": "bf8ff555a9ebcaa62416a892690a201c6fa98978da8e35278c2902b4a325a737"
     },
     {
       "source": "sensorkit",
       "packageId": "org.grovealliance.fhir.sensorkit",
       "file": "sensorkit-0.9.0.tgz",
-      "sha256": "852789af3a54dc296836c5c6c0bc9c3d0fcd4338aef81f63a3ca42991d59a06d"
+      "sha256": "8233cdd2622d9429dfb795fd726ffcb69676357bb94f4c423435def141ae0e6a"
     },
     {
       "source": "healthkit",
       "packageId": "org.grovealliance.fhir.healthkit",
       "file": "healthkit-0.9.0.tgz",
-      "sha256": "0aa7e495a01f3de32e68532c5e3d62b85aaafb3eefc6a6286e918a7f04abf511"
+      "sha256": "7bdda1cfb15ad1b16d8bf1f1f9602422fe35b04a512eb6d9a84e603507148c60"
     },
     {
       "source": "health-connect",
       "packageId": "org.grovealliance.fhir.health-connect",
       "file": "health-connect-0.9.0.tgz",
-      "sha256": "1101d679d3b5564334f8af802005a6a53380aea715094a4408fe087636ec7795"
+      "sha256": "ac78890460115acef43362ee7ccfe013a6acd8d135c52003085f3d06c5e3c333"
     },
     {
       "source": "providers",
       "packageId": "org.grovealliance.fhir.providers",
       "file": "providers-0.9.0.tgz",
-      "sha256": "2e977b631250387af39f59dc86458b53f32f3f8ff57bcd79a8265a62896d588f"
+      "sha256": "02816ffbd4b1af81357ed80a3187944e1ea8e66fe8bd00f4190cbf895bb7d102"
     },
     {
       "source": "withings",
       "packageId": "org.grovealliance.fhir.withings",
       "file": "withings-0.9.0.tgz",
-      "sha256": "9b038c863023285900cb93069b7e20f16a885ba06fba50e6d9449ef56b0cc847"
+      "sha256": "b6f7346b4eb16aef688f0d018b0ef7515ed18c1af34d6c6a8d68ad3f08e84c39"
     },
     {
       "source": "oura",
       "packageId": "org.grovealliance.fhir.oura",
       "file": "oura-0.9.0.tgz",
-      "sha256": "b7d305603dcbc670ab0611ecb284e68262f9cb19b09961288476dc5199cddcb0"
+      "sha256": "af48476877851692ee901f428408f8c49b6251f0779c6f94e14518dd1ee707c1"
     },
     {
       "source": "google-health",
       "packageId": "org.grovealliance.fhir.google-health",
       "file": "google-health-0.9.0.tgz",
-      "sha256": "1e6b4ea35b05cfcf46598eef2c408c129187304de80fa0995d5b9e5bca6efb76"
+      "sha256": "93ebf75c90e52ec17f5e206eff3e969faa121635a5160e0fc815bd47e5e27165"
     }
   ],
   "workerSHA256": "b683d48dfccb1621f27e9f4c21d4c4b3f6b5c786658466f86c4070426fb95041",

@@ -7,15 +7,13 @@ SPDX-License-Identifier: MIT
 
 This worker validates one exchange Bundle against the pinned Grove FHIR 0.9.0 contract. It runs the IG's own profile, graph and identity checks, then the official FHIR Validator against the complete local package closure. Trove separately authorizes the participant, source, supported output shape, consent and study attribution. A valid FHIR graph is not permission to store or disclose it.
 
-`manifest.json` records the exact companion source revision, worker implementation, runtime images, Java validator and package archive checksums. The worker verifies its own implementation hash before startup. The guide archives are the checksum-verified assets of the published Grove FHIR 0.9.0 release identified by `guideRelease`; rebuilding an archive with different bytes requires an explicit manifest review, not an automatic checksum update.
-
-The runtime companion and published packages use the same release source revision
-`805da4180ac1c42e8d5383a0e74d0f1e91a62a83`. Package hashes are checked against both the release
-asset digests and the release's `SHA256SUMS`. The release is an offline structural preview;
-it does not cover canonical publication or online terminology verification.
-The published QA reports contain errors in the mobile, HealthKit and Withings guide builds;
-these reports are not evidence that every adapter passes validation. Trove must execute
-its supported producer and receiver fixtures against this exact package set.
+`manifest.json` records the exact companion source revision, worker implementation, runtime images, Java validator and package archive checksums. The worker verifies its own implementation hash before startup. The eleven Grove guides in
+`snapshot/aa185b756bc707fdaf3d202fa69f8061df9c2d6d/` were built from that signed
+grove-fhir revision. Their FHIR package metadata declares version `0.9.0`.
+The manifest pins the complete compressed bytes of each archive. Local and CI builds
+use these same bytes. The [snapshot receipt](snapshot/aa185b756bc707fdaf3d202fa69f8061df9c2d6d/PROVENANCE.md)
+records the build inputs, checksums and upstream MIT license files. Each
+ImplementationGuide resource includes the upstream notices for its contents.
 
 Run `bash scripts/check validator-pin` to compare the locked Java tool with its
 official GitHub release asset. This online check is separate from offline context
@@ -34,7 +32,7 @@ not leave a partial cache entry. Docker CI revalidates the manifest-keyed cache
 before building application images and waits for the isolated validator's health
 check before browser tests.
 
-Prepare from a local Grove FHIR checkout containing the pinned commit, `.build/fhir-tools/`, and each guide's `output/package.tgz`. Preparation checks all archives and extracts the pinned source with `git archive`, ignoring working-tree modifications. It makes no network requests and requires a new output directory.
+Prepare from a local Grove FHIR checkout containing the pinned commit. Without `--artifacts`, preparation reads the validator and bootstrap packages from that checkout's `.build/fhir-tools/` and the snapshot guides from Trove. Preparation checks all archives and extracts the pinned source with `git archive`, ignoring working-tree modifications. It makes no network requests and requires a new output directory.
 
 ```sh
 python3 TroveInfrastructure/validator/prepare.py \
@@ -57,14 +55,11 @@ the checkout's cache or change package pins. Download an updated tool separately
 and check `validator-pin` before preparing it. Never repin to make changed bytes
 pass.
 
-To reconstruct the locked inventory, download the named release assets
-`<packageId>-0.9.0.tgz` from the repository and release ID in `guideRelease`.
-Verify their SHA-256 against both the GitHub asset digest and each manifest entry,
-then place them under `packages/<file>` in the artifact directory. Keep the
-checksum-pinned validator JAR and bootstrap packages beside them. Preparation
-rechecks every byte; a matching version label alone is insufficient. Retain this
-inventory durably with its manifest, outside the source repository and temporary
-CI artifact retention. Do not rely on regenerating byte-identical archives.
+For a published guide set, a manifest with `guideRelease` uses the release tag
+for package identity and fetches the named GitHub release assets. For a snapshot,
+`guideSnapshot.packageVersion` identifies the FHIR packages and `contractRevision`
+selects the companion source and vendored guide directory. Both paths verify every
+archive against the manifest and check the complete offline dependency closure.
 
 ## Receiver Lifecycle Test Corpus
 
@@ -75,7 +70,7 @@ extracts it into `corpus/Conformance/corpora/receiver-lifecycle`, and retains it
 identity in `corpus/identity.json`. No working-tree fixture or moving branch is used.
 
 This corpus supplies 43 expected revision transition sequences; it does not replace
-the separately pinned validator source or published guide packages. CI runs each
+the separately pinned validator source or guide packages. CI runs each
 sequence through the actual validator and receiver. The test adapter verifies
 fixture checksums and reproduces the original expectations with the pinned IG
 generator before binding fixtures to a synthetic enrollment. It preserves recorded
@@ -84,6 +79,22 @@ lexemes and uses that same generator for the identifier tie-break after rebindin
 ## Deployment Boundary
 
 Use `compose.yaml` as an overlay for `../docker/docker-compose.yml`. Set `FHIR_VALIDATOR_IMAGE` to the built image's immutable digest and `FHIR_VALIDATOR_IDENTITY` to `sha256:` followed by the manifest's SHA-256. The server must compare the expected identity, contract revision and digest of the exact submitted bytes; it must never learn its expected identity from a response.
+
+At rollout, generate the identity from the manifest in the Trove checkout used
+to build the worker. Set it on the server alongside the matching validator image.
+
+```sh
+export FHIR_VALIDATOR_IDENTITY="sha256:$(shasum -a 256 TroveInfrastructure/validator/manifest.json | cut -d ' ' -f 1)"
+```
+
+Keep study publication paused during cutover. Deploy the matching validator,
+server and compatible participant policy readers as one release before enabling
+publication of the new revision. Older participant clients that only recognize
+the released revision cannot open a snapshot policy. For a fresh installation,
+install the matching versions before the first publication. For an existing
+installation, complete the reader rollout before issuing new publications.
+Readers recognize the recorded version and source revision of historical
+policies. New admissions require the active revision and validator identity.
 
 Only the server joins both the normal application network and the internal validation network. The worker has no published port, external network, database credentials, storage credentials or Docker socket. Keep those restrictions when deploying outside Compose. The image runs as an unprivileged user with a read-only filesystem, dropped capabilities, bounded CPU, memory, processes and temporary storage. A writable private copy of the verified package cache prevents cache changes from surviving a container restart.
 
@@ -184,7 +195,7 @@ The exchange route's response is smaller than 2 KiB:
 {
   "valid": true,
   "sha256": "<digest of the exact request bytes>",
-  "contractRevision": "805da4180ac1c42e8d5383a0e74d0f1e91a62a83",
+  "contractRevision": "aa185b756bc707fdaf3d202fa69f8061df9c2d6d",
   "validatorIdentity": "sha256:<manifest digest>"
 }
 ```

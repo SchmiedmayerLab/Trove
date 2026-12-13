@@ -10,6 +10,7 @@ import AsyncHTTPClient
 import Crypto
 import Foundation
 import TroveAPIServer
+import TroveAPITypes
 import Vapor
 
 
@@ -59,8 +60,8 @@ struct FHIRValidationClient: Sendable {
         let omittedDiagnostics: Int?
     }
 
-    static let contractVersion = "0.9.0"
-    static let contractRevision = "805da4180ac1c42e8d5383a0e74d0f1e91a62a83"
+    static let contractVersion = CollectionContract.version
+    static let contractRevision = CollectionContract.revision
     static let maximumBytes = EventSubmissionLimits.maximumEventBytes
     /// Matches the worker's `MAX_REPLY` and `MAX_DIAGNOSTICS`.
     static let maximumAuthoringReplyBytes = 256 * 1024

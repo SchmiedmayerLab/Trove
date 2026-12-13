@@ -199,7 +199,7 @@ extension StudyBundleStoreTests {
             "studyID": studyID.uuidString,
             "revision": fixture == .wrongRevision ? revision + 1 : revision,
             "contractVersion": "0.9.0",
-            "contractRevision": "805da4180ac1c42e8d5383a0e74d0f1e91a62a83",
+            "contractRevision": "aa185b756bc707fdaf3d202fa69f8061df9c2d6d",
             "valueShape": "profiled-observation",
             "collectionWindow": "retained-measurement-window",
             "enrollmentPeriod": ["calendar": "gregorian", "timeZone": "UTC"],

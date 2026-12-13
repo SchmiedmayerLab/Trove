@@ -56,6 +56,40 @@ struct ClinicalRecordAttachmentTests {
         }
     }
 
+    @Test(.enabled(if: Environment.get("TROVE_TEST_VALIDATOR_ASSETS") != nil, "Requires the isolated pinned full validator"))
+    func recordWithAttachmentsPassesThePinnedFullValidator() async throws {
+        try #require(Environment.get("TROVE_TEST_POSTGRES_PORT") != nil)
+        try #require(Environment.get("FHIR_VALIDATOR_URL") != nil && Environment.get("FHIR_VALIDATOR_IDENTITY") != nil)
+        let port = try #require(Environment.get("TROVE_TEST_S3_PORT").flatMap(Int.init))
+        try #require((1024...65535).contains(port))
+        let configuration = S3ObjectStorageConfiguration(
+            endpoint: "http://127.0.0.1:\(port)",
+            accessKeyId: "trove_test",
+            secretAccessKey: "trove_test",
+            bucket: "trove-attachments-\(UUID().uuidString.lowercased())",
+            region: "us-east-1"
+        )
+        try await TestApp.withS3Storage(configuration: configuration) { storage in
+            try await storage.ensureBucketExists()
+            try await TestApp.withApp(token: .participant(subject: "test-participant"), storageProvider: storage) { app, token in
+                let database = try #require(app.db as? any SQLDatabase)
+                try #require(database.dialect.name == "postgresql")
+                let (fixture, grants) = try await Self.admitted(on: app, token: token, compressed: true)
+                let study = fixture.source.studyIDs[0]
+                let reader = try await StudyRecordingFixture.readerToken()
+                let client = try RecordingTransferHTTPTests.client(app, token: reader)
+                try #require(fixture.attachments.count == 3 && grants.count == 4)
+                #expect(try await storage.keys(prefix: "artifacts/recordings/").count == 4)
+                for attachment in [fixture.resource] + fixture.attachments {
+                    let grant = try #require(grants[attachment.recording.declaration.outputFullUrl])
+                    let response = try await client.getStudyRecording(.init(path: .init(studyId: study.uuidString, grantId: grant.uuidString))).ok
+                    let bytes = try await Data(collecting: response.body.binary, upTo: 1024 * 1024)
+                    #expect(bytes == attachment.bytes)
+                }
+            }
+        }
+    }
+
     @Test
     func recordWithTheMostFilesIsAdmittedWithItsResourceAndEveryFile() async throws {
         try await TestApp.withApp(token: .participant(subject: "test-participant"), validator: ClinicalEventBatchTests.validator()) { app, token in
