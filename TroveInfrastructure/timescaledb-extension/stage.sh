@@ -49,9 +49,9 @@ unpacked=$(mktemp -d)
 trap 'rm -rf -- "$unpacked"' EXIT
 library=usr/lib/postgresql/18/lib
 share=usr/share/postgresql/18/extension
-ar -p "$2/$extension.deb" data.tar.xz | tar -xf - -C "$unpacked" \
+ar -p "$2/$extension.deb" data.tar.xz | tar -xJf - -C "$unpacked" \
     "./$library/timescaledb-2.32.3.so" "./$share/timescaledb--2.32.3.sql" "./usr/share/doc/$extension/copyright"
-ar -p "$2/$loader.deb" data.tar.xz | tar -xf - -C "$unpacked" \
+ar -p "$2/$loader.deb" data.tar.xz | tar -xJf - -C "$unpacked" \
     "./$library/timescaledb.so" "./$share/timescaledb.control" "./usr/share/doc/$loader/copyright"
 
 mkdir "$context"
@@ -67,7 +67,7 @@ cp -p "$script_dir/LICENSE.Apache-2.0" "$context/licenses/"
 # image. Trixie is the package build suite and the required operand ABI.
 printf 'ID=debian\nVERSION_ID="13"\nVERSION_CODENAME=trixie\n' > "$context/inventory/etc/os-release"
 for package in "$extension" "$loader"; do
-    control=$(ar -p "$2/$package.deb" control.tar.xz | tar -xOf - ./control)
+    control=$(ar -p "$2/$package.deb" control.tar.xz | tar -xJOf - ./control)
     grep -Fxq "Package: $package" <<< "$control"
     grep -Fxq "Version: $version" <<< "$control"
     grep -Fxq "Architecture: $arch" <<< "$control"
