@@ -4687,7 +4687,6 @@ components:
   schemas:
     ProviderRedirect:
       type: object
-      additionalProperties: false
       required:
         - id
         - uri
@@ -4703,7 +4702,6 @@ components:
           format: uri
     ProviderCollectionMeasurement:
       type: object
-      additionalProperties: false
       required:
         - profile
         - displayNameEnglish
@@ -4724,7 +4722,6 @@ components:
           maxLength: 512
     ProviderCollectionCapability:
       type: object
-      additionalProperties: false
       required:
         - sourceTypeIdentifier
         - measurements
@@ -4748,7 +4745,6 @@ components:
             - point-or-interval
     ProviderRegistration:
       type: object
-      additionalProperties: false
       required:
         - id
         - provider
@@ -4805,7 +4801,6 @@ components:
           maxLength: 64
     ProviderLinkIntent:
       type: object
-      additionalProperties: false
       required:
         - id
         - authorizationUrl
@@ -4848,7 +4843,6 @@ components:
           maxLength: 4096
     ProviderConnection:
       type: object
-      additionalProperties: false
       required:
         - id
         - registrationId
@@ -4897,7 +4891,6 @@ components:
           $ref: '#/components/schemas/ProviderCollectionAttempt'
     ProviderCollectionAttempt:
       type: object
-      additionalProperties: false
       description: Most recent collection attempt for one exact source. This is not a completeness claim for every source on the connected account.
       required: [sourceTypeIdentifier, outcome, nextAttempt]
       properties:
@@ -4974,7 +4967,6 @@ components:
 
     StudyDataOutput:
       type: object
-      additionalProperties: false
       required: [fullUrl, isCurrent, sourceProfiles]
       properties:
         fullUrl:
@@ -4990,7 +4982,6 @@ components:
 
     StudyDataRecord:
       type: object
-      additionalProperties: false
       required: [id, bundleBase64, outputs]
       properties:
         id:
@@ -5107,7 +5098,6 @@ components:
           description: Exact collection catalog source token. Omit to match every source of the given profile. Null is invalid.
     FrozenExport:
       type: object
-      additionalProperties: false
       required: [id, studyId, versions, capturedAt, status, outputCount, codebook, exclusions]
       properties:
         id: {type: string, format: uuid}
@@ -5137,7 +5127,6 @@ components:
         no longer permits preparation. The original requester can retry when authorization permits.
     FrozenExportMember:
       type: object
-      additionalProperties: false
       description: One logical record of a ready export. Clinical records and tasks name their study-scoped subject. The embedded archive manifest describes the downloadable files.
       required: [line, kind, bundleId, versions, outputs, sha256, byteCount, publicationRevisions]
       properties:
@@ -5157,7 +5146,6 @@ components:
         publicationRevisions: {type: array, items: {type: integer}}
     FrozenExportPage:
       type: object
-      additionalProperties: false
       required: [exportId, members]
       properties:
         exportId: {type: string, format: uuid}
@@ -5167,7 +5155,6 @@ components:
         nextOffset: {type: integer}
     StudyDataPage:
       type: object
-      additionalProperties: false
       required: [id, studyId, versions, policy, records]
       properties:
         id:
@@ -5249,7 +5236,6 @@ components:
       enum: [biologicalSex, bloodType, dateOfBirth, fitzpatrickSkinType, wheelchairUse]
     AccountAttributeValue:
       type: object
-      additionalProperties: false
       required: [value, observedAt]
       properties:
         value:
@@ -5293,7 +5279,6 @@ components:
 
     ValidationDiagnostic:
       type: object
-      additionalProperties: false
       required: [severity, source, rule, path, message]
       properties:
         severity:
@@ -5333,7 +5318,6 @@ components:
 
     QuestionnaireValidation:
       type: object
-      additionalProperties: false
       required: [componentId, draftRevision, status, sha256, translationLanguages, contractVersion, contractRevision, executionCapability, diagnostics]
       properties:
         componentId:
@@ -5375,7 +5359,6 @@ components:
 
     StudyDraftValidation:
       type: object
-      additionalProperties: false
       required: [draftRevision, status, blockers, advisories, questionnaires, routes]
       properties:
         draftRevision:
@@ -5407,7 +5390,6 @@ components:
 
     StudyRouteValidation:
       type: object
-      additionalProperties: false
       required: [index, profile, sourceKind, requirement, availability]
       properties:
         index:
@@ -5437,7 +5419,6 @@ components:
 
     StudyAdministrationLanguage:
       type: object
-      additionalProperties: false
       required: [language, translationComplete, approved]
       properties:
         language:
@@ -5456,7 +5437,6 @@ components:
 
     StudyPublicationCandidate:
       type: object
-      additionalProperties: false
       description: Present only when the status is `valid`.
       required: [id, publicationRevision, bundleSha256, validatorIdentity, contractRevision, executionCapability, createdAt, expiresAt]
       properties:
@@ -5485,7 +5465,6 @@ components:
 
     StudyQuestionnaireValidation:
       type: object
-      additionalProperties: false
       required: [componentId, status, sha256, translationLanguages, administrationLanguages]
       properties:
         componentId:
@@ -5667,7 +5646,6 @@ components:
 
     QuestionnaireScenarioReport:
       type: object
-      additionalProperties: false
       required: [componentId, draftRevision, sha256, evaluator, graph, scenarios]
       properties:
         componentId:
@@ -5694,7 +5672,6 @@ components:
 
     QuestionnaireGraph:
       type: object
-      additionalProperties: false
       required: [complete, nodes, edges, diagnostics]
       properties:
         complete:
@@ -5724,7 +5701,6 @@ components:
 
     QuestionnaireGraphNode:
       type: object
-      additionalProperties: false
       required: [path, repeats, required]
       properties:
         path:
@@ -5749,7 +5725,6 @@ components:
 
     QuestionnaireGraphEdge:
       type: object
-      additionalProperties: false
       required: [kind, from, to]
       properties:
         kind:
@@ -5766,7 +5741,6 @@ components:
 
     QuestionnaireCondition:
       type: object
-      additionalProperties: false
       required: [index, question]
       properties:
         index:
@@ -5782,7 +5756,6 @@ components:
 
     QuestionnaireScenarioResult:
       type: object
-      additionalProperties: false
       required: [name, complete, items, response, diagnostics]
       properties:
         name:
@@ -5814,7 +5787,6 @@ components:
 
     QuestionnaireScenarioItemState:
       type: object
-      additionalProperties: false
       required: [path, instance, state, reason, conditions]
       properties:
         path:
@@ -5867,7 +5839,6 @@ components:
 
     QuestionnaireScenarioConditionResult:
       type: object
-      additionalProperties: false
       required: [index, outcome, answers]
       properties:
         index:
@@ -5923,7 +5894,6 @@ components:
 
     StudyDelegation:
       type: object
-      additionalProperties: false
       required: [id, studyId, clientId, preset, operations, createdAt, expiresAt]
       properties:
         id:
@@ -5955,7 +5925,6 @@ components:
 
     StudyDelegationPage:
       type: object
-      additionalProperties: false
       required: [items]
       properties:
         items:
@@ -5969,7 +5938,6 @@ components:
 
     AuditActor:
       type: object
-      additionalProperties: false
       required: [issuer, subject]
       properties:
         issuer:
@@ -5979,7 +5947,6 @@ components:
 
     StudyAuditRecord:
       type: object
-      additionalProperties: false
       required: [id, occurredAt, actor, action, targetId, outcome, correlationId]
       properties:
         id:
@@ -6017,7 +5984,6 @@ components:
 
     StudyAuditPage:
       type: object
-      additionalProperties: false
       required: [studyId, records]
       properties:
         studyId:
@@ -6178,7 +6144,6 @@ components:
         the clinical attachment.
     RecordingTransferRegistration:
       type: object
-      additionalProperties: false
       required:
       - sourceId
       - transferId
@@ -6206,7 +6171,6 @@ components:
           pattern: ^[0-9a-f]{64}$
     RecordingTransferReceipt:
       type: object
-      additionalProperties: false
       required:
       - sourceId
       - transferId
@@ -6427,6 +6391,7 @@ components:
 
     CollectionOmissionReceipt:
       type: object
+      # A mixed problem response must never confirm custody.
       additionalProperties: false
       description: >
         Retention acknowledgement for one omission entry and its exact submitted targets.
@@ -6475,7 +6440,6 @@ components:
 
     StudyOmissionCount:
       type: object
-      additionalProperties: false
       required: [profile, sourceTypeIdentifier, kind, code, count]
       properties:
         profile:
@@ -6493,7 +6457,6 @@ components:
 
     StudyOmission:
       type: object
-      additionalProperties: false
       required: [omissionId, subject, origin, record, receivedAt]
       properties:
         omissionId:
@@ -6515,7 +6478,6 @@ components:
 
     StudyOmissionPage:
       type: object
-      additionalProperties: false
       required: [id, studyId, total, counts, omissions]
       properties:
         id:
@@ -6570,7 +6532,6 @@ components:
 
     EventAttributionReceipt:
       type: object
-      additionalProperties: false
       required: [commandId, eventId, targetIntentSHA256, acceptedAt, authorizedOutputCount]
       properties:
         commandId:
@@ -6617,6 +6578,7 @@ components:
 
     EventReceipt:
       type: object
+      # A mixed problem response must never confirm custody.
       additionalProperties: false
       description: >
         Durable custody acknowledgement for one source-record version or retraction, not a
@@ -6678,7 +6640,6 @@ components:
 
     StudyParticipantStatusPage:
       type: object
-      additionalProperties: false
       required: [studyId, computedAt, items]
       properties:
         studyId: {type: string, format: uuid}
@@ -6694,7 +6655,6 @@ components:
 
     StudyParticipantStatus:
       type: object
-      additionalProperties: false
       required: [enrollmentId, currentRevision, latestPublishedRevision, state]
       description: >
         Status of one enrollment. A withdrawn enrollment carries no consent, task or collection details.
@@ -6715,7 +6675,6 @@ components:
 
     StudyParticipantConsentStatus:
       type: object
-      additionalProperties: false
       required: [consentId, publicationId, acceptedAt]
       properties:
         consentId: {type: string, format: uuid}
@@ -6724,7 +6683,6 @@ components:
 
     StudyParticipantTaskStatus:
       type: object
-      additionalProperties: false
       required: [watermark, computedThrough, due, completedDue, completed, completedOnTime, completedLate, missed, open, failed, excused, cancelled, upcoming]
       description: >
         Counts over the enrollment's materialized assignments. Every assignment is required work. An assignment
@@ -6774,7 +6732,6 @@ components:
 
     StudyParticipantCollectionStatus:
       type: object
-      additionalProperties: false
       required: [sourceKind, profile, requirement, expectedFrom, state, refusedRecords]
       description: >
         Delivery status of one expected data window. It describes what reached the study, not whether the
@@ -6831,7 +6788,6 @@ components:
 
     StudyTaskPage:
       type: object
-      additionalProperties: false
       required: [studyId, items]
       properties:
         studyId: {type: string, format: uuid}
@@ -6843,7 +6799,6 @@ components:
 
     ParticipantTaskPage:
       type: object
-      additionalProperties: false
       required: [snapshotVersion, items, invalidated]
       properties:
         snapshotVersion: {type: integer, format: int64}
@@ -6860,7 +6815,6 @@ components:
 
     ParticipantTaskOccurrence:
       type: object
-      additionalProperties: false
       required: [id, enrollmentId, publicationId, revision, artifactId, bundleSha256, componentId, scheduleId, sha256, questionnaireCanonical, language, administrationLanguages, opensAt, dueAt, timeZone, notification, state, version, assignedAt, resultReferences]
       properties:
         id: {type: string, pattern: '^[0-9a-f]{64}$'}
@@ -6937,7 +6891,6 @@ components:
 
     TaskPerformanceWindow:
       type: object
-      additionalProperties: false
       required: [start]
       description: Performance period of the occurrence. Without an end, the occurrence has no deadline.
       properties:
@@ -6946,7 +6899,6 @@ components:
 
     TaskSession:
       type: object
-      additionalProperties: false
       required: [id, taskId, consentId, language, startedAt, subjectIdentifier, performanceWindow]
       properties:
         id: {type: string, format: uuid}
@@ -6959,7 +6911,6 @@ components:
 
     TaskSubjectIdentifier:
       type: object
-      additionalProperties: false
       required: [system, value]
       description: Study-scoped enrollment identifier for the Patient reference on the assignment and its result.
       properties:
@@ -6968,7 +6919,6 @@ components:
 
     TaskCompletionReceipt:
       type: object
-      additionalProperties: false
       required: [id, taskId, sessionId, consentId, revision, questionnaireSHA256, responseSHA256, language, authored, acceptedAt, performanceWindow, subjectIdentifier]
       properties:
         id: {type: string, format: uuid}
@@ -6988,7 +6938,6 @@ components:
 
     TaskFailureReceipt:
       type: object
-      additionalProperties: false
       required: [id, taskId, sessionId, version, failedAt]
       properties:
         id: {type: string, format: uuid}
@@ -7007,7 +6956,6 @@ components:
 
     ParticipantCollectionPlan:
       type: object
-      additionalProperties: false
       required: [enrollmentId, studyId, title, stateVersion, asOf, windows]
       properties:
         enrollmentId:
@@ -7052,7 +7000,6 @@ components:
 
     NativeCollectionReconciliationResponse:
       type: object
-      additionalProperties: false
       required: [instructions]
       properties:
         instructions:
@@ -7063,7 +7010,6 @@ components:
 
     NativeCollectionReconciliationInstruction:
       type: object
-      additionalProperties: false
       description: >
         Current online authority for one finite sweep of an ended, originally accepted
         window. It does not extend the enrollment's cached collection plan. Renewal
@@ -7143,7 +7089,6 @@ components:
 
     ConsentCollectionWindow:
       type: object
-      additionalProperties: false
       required: [consentId, publicationId, revision, start, requirements]
       properties:
         consentId:
@@ -7226,7 +7171,6 @@ components:
 
     CollectionPlanRequirement:
       type: object
-      additionalProperties: false
       description: Exact measurement scope retained for an accepted publication.
       required: [profile, sourceKind, start]
       properties:
@@ -7263,7 +7207,6 @@ components:
 
     CollectionCapability:
       type: object
-      additionalProperties: false
       required:
         - profile
         - repositoryKind
@@ -7384,7 +7327,6 @@ components:
 
     SourceBusinessIdentifier:
       type: object
-      additionalProperties: false
       required: [system, value]
       properties:
         system:
@@ -7398,7 +7340,6 @@ components:
 
     ParticipantSource:
       type: object
-      additionalProperties: false
       description: >
         Server-assigned logical source shared by a participant's authorized
         installations for one native repository. Identifiers are not credentials
@@ -7439,7 +7380,6 @@ components:
             conversions and retain exact staged record bytes across retries.
         participantIdentifier:
           type: object
-          additionalProperties: false
           description: Complete FHIR Patient business identifier assigned to this participant within this deployment.
           required: [system, value]
           properties:
@@ -7458,7 +7398,6 @@ components:
 
     ParticipantSourceInstallation:
       type: object
-      additionalProperties: false
       required: [registrationID, sourceID, createdAt]
       properties:
         registrationID:
@@ -7477,7 +7416,6 @@ components:
 
     ParticipantSourceRegistration:
       type: object
-      additionalProperties: false
       required: [source, installation]
       properties:
         source:
@@ -7487,7 +7425,6 @@ components:
 
     ParticipantSourceIdentityRecovery:
       type: object
-      additionalProperties: false
       required: [registration, identityKeyBase64]
       properties:
         registration:
@@ -8073,7 +8010,6 @@ components:
 
     PublishedInstrument:
       type: object
-      additionalProperties: false
       required: [componentId, sha256, language, translationLanguages, administrationLanguages]
       properties:
         componentId:
@@ -8097,7 +8033,6 @@ components:
 
     PublishedAdministrationLanguage:
       type: object
-      additionalProperties: false
       required: [language, approvalId, approvedAt]
       properties:
         language:
@@ -8633,7 +8568,6 @@ components:
 
     QuestionnaireLanguageApproval:
       type: object
-      additionalProperties: false
       required: [id, componentId, sha256, language, approvedAt]
       properties:
         id:
@@ -8912,7 +8846,6 @@ components:
 
     StudyLifecycleState:
       type: object
-      additionalProperties: false
       required: [studyId, version, stateTag, recruitment, execution, archived]
       properties:
         studyId:
@@ -8966,7 +8899,6 @@ components:
 
     StudyLifecycleTransition:
       type: object
-      additionalProperties: false
       required: [id, version, command, reason, occurredAt]
       properties:
         id:
@@ -8989,7 +8921,6 @@ components:
 
     StudyLifecycleTransitionReceipt:
       type: object
-      additionalProperties: false
       required: [transition, state]
       properties:
         transition:
@@ -8999,7 +8930,6 @@ components:
 
     StudyLifecycleHistory:
       type: object
-      additionalProperties: false
       required: [state, transitions]
       properties:
         state:
@@ -9152,7 +9082,6 @@ components:
 
     RevisionOffer:
       type: object
-      additionalProperties: false
       required: [enrollmentId, currentRevision, currentBundleSha256, enrollmentStateVersion, enrollmentETag, reconsentRequired]
       properties:
         enrollmentId:
@@ -9221,7 +9150,6 @@ components:
 
     RevisionCapabilities:
       type: object
-      additionalProperties: false
       required: [definitionSchemaVersion, executionCapability]
       properties:
         definitionSchemaVersion:
@@ -9375,7 +9303,6 @@ components:
           maxLength: 30
     GroupInferenceRoute:
       type: object
-      additionalProperties: false
       required: [routeId, model, routeGeneration, evidenceSHA256]
       properties:
         routeId: {type: string, minLength: 1, maxLength: 120}
@@ -9397,7 +9324,6 @@ components:
 
     PlatformInferenceRoutes:
       type: object
-      additionalProperties: false
       required: [routes, defaultSettings]
       properties:
         defaultSettings: {$ref: '#/components/schemas/PlatformInferenceDefault'}
@@ -9405,7 +9331,6 @@ components:
           type: array
           items:
             type: object
-            additionalProperties: false
             required: [routeId, routeGeneration, routeRevision, evidenceSHA256, model, active]
             properties:
               routeId: {type: string, minLength: 1, maxLength: 120}
@@ -9449,7 +9374,6 @@ components:
 
     PlatformInferenceCredentialMetadata:
       type: object
-      additionalProperties: false
       required: [id, label, route, revoked]
       properties:
         id: {type: string, format: uuid}
@@ -9495,7 +9419,6 @@ components:
 
     PlatformInferenceCredentialAssignmentMetadata:
       type: object
-      additionalProperties: false
       required: [id, groupId]
       properties:
         id: {type: string, format: uuid}
@@ -9503,7 +9426,6 @@ components:
 
     PlatformInferenceDefault:
       type: object
-      additionalProperties: false
       required: [revision]
       properties:
         revision: {type: string, format: uuid}
@@ -9520,7 +9442,6 @@ components:
 
     PlatformInferenceDefaultTeamPage:
       type: object
-      additionalProperties: false
       required: [defaultRevision, teams]
       properties:
         defaultRevision: {type: string, format: uuid}
@@ -9536,7 +9457,6 @@ components:
 
     PlatformInferenceDefaultTeam:
       type: object
-      additionalProperties: false
       required: [groupId, name, grantSequence, eligible]
       properties:
         groupId: {type: string, format: uuid}
@@ -9555,7 +9475,6 @@ components:
 
     PlatformInferenceDefaultEligibility:
       type: object
-      additionalProperties: false
       required: [defaultRevision, grantSequence, eligible]
       properties:
         defaultRevision: {type: string, format: uuid}
@@ -9629,7 +9548,6 @@ components:
 
     GroupInferenceCredentialAssignment:
       type: object
-      additionalProperties: false
       required: [id, versionId, label]
       properties:
         id: {type: string, format: uuid}
@@ -9638,7 +9556,6 @@ components:
 
     InferenceCredentialSelection:
       type: object
-      additionalProperties: false
       required: [supportsTeamOwnedCredential, choices]
       properties:
         supportsTeamOwnedCredential:
@@ -9661,13 +9578,11 @@ components:
 
     InferenceCredentialSelectionEpoch:
       type: object
-      additionalProperties: false
       properties:
         credentialSelectionId: {type: string, format: uuid}
 
     InferenceConnectionMetadata:
       type: object
-      additionalProperties: false
       required: [connectionId, routeId, label, status]
       properties:
         connectionId: {type: string, format: uuid}
@@ -9756,7 +9671,6 @@ components:
 
     InferencePolicyApproval:
       type: object
-      additionalProperties: false
       required: [approvalId, purpose, routeGeneration, routeRevision, evidenceSHA256, validFrom, validUntil]
       properties:
         approvalId: {type: string, format: uuid}
@@ -9769,7 +9683,6 @@ components:
 
     InferenceConnectionCheckResult:
       type: object
-      additionalProperties: false
       required: [outcome]
       properties:
         outcome:

@@ -24,6 +24,7 @@ typeOverrides:
     CollectionOmissionResult: TroveAPITypes.CollectionOmissionOutcome
     DeliveryProblem: TroveAPITypes.DeliveryProblem
     EventBatchResult: TroveAPITypes.EventBatchOutcome
+    TaskOutcomeReceipt: TroveAPITypes.TaskOutcomeReceipt
     InformationalContent: TroveAPITypes.InformationalContent
     InformationalComponentData: GroveLocalization.LocalizationsDictionary<TroveAPITypes.InformationalContent>
     QuestionnaireContent: TroveAPITypes.QuestionnaireContent
