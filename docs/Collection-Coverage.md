@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 # Collection Coverage
 
 This page lists every row of the HealthKit, SensorKit and connected-provider inventories in Grove
-revision `d0f5068f7b77b365b5298a2ec7345302284fee31` with the coverage Trove provides. `CollectionCoverageTests` computes it
+revision `b0efc738a8c03fa0be50ac0c55cb0a1a415cd36d` with the coverage Trove provides. `CollectionCoverageTests` computes it
 from the capabilities the server enables and fails when this page differs. Regenerate it with:
 
 ```sh

@@ -690,7 +690,7 @@
 			repositoryURL = "https://github.com/SchmiedmayerLab/Grove.git";
 			requirement = {
 				kind = revision;
-				revision = c5d4f1149ccc637294ab9d8007747ac591e29922;
+				revision = b0efc738a8c03fa0be50ac0c55cb0a1a415cd36d;
 			};
 		};
 		DFBAF4732FA5300000CCAEAA /* XCRemoteSwiftPackageReference "swift-openapi-runtime" */ = {
