@@ -133,7 +133,8 @@ extension StudyDataQuery {
             return .init(page: page, grants: [], enrollments: enrollments)
         }
         // Keyed by the page's nodes, so neither query computes the study's complete eligible set.
-        let eligible = Self.eligibleOutputs(studyID: studyID, versions: versions, on: sql, matching: "n.id IN (\(binds: ids))")
+        let selected = page.filter?.predicate(on: sql) ?? "TRUE"
+        let eligible = Self.eligibleOutputs(studyID: studyID, versions: versions, on: sql, matching: "\(selected) AND n.id IN (\(binds: ids))")
         let current = try await Self.outputs(eligible, on: sql)
         guard current == page.outputs else { throw Self.changedPage }
         let grants = try await exactGrants(studyID: studyID, matching: "g.node_id IN (\(binds: ids))", eligible: eligible, on: sql)

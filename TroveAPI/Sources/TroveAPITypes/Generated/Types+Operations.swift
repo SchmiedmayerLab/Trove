@@ -4689,7 +4689,7 @@ public enum Operations {
     }
     /// Read an authorized page of derived study data
     ///
-    /// Requires interactive researcher identity, researcher or admin membership, and explicit data-reader membership in the study's group. Admin and audit-reader membership alone do not authorize clinical data access. Selects each granted point output once, with current versions by default. History includes superseded versions with isCurrent false; neither mode includes withdrawn or retracted data. Enrollment end alone preserves history. Each record is a derived FHIR collection Bundle with exact clinical numeric tokens, study-specific subject/context and derivation Provenance. It is not the original custody Bundle. Original profile names describe source lineage, not conformance claims for derived resources. Records are Base64 encoded to prevent JSON clients from rounding FHIR numeric values. The server holds the current-authority fence through committed disclosure intent. A page contains up to 100 records and 1024 outputs, without splitting a record. The configured response budget defaults to 24 MiB and cannot exceed 96 MiB of encoded response data; a byte-capacity failure returns no partial page. Request fewer records to reduce page size. before is an opaque cursor scoped to this study and version view, not an authorization token. Changed eligibility can require restarting from the first page. Newly attributed historical data also requires a fresh first page. This is a live view, not a frozen dataset snapshot. Device unit identifiers are withheld from a record unless every grant of this study for the record comes from a publication that receives them; the derivation Provenance then names the withholding policy.
+    /// Requires interactive researcher identity, researcher or admin membership, and explicit data-reader membership in the study's group. Admin and audit-reader membership alone do not authorize clinical data access. Selects each granted point output once, with current versions by default. History includes superseded versions with isCurrent false; neither mode includes withdrawn or retracted data. Enrollment end alone preserves history. Each record is a derived FHIR collection Bundle with exact clinical numeric tokens, study-specific subject/context and derivation Provenance. It is not the original custody Bundle. Original profile names describe source lineage, not conformance claims for derived resources. Records are Base64 encoded to prevent JSON clients from rounding FHIR numeric values. The server holds the current-authority fence through committed disclosure intent. A page contains up to 100 records and 1024 outputs, without splitting a record. The configured response budget defaults to 24 MiB and cannot exceed 96 MiB of encoded response data; a byte-capacity failure returns no partial page. Request fewer records to reduce page size. before is an opaque cursor scoped to this study and version view, not an authorization token. Changed eligibility can require restarting from the first page. Newly attributed historical data also requires a fresh first page. This is a live view, not a frozen dataset snapshot. Observation mode selects Observation resources. A source or coding filter also enables Observation mode. Primary coding matches the exact system and code. A component code does not select its parent panel. Start from the first page when changing the filters. Device unit identifiers are withheld from a record unless every grant of this study for the record comes from a publication that receives them; the derivation Provenance then names the withholding policy.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/data`.
@@ -4718,20 +4718,46 @@ public enum Operations {
                 public var before: Swift.String?
                 /// - Remark: Generated from `#/paths/studies/{studyId}/data/GET/query/versions`.
                 public var versions: Components.Schemas.StudyDataVersions?
+                /// - Remark: Generated from `#/paths/studies/{studyId}/data/GET/query/observationsOnly`.
+                public var observationsOnly: Swift.Bool?
+                /// Match the server-registered repository of the Observation.
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/data/GET/query/sourceRepository`.
+                public var sourceRepository: Components.Schemas.StudyDataSourceRepository?
+                /// Exact primary Observation coding system. Requires code. The decoded query value is limited to 512 UTF-8 bytes. Percent-encode non-ASCII characters in the absolute URI.
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/data/GET/query/codeSystem`.
+                public var codeSystem: Swift.String?
+                /// Exact primary Observation code. Requires codeSystem. The decoded query value is limited to 512 UTF-8 bytes.
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/data/GET/query/code`.
+                public var code: Swift.String?
                 /// Creates a new `Query`.
                 ///
                 /// - Parameters:
                 ///   - limit:
                 ///   - before:
                 ///   - versions:
+                ///   - observationsOnly:
+                ///   - sourceRepository: Match the server-registered repository of the Observation.
+                ///   - codeSystem: Exact primary Observation coding system. Requires code. The decoded query value is limited to 512 UTF-8 bytes. Percent-encode non-ASCII characters in the absolute URI.
+                ///   - code: Exact primary Observation code. Requires codeSystem. The decoded query value is limited to 512 UTF-8 bytes.
                 public init(
                     limit: Swift.Int? = nil,
                     before: Swift.String? = nil,
-                    versions: Components.Schemas.StudyDataVersions? = nil
+                    versions: Components.Schemas.StudyDataVersions? = nil,
+                    observationsOnly: Swift.Bool? = nil,
+                    sourceRepository: Components.Schemas.StudyDataSourceRepository? = nil,
+                    codeSystem: Swift.String? = nil,
+                    code: Swift.String? = nil
                 ) {
                     self.limit = limit
                     self.before = before
                     self.versions = versions
+                    self.observationsOnly = observationsOnly
+                    self.sourceRepository = sourceRepository
+                    self.codeSystem = codeSystem
+                    self.code = code
                 }
             }
             public var query: Operations.GetStudyData.Input.Query

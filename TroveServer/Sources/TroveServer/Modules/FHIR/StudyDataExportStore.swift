@@ -20,6 +20,7 @@ struct StudyDataExportStore {
         let id: UUID
         let projection: StudyExportProjection
         let outputs: [Components.Schemas.StudyDataOutput]
+        let sourceRepository: Components.Schemas.StudyDataSourceRepository?
     }
 
     static let maximumResponseBytes = StudyExportLimits.maximumPageBytes
@@ -47,14 +48,18 @@ struct StudyDataExportStore {
         evidence: StudyDataFence,
         recordedAt: Date = Date()
     ) async throws -> Components.Schemas.StudyDataPage {
+        let repositories = evidence.page.filter == nil ? [:] : try await sourceRepositories(for: evidence.page.outputs)
         var records: [Components.Schemas.StudyDataRecord] = []
         // Reserve the bounded page envelope and record-array punctuation before retaining records.
         var encodedBytes = 1024
-        try await forEachRecord(studyID: studyID, versions: versions, evidence: evidence, recordedAt: recordedAt) { _, projected in
+        try await forEachRecord(studyID: studyID, versions: versions, evidence: evidence, recordedAt: recordedAt) { outputs, projected in
             guard projected.projection.count <= StudyPointExport.maximumEntries else { throw StudyProjectionJSON.Failure.outputTooLarge }
             let bytes = try projected.projection.encoded(maximumBytes: limits.bundleBytes)
             let record = Components.Schemas.StudyDataRecord(
-                id: projected.id.uuidString, bundleBase64: bytes.base64EncodedString(), outputs: projected.outputs
+                id: projected.id.uuidString,
+                bundleBase64: bytes.base64EncodedString(),
+                sourceRepository: projected.sourceRepository ?? outputs.first.flatMap { repositories[$0.sourceID] },
+                outputs: projected.outputs
             )
             let size = try JSONEncoder().encode(record).count
             guard size <= limits.pageBytes - encodedBytes else { throw StudyProjectionJSON.Failure.outputTooLarge }
@@ -71,6 +76,32 @@ struct StudyDataExportStore {
         )
         guard try JSONEncoder().encode(page).count <= limits.pageBytes else { throw StudyProjectionJSON.Failure.outputTooLarge }
         return page
+    }
+
+    private func sourceRepositories(
+        for outputs: [StudyDataQuery.Output]
+    ) async throws -> [UUID: Components.Schemas.StudyDataSourceRepository] {
+        guard database.inTransaction else { throw AuditError.transactionRequired }
+        let sources = Set(outputs.map(\.sourceID))
+        guard !sources.isEmpty else {
+            return [:]
+        }
+        guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        let rows = try await sql.raw("""
+            SELECT id, repository_kind FROM source_bindings WHERE id IN (\(binds: Array(sources)))
+            """)
+            .all()
+        let repositories = try Dictionary(uniqueKeysWithValues: rows.map { row in
+            let kind = try row.decode(column: "repository_kind", as: String.self)
+            guard let repository = Components.Schemas.StudyDataSourceRepository(rawValue: kind) else {
+                throw ServerError.internalServerError("Study data source repository is unavailable")
+            }
+            return (try row.decode(column: "id", as: UUID.self), repository)
+        })
+        guard repositories.count == sources.count else {
+            throw ServerError.internalServerError("Study data source repository is unavailable")
+        }
+        return repositories
     }
 
     /// Visits logical records in fence order without assembling a response page.
@@ -127,9 +158,15 @@ struct StudyDataExportStore {
             )
         }
         let event = try await retainedEvent(id: first.eventID, forStudyDisclosure: true)
-        if let lineage = event.frozenTaskLineage {
-            guard Set(ordered.map(\.nodeID)) == Set(outputs.map(\.nodeID)) else { throw ServerError.forbidden }
-            try lineage.requireScope(outputs: outputs, grants: ordered, study: studyID)
+        let taskRepository = try Self.taskRepository(event, outputs: outputs, grants: ordered, studyID: studyID)
+        if let coding = evidence.page.filter?.coding {
+            let matchingOutputs = event.outputs.filter { output in
+                output.codeSystem.utf8.elementsEqual(coding.system.utf8) && output.code.utf8.elementsEqual(coding.code.utf8)
+            }
+            let matchingURLs = Set(matchingOutputs.map(\.fullURL))
+            guard outputs.allSatisfy({ matchingURLs.contains($0.fullURL) }) else {
+                throw ServerError.internalServerError("Study data integrity check failed")
+            }
         }
         for grant in ordered {
             guard let output = nodes[grant.nodeID] else { throw ServerError.unexpectedError }
@@ -142,7 +179,7 @@ struct StudyDataExportStore {
             grants.first { $0.outputFullURL == address }?.id
         }
         var context = try identities.context(enrollmentID: enrollment.id, endsAt: enrollment.endsAt, recordedAt: recordedAt)
-        context.filtersClinicalOutputs = event.frozenTaskLineage != nil
+        context.filtersClinicalOutputs = evidence.page.filter != nil || taskRepository != nil
         let result = try StudyPointExport.build(
             event,
             grants: grants,
@@ -150,7 +187,7 @@ struct StudyDataExportStore {
             receivesDeviceUnitIdentifiers: receivesDeviceUnitIdentifiers,
             recordingURLs: recordingURLs
         )
-        return try Self.record(result, outputs: outputs)
+        return try Self.record(result, outputs: outputs, sourceRepository: taskRepository)
     }
 
     func retainedEvent(id: UUID, forStudyDisclosure: Bool = false) async throws -> ValidatedExchangeEvent {
@@ -179,6 +216,20 @@ struct StudyDataExportStore {
 
 
 extension StudyDataExportStore {
+    private static func taskRepository(
+        _ event: ValidatedExchangeEvent, outputs: [StudyDataQuery.Output], grants: [StudyDataFence.Grant], studyID: UUID
+    ) throws -> Components.Schemas.StudyDataSourceRepository? {
+        guard let lineage = event.frozenTaskLineage else {
+            return nil
+        }
+        guard Set(grants.map(\.nodeID)) == Set(outputs.map(\.nodeID)) else { throw ServerError.forbidden }
+        try lineage.requireScope(outputs: outputs, grants: grants, study: studyID)
+        guard let repository = Components.Schemas.StudyDataSourceRepository(rawValue: SourceRepositoryKind.questionnaireResponse.rawValue) else {
+            throw ServerError.unexpectedError
+        }
+        return repository
+    }
+
     /// Each recording links through the grant that `grant` selects for its output.
     static func recordingURLs(
         _ event: ValidatedExchangeEvent, studyID: UUID, versions: StudyDataQuery.Versions, grant: (String) -> UUID?
@@ -192,12 +243,16 @@ extension StudyDataExportStore {
         return recordingURLs
     }
 
-    static func record(_ result: StudyPointExport.Result, outputs: [StudyDataQuery.Output]) throws -> ProjectedRecord {
+    static func record(
+        _ result: StudyPointExport.Result,
+        outputs: [StudyDataQuery.Output],
+        sourceRepository: Components.Schemas.StudyDataSourceRepository? = nil
+    ) throws -> ProjectedRecord {
         let lineage = Dictionary(uniqueKeysWithValues: result.sourceEntries.map { ($0.originalFullURL, $0) })
         let selected: [Components.Schemas.StudyDataOutput] = try outputs.map { output in
             guard let entry = lineage[output.fullURL] else { throw ServerError.unexpectedError }
             return .init(fullUrl: entry.derivedFullURL, isCurrent: output.isCurrent, sourceProfiles: entry.sourceProfiles)
         }
-        return .init(id: result.id, projection: result.projection, outputs: selected)
+        return .init(id: result.id, projection: result.projection, outputs: selected, sourceRepository: sourceRepository)
     }
 }

@@ -691,6 +691,10 @@ paths:
         not an authorization token. Changed eligibility can require restarting from
         the first page. Newly attributed historical data also requires a fresh first
         page. This is a live view, not a frozen dataset snapshot.
+        Observation mode selects Observation resources. A source or coding filter also
+        enables Observation mode. Primary coding matches the exact system and code.
+        A component code does not select its parent panel. Start from the first page
+        when changing the filters.
         Device unit identifiers are withheld from a record unless every grant of this
         study for the record comes from a publication that receives them; the
         derivation Provenance then names the withholding policy.
@@ -712,6 +716,34 @@ paths:
           in: query
           schema:
             $ref: '#/components/schemas/StudyDataVersions'
+        - name: observationsOnly
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: sourceRepository
+          in: query
+          description: Match the server-registered repository of the Observation.
+          schema:
+            $ref: '#/components/schemas/StudyDataSourceRepository'
+        - name: codeSystem
+          in: query
+          description: >-
+            Exact primary Observation coding system. Requires code.
+            The decoded query value is limited to 512 UTF-8 bytes.
+            Percent-encode non-ASCII characters in the absolute URI.
+          schema:
+            type: string
+            format: uri
+            minLength: 1
+        - name: code
+          in: query
+          description: >-
+            Exact primary Observation code. Requires codeSystem.
+            The decoded query value is limited to 512 UTF-8 bytes.
+          schema:
+            type: string
+            minLength: 1
       responses:
         '200':
           description: Derived study data after committed disclosure intent
@@ -4980,8 +5012,14 @@ components:
           items:
             type: string
 
+    StudyDataSourceRepository:
+      type: string
+      description: Registered clinical repository kind.
+      enum: [healthkit, sensorkit, withings, oura, google-health-api, questionnaire-response]
+
     StudyDataRecord:
       type: object
+      description: One derived FHIR Bundle. Live Observation responses also identify its registered source repository.
       required: [id, bundleBase64, outputs]
       properties:
         id:
@@ -4992,6 +5030,8 @@ components:
           type: string
           maxLength: 89478488
           description: Base64 encoded FHIR R4 collection Bundle. The configured decoded budget defaults to 16 MiB and cannot exceed 64 MiB.
+        sourceRepository:
+          $ref: '#/components/schemas/StudyDataSourceRepository'
         outputs:
           type: array
           minItems: 1

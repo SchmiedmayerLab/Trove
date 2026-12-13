@@ -12,14 +12,14 @@ import TroveAPIServer
 
 extension StudyService {
     func dataPage(
-        studyID: UUID, versions: StudyDataQuery.Versions, before: UUID?, limit: Int
+        studyID: UUID, versions: StudyDataQuery.Versions, before: UUID?, limit: Int, filter: StudyDataQuery.ObservationFilter? = nil
     ) async throws -> Components.Schemas.StudyDataPage {
         let actor = try AuthContext.checkIsResearcher()
         _ = try await authorizationService.checkResearcherHasStudyDataAccess(studyID, actor: actor, on: repository.database)
         guard !repository.database.inTransaction else { throw AuditError.disclosureInsideTransaction }
         return try await repository.database.transaction { transaction in
             let query = StudyDataQuery(database: transaction)
-            let candidates = try await query.page(studyID: studyID, versions: versions, before: before, limit: limit)
+            let candidates = try await query.page(studyID: studyID, versions: versions, before: before, limit: limit, filter: filter)
             let evidence = try await query.fence(candidates, studyID: studyID, versions: versions)
             // Admission locks participant/enrollment before inserting study-referencing grants.
             // Do not invert that order by locking the study before waiting for those owners.

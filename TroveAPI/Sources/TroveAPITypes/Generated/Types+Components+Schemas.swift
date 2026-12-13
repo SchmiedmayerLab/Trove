@@ -561,6 +561,19 @@ extension Components {
                 case sourceProfiles
             }
         }
+        /// Registered clinical repository kind.
+        ///
+        /// - Remark: Generated from `#/components/schemas/StudyDataSourceRepository`.
+        @frozen public enum StudyDataSourceRepository: String, Codable, Hashable, Sendable, CaseIterable {
+            case healthkit = "healthkit"
+            case sensorkit = "sensorkit"
+            case withings = "withings"
+            case oura = "oura"
+            case googleHealthApi = "google-health-api"
+            case questionnaireResponse = "questionnaire-response"
+        }
+        /// One derived FHIR Bundle. Live Observation responses also identify its registered source repository.
+        ///
         /// - Remark: Generated from `#/components/schemas/StudyDataRecord`.
         public struct StudyDataRecord: Codable, Hashable, Sendable {
             /// Newly assigned derived Bundle identity, not the retained source record identity.
@@ -571,6 +584,8 @@ extension Components {
             ///
             /// - Remark: Generated from `#/components/schemas/StudyDataRecord/bundleBase64`.
             public var bundleBase64: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyDataRecord/sourceRepository`.
+            public var sourceRepository: Components.Schemas.StudyDataSourceRepository?
             /// - Remark: Generated from `#/components/schemas/StudyDataRecord/outputs`.
             public var outputs: [Components.Schemas.StudyDataOutput]
             /// Creates a new `StudyDataRecord`.
@@ -578,19 +593,23 @@ extension Components {
             /// - Parameters:
             ///   - id: Newly assigned derived Bundle identity, not the retained source record identity.
             ///   - bundleBase64: Base64 encoded FHIR R4 collection Bundle. The configured decoded budget defaults to 16 MiB and cannot exceed 64 MiB.
+            ///   - sourceRepository:
             ///   - outputs:
             public init(
                 id: Swift.String,
                 bundleBase64: Swift.String,
+                sourceRepository: Components.Schemas.StudyDataSourceRepository? = nil,
                 outputs: [Components.Schemas.StudyDataOutput]
             ) {
                 self.id = id
                 self.bundleBase64 = bundleBase64
+                self.sourceRepository = sourceRepository
                 self.outputs = outputs
             }
             public enum CodingKeys: String, CodingKey {
                 case id
                 case bundleBase64
+                case sourceRepository
                 case outputs
             }
         }

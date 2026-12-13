@@ -20,6 +20,27 @@ struct WorkoutStudyDataTests {
         try await Self.exerciseDisclosure(fullValidation: false)
     }
 
+    @Test
+    func workoutCodingFilterDisclosesOnlyTheSessionAndItsContext() async throws {
+        try await TestApp.withApp(token: StudyDataFixture.reader) { app, bearer in
+            let fixture = try await Self.prepare(on: app)
+            let event = try await Self.event(source: fixture.source, app: app, fullValidation: false)
+            let session = try #require(event.outputs.first { $0.profile == CollectionObservationProfile.workout.rawValue })
+            _ = try await Self.accept(event, fixture: fixture, app: app)
+
+            let study = fixture.studyIDs[0]
+            let scoped = try await Self.page(study, token: bearer, app: app, query: [
+                .init(name: "codeSystem", value: session.codeSystem),
+                .init(name: "code", value: session.code)
+            ])
+            try Self.verifyScopedSession(scoped, session: session)
+
+            let unfiltered = try await Self.page(study, token: bearer, app: app)
+            try Self.verify(unfiltered, event: event, fixture: fixture, index: 0)
+            #expect(try await StudyDataFixture.disclosureCount(on: app.db) == 2)
+        }
+    }
+
     @Test(.enabled(
         if: ProcessInfo.processInfo.environment["TROVE_TEST_VALIDATOR_ASSETS"] != nil,
         "Requires the isolated, pinned full-validation integration setup"
@@ -120,10 +141,13 @@ extension WorkoutStudyDataTests {
         return try FHIRPointProjection.project(validatedBytes: bytes, validatorIdentity: identity)
     }
 
-    private static func page(_ study: UUID, token: String?, app: Application) async throws -> Components.Schemas.StudyDataPage {
-        let response = try await app.testing().sendRequest(
-            .GET, "\(apiBasePath)/studies/\(study)/data?limit=1", beforeRequest: { $0.bearerAuth(token) }
-        )
+    private static func page(
+        _ study: UUID, token: String?, app: Application, query: [URLQueryItem] = []
+    ) async throws -> Components.Schemas.StudyDataPage {
+        var url = URLComponents()
+        url.path = "\(apiBasePath)/studies/\(study)/data"
+        url.queryItems = [.init(name: "limit", value: "1")] + query
+        let response = try await app.testing().sendRequest(.GET, #require(url.string), beforeRequest: { $0.bearerAuth(token) })
         #expect(response.status == .ok && response.headers.first(name: .cacheControl) == "no-store")
         return try response.content.decode(Components.Schemas.StudyDataPage.self)
     }
@@ -162,9 +186,56 @@ extension WorkoutStudyDataTests {
         #expect(resources.contains { $0["resourceType"] as? String == "Device" })
     }
 
+    private static func verifyScopedSession(
+        _ page: Components.Schemas.StudyDataPage, session: ValidatedExchangeEvent.Output
+    ) throws {
+        #expect(page.records.count == 1)
+        let record = try #require(page.records.first)
+        #expect(record.outputs.count == 1)
+        let output = try #require(record.outputs.first)
+        #expect(output.sourceProfiles.contains(session.profile))
+        let entries = try bundleEntries(#require(Data(base64Encoded: record.bundleBase64)))
+        let addresses = Set(entries.compactMap { $0["fullUrl"] as? String })
+        #expect(addresses.count == entries.count)
+        let resources = entries.compactMap { $0["resource"] as? [String: Any] }
+        #expect(resources.count == entries.count)
+        let types = resources.compactMap { $0["resourceType"] as? String }
+        #expect(types.count == resources.count)
+        #expect(Set(types) == ["Observation", "Device", "Provenance", "ResearchStudy", "ResearchSubject", "PlanDefinition"])
+        let observations = resources.filter { $0["resourceType"] as? String == "Observation" }
+        #expect(observations.count == 1)
+        let observation = try #require(observations.first)
+        let selected = try #require(entries.first { $0["fullUrl"] as? String == output.fullUrl })
+        #expect((selected["resource"] as? [String: Any])?["resourceType"] as? String == "Observation")
+        let concept = try #require(observation["code"] as? [String: Any])
+        let coding = try #require(concept["coding"] as? [[String: Any]])
+        #expect(coding.contains { $0["system"] as? String == session.codeSystem && $0["code"] as? String == session.code })
+        #expect(observation["hasMember"] == nil)
+        let linkedAddresses = references(in: resources)
+        #expect(linkedAddresses.contains(output.fullUrl))
+        #expect(linkedAddresses.isSubset(of: addresses))
+    }
+
+    private static func references(in value: Any) -> Set<String> {
+        if let object = value as? [String: Any] {
+            return object.reduce(into: []) { result, member in
+                if member.key == "reference", let address = member.value as? String { result.insert(address) }
+                result.formUnion(references(in: member.value))
+            }
+        }
+        if let array = value as? [Any] {
+            return array.reduce(into: []) { $0.formUnion(references(in: $1)) }
+        }
+        return []
+    }
+
     private static func sourceResources(_ bytes: Data) throws -> [[String: Any]] {
+        try bundleEntries(bytes).compactMap { $0["resource"] as? [String: Any] }
+    }
+
+    private static func bundleEntries(_ bytes: Data) throws -> [[String: Any]] {
         let bundle = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
-        return try #require(bundle["entry"] as? [[String: Any]]).compactMap { $0["resource"] as? [String: Any] }
+        return try #require(bundle["entry"] as? [[String: Any]])
     }
 
     private static func canonical(_ value: Any?) throws -> Data {

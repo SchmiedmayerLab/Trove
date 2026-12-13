@@ -58,7 +58,8 @@ struct FrozenExportFileTests {
                 #"{"fullUrl":"urn:uuid:observation","resource":{"id":"o1","resourceType":"Observation","subject":{"reference":"urn:uuid:patient"}}}"#,
                 #"{"fullUrl":"urn:uuid:patient","resource":{"id":"p1","resourceType":"Patient"}}"#
             ]),
-            outputs: [try decode(#"{"fullUrl":"urn:uuid:observation","isCurrent":true,"sourceProfiles":["profile"]}"#)]
+            outputs: [try decode(#"{"fullUrl":"urn:uuid:observation","isCurrent":true,"sourceProfiles":["profile"]}"#)],
+            sourceRepository: nil
         )
         try file.append(clinical: record, outputs: [output], header: header) { $0 == node ? [1] : [] }
         let task: TaskExportMember = try decode("""
@@ -214,7 +215,8 @@ extension FrozenExportFileTests {
             projection: try Self.projection((0..<2).map { #"{"fullUrl":"urn:uuid:o\#($0)","resource":{"id":"o\#($0)","resourceType":"Observation"}}"# }),
             outputs: try (0..<2).map { index in
                 try Self.decode(#"{"fullUrl":"urn:uuid:o\#(index)","isCurrent":\#(index == 0),"sourceProfiles":\#(String(decoding: JSONEncoder().encode(profiles[index]), as: UTF8.self))}"#)
-            }
+            },
+            sourceRepository: nil
         )
         let revisions = [nodes[0]: [1, 64, 65, 130], nodes[1]: [2]]
         try file.append(clinical: record, outputs: outputs, header: header) { revisions[$0] ?? [] }
