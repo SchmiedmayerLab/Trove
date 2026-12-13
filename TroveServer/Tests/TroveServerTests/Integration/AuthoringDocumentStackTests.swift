@@ -11,6 +11,8 @@ import Vapor
 
 
 struct AuthoringDocumentStackTests {
+    private static let memberships = ["/Test Group/admin", "/Test Group/data-reader", "/Test Group/principal-investigator"]
+
     @Test(.enabled(
         if: Environment.get("TROVE_TEST_AUTHORING_WORKER_SOCKET") != nil,
         "Requires the restricted authoring worker and official validator"
@@ -28,7 +30,12 @@ struct AuthoringDocumentStackTests {
             .appending(path: "../../../..", directoryHint: .isDirectory)
             .standardized
         let extractor = AuthoringExtractor(client: .shared, socket: socket)
-        try await TestApp.withApp(grantorAuthority: AuthoringJobTests.liveAuthority, authoringExtractor: extractor) { app, token in
+        let authority = GrantorAuthorityProvider { actor in
+            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: Self.memberships)
+        }
+        try await TestApp.withApp(
+            token: .researcher(groups: Self.memberships), grantorAuthority: authority, authoringExtractor: extractor
+        ) { app, token in
             _ = try await GroupFixtures.createGroup(on: app.db)
             let bearer = try #require(token)
             try await SyntheticStudyExportCLI.withConfigured(on: app) { cli in
