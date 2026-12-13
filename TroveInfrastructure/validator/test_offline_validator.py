@@ -130,6 +130,14 @@ class ExternalPackageTests(unittest.TestCase):
         self.assertEqual(status, 422)
         self.assert_not_evaluated(result, "VALIDATION_VAL_PROFILE_UNKNOWN_ERROR")
 
+    def test_pair_refuses_example_identifier_system_under_worker_url_policy(self):
+        resource = response()
+        resource["identifier"]["system"] = "https://study.example.org/fhir/NamingSystem/task-response"
+        status, result = self.validate(worker.ROUTES[2], pair(questionnaire(), resource))
+        self.assertEqual((status, result["status"]), (422, "invalid"))
+        self.assertTrue(any(item["severity"] == "error" and item["path"].startswith("QuestionnaireResponse.identifier")
+                            for item in result["diagnostics"]), result["diagnostics"])
+
     def test_external_extension_is_invalid(self):
         resource = questionnaire()
         resource["item"][0]["extension"] = [{"url": EXTERNAL_EXTENSION, "valueString": "synthetic"}]

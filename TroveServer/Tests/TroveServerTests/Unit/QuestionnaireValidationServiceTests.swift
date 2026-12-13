@@ -217,7 +217,7 @@ struct QuestionnaireValidationServiceTests {
         #expect(result.evidence == nil)
         let expected: [String: (rule: String, path: String)] = [
             "draft": ("status-active", "Questionnaire.status"),
-            "extension": ("extension-location", "Questionnaire.item[0].extension"),
+            "extension": ("item-extension", "Questionnaire.item[0].extension[0]"),
             "primitive": ("translation-only", "Questionnaire.item[0].text.extension[0]"),
             "modifier": ("modifier-extension", "Questionnaire.item[0].modifierExtension"),
             "valueset": ("answer-value-set", "Questionnaire.item[0].answerValueSet"),

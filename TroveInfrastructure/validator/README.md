@@ -5,15 +5,15 @@ SPDX-License-Identifier: MIT
 
 # Offline FHIR Validation
 
-This worker validates one exchange Bundle against the pinned Grove FHIR 0.9.0 contract. It runs the IG's own profile, graph and identity checks, then the official FHIR Validator against the complete local package closure. Trove separately authorizes the participant, source, supported output shape, consent and study attribution. A valid FHIR graph is not permission to store or disclose it.
+This worker validates one exchange Bundle against the pinned Grove FHIR contract.
+It runs the IG's own profile, graph and identity checks, then the official FHIR Validator against the complete local package closure.
+Trove separately authorizes the participant, source, supported output shape, consent and study attribution.
 
-`manifest.json` records the exact companion source revision, worker implementation, runtime images, Java validator and package archive checksums. The worker verifies its own implementation hash before startup. The eleven Grove guides in
-`snapshot/aa185b756bc707fdaf3d202fa69f8061df9c2d6d/` were built from that signed
-grove-fhir revision. Their FHIR package metadata declares version `0.9.0`.
-The manifest pins the complete compressed bytes of each archive. Local and CI builds
-use these same bytes. The [snapshot receipt](snapshot/aa185b756bc707fdaf3d202fa69f8061df9c2d6d/PROVENANCE.md)
-records the build inputs, checksums and upstream MIT license files. Each
-ImplementationGuide resource includes the upstream notices for its contents.
+[`manifest.json`](manifest.json) records the exact companion source revision, worker implementation, runtime images, Java validator and package archive checksums.
+The worker verifies its own implementation hash before startup.
+For a snapshot, `snapshot/<contractRevision>/PROVENANCE.md` records the build inputs, package version, checksums and upstream MIT license files.
+Local and CI builds use the same compressed archive bytes.
+Each ImplementationGuide resource includes the upstream notices for its contents.
 
 The manifest is the source for the active guide version and revision embedded in Trove's Swift clients and new study publications.
 Use `bash scripts/check validator-contract --write` after changing the guide pin.
@@ -109,6 +109,28 @@ The worker processes one request at a time, with a two-connection backlog and on
 
 A timeout, dead process or malformed engine response is never an admission result. An interrupted validation returns unavailable and discards its engine; a later request can start a replacement within the same deadline. The worker does not add a process pool, durable queue or general execution API. Measure throughput before increasing concurrency.
 
+### Private terminology inputs
+
+The private terminology draft refuses activation before opening the mount or starting Java. Its activation check requires evidence that the pinned Java server and pair subprocess can reach only the fixed local terminology endpoint and cannot fetch packages or resources externally.
+
+The fixed Java settings set `ignoreDefaultPackageServers` and declare only the loopback TX server. Java loads guides from checksum-verified archives and uses the prepared local package closure. Java 7.0.6 looks up unversioned terminology and extension packages before it loads the explicit guide archives. The package-server setting omits the default registries. Deployment isolation must deny the separate `build.fhir.org` lookup and any other external connection. Validate the exact startup and pair paths, including a missing-package control, before enabling the private worker.
+
+The input contract uses `VALIDATOR_PRIVATE_TERMINOLOGY=1` and a read-only `/run/trove-terminology` mount with `manifest.json`, `Loinc_2.83.db`, `ucum-essence.xml` and the files listed in `serviceInputs`. The deployment manifest has exactly these fields.
+
+- `schemaVersion` is the integer `1`.
+- `baseManifestSHA256` is the SHA-256 of the immutable validator asset manifest.
+- `loinc` and `ucum` each contain `version` and `sha256`. The editions are `2.83` and `2.2`. The UCUM digest must match the pinned root XML.
+- `serviceImage` is the approved terminology image's `sha256:` digest.
+- `serviceInputs` maps exactly `service-config.json`, `service-library.yml`, `service-packages.json`, `default-edition-policy.json` and `startup-recipe.json` to the SHA-256 of each file. Use the actual sidecar configuration and library files, package inventory and startup recipe from the deployment. The default-edition policy is `{"unversioned":{"http://loinc.org":"2.83","http://unitsofmeasure.org":"2.2"}}`.
+
+The validator identity in private mode is the SHA-256 of these exact deployment manifest bytes. Provision that identity independently on the Trove server. The worker verifies the mounted data and service input digests, and verifies exact code, system and version on unversioned readiness probes to `http://127.0.0.1:3000/tx/r4`. The deployment must attest the actual sidecar image, package inventory, config mounts and startup recipe, including any isolated working copy derived from the verified input, and enforce the network boundary. The worker supplies fixed Java settings with SSRF protection enabled. Keep private terminology files out of image layers, build contexts and release artifacts. Private-mode official authoring findings carry fixed messages and bounded structural paths. They omit validator prose and terminology displays.
+
+### Receipt exchange validation
+
+`POST /validate/task-observation-exchange` is reserved for the trusted receipt worker. Its caller verifies the published Questionnaire bytes against the receipt and supplies that Questionnaire first and the active Grove exchange Bundle second, using the same exact two-resource collection framing as pair validation. The validator checks that the exchange carries one QuestionnaireResponse naming the supplied canonical and version. The same scoped Java invocation validates both original documents and verifies both file-bound outcomes. A required check left unevaluated prevents admission.
+
+The compact acknowledgement includes `purpose: "task-observation-exchange"`, `valid`, `sha256`, `contractRevision` and `validatorIdentity`. The digest covers the complete framed request. Custody retains its separate digest of the emitted exchange bytes. The route requires private mode.
+
 ## Questionnaire Authoring
 
 `POST /validate/questionnaire` validates one Questionnaire against the same pinned
@@ -116,6 +138,9 @@ package closure. It requires the Grove Questionnaire profile claim, runs the IG'
 `validate_questionnaire` companion rules, then the official validator. It accepts
 no caller-selected packages, profiles, terminology servers or executable code.
 The existing `/validate` route remains restricted to exchange/retraction Bundles.
+Worker validation uses Java's normal URL policy. Use a study-specific synthetic
+identifier namespace for worker smoke tests. The guide's `-allow-example-urls true`
+option applies only to the separate published-fixture replay.
 
 `POST /validate/questionnaire-response` validates one QuestionnaireResponse against
 its exact Questionnaire with the official validator. The body is a collection Bundle
@@ -202,7 +227,7 @@ The exchange route's response is smaller than 2 KiB:
 {
   "valid": true,
   "sha256": "<digest of the exact request bytes>",
-  "contractRevision": "aa185b756bc707fdaf3d202fa69f8061df9c2d6d",
+  "contractRevision": "<companion source revision from manifest.json>",
   "validatorIdentity": "sha256:<manifest digest>"
 }
 ```

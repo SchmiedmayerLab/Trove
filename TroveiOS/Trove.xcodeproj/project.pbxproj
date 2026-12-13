@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		DFAA0001000000000000A010 /* Home Vitals Questionnaire in Resources */ = {isa = PBXBuildFile; fileRef = DFAA0001000000000000A011 /* Home Vitals Questionnaire */; };
 		DFAA0001000000000000A00F /* GroveLocalStorage in Frameworks */ = {isa = PBXBuildFile; productRef = DFAA0001000000000000A00E /* GroveLocalStorage */; };
 		DFAA0001000000000000A00D /* GroveSensorKit in Frameworks */ = {isa = PBXBuildFile; productRef = DFAA0001000000000000A00C /* GroveSensorKit */; };
 		DFAA0001000000000000A00B /* TroveSensorKit in Frameworks */ = {isa = PBXBuildFile; productRef = DFAA0001000000000000A00A /* TroveSensorKit */; };
@@ -50,6 +51,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		DFAA0001000000000000A011 /* Home Vitals Questionnaire */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = questionnaire.json; path = ../TroveServer/Tests/TroveServerTests/Resources/HomeVitals/questionnaire.json; sourceTree = SOURCE_ROOT; };
 		DFBAF3E12FA4785200CCAEAA /* Trove.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Trove.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		DFBAF3EE2FA4785300CCAEAA /* TroveTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TroveTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		DFBAF3F82FA4785300CCAEAA /* TroveUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TroveUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -127,6 +129,7 @@
 				DFBAF3E32FA4785200CCAEAA /* Trove */,
 				DFBAF3F12FA4785300CCAEAA /* TroveTests */,
 				DFBAF3FB2FA4785300CCAEAA /* TroveUITests */,
+				DFAA0001000000000000A011 /* Home Vitals Questionnaire */,
 				DFBAF3E22FA4785200CCAEAA /* Products */,
 			);
 			sourceTree = "<group>";
@@ -301,6 +304,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				DFAA0001000000000000A010 /* Home Vitals Questionnaire in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -686,7 +690,7 @@
 			repositoryURL = "https://github.com/SchmiedmayerLab/Grove.git";
 			requirement = {
 				kind = revision;
-				revision = d0f5068f7b77b365b5298a2ec7345302284fee31;
+				revision = c5d4f1149ccc637294ab9d8007747ac591e29922;
 			};
 		};
 		DFBAF4732FA5300000CCAEAA /* XCRemoteSwiftPackageReference "swift-openapi-runtime" */ = {

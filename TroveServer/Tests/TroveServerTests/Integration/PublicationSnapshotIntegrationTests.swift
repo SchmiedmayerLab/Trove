@@ -323,6 +323,8 @@ extension PublicationSnapshotIntegrationTests {
             let published = try await PublishedStudyFixtures.createPublishedStudy(on: app.db, studyId: studyID, revision: 1)
             let language = try #require(LanguageTag(rawValue: "en-US"))
             let service = app.grove[PublishedStudyService.self]
+            let boundSubject = try StudyDataIdentifiers(studyID: studyID).subject(enrollmentID: UUID())
+            let subject = Components.Schemas.TaskSubjectIdentifier(system: boundSubject.system.rawValue, value: boundSubject.value)
             for (publicationID, artifactID) in [(UUID(), published.artifactID), (try published.requireId(), UUID())] {
                 let instrument = PublishedStudyService.TaskInstrument(
                     studyID: studyID,
@@ -334,11 +336,11 @@ extension PublicationSnapshotIntegrationTests {
                     sha256: FHIRValidationClient.digest(Data())
                 )
                 await #expect {
-                    try await service.checkTaskResponse(instrument: instrument, sessionLanguage: language, response: Data())
+                    try await service.checkTaskResponse(instrument: instrument, sessionLanguage: language, subject: subject, response: Data())
                 } throws: { ($0 as? ServerError)?.status == .internalServerError }
                 let oversized = Data(repeating: 0, count: FHIRValidationClient.maximumBytes + 1)
                 await #expect {
-                    try await service.checkTaskResponse(instrument: instrument, sessionLanguage: language, response: oversized)
+                    try await service.checkTaskResponse(instrument: instrument, sessionLanguage: language, subject: subject, response: oversized)
                 } throws: { ($0 as? ServerError)?.status == .contentTooLarge }
             }
             #expect(await storage.downloads.isEmpty)

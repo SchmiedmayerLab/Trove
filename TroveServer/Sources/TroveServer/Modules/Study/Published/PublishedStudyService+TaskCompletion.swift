@@ -20,11 +20,11 @@ extension PublishedStudyService {
 
     /// Runs outside the enrollment transaction. Acceptance rechecks the occurrence and session against these inputs.
     ///
-    /// Grove's pair rules check the response against the exact published Questionnaire bytes. The reusable validator
-    /// engine then checks the response's own structure, as for other participant events; it throws when the engine
-    /// rejects the bytes or is unavailable.
+    /// Grove's pair rules check the response against the exact published Questionnaire bytes. Task admission then binds
+    /// attribution to the session subject, and the reusable validator checks the original response's profile. The
+    /// validator throws when it rejects the bytes or is unavailable.
     func checkTaskResponse(
-        instrument: TaskInstrument, sessionLanguage: LanguageTag, response: Data
+        instrument: TaskInstrument, sessionLanguage: LanguageTag, subject: Components.Schemas.TaskSubjectIdentifier, response: Data
     ) async throws -> QuestionnaireResponseValidationService.Result {
         guard response.count <= FHIRValidationClient.maximumBytes else { throw TaskResultEvidence.tooLarge }
         guard let publication = try await repository.find(studyId: instrument.studyID, revision: instrument.revision),
@@ -38,6 +38,11 @@ extension PublishedStudyService {
         guard result.status == .valid else {
             return result
         }
+        try TaskResponseAttribution.check(
+            response,
+            requiresAuthor: TaskQuestionnaireExtraction.isSupported(questionnaire),
+            subject: (subject.system, subject.value)
+        )
         do {
             _ = try await validationService.validator.validateResponseStructure(response)
         } catch let error as ServerError where error.status == .unprocessableContent {

@@ -66,7 +66,7 @@ struct QuestionnaireResponseValidationTests {
     }
 
     /// A completed German response to the German fixture, changed by `mismatch`.
-    static func response(_ mismatch: Mismatch? = nil) throws -> Data {
+    static func response(_ mismatch: Mismatch? = nil, subject: Components.Schemas.TaskSubjectIdentifier? = nil) throws -> Data {
         var visited: [String: Any] = ["linkId": "visited", "answer": [["valueBoolean": true]]]
         var resource: [String: Any] = [
             "resourceType": "QuestionnaireResponse",
@@ -79,6 +79,9 @@ struct QuestionnaireResponseValidationTests {
             "subject": ["reference": "Patient/synthetic"],
             "authored": "2026-08-19T12:00:00-07:00"
         ]
+        if let subject {
+            resource["subject"] = ["type": "Patient", "identifier": ["system": subject.system, "value": subject.value]]
+        }
         if mismatch == .answerType {
             visited["answer"] = [["valueString": "yes"]]
         }
@@ -240,7 +243,6 @@ extension QuestionnaireResponseValidationTests {
             try #require(published.status == .created)
             let publishedID = try published.content.decode(Components.Schemas.PublishedStudyResponse.self).id
             let revision = try #require(try await PublishedStudy.find(UUID(uuidString: publishedID), on: app.db))
-            let componentID = try component.requireId()
             try await Self.editDraft(original, study: study, component: component, app: app, token: token)
 
             let service = app.grove[PublishedStudyService.self]
@@ -249,15 +251,19 @@ extension QuestionnaireResponseValidationTests {
                 publicationID: try revision.requireId(),
                 revision: revision.revision,
                 artifactID: revision.artifactID,
-                componentID: componentID,
+                componentID: try component.requireId(),
                 baseLanguage: "en-US",
                 sha256: FHIRValidationClient.digest(bytes)
             )
             let language = try #require(LanguageTag(rawValue: "de"))
-            let accepted = try await service.checkTaskResponse(instrument: instrument, sessionLanguage: language, response: Self.response())
+            let boundSubject = try StudyDataIdentifiers(studyID: studyID).subject(enrollmentID: UUID())
+            let subject = Components.Schemas.TaskSubjectIdentifier(system: boundSubject.system.rawValue, value: boundSubject.value)
+            let accepted = try await service.checkTaskResponse(
+                instrument: instrument, sessionLanguage: language, subject: subject, response: Self.response(subject: subject)
+            )
             #expect(accepted.status == .valid && accepted.questionnaireSHA256 == instrument.sha256)
             let newer = try await service.checkTaskResponse(
-                instrument: instrument, sessionLanguage: language, response: Self.response(.questionnaireVersion)
+                instrument: instrument, sessionLanguage: language, subject: subject, response: Self.response(.questionnaireVersion, subject: subject)
             )
             #expect(newer.status == .invalid && newer.diagnostics.contains { $0.rule == Mismatch.questionnaireVersion.rule })
         }

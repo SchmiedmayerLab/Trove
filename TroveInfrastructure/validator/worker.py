@@ -11,10 +11,12 @@ import importlib
 import json
 import os
 from pathlib import Path
+import re
 import resource as process_limits
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -30,7 +32,25 @@ MAX_REPLY = 256 * 1024
 MAX_DIAGNOSTICS = 100
 TIMEOUT = 120
 ASSETS = Path(os.environ.get("VALIDATOR_ASSETS", "/opt/validator"))
-ROUTES = ("/validate", "/validate/questionnaire", "/validate/questionnaire-response", "/validate/questionnaire-response-structure")
+PRIVATE_TERMINOLOGY_MOUNT = Path("/run/trove-terminology")
+# Opening this mode requires the exact pinned Java server and pair isolation proof.
+PRIVATE_TERMINOLOGY_REVIEWED = False
+TX_HOST, TX_PORT, TX_PATH = "127.0.0.1", 3000, "/tx/r4"
+TX_URL = f"http://{TX_HOST}:{TX_PORT}{TX_PATH}"
+TX_CONTROLS = (("http://loinc.org", "2.83", "29463-7"), ("http://unitsofmeasure.org", "2.2", "kg"))
+UCUM_SHA256 = "dfccea1b5dc284245ebae97edd1dc03c45864da4e87df55bc9851797b4fd0b61"
+TX_SERVICE_INPUTS = frozenset({
+    "service-config.json", "service-library.yml", "service-packages.json", "default-edition-policy.json", "startup-recipe.json"
+})
+TX_UNAVAILABLE = re.compile(
+    r"\bterminology\b.{0,120}\b(?:could not be reached|connection refused|timed out|request failed|HTTP 5\d\d)\b"
+    r"|\b(?:failed to connect|could not connect|connection refused)\b.{0,120}\bterminology\b",
+    re.IGNORECASE,
+)
+TASK_EXCHANGE_PURPOSE = "task-observation-exchange"
+TASK_EXCHANGE_ROUTE = "/validate/" + TASK_EXCHANGE_PURPOSE
+ROUTES = ("/validate", "/validate/questionnaire", "/validate/questionnaire-response",
+          "/validate/questionnaire-response-structure", TASK_EXCHANGE_ROUTE)
 # The response route's exact framing; the server embeds both documents byte for byte.
 PAIR_PREFIX = '{"resourceType":"Bundle","type":"collection","entry":[{"resource":'
 PAIR_INFIX = '},{"resource":'
@@ -43,6 +63,22 @@ QUESTIONNAIRE_PROFILE = "https://grovealliance.org/fhir/questionnaire/StructureD
 RESPONSE_PROFILE = "https://grovealliance.org/fhir/questionnaire/StructureDefinition/grove-questionnaire-response"
 TRANSLATION = "http://hl7.org/fhir/StructureDefinition/translation"
 MESSAGE_ID = "http://hl7.org/fhir/StructureDefinition/operationoutcome-message-id"
+TX_ISSUE_TYPE = "http://hl7.org/fhir/tools/CodeSystem/tx-issue-type"
+# Private-mode official findings can include catalog text even in a structural
+# message. Only fixed messages, recognized rule IDs and bounded paths leave Java.
+PRIVATE_STRUCTURAL_MESSAGES = {
+    "Inv_Failed": "A FHIR constraint failed at this element.",
+    "Extension_EXT_Unknown_NotHere": "This extension is not available for this element.",
+    "Questionnaire_QR_Item_Missing": "A required questionnaire response item is missing.",
+    "Validation_VAL_Profile_Minimum": "This element has fewer entries than its profile requires.",
+    "Validation_VAL_Profile_Maximum": "This element has more entries than its profile allows.",
+}
+PRIVATE_FINDING_PATH = re.compile(
+    r"Questionnaire(?:Response)?(?:\.(?:item|answer|initial|answerOption|extension|modifierExtension|coding|code|"
+    r"type|text|linkId|value|valueCoding|valueQuantity|system|display|status|language|questionnaire|enableWhen|"
+    r"answerValueSet|meta|profile|identifier|subject|author|source|reference)(?:\[[0-9]{1,5}\])?"
+    r"(?:\.ofType\((?:Coding|Quantity)\))?)*"
+)
 # Official message identifiers (validator 7.0.6, `-tx n/a`, no network) stating that a check did not run: the
 # Questionnaire a response names, an enableWhen condition, a profile the resource declares or depends on, slicing
 # cardinality, or a code's membership in a value set or answer options. A code from a code system outside the
@@ -227,19 +263,213 @@ def issue_diagnostic(issue, resources):
     return diagnostic(severity, "fhir", rule, path, message, translation_language(resource, path) if resource else None)
 
 
+def private_issue_diagnostic(issue, resources):
+    ids = [entry.get("valueCode") or entry.get("valueString") for entry in issue.get("extension", [])
+           if entry.get("url") == MESSAGE_ID]
+    terminology = (issue.get("code") == "code-invalid"
+                   or any(isinstance(rule, str) and rule.casefold().startswith(("terminology", "unknown-code")) for rule in ids)
+                   or any(coding.get("system") == TX_ISSUE_TYPE for coding in issue.get("details", {}).get("coding", [])))
+    if terminology:
+        rule, message = "private-terminology", "A terminology check reported a finding at this element."
+    elif len(ids) == 1 and isinstance(ids[0], str) and ids[0] in PRIVATE_STRUCTURAL_MESSAGES:
+        rule, message = ids[0], PRIVATE_STRUCTURAL_MESSAGES[ids[0]]
+    else:
+        rule, message = "official-validation", "Official FHIR validation reported a finding."
+    path = next((value for field in ("expression", "location") for value in
+                 (issue[field] if isinstance(issue.get(field), list) else [])
+                 if isinstance(value, str) and len(value) <= 500 and PRIVATE_FINDING_PATH.fullmatch(value)), "")
+    # Report only the validated path grammar, and derive any language from the
+    # submitted Questionnaire, as in the offline worker.
+    return issue_diagnostic({"severity": issue["severity"], "code": rule,
+                             "expression": [path] if path else [], "diagnostics": message}, resources)
+
+
 def assessed(diagnostics, not_evaluated=False):
     if any(item["severity"] == "error" for item in diagnostics):
         return "invalid"
     return "incomplete" if not_evaluated else "valid"
 
 
+def open_private_file(path):
+    stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
+    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        stream.close()
+        raise ValueError("Invalid private terminology input")
+    return stream
+
+
+class PrivateTerminology:
+    """Readiness for the fixed terminology service and its immutable deployment inputs."""
+
+    def __init__(self, directory, base_manifest_bytes):
+        with open_private_file(directory / "manifest.json") as file:
+            raw = file.read(4097)
+        pin = strict_json(raw, maximum=4096)
+        if not isinstance(pin, dict) or set(pin) != {
+            "schemaVersion", "baseManifestSHA256", "loinc", "ucum", "serviceImage", "serviceInputs"
+        }:
+            raise ValueError("Invalid private terminology manifest")
+        if (type(pin["schemaVersion"]) is not int or pin["schemaVersion"] != 1
+                or pin["baseManifestSHA256"] != hashlib.sha256(base_manifest_bytes).hexdigest()
+                or not isinstance(pin["serviceImage"], str)
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}", pin["serviceImage"])):
+            raise ValueError("Invalid private terminology manifest")
+
+        database = directory / "Loinc_2.83.db"
+        if any(os.path.lexists(str(database) + suffix) for suffix in ("-wal", "-shm", "-journal")):
+            raise ValueError("Private terminology requires a standalone database")
+        for name, version, path in (
+            ("loinc", "2.83", database), ("ucum", "2.2", directory / "ucum-essence.xml")
+        ):
+            edition = pin[name]
+            if not isinstance(edition, dict) or set(edition) != {"version", "sha256"} or edition["version"] != version:
+                raise ValueError("Invalid private terminology edition")
+            with open_private_file(path) as file:
+                if name == "loinc" and file.read(16) != b"SQLite format 3\0":
+                    raise ValueError("Invalid private terminology database")
+                file.seek(0)
+                digest = hashlib.file_digest(file, "sha256").hexdigest()
+                if file.tell() == 0 or digest != edition["sha256"] or (name == "ucum" and digest != UCUM_SHA256):
+                    raise ValueError("Private terminology checksum mismatch")
+
+        service_inputs = pin["serviceInputs"]
+        if not isinstance(service_inputs, dict) or service_inputs.keys() != TX_SERVICE_INPUTS:
+            raise ValueError("Invalid private terminology service inputs")
+        for filename, expected_digest in service_inputs.items():
+            with open_private_file(directory / filename) as file:
+                contents = file.read(1024 * 1024 + 1)
+            if not contents or len(contents) > 1024 * 1024 or hashlib.sha256(contents).hexdigest() != expected_digest:
+                raise ValueError("Private terminology service input checksum mismatch")
+            if filename == "default-edition-policy.json" and strict_json(contents) != {
+                "unversioned": {system: version for system, version, _ in TX_CONTROLS}
+            }:
+                raise ValueError("Invalid private terminology default-edition policy")
+        self.identity = "sha256:" + hashlib.sha256(raw).hexdigest()
+
+    def require_ready(self):
+        # The unversioned sentinel requests prove what Java's unversioned codings
+        # will use. A versioned request alone cannot establish a default.
+        started = time.monotonic()
+        remaining, interval = signal.getitimer(signal.ITIMER_REAL)
+        budget = min(remaining, 2) if remaining else 2
+        signal.setitimer(signal.ITIMER_REAL, budget)
+        try:
+            for system, version, code in TX_CONTROLS:
+                self.check_default(system, version, code)
+        finally:
+            restore = max(1e-6, remaining - (time.monotonic() - started)) if remaining else 0
+            signal.setitimer(signal.ITIMER_REAL, restore, interval)
+
+    @staticmethod
+    def check_default(system, version, code):
+        connection = http.client.HTTPConnection(TX_HOST, TX_PORT, timeout=2)
+        try:
+            request = {"resourceType": "Parameters", "parameter": [
+                {"name": "url", "valueUri": system}, {"name": "code", "valueCode": code}
+            ]}
+            connection.request("POST", TX_PATH + "/CodeSystem/$validate-code", body=json.dumps(request),
+                               headers={"Content-Type": "application/fhir+json", "Accept": "application/fhir+json"})
+            response = connection.getresponse()
+            if response.status != 200:
+                raise ValueError("Private terminology service unavailable")
+            result = strict_json(response.read(8193), maximum=8192)
+        finally:
+            connection.close()
+        if (not isinstance(result, dict) or result.get("resourceType") != "Parameters"
+                or not isinstance(result.get("parameter"), list)):
+            raise ValueError("Invalid private terminology readiness result")
+        expected = {"system": ("valueUri", system), "version": ("valueString", version),
+                    "code": ("valueCode", code), "result": ("valueBoolean", True)}
+        found = set()
+        for parameter in result["parameter"]:
+            if not isinstance(parameter, dict) or not isinstance(parameter.get("name"), str):
+                raise ValueError("Invalid private terminology readiness result")
+            name = parameter["name"]
+            if name == "issues" or name in found:
+                raise ValueError("Private terminology readiness evidence conflicts")
+            if name == "message":
+                if (set(parameter) != {"name", "valueString"}
+                        or parameter["valueString"] not in ("Code is valid", "Code is valid.")):
+                    raise ValueError("Private terminology readiness evidence conflicts")
+            elif name in expected:
+                key, value = expected[name]
+                actual = parameter.get(key)
+                if type(actual) is not type(value) or actual != value or set(parameter) != {"name", key}:
+                    raise ValueError("Private terminology readiness evidence conflicts")
+                found.add(name)
+        if found != expected.keys():
+            raise ValueError("Private terminology readiness evidence missing")
+
+
+def private_checks_unavailable(outcome, ignored=frozenset()):
+    skipped = NOT_EVALUATED - ignored
+    for issue in outcome["issue"]:
+        code = issue.get("code")
+        if not isinstance(code, str) or code in {"exception", "incomplete", "not-supported", "timeout", "transient"} or code in skipped:
+            return True
+        extensions = issue.get("extension", [])
+        details = issue.get("details", {})
+        if not isinstance(extensions, list) or not isinstance(details, dict) or not isinstance(details.get("coding", []), list):
+            return True
+        for extension in extensions:
+            if not isinstance(extension, dict):
+                return True
+            if extension.get("url") == MESSAGE_ID:
+                ids = [extension[key] for key in ("valueCode", "valueString") if key in extension]
+                if len(ids) != 1 or not isinstance(ids[0], str) or ids[0] in skipped:
+                    return True
+        for coding in details.get("coding", []):
+            if not isinstance(coding, dict):
+                return True
+            if coding.get("system") == TX_ISSUE_TYPE:
+                rule = coding.get("code")
+                if not isinstance(rule, str) or rule in skipped or rule in {
+                    "not-supported", "unknown-system", "unknown-version", "vs-invalid", "tx-fail", "timeout"
+                }:
+                    return True
+        for message in (issue.get("diagnostics"), details.get("text")):
+            if message is not None and (not isinstance(message, str) or TX_UNAVAILABLE.search(message)):
+                return True
+    return False
+
+
 class Engine:
     """One loopback-only official engine; no client-selected routes or configuration."""
 
-    def __init__(self, assets, manifest, home):
+    def __init__(self, assets, manifest, home, terminology=None):
         self.assets, self.manifest, self.home = assets, manifest, home
+        self.terminology = terminology
         self.process = None
         self.port = None
+        if terminology is not None:
+            self.settings = home / "terminology-fhir-settings.json"
+            self.settings.write_text(json.dumps({
+                "ssrfProtectionEnabled": True,
+                # This removes default package registries, not the separate CI-build fallback.
+                "ignoreDefaultPackageServers": True,
+                "servers": [{"url": TX_URL, "type": "tx", "allowHttp": True, "allowPrivateNetwork": True}],
+            }), encoding="utf-8")
+
+    def command(self, inputs, output=None):
+        command = ["java", "-Xmx1400m", "-Djava.net.preferIPv4Stack=true", f"-Duser.home={self.home}"]
+        if self.terminology is not None:
+            command.append("-Djava.net.useSystemProxies=false")
+        command.extend(("-jar", str(self.assets / "validator_cli.jar"), *inputs, "-version", "4.0.1"))
+        if self.terminology is None:
+            command.extend(("-tx", "n/a", "-no-http-access"))
+        else:
+            command.extend(("-tx", TX_URL, "-fhir-settings", str(self.settings),
+                            "-ecosystem", "n/a", "-disable-default-resource-fetcher"))
+        if output is not None:
+            command.extend(("-output", str(output)))
+        for package in self.manifest["guides"]:
+            command.extend(("-ig", str(self.assets / "packages" / package["file"])))
+        return command
+
+    def child_environment(self):
+        # Preserve the legacy process environment. Private mode admits no inherited
+        # JVM, proxy or package-cache overrides.
+        return None if self.terminology is None else {"PATH": os.defpath, "LANG": "C.UTF-8"}
 
     @property
     def ready(self):
@@ -263,17 +493,15 @@ class Engine:
 
     def start(self):
         self.close()
+        if self.terminology is not None:
+            self.terminology.require_ready()
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             self.port = reservation.getsockname()[1]
-        command = ["java", "-Xmx1400m", "-Djava.net.preferIPv4Stack=true", f"-Duser.home={self.home}",
-                   "-jar", str(self.assets / "validator_cli.jar"), "server", str(self.port),
-                   "-version", "4.0.1", "-tx", "n/a", "-no-http-access"]
-        for package in self.manifest["guides"]:
-            command.extend(("-ig", str(self.assets / "packages" / package["file"])))
+        command = self.command(("server", str(self.port)))
         try:
             self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                            stderr=subprocess.DEVNULL, preexec_fn=bound_child_output)
+                                            stderr=subprocess.DEVNULL, preexec_fn=bound_child_output, env=self.child_environment())
             deadline = time.monotonic() + TIMEOUT
             while self.ready and time.monotonic() < deadline:
                 connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=min(2, deadline - time.monotonic()))
@@ -299,6 +527,8 @@ class Engine:
         # restart, request headers and body, not a renewable socket-read timeout.
         signal.alarm(TIMEOUT)
         try:
+            if self.terminology is not None:
+                self.terminology.require_ready()
             if not self.ready:
                 self.start()
             connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=TIMEOUT)
@@ -313,6 +543,8 @@ class Engine:
                 connection.close()
             if not isinstance(outcome, dict) or outcome.get("resourceType") != "OperationOutcome" or not outcome_has_valid_issues(outcome):
                 raise ValueError("Engine outcome unavailable")
+            if self.terminology is not None:
+                self.terminology.require_ready()
             return outcome
         except BaseException:
             # Never reuse a hung, terminated or malformed-response engine. The
@@ -324,6 +556,8 @@ class Engine:
 
 
 class Validator:
+    terminology = None
+
     def __init__(self, assets=ASSETS):
         self.assets = assets
         manifest_bytes = (assets / "manifest.json").read_bytes()
@@ -331,11 +565,18 @@ class Validator:
         self.identity = "sha256:" + hashlib.sha256(manifest_bytes).hexdigest()
         if hashlib.sha256(Path(__file__).read_bytes()).hexdigest() != self.manifest["workerSHA256"]:
             raise ValueError("Worker checksum mismatch")
+        if "VALIDATOR_PRIVATE_TERMINOLOGY" in os.environ:
+            if os.environ["VALIDATOR_PRIVATE_TERMINOLOGY"] != "1":
+                raise ValueError("Invalid private terminology mode")
+            if not PRIVATE_TERMINOLOGY_REVIEWED or self.manifest["validatorVersion"] != "7.0.6":
+                raise ValueError("Private terminology activation requires Java isolation proof")
+            self.terminology = PrivateTerminology(PRIVATE_TERMINOLOGY_MOUNT, manifest_bytes)
+            self.identity = self.terminology.identity
         # Context preparation verifies every source, JAR and package against this manifest.
         # Runtime assets are immutable; requests cannot select packages, profiles or tools.
         self.home = Path(tempfile.mkdtemp(prefix="validator-home-"))
-        self.engine = Engine(assets, self.manifest, self.home)
         try:
+            self.engine = Engine(assets, self.manifest, self.home, self.terminology)
             shutil.copytree(assets / "cache", self.home / ".fhir" / "packages")
             sys.path.insert(0, str(assets / "grove-fhir"))
             from Scripts.producer_validation.context import ADAPTER_PACKAGE_PROFILES
@@ -343,8 +584,20 @@ class Validator:
             self.questionnaire_rules = importlib.import_module("Scripts.validate-questionnaire").validate_questionnaire
             self.engine.start()
         except BaseException:
-            self.close()
+            if hasattr(self, "engine"):
+                self.engine.close()
+            shutil.rmtree(self.home)
             raise
+
+    def healthy(self):
+        if not self.engine.ready:
+            return False
+        if self.terminology is not None:
+            try:
+                self.terminology.require_ready()
+            except (OSError, ValueError, http.client.HTTPException):
+                return False
+        return True
 
     def close(self):
         self.engine.close()
@@ -353,7 +606,7 @@ class Validator:
     def route(self, path):
         """The one validation each fixed route performs; routes never select each other's checks."""
         return dict(zip(ROUTES, (self.validate, self.validate_questionnaire, self.validate_questionnaire_response,
-                                 self.validate_response_structure)))[path]
+                                 self.validate_response_structure, self.validate_task_observation_exchange)))[path]
 
     def respond(self, path, raw, deliver, restore=True):
         """Validate, deliver the result, then start a stopped engine before any other request runs.
@@ -381,9 +634,6 @@ class Validator:
         return result
 
     def validate(self, raw):
-        from Scripts.canonical_json import loads_lossless
-        from Scripts.producer_validation.context import EXCHANGE_BUNDLE_PROFILE, RETRACTION_BUNDLE_PROFILE
-        from Scripts.producer_validation.exchange_bundle import validate_exchange_bundle, validate_resource_profile_claims
         from Scripts.producer_validation.external_validator import reject_validator_errors
         from Scripts.producer_validation.diagnostics import ProducerValidationError
         try:
@@ -391,19 +641,13 @@ class Validator:
         except (ValueError, UnicodeError, RecursionError):
             return 422, self.response(raw, code="invalid_json")
         try:
-            profiles = resource.get("meta", {}).get("profile", []) if isinstance(resource, dict) else []
-            if not isinstance(profiles, list) or not any(
-                profile in (EXCHANGE_BUNDLE_PROFILE, RETRACTION_BUNDLE_PROFILE) for profile in profiles
-            ):
-                raise ProducerValidationError("exchange profile required")
-            validate_resource_profile_claims(resource, "event", self.adapter_profiles)
-            # Content identities depend on the original number lexemes, including trailing
-            # zeros and exponent spelling; the semantic Decimal tree cannot supply those.
-            validate_exchange_bundle(resource, "event", self.adapter_profiles, lossless_resource=loads_lossless(raw))
+            self.check_exchange(resource, raw)
         except (ProducerValidationError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
             return 422, self.response(raw, code="invalid_fhir")
         try:
             outcome = self.engine.validate(raw)
+            if self.terminology is not None and private_checks_unavailable(outcome):
+                raise ValueError("Required checks unavailable")
             try:
                 reject_validator_errors(outcome, "event")
             except ProducerValidationError:
@@ -411,6 +655,85 @@ class Validator:
             return 200, self.response(raw, valid=True)
         except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError):
             return 503, self.response(raw, code="validator_unavailable")
+
+    def check_exchange(self, resource, raw, active_only=False):
+        from Scripts.canonical_json import loads_lossless
+        from Scripts.producer_validation.context import EXCHANGE_BUNDLE_PROFILE, RETRACTION_BUNDLE_PROFILE
+        from Scripts.producer_validation.exchange_bundle import validate_exchange_bundle, validate_resource_profile_claims
+        from Scripts.producer_validation.diagnostics import ProducerValidationError
+
+        allowed = (EXCHANGE_BUNDLE_PROFILE,) if active_only else (EXCHANGE_BUNDLE_PROFILE, RETRACTION_BUNDLE_PROFILE)
+        profiles = resource.get("meta", {}).get("profile", []) if isinstance(resource, dict) else []
+        if not isinstance(profiles, list) or not any(profile in allowed for profile in profiles):
+            raise ProducerValidationError("exchange profile required")
+        if active_only and RETRACTION_BUNDLE_PROFILE in profiles:
+            raise ProducerValidationError("receipt exchange cannot retract")
+        validate_resource_profile_claims(resource, "event", self.adapter_profiles)
+        # The producer must see the original number tokens when checking content identities.
+        validate_exchange_bundle(resource, "event", self.adapter_profiles, lossless_resource=loads_lossless(raw))
+
+    def validate_task_observation_exchange(self, raw):
+        """Validate the receipt worker's emitted Bundle in its published Questionnaire context."""
+        def result(status, code=None):
+            return status, dict(self.response(raw, valid=status == 200, code=code), purpose=TASK_EXCHANGE_PURPOSE)
+
+        # Only the private worker can supply this admission result. Startup retains the production isolation gate.
+        if self.terminology is None:
+            return result(503, "validator_unavailable")
+
+        from Scripts.producer_validation.external_validator import reject_validator_errors
+        from Scripts.producer_validation.diagnostics import ProducerValidationError
+
+        try:
+            documents = pair_documents(raw)
+            questionnaire, exchange = (strict_json(document) for document in documents)
+        except (ValueError, TypeError, RecursionError):
+            return result(422, "invalid_json")
+        try:
+            if not self.matches_task_exchange_context(questionnaire, exchange):
+                return result(422, "invalid_fhir")
+            self.check_exchange(exchange, documents[1], active_only=True)
+        except (ProducerValidationError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            return result(422, "invalid_fhir")
+
+        try:
+            outcomes = self.pair_outcomes(documents)
+            if any(private_checks_unavailable(outcome) for outcome in outcomes):
+                return result(503, "validator_unavailable")
+            for outcome in outcomes:
+                reject_validator_errors(outcome, "task observation exchange")
+        except ProducerValidationError:
+            return result(422, "invalid_fhir")
+        except (OSError, ValueError, TypeError, KeyError, RecursionError, http.client.HTTPException, subprocess.SubprocessError):
+            return result(503, "validator_unavailable")
+        return result(200)
+
+    def matches_task_exchange_context(self, questionnaire, exchange):
+        if (not self.claims(questionnaire, "Questionnaire", QUESTIONNAIRE_PROFILE)
+                or not isinstance(exchange, dict) or exchange.get("resourceType") != "Bundle"
+                or exchange.get("type") != "collection"):
+            return False
+        canonical, version = questionnaire.get("url"), questionnaire.get("version")
+        if not all(isinstance(value, str) and value and "|" not in value and "#" not in value for value in (canonical, version)):
+            return False
+        contained = questionnaire.get("contained", [])
+        if not isinstance(contained, list) or any(not isinstance(resource, dict)
+                or resource.get("resourceType") == "Questionnaire" for resource in contained):
+            return False
+        entries = exchange.get("entry")
+        if not isinstance(entries, list):
+            return False
+        responses = []
+        for entry in entries:
+            resource = entry.get("resource") if isinstance(entry, dict) else None
+            if (not isinstance(resource, dict)
+                    or resource.get("resourceType") not in ("Patient", "QuestionnaireResponse", "Device", "Observation", "Provenance")
+                    or "contained" in resource):
+                return False
+            if resource["resourceType"] == "QuestionnaireResponse":
+                responses.append(resource)
+        return (len(responses) == 1 and self.claims(responses[0], "QuestionnaireResponse", RESPONSE_PROFILE)
+                and responses[0].get("questionnaire") == f"{canonical}|{version}")
 
     def validate_response_structure(self, raw):
         """Validate one Grove QuestionnaireResponse with the reusable engine, without its Questionnaire.
@@ -427,6 +750,8 @@ class Validator:
             return 422, dict(self.response(raw, code="invalid_fhir"), purpose=purpose)
         try:
             outcome = self.engine.validate(raw)
+            if self.terminology is not None and private_checks_unavailable(outcome, PAIR_ONLY):
+                raise ValueError("Required checks unavailable")
         except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError):
             return 503, dict(self.response(raw, code="validator_unavailable"), purpose=purpose)
         findings = [item for item in (issue_diagnostic(issue, {}) for issue in outcome["issue"]) if item["rule"] not in PAIR_ONLY]
@@ -466,7 +791,10 @@ class Validator:
     def official(self, raw, resources):
         """Official findings, and whether any states that a check was skipped. Raises when unavailable."""
         outcome = self.engine.validate(raw)
-        diagnostics = [issue_diagnostic(issue, resources) for issue in outcome["issue"]]
+        if self.terminology is not None and private_checks_unavailable(outcome):
+            raise ValueError("Required checks unavailable")
+        map_issue = issue_diagnostic if self.terminology is None else private_issue_diagnostic
+        diagnostics = [map_issue(issue, resources) for issue in outcome["issue"]]
         return diagnostics, any(item["rule"] in NOT_EVALUATED for item in diagnostics)
 
     def validate_questionnaire(self, raw):
@@ -517,10 +845,13 @@ class Validator:
                 "Grove QuestionnaireResponse, framed exactly as documented.")])
         try:
             outcomes = self.pair_outcomes(documents)
-        except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.SubprocessError):
+            if self.terminology is not None and any(private_checks_unavailable(outcome) for outcome in outcomes):
+                raise ValueError("Required checks unavailable")
+        except (OSError, ValueError, TypeError, KeyError, RecursionError, http.client.HTTPException, subprocess.SubprocessError):
             return self.report(raw, purpose, "unavailable")
         named = {"Questionnaire": ("Questionnaire", resources[0]), "QuestionnaireResponse": ("QuestionnaireResponse", resources[1])}
-        diagnostics = [issue_diagnostic(issue, named) for outcome in outcomes for issue in outcome["issue"]]
+        map_issue = issue_diagnostic if self.terminology is None else private_issue_diagnostic
+        diagnostics = [map_issue(issue, named) for outcome in outcomes for issue in outcome["issue"]]
         return self.report(raw, purpose, assessed(diagnostics, any(item["rule"] in NOT_EVALUATED for item in diagnostics)),
                            diagnostics)
 
@@ -537,29 +868,29 @@ class Validator:
         """Start the reusable engine; on failure the next request starts it, and `/health` reports it unready."""
         try:
             self.engine.start()
-        except (OSError, ValueError, TimeoutError, subprocess.SubprocessError):
+        except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError):
             pass
 
     def run_pair(self, documents):
+        if self.terminology is not None:
+            self.terminology.require_ready()
         with tempfile.TemporaryDirectory(prefix="validator-pair-") as directory:
             paths = [Path(directory) / "1-questionnaire.json", Path(directory) / "2-response.json"]
             for path, document in zip(paths, documents):
                 path.write_bytes(document)
             output = Path(directory) / "outcome.json"
-            command = ["java", "-Xmx1400m", "-Djava.net.preferIPv4Stack=true", f"-Duser.home={self.home}",
-                       "-jar", str(self.assets / "validator_cli.jar"), *map(str, paths),
-                       "-version", "4.0.1", "-tx", "n/a", "-no-http-access", "-output", str(output)]
-            for package in self.manifest["guides"]:
-                command.extend(("-ig", str(self.assets / "packages" / package["file"])))
+            command = self.engine.command(tuple(map(str, paths)), output)
             result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    preexec_fn=bound_child_output, timeout=TIMEOUT, check=False)
+                                    preexec_fn=bound_child_output, timeout=TIMEOUT, check=False, env=self.engine.child_environment())
             if result.returncode not in (0, 1) or not output.is_file() or output.is_symlink():
                 raise ValueError("Validator result unavailable")
             with output.open("rb") as file:
                 value = strict_json(file.read(MAX_OUTCOME + 1), maximum=MAX_OUTCOME)
             entries = value.get("entry") if isinstance(value, dict) and value.get("resourceType") == "Bundle" else None
-            outcomes = [entry.get("resource") for entry in entries if isinstance(entry, dict)] if isinstance(entries, list) else []
-            if len(outcomes) != 2 or not all(
+            if not isinstance(entries, list) or len(entries) != 2 or not all(isinstance(entry, dict) for entry in entries):
+                raise ValueError("Validator result unavailable")
+            outcomes = [entry.get("resource") for entry in entries]
+            if not all(
                 isinstance(outcome, dict) and outcome.get("resourceType") == "OperationOutcome" and outcome_has_valid_issues(outcome)
                 and [extension.get("valueString") for extension in outcome.get("extension", [])
                      if isinstance(extension, dict) and extension.get("url") == FILE_EXTENSION] == [str(path)]
@@ -569,6 +900,8 @@ class Validator:
             errors = any(issue["severity"] in ("fatal", "error") for outcome in outcomes for issue in outcome["issue"])
             if result.returncode == 1 and not errors:
                 raise ValueError("Validator result unavailable")
+            if self.terminology is not None:
+                self.terminology.require_ready()
             return outcomes
 
 
@@ -664,7 +997,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.server.validator.respond(self.path, raw, self.send_result)
 
     def do_GET(self):
-        ready = self.path == "/health" and self.server.validator.engine.ready
+        ready = self.path == "/health" and self.server.validator.healthy()
         self.send_result((200 if ready else 503) if self.path == "/health" else 404, {"ready": ready})
 
 

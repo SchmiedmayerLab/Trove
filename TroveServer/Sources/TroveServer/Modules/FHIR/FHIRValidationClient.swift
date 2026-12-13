@@ -22,6 +22,7 @@ struct FHIRValidationClient: Sendable {
         case questionnaire
         case questionnaireResponse = "questionnaire-response"
         case questionnaireResponseStructure = "questionnaire-response-structure"
+        case taskObservationExchange = "task-observation-exchange"
 
         var route: String {
             switch self {
@@ -29,6 +30,7 @@ struct FHIRValidationClient: Sendable {
             case .questionnaire: "/questionnaire"
             case .questionnaireResponse: "/questionnaire-response"
             case .questionnaireResponseStructure: "/questionnaire-response-structure"
+            case .taskObservationExchange: "/task-observation-exchange"
             }
         }
     }
@@ -93,7 +95,8 @@ struct FHIRValidationClient: Sendable {
             request.headers = ["Content-Type": "application/fhir+json"]
             request.body = .bytes(ByteBuffer(data: bytes))
             let response = try await client.execute(request, timeout: .seconds(130))
-            let limit = [.event, .questionnaireResponseStructure].contains(purpose) ? 2048 : Self.maximumAuthoringReplyBytes
+            let limit = [.event, .questionnaireResponseStructure, .taskObservationExchange].contains(purpose)
+                ? 2048 : Self.maximumAuthoringReplyBytes
             return (Int(response.status.code), Data(try await response.body.collect(upTo: limit).readableBytesView))
         }
     }
@@ -116,6 +119,19 @@ struct FHIRValidationClient: Sendable {
         SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     }
 
+    private static func frame(questionnaire: Data, resource: Data) -> Data? {
+        guard questionnaire.count + resource.count <= maximumBytes,
+              [questionnaire, resource].allSatisfy({ (try? JSONSerialization.jsonObject(with: $0)) is [String: Any] }) else {
+            return nil
+        }
+        var bundle = Data(#"{"resourceType":"Bundle","type":"collection","entry":[{"resource":"#.utf8)
+        bundle.append(questionnaire)
+        bundle.append(Data(#"},{"resource":"#.utf8))
+        bundle.append(resource)
+        bundle.append(Data("}]}".utf8))
+        return bundle
+    }
+
     func validate(_ bytes: Data) async throws -> String {
         try await validateAdmission(bytes, purpose: .event)
     }
@@ -126,6 +142,14 @@ struct FHIRValidationClient: Sendable {
     /// separately against the exact published bytes.
     func validateResponseStructure(_ bytes: Data) async throws -> String {
         try await validateAdmission(bytes, purpose: .questionnaireResponseStructure)
+    }
+
+    /// The receipt's published Questionnaire supplies context for the emitted exchange's embedded response.
+    func validateTaskObservationExchange(questionnaire: Data, exchange: Data) async throws -> String {
+        guard let bundle = Self.frame(questionnaire: questionnaire, resource: exchange) else {
+            throw Self.invalid
+        }
+        return try await validateAdmission(bundle, purpose: .taskObservationExchange)
     }
 
     private func validateAdmission(_ bytes: Data, purpose: Purpose) async throws -> String {
@@ -157,8 +181,7 @@ struct FHIRValidationClient: Sendable {
     /// resolves only to these Questionnaire bytes. Each document must be exactly one JSON object on its own; otherwise
     /// one document could close the framing and supply the other.
     func validateQuestionnaireResponse(questionnaire: Data, response: Data) async throws -> AuthoringResult {
-        guard questionnaire.count + response.count <= Self.maximumBytes,
-              [questionnaire, response].allSatisfy({ (try? JSONSerialization.jsonObject(with: $0)) is [String: Any] }) else {
+        guard let bundle = Self.frame(questionnaire: questionnaire, resource: response) else {
             let finding = ValidationDiagnostic.trove(
                 "pair-input",
                 path: "",
@@ -166,11 +189,6 @@ struct FHIRValidationClient: Sendable {
             )
             return .init(status: .invalid, diagnostics: [finding], validatorIdentity: expectedIdentity)
         }
-        var bundle = Data(#"{"resourceType":"Bundle","type":"collection","entry":[{"resource":"#.utf8)
-        bundle.append(questionnaire)
-        bundle.append(Data(#"},{"resource":"#.utf8))
-        bundle.append(response)
-        bundle.append(Data("}]}".utf8))
         return try await validateAuthoring(bundle, purpose: .questionnaireResponse)
     }
 

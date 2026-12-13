@@ -40,6 +40,8 @@
     </dict>
 	<key>TroveProviderRedirectURI</key>
 	<string>$(TROVE_PROVIDER_REDIRECT_URI)</string>
+	<key>TroveQuestionnaireWriterIdentifierSystem</key>
+	<string>$(TROVE_QUESTIONNAIRE_WRITER_IDENTIFIER_SYSTEM)</string>
 	<key>NSHealthClinicalHealthRecordsShareUsageDescription</key>
 	<string>Trove reads the clinical records you authorize to share with your enrolled research studies.</string>
 	<key>NSHealthShareUsageDescription</key>

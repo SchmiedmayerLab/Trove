@@ -150,6 +150,7 @@ extension ConsentService {
             let check = try await publications.checkTaskResponse(
                 instrument: evidence.instrument,
                 sessionLanguage: evidence.language,
+                subject: evidence.subjectIdentifier,
                 response: response
             )
             guard check.status == .valid, check.questionnaireSHA256 == evidence.instrument.sha256, check.responseSHA256 == digest else {

@@ -146,6 +146,22 @@ struct MultilingualQuestionnaireTests {
     }
 
     @Test
+    func decimalPrecisionExtensionIsLimitedToQuestionnaireItems() throws {
+        let precision = #"{"url":"http://hl7.org/fhir/StructureDefinition/maxDecimalPlaces","valueInteger":1}"#
+        let item = Data("""
+            {"resourceType":"Questionnaire","item":[{"linkId":"weight","type":"decimal","extension":[\(precision)]}]}
+            """.utf8)
+        #expect(QuestionnaireExtensionBoundary.violations(in: item).isEmpty)
+
+        let misplaced = Data("""
+            {"resourceType":"Questionnaire","item":[{"linkId":"weight","type":"decimal","_text":{"extension":[\(precision)]}}]}
+            """.utf8)
+        let finding = try #require(QuestionnaireExtensionBoundary.violations(in: misplaced).first)
+        #expect(finding.rule == "translation-only")
+        #expect(finding.path == "Questionnaire.item[0].text.extension[0]")
+    }
+
+    @Test
     func boundaryReportsEveryMisplacedExtensionWithItsPath() throws {
         let unsupported = #"{"url": "https://example.org/unsupported", "valueString": "Not a translation"}"#
         let placed = try Self.resource(placing: unsupported, at: ["item", 0, "_text"])

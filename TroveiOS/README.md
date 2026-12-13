@@ -52,6 +52,12 @@ Serve the validator image built as described in the
 [validator README](../TroveInfrastructure/validator/README.md#build) on a loopback
 port. Keycloak needs JDK 21. The stack uses the loopback ports 8080, 8180 and 9000.
 
+## Questionnaire measurement extraction
+
+Set `TROVE_QUESTIONNAIRE_WRITER_IDENTIFIER_SYSTEM` in the app build configuration to the deployment's absolute identifier namespace for the app bundle ID.
+The signed app records its bundle ID, name and release version on responses that declare Observation extraction.
+A missing or invalid namespace prevents these responses from being queued.
+
 ## Health Data
 
 Health Data sets up the device as a HealthKit source, reviews Health access, starts
