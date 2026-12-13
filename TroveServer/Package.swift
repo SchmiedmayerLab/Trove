@@ -125,7 +125,8 @@ let package = Package(
                 "Resources/HealthKitSleepEvent.json.license", "Resources/HealthKitWorkoutEvent.json.license",
                 "Resources/HealthKitWorkoutRouteEvent.json.license", "Resources/HealthKitBodyWeightEvent.json.license",
                 "Resources/HealthKitHeartbeatSeriesWriterRecordEvent.json.license",
-                "Resources/HomeVitals/questionnaire.json.license", "Resources/HomeVitals/questionnaire-response.json.license"
+                "Resources/HomeVitals/questionnaire.json.license", "Resources/HomeVitals/questionnaire-response.json.license",
+                "Resources/HomeVitals/unit12-conformance-draft.json.license"
             ],
             resources: [
                 .copy("Resources/ImmutablePointEvent.json"), .copy("Resources/HealthKitPointEvent.json"),
