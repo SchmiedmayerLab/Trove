@@ -8,6 +8,7 @@ import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import signal
+from socketserver import TCPServer
 import sys
 import time
 from urllib.parse import parse_qs
@@ -18,6 +19,13 @@ directory = Path(sys.argv[1])
 rotation = str(uuid4())
 refreshes = 0
 revocations = 0
+
+
+class LoopbackHTTPServer(HTTPServer):
+    def server_bind(self):
+        # Readiness depends only on the bound loopback socket, not a reverse hostname lookup.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -62,7 +70,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
-with HTTPServer(("127.0.0.1", 0), Handler) as server:
+with LoopbackHTTPServer(("127.0.0.1", 0), Handler) as server:
     (directory / "starting").write_text(str(server.server_port))
     (directory / "starting").replace(directory / "port")
     server.serve_forever()
