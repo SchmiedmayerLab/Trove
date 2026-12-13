@@ -144,129 +144,147 @@ struct ComponentIntegrationTests {
         }
     }
 
-    /// Unknown members of study, component, schedule and study draft inputs, at the top level and inside their data,
-    /// are rejected with a problem response before any change; the same inputs without them are accepted.
     @Test
-    func unknownMembersOfDraftInputsAreRejected() async throws {
+    func deleteStudyCascadesComponents() async throws {
         try await TestApp.withApp { app, token in
             let group = try await GroupFixtures.createGroup(on: app.db)
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
             let studyId = try study.requireId()
-            let informational = try await ComponentFixtures.createInformationalComponent(on: app.db, studyId: studyId).requireId()
-            let healthDataID = try await ComponentFixtures.createHealthDataComponent(on: app.db, studyId: studyId).requireId()
-            let questionnaireID = try await ComponentFixtures.createQuestionnaireComponent(on: app.db, studyId: studyId).requireId()
-            let scheduleID = try await ComponentFixtures.createSchedule(on: app.db, componentId: informational).requireId()
-            let base = "\(apiBasePath)/studies/\(studyId)"
-            let studies = "\(apiBasePath)/groups/\(try group.requireId())/studies"
-            let created: [String: Any] = ["title": "Second study", "sourceLanguage": "en-US", "icon": "heart"]
-            let healthData: [String: Any] = [
-                "name": "Heart Rate",
-                "data": ["sampleTypes": ["HKQuantityType;HKQuantityTypeIdentifierHeartRate"], "historicalDataCollection": ["enabled": false]]
-            ]
-            let information: [String: Any] = ["name": "Welcome", "data": ["en-US": ["title": "Title", "content": "Content"]]]
-            let schedule: [String: Any] = [
-                "scheduleDefinition": ["type": "repeated", "pattern": ["type": "daily", "hour": 9]],
-                "completionPolicy": "anytime",
-                "notification": false
-            ]
-            let questionnaire: [String: Any] = ["name": "Survey", "data": ["questionnaire": "{}"]]
-            let rejected: [(HTTPMethod, String, [String: Any])] = [
-                (.POST, "\(base)/components/health-data", Self.adding(["customNamespace": true], to: healthData)),
-                (.POST, "\(base)/components/health-data", Self.adding(["customNamespace": true], to: healthData, at: ["data"])),
-                (.POST, "\(base)/components/health-data", Self.adding(["customNamespace": true], to: healthData, at: ["data", "historicalDataCollection"])),
-                (.POST, "\(base)/components/informational", Self.adding(["customNamespace": true], to: information)),
-                (.POST, "\(base)/components/informational", Self.adding(["customNamespace": true], to: information, at: ["data", "en-US"])),
-                (.POST, "\(base)/components/questionnaire", Self.adding(["customNamespace": true], to: questionnaire)),
-                (.POST, "\(base)/components/questionnaire", Self.adding(["customNamespace": true], to: questionnaire, at: ["data"])),
-                (.POST, "\(base)/components/\(questionnaireID)/schedules", Self.adding(["customNamespace": true], to: schedule)),
-                (.PUT, "\(base)/components/health-data/\(healthDataID)", Self.adding(["customNamespace": true], to: healthData, at: ["data"])),
-                (.PUT, "\(base)/components/informational/\(informational)", Self.adding(["customNamespace": true], to: information)),
-                (.PUT, "\(base)/components/informational/\(informational)", Self.adding(["customNamespace": true], to: information, at: ["data", "en-US"])),
-                (.PUT, "\(base)/components/questionnaire/\(questionnaireID)", Self.adding(["customNamespace": true], to: questionnaire, at: ["data"])),
-                (.PUT, "\(base)/components/\(informational)/schedules/\(scheduleID)", Self.adding(["customNamespace": true], to: schedule)),
-                (.POST, studies, Self.adding(["customNamespace": true], to: created)),
-                (.PATCH, base, ["icon": "heart", "customNamespace": true]),
-                (.PATCH, base, ["details": ["sourceLanguage": "en-US", "content": ["en-US": ["title": "Study", "customNamespace": true]]]]),
-                (.PATCH, base, ["details": ["sourceLanguage": "en-US", "content": ["en-US": ["title": "Study"]], "customNamespace": true]]),
-                (.PATCH, base, ["consent": ["en-US": ["title": "Consent", "content": "Text", "customNamespace": true]]])
-            ]
-            let before = try await Self.draftState(studyId: studyId, on: app.db)
-            for (method, path, body) in rejected {
-                let response = try await app.sendRequest(method, path, beforeRequest: { req in
-                    req.bearerAuth(token)
-                    req.headers.replaceOrAdd(name: "If-Match", value: "\"\(before.revision)\"")
-                    try req.encodeJSONBody(body)
-                })
-                #expect(response.status == .badRequest, "\(method) \(path) \(body)")
-                #expect(response.headers.contentType?.description.hasPrefix("application/problem+json") == true, "\(path)")
-                #expect(!response.body.string.contains("customNamespace\":true"), "\(path)")
-            }
-            let after = try await Self.draftState(studyId: studyId, on: app.db)
-            #expect(after.revision == before.revision && after.components == before.components && after.schedules == before.schedules)
-            #expect(try await Study.query(on: app.db).count() == 1)
 
-            let accepted: [(HTTPMethod, String, [String: Any], HTTPStatus)] = [
-                (.POST, "\(base)/components/health-data", healthData, .created),
-                (.POST, "\(base)/components/informational", information, .created),
-                (.POST, "\(base)/components/questionnaire", questionnaire, .created),
-                (.POST, "\(base)/components/\(questionnaireID)/schedules", schedule, .created),
-                (.PUT, "\(base)/components/health-data/\(healthDataID)", healthData, .ok),
-                (.PUT, "\(base)/components/informational/\(informational)", information, .ok),
-                (.PUT, "\(base)/components/questionnaire/\(questionnaireID)", questionnaire, .ok),
-                (.PUT, "\(base)/components/\(informational)/schedules/\(scheduleID)", schedule, .ok),
-                (.POST, studies, created, .created),
-                (.PATCH, base, ["icon": "heart"], .ok),
-                (.PATCH, base, ["details": ["sourceLanguage": "en-US", "content": ["en-US": ["title": "Study"]]]], .ok),
-                (.PATCH, base, ["consent": ["en-US": ["title": "Consent", "content": "Text"]]], .ok)
-            ]
-            for (method, path, body, status) in accepted {
-                let revision = try await Self.draftState(studyId: studyId, on: app.db).revision
-                let response = try await app.sendRequest(method, path, beforeRequest: { req in
-                    req.bearerAuth(token)
-                    req.headers.replaceOrAdd(name: "If-Match", value: "\"\(revision)\"")
-                    try req.encodeJSONBody(body)
-                })
-                #expect(response.status == status, "\(method) \(path)")
+            try await ComponentFixtures.createHealthDataComponent(on: app.db, studyId: studyId)
+            let draftRevision = study.draftRevision
+
+            try await app.test(.DELETE, "\(apiBasePath)/studies/\(studyId)", beforeRequest: { req in
+                req.bearerAuth(token)
+                req.headers.replaceOrAdd(name: "If-Match", value: "\"\(draftRevision)\"")
+            }) { response in
+                #expect(response.status == .noContent)
             }
+
+            let remainingComponents = try await Component.query(on: app.db).all()
+            #expect(remainingComponents.isEmpty)
+        }
+    }
+}
+
+
+extension ComponentIntegrationTests {
+    private struct DraftState: Equatable {
+        let revision: UUID
+        let components: Int
+        let schedules: Int
+    }
+
+    private struct DraftRoutes {
+        let base: String
+        let studies: String
+        let informational: UUID
+        let healthDataID: UUID
+        let questionnaireID: UUID
+        let scheduleID: UUID
+    }
+
+    private struct DraftRequest {
+        let method: HTTPMethod
+        let path: String
+        let body: [String: Any]
+        let status: HTTPStatus
+
+        init(_ method: HTTPMethod, _ path: String, _ body: [String: Any], status: HTTPStatus = .badRequest) {
+            self.method = method
+            self.path = path
+            self.body = body
+            self.status = status
         }
     }
 
-    /// Stored study details, consent and component content with a member their types do not declare still read,
-    /// while a request carrying the same member is refused.
-    @Test
-    func storedContentWithUnknownMembersStillReads() async throws {
-        try await TestApp.withApp { app, token in
-            let group = try await GroupFixtures.createGroup(on: app.db)
-            let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
-            let studyId = try study.requireId()
-            study.consent[.enUS] = ConsentContent(title: "Consent", content: "Text")
-            try await study.save(on: app.db)
-            let informational = try await ComponentFixtures.createInformationalComponent(on: app.db, studyId: studyId).requireId()
-            let questionnaire = try await ComponentFixtures.createQuestionnaireComponent(on: app.db, studyId: studyId).requireId()
-            for column in ["details", "consent"] {
-                try await Self.addStoredMember(table: "studies", column: column, id: studyId, on: app.db)
-            }
-            for id in [informational, questionnaire] {
-                try await Self.addStoredMember(table: "components", column: "data", id: id, on: app.db)
-            }
-            let base = "\(apiBasePath)/studies/\(studyId)"
-            for path in [base, "\(base)/components/informational/\(informational)", "\(base)/components/questionnaire/\(questionnaire)"] {
-                let response = try await app.sendRequest(.GET, path, beforeRequest: { $0.bearerAuth(token) })
-                #expect(response.status == .ok, "\(path)")
-                #expect(!response.body.string.contains("storedNamespace"), "\(path)")
-            }
-            let stored = try #require(try await Study.find(studyId, on: app.db))
-            #expect(stored.consent[.enUS]?.title == "Consent")
+    private struct DraftBodies {
+        let created: [String: Any] = ["title": "Second study", "sourceLanguage": "en-US", "icon": "heart"]
+        let healthData: [String: Any] = [
+            "name": "Heart Rate",
+            "data": ["sampleTypes": ["HKQuantityType;HKQuantityTypeIdentifierHeartRate"], "historicalDataCollection": ["enabled": false]]
+        ]
+        let information: [String: Any] = ["name": "Welcome", "data": ["en-US": ["title": "Title", "content": "Content"]]]
+        let schedule: [String: Any] = [
+            "scheduleDefinition": ["type": "repeated", "pattern": ["type": "daily", "hour": 9]],
+            "completionPolicy": "anytime",
+            "notification": false
+        ]
+        let questionnaire: [String: Any] = ["name": "Survey", "data": ["questionnaire": "{}"]]
+    }
 
-            let revision = stored.draftRevision
-            let refused = try await app.sendRequest(.PATCH, base, beforeRequest: { req in
+    private static func rejectedRequests(_ routes: DraftRoutes) -> [DraftRequest] {
+        let bodies = DraftBodies()
+        let extra = ["customNamespace": true]
+        return [
+            .init(.POST, "\(routes.base)/components/health-data", Self.adding(extra, to: bodies.healthData)),
+            .init(.POST, "\(routes.base)/components/health-data", Self.adding(extra, to: bodies.healthData, at: ["data"])),
+            .init(
+                .POST,
+                "\(routes.base)/components/health-data",
+                Self.adding(extra, to: bodies.healthData, at: ["data", "historicalDataCollection"])
+            ),
+            .init(.POST, "\(routes.base)/components/informational", Self.adding(extra, to: bodies.information)),
+            .init(.POST, "\(routes.base)/components/informational", Self.adding(extra, to: bodies.information, at: ["data", "en-US"])),
+            .init(.POST, "\(routes.base)/components/questionnaire", Self.adding(extra, to: bodies.questionnaire)),
+            .init(.POST, "\(routes.base)/components/questionnaire", Self.adding(extra, to: bodies.questionnaire, at: ["data"])),
+            .init(.POST, "\(routes.base)/components/\(routes.questionnaireID)/schedules", Self.adding(extra, to: bodies.schedule)),
+            .init(.PUT, "\(routes.base)/components/health-data/\(routes.healthDataID)", Self.adding(extra, to: bodies.healthData, at: ["data"])),
+            .init(.PUT, "\(routes.base)/components/informational/\(routes.informational)", Self.adding(extra, to: bodies.information)),
+            .init(
+                .PUT,
+                "\(routes.base)/components/informational/\(routes.informational)",
+                Self.adding(extra, to: bodies.information, at: ["data", "en-US"])
+            ),
+            .init(
+                .PUT,
+                "\(routes.base)/components/questionnaire/\(routes.questionnaireID)",
+                Self.adding(extra, to: bodies.questionnaire, at: ["data"])
+            ),
+            .init(.PUT, "\(routes.base)/components/\(routes.informational)/schedules/\(routes.scheduleID)", Self.adding(extra, to: bodies.schedule)),
+            .init(.POST, routes.studies, Self.adding(extra, to: bodies.created)),
+            .init(.PATCH, routes.base, ["icon": "heart", "customNamespace": true]),
+            .init(.PATCH, routes.base, ["details": ["sourceLanguage": "en-US", "content": ["en-US": ["title": "Study", "customNamespace": true]]]]),
+            .init(.PATCH, routes.base, ["details": ["sourceLanguage": "en-US", "content": ["en-US": ["title": "Study"]], "customNamespace": true]]),
+            .init(.PATCH, routes.base, ["consent": ["en-US": ["title": "Consent", "content": "Text", "customNamespace": true]]])
+        ]
+    }
+
+    private static func acceptedRequests(_ routes: DraftRoutes) -> [DraftRequest] {
+        let bodies = DraftBodies()
+        return [
+            .init(.POST, "\(routes.base)/components/health-data", bodies.healthData, status: .created),
+            .init(.POST, "\(routes.base)/components/informational", bodies.information, status: .created),
+            .init(.POST, "\(routes.base)/components/questionnaire", bodies.questionnaire, status: .created),
+            .init(.POST, "\(routes.base)/components/\(routes.questionnaireID)/schedules", bodies.schedule, status: .created),
+            .init(.PUT, "\(routes.base)/components/health-data/\(routes.healthDataID)", bodies.healthData, status: .ok),
+            .init(.PUT, "\(routes.base)/components/informational/\(routes.informational)", bodies.information, status: .ok),
+            .init(.PUT, "\(routes.base)/components/questionnaire/\(routes.questionnaireID)", bodies.questionnaire, status: .ok),
+            .init(.PUT, "\(routes.base)/components/\(routes.informational)/schedules/\(routes.scheduleID)", bodies.schedule, status: .ok),
+            .init(.POST, routes.studies, bodies.created, status: .created),
+            .init(.PATCH, routes.base, ["icon": "heart"], status: .ok),
+            .init(.PATCH, routes.base, ["details": ["sourceLanguage": "en-US", "content": ["en-US": ["title": "Study"]]]], status: .ok),
+            .init(.PATCH, routes.base, ["consent": ["en-US": ["title": "Consent", "content": "Text"]]], status: .ok)
+        ]
+    }
+
+    private static func verifyRejectedRequests(
+        _ routes: DraftRoutes, studyId: UUID, app: Application, token: String?
+    ) async throws {
+        let before = try await Self.draftState(studyId: studyId, on: app.db)
+        for request in Self.rejectedRequests(routes) {
+            let response = try await app.sendRequest(request.method, request.path, beforeRequest: { req in
                 req.bearerAuth(token)
-                req.headers.replaceOrAdd(name: "If-Match", value: "\"\(revision)\"")
-                try req.encodeJSONBody(["consent": ["en-US": ["title": "Consent", "content": "Text", "storedNamespace": true]]])
+                req.headers.replaceOrAdd(name: "If-Match", value: "\"\(before.revision)\"")
+                try req.encodeJSONBody(request.body)
             })
-            #expect(refused.status == .badRequest)
-            #expect(try await Study.find(studyId, on: app.db)?.draftRevision == revision)
+            #expect(response.status == request.status, "\(request.method) \(request.path) \(request.body)")
+            #expect(response.headers.contentType?.description.hasPrefix("application/problem+json") == true, "\(request.path)")
+            #expect(!response.body.string.contains("customNamespace\":true"), "\(request.path)")
         }
+        let after = try await Self.draftState(studyId: studyId, on: app.db)
+        #expect(after == before)
+        #expect(try await Study.query(on: app.db).count() == 1)
     }
 
     /// Adds `storedNamespace` to every stored content object: study details and their entries, consent and
@@ -310,30 +328,85 @@ struct ComponentIntegrationTests {
         return body
     }
 
-    private static func draftState(studyId: UUID, on database: any Database) async throws -> (revision: UUID, components: Int, schedules: Int) {
+    private static func draftState(studyId: UUID, on database: any Database) async throws -> DraftState {
         let study = try #require(try await Study.find(studyId, on: database))
-        return (study.draftRevision, try await Component.query(on: database).count(), try await ComponentSchedule.query(on: database).count())
+        return DraftState(
+            revision: study.draftRevision,
+            components: try await Component.query(on: database).count(),
+            schedules: try await ComponentSchedule.query(on: database).count()
+        )
     }
 
+    /// Unknown members of study, component, schedule and study draft inputs, at the top level and inside their data,
+    /// are rejected with a problem response before any change; the same inputs without them are accepted.
     @Test
-    func deleteStudyCascadesComponents() async throws {
+    func unknownMembersOfDraftInputsAreRejected() async throws {
         try await TestApp.withApp { app, token in
             let group = try await GroupFixtures.createGroup(on: app.db)
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
             let studyId = try study.requireId()
-
-            try await ComponentFixtures.createHealthDataComponent(on: app.db, studyId: studyId)
-            let draftRevision = study.draftRevision
-
-            try await app.test(.DELETE, "\(apiBasePath)/studies/\(studyId)", beforeRequest: { req in
-                req.bearerAuth(token)
-                req.headers.replaceOrAdd(name: "If-Match", value: "\"\(draftRevision)\"")
-            }) { response in
-                #expect(response.status == .noContent)
+            let informational = try await ComponentFixtures.createInformationalComponent(on: app.db, studyId: studyId).requireId()
+            let healthDataID = try await ComponentFixtures.createHealthDataComponent(on: app.db, studyId: studyId).requireId()
+            let questionnaireID = try await ComponentFixtures.createQuestionnaireComponent(on: app.db, studyId: studyId).requireId()
+            let scheduleID = try await ComponentFixtures.createSchedule(on: app.db, componentId: informational).requireId()
+            let base = "\(apiBasePath)/studies/\(studyId)"
+            let routes = DraftRoutes(
+                base: base,
+                studies: "\(apiBasePath)/groups/\(try group.requireId())/studies",
+                informational: informational,
+                healthDataID: healthDataID,
+                questionnaireID: questionnaireID,
+                scheduleID: scheduleID
+            )
+            try await Self.verifyRejectedRequests(routes, studyId: studyId, app: app, token: token)
+            for request in Self.acceptedRequests(routes) {
+                let revision = try await Self.draftState(studyId: studyId, on: app.db).revision
+                let response = try await app.sendRequest(request.method, request.path, beforeRequest: { req in
+                    req.bearerAuth(token)
+                    req.headers.replaceOrAdd(name: "If-Match", value: "\"\(revision)\"")
+                    try req.encodeJSONBody(request.body)
+                })
+                #expect(response.status == request.status, "\(request.method) \(request.path)")
             }
+        }
+    }
 
-            let remainingComponents = try await Component.query(on: app.db).all()
-            #expect(remainingComponents.isEmpty)
+
+    /// Stored study details, consent and component content with a member their types do not declare still read,
+    /// while a request carrying the same member is refused.
+    @Test
+    func storedContentWithUnknownMembersStillReads() async throws {
+        try await TestApp.withApp { app, token in
+            let group = try await GroupFixtures.createGroup(on: app.db)
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
+            let studyId = try study.requireId()
+            study.consent[.enUS] = ConsentContent(title: "Consent", content: "Text")
+            try await study.save(on: app.db)
+            let informational = try await ComponentFixtures.createInformationalComponent(on: app.db, studyId: studyId).requireId()
+            let questionnaire = try await ComponentFixtures.createQuestionnaireComponent(on: app.db, studyId: studyId).requireId()
+            for column in ["details", "consent"] {
+                try await Self.addStoredMember(table: "studies", column: column, id: studyId, on: app.db)
+            }
+            for id in [informational, questionnaire] {
+                try await Self.addStoredMember(table: "components", column: "data", id: id, on: app.db)
+            }
+            let base = "\(apiBasePath)/studies/\(studyId)"
+            for path in [base, "\(base)/components/informational/\(informational)", "\(base)/components/questionnaire/\(questionnaire)"] {
+                let response = try await app.sendRequest(.GET, path, beforeRequest: { $0.bearerAuth(token) })
+                #expect(response.status == .ok, "\(path)")
+                #expect(!response.body.string.contains("storedNamespace"), "\(path)")
+            }
+            let stored = try #require(try await Study.find(studyId, on: app.db))
+            #expect(stored.consent[.enUS]?.title == "Consent")
+
+            let revision = stored.draftRevision
+            let refused = try await app.sendRequest(.PATCH, base, beforeRequest: { req in
+                req.bearerAuth(token)
+                req.headers.replaceOrAdd(name: "If-Match", value: "\"\(revision)\"")
+                try req.encodeJSONBody(["consent": ["en-US": ["title": "Consent", "content": "Text", "storedNamespace": true]]])
+            })
+            #expect(refused.status == .badRequest)
+            #expect(try await Study.find(studyId, on: app.db)?.draftRevision == revision)
         }
     }
 }

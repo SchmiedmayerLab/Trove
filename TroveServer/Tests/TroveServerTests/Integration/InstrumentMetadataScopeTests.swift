@@ -21,6 +21,63 @@ struct InstrumentMetadataScopeTests {
     private static let publisher = "Synthetic Instrument Publisher"
     private static let derivedFrom = "https://instruments.example.test/fhir/Questionnaire/licensed-source"
 
+    private static func questionnaire(id: UUID) -> String {
+        """
+        {
+          "resourceType": "Questionnaire",
+          "id": "\(id.uuidString)",
+          "url": "https://example.test/fhir/Questionnaire/\(id.uuidString)",
+          "version": "1.0.0",
+          "status": "draft",
+          "language": "en-US",
+          "title": "Licensed instrument",
+          "publisher": "\(publisher)",
+          "copyright": "\(copyright)",
+          "derivedFrom": ["\(derivedFrom)"],
+          "item": [{"linkId": "q1", "text": "How are you?", "type": "string"}]
+        }
+        """
+    }
+
+    private static func createSourceJob(
+        in app: Application, studyID: UUID, revision: UUID, owner: String
+    ) async throws -> Components.Schemas.AuthoringJob {
+        let job = try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(studyID)/authoring-jobs", beforeRequest: { request in
+            request.bearerAuth(owner)
+            request.headers.replaceOrAdd(name: "If-Match", value: "\"\(revision)\"")
+            try request.encodeJSONBody(Components.Schemas.AuthoringSourceInput(
+                requestId: UUID().uuidString, format: .text, sourceBase64: Data("Synthetic licensed source".utf8).base64EncodedString()
+            ))
+        })
+        try #require(job.status == .ok)
+        return try job.content.decode(Components.Schemas.AuthoringJob.self)
+    }
+
+    private static func verifyOwnerReads(in app: Application, owner: String, instrument: String, source: String) async throws {
+        for path in [instrument, source] {
+            try await app.test(.GET, path, beforeRequest: { $0.bearerAuth(owner) }) { response in
+                #expect(response.status == .ok, "\(path)")
+            }
+        }
+        let ownerInstrument = try await app.sendRequest(.GET, instrument, beforeRequest: { $0.bearerAuth(owner) })
+        for value in [Self.copyright, Self.publisher, Self.derivedFrom] {
+            #expect(ownerInstrument.body.string.contains(value), "The owning team reads \(value)")
+        }
+    }
+
+    private static func verifyOutsiderReads(
+        _ paths: [(String, HTTPStatus)], in app: Application, outsider: String, sourceDigest: String
+    ) async throws {
+        for (path, status) in paths {
+            try await app.test(.GET, path, beforeRequest: { $0.bearerAuth(outsider) }) { response in
+                #expect(response.status == status, "\(path)")
+                for value in [Self.copyright, Self.publisher, Self.derivedFrom, sourceDigest] {
+                    #expect(!response.body.string.contains(value), "\(path) withholds \(value)")
+                }
+            }
+        }
+    }
+
     @Test
     func licensingAndSourceMetadataStayWithinTheStudyTeam() async throws {
         let app = try await TestApp.makeApplication()
@@ -52,27 +109,11 @@ struct InstrumentMetadataScopeTests {
                 keys: keys, subject: "outsider", roles: [TestApp.researcherRole], groups: ["/Other Group/admin"]
             )
 
-            let job = try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(studyID)/authoring-jobs", beforeRequest: { request in
-                request.bearerAuth(owner)
-                request.headers.replaceOrAdd(name: "If-Match", value: "\"\(study.draftRevision)\"")
-                try request.encodeJSONBody(Components.Schemas.AuthoringSourceInput(
-                    requestId: UUID().uuidString, format: .text, sourceBase64: Data("Synthetic licensed source".utf8).base64EncodedString()
-                ))
-            })
-            try #require(job.status == .ok)
-            let created = try job.content.decode(Components.Schemas.AuthoringJob.self)
+            let created = try await Self.createSourceJob(in: app, studyID: studyID, revision: study.draftRevision, owner: owner)
             let instrument = "\(apiBasePath)/studies/\(studyID)/components/questionnaire/\(componentID)"
             let source = "\(apiBasePath)/studies/\(studyID)/authoring-jobs/\(created.id)"
 
-            for path in [instrument, source] {
-                try await app.test(.GET, path, beforeRequest: { $0.bearerAuth(owner) }) { response in
-                    #expect(response.status == .ok, "\(path)")
-                }
-            }
-            let ownerInstrument = try await app.sendRequest(.GET, instrument, beforeRequest: { $0.bearerAuth(owner) })
-            for value in [Self.copyright, Self.publisher, Self.derivedFrom] {
-                #expect(ownerInstrument.body.string.contains(value), "The owning team reads \(value)")
-            }
+            try await Self.verifyOwnerReads(in: app, owner: owner, instrument: instrument, source: source)
 
             let otherStudyID = try otherStudy.requireId()
             let outside: [(String, HTTPStatus)] = [
@@ -80,36 +121,11 @@ struct InstrumentMetadataScopeTests {
                 ("\(apiBasePath)/studies/\(otherStudyID)/components/questionnaire/\(componentID)", .notFound),
                 ("\(apiBasePath)/studies/\(otherStudyID)/authoring-jobs/\(created.id)", .notFound)
             ]
-            for (path, status) in outside {
-                try await app.test(.GET, path, beforeRequest: { $0.bearerAuth(outsider) }) { response in
-                    #expect(response.status == status, "\(path)")
-                    for value in [Self.copyright, Self.publisher, Self.derivedFrom, created.sourceDigest] {
-                        #expect(!response.body.string.contains(value), "\(path) withholds \(value)")
-                    }
-                }
-            }
+            try await Self.verifyOutsiderReads(outside, in: app, outsider: outsider, sourceDigest: created.sourceDigest)
             try await TestDatabase.shutdown(app)
         } catch {
             try? await TestDatabase.shutdown(app)
             throw error
         }
-    }
-
-    private static func questionnaire(id: UUID) -> String {
-        """
-        {
-          "resourceType": "Questionnaire",
-          "id": "\(id.uuidString)",
-          "url": "https://example.test/fhir/Questionnaire/\(id.uuidString)",
-          "version": "1.0.0",
-          "status": "draft",
-          "language": "en-US",
-          "title": "Licensed instrument",
-          "publisher": "\(publisher)",
-          "copyright": "\(copyright)",
-          "derivedFrom": ["\(derivedFrom)"],
-          "item": [{"linkId": "q1", "text": "How are you?", "type": "string"}]
-        }
-        """
     }
 }

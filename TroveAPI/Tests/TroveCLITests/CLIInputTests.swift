@@ -117,12 +117,20 @@ struct CLIInputTests {
             return url.path
         }
         let create = #"{"title":"Example Study","sourceLanguage":"en","icon":"heart"}"#
-        let edit = #"{"details":{"sourceLanguage":"en","content":{"en":{"title":"Example Study"}}},"consent":{"en-US":{"title":"Consent","content":"Text"}}}"#
+        let edit = #"""
+        {"details":{"sourceLanguage":"en","content":{"en":{"title":"Example Study"}}},"consent":{"en-US":{"title":"Consent","content":"Text"}}}
+        """#
         #expect(try CLIInput.decode(Components.Schemas.StudyCreateInput.self, file: file(create)).title == "Example Study")
         #expect(try CLIInput.decode(Components.Schemas.StudyPatchInput.self, file: file(edit)).details?.source.title == "Example Study")
         let refused: [(any Decodable.Type, String)] = [
             (Components.Schemas.StudyCreateInput.self, create.replacingOccurrences(of: #""icon""#, with: #""extra":1,"icon""#)),
-            (Components.Schemas.StudyPatchInput.self, edit.replacingOccurrences(of: #"{"title":"Example Study"}"#, with: #"{"title":"Example Study","extra":1}"#)),
+            (
+                Components.Schemas.StudyPatchInput.self,
+                edit.replacingOccurrences(
+                    of: #"{"title":"Example Study"}"#,
+                    with: #"{"title":"Example Study","extra":1}"#
+                )
+            ),
             (Components.Schemas.StudyPatchInput.self, edit.replacingOccurrences(of: #""content":"Text"}"#, with: #""content":"Text","extra":1}"#))
         ]
         for (type, text) in refused {

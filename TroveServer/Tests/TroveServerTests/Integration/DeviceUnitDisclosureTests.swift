@@ -103,16 +103,7 @@ struct DeviceUnitDisclosureTests {
                     #expect(try await store.effectiveGrantCount(studyID: study, currentOnly: false) == 0)
                 }
             }
-            let sql = try #require(app.db as? any SQLDatabase)
-            for table in ["clinical_events", "clinical_record_retractions"] {
-                let row = try #require(try await sql.raw("SELECT COUNT(*) AS count FROM \(ident: table)").first())
-                #expect(try row.decode(column: "count", as: Int.self) == (table == "clinical_events" ? 2 : 1), "\(table)")
-            }
-            for study in fixture.studyIDs {
-                let response = try await app.testing().sendRequest(.GET, "\(apiBasePath)/studies/\(study)/data", beforeRequest: { $0.bearerAuth(bearer) })
-                #expect(response.status == .ok)
-                #expect(try response.content.decode(Components.Schemas.StudyDataPage.self).records.isEmpty)
-            }
+            try await Self.verifyRetractedStudyData(studyIDs: fixture.studyIDs, app: app, bearer: bearer)
         }
     }
 
@@ -221,6 +212,19 @@ extension DeviceUnitDisclosureTests {
         let text: String
         let resources: [String: [String: Any]]
         let policies: [String]
+    }
+
+    private static func verifyRetractedStudyData(studyIDs: [UUID], app: Application, bearer: String?) async throws {
+        let sql = try #require(app.db as? any SQLDatabase)
+        for table in ["clinical_events", "clinical_record_retractions"] {
+            let row = try #require(try await sql.raw("SELECT COUNT(*) AS count FROM \(ident: table)").first())
+            #expect(try row.decode(column: "count", as: Int.self) == (table == "clinical_events" ? 2 : 1), "\(table)")
+        }
+        for study in studyIDs {
+            let response = try await app.testing().sendRequest(.GET, "\(apiBasePath)/studies/\(study)/data", beforeRequest: { $0.bearerAuth(bearer) })
+            #expect(response.status == .ok)
+            #expect(try response.content.decode(Components.Schemas.StudyDataPage.self).records.isEmpty)
+        }
     }
 
     /// Grove's sync identifier golden with a serial number and device metadata, rekeyed to the registered source.

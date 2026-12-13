@@ -251,6 +251,51 @@ struct ClinicalRetractionTests {
             #expect(try await Self.count("clinical_record_retractions", on: app.db) == 1)
         }
     }
+}
+
+
+extension ClinicalRetractionTests {
+    private static func attempt(
+        _ store: ClinicalEventStore,
+        event: ValidatedExchangeEvent,
+        sourceID: UUID,
+        targets: [ClinicalEventTarget],
+        installation: SourceInstallationProof
+    ) async throws -> Bool {
+        do {
+            _ = try await store.accept(event, sourceID: sourceID, targets: targets, installation: installation)
+            return true
+        } catch let error as ServerError where error.status.code == 409 {
+            return false
+        }
+    }
+
+    static func retraction(
+        source: SourceBinding, sequence: Int = 3, record: ValidatedExchangeEvent.Identifier? = nil
+    ) throws -> ValidatedExchangeEvent {
+        let base = try ClinicalRecordStoreTests.event(source: source, sequence: sequence, version: nil, writer: nil)
+        let system = base.eventIdentifierSystem.replacingOccurrences(of: "grove-record-version-v0", with: "grove-record-retraction-v0")
+        return .init(
+            rawBytes: base.rawBytes,
+            recorded: base.recorded,
+            validatorIdentity: base.validatorIdentity,
+            eventIdentifierSystem: system,
+            eventIdentifierValue: base.eventIdentifierValue,
+            deploymentIdentifiers: .init(systems: [.recordRetraction: [system]]),
+            participants: [],
+            nodes: [.init(ordinal: 0, fullURL: "urn:uuid:retraction", resourceType: "Provenance")],
+            outputs: [],
+            retraction: .init(
+                sourceRecordIdentifier: record ?? base.outputs[0].sourceRecordIdentifier
+            )
+        )
+    }
+
+    private static func count(_ table: String, on database: any Database) async throws -> Int {
+        let sql = try #require(database as? any SQLDatabase)
+        let row = try #require(try await sql.raw("SELECT COUNT(*) AS count FROM \(ident: table)").first())
+        return try row.decode(column: "count", as: Int.self)
+    }
 
     @Test
     func lifecycleKindCannotBypassCollectionOrCreateGrants() async throws {
@@ -298,50 +343,5 @@ struct ClinicalRetractionTests {
                 #expect(try await Self.count(table, on: app.db) == 0)
             }
         }
-    }
-}
-
-
-extension ClinicalRetractionTests {
-    private static func attempt(
-        _ store: ClinicalEventStore,
-        event: ValidatedExchangeEvent,
-        sourceID: UUID,
-        targets: [ClinicalEventTarget],
-        installation: SourceInstallationProof
-    ) async throws -> Bool {
-        do {
-            _ = try await store.accept(event, sourceID: sourceID, targets: targets, installation: installation)
-            return true
-        } catch let error as ServerError where error.status.code == 409 {
-            return false
-        }
-    }
-
-    static func retraction(
-        source: SourceBinding, sequence: Int = 3, record: ValidatedExchangeEvent.Identifier? = nil
-    ) throws -> ValidatedExchangeEvent {
-        let base = try ClinicalRecordStoreTests.event(source: source, sequence: sequence, version: nil, writer: nil)
-        let system = base.eventIdentifierSystem.replacingOccurrences(of: "grove-record-version-v0", with: "grove-record-retraction-v0")
-        return .init(
-            rawBytes: base.rawBytes,
-            recorded: base.recorded,
-            validatorIdentity: base.validatorIdentity,
-            eventIdentifierSystem: system,
-            eventIdentifierValue: base.eventIdentifierValue,
-            deploymentIdentifiers: .init(systems: [.recordRetraction: [system]]),
-            participants: [],
-            nodes: [.init(ordinal: 0, fullURL: "urn:uuid:retraction", resourceType: "Provenance")],
-            outputs: [],
-            retraction: .init(
-                sourceRecordIdentifier: record ?? base.outputs[0].sourceRecordIdentifier
-            )
-        )
-    }
-
-    private static func count(_ table: String, on database: any Database) async throws -> Int {
-        let sql = try #require(database as? any SQLDatabase)
-        let row = try #require(try await sql.raw("SELECT COUNT(*) AS count FROM \(ident: table)").first())
-        return try row.decode(column: "count", as: Int.self)
     }
 }

@@ -8,8 +8,8 @@
 
 import Foundation
 import Testing
-@testable import TroveServer
 import TroveAPITypes
+@testable import TroveServer
 
 
 /// The request-boundary shapes and the hand-written content types list their members by hand. Each list must equal the
@@ -19,8 +19,11 @@ struct RequestShapeSchemaTests {
     /// The key path of every mapping entry in `openapi.yaml`; scalars, sequences and prose are not represented.
     private static let contract: Set<[String]> = {
         let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
             .appendingPathComponent("TroveAPI/openapi.yaml")
         let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
         var paths: Set<[String]> = []
