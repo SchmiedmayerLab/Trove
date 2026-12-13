@@ -70,21 +70,23 @@ struct PublicationApprovalRaceTests {
         }
     }
 
-    @Test(arguments: ["contractVersion", "definitionSchemaVersion"])
+    @Test(arguments: ["contractRevision", "contractVersion", "definitionSchemaVersion", "validatorIdentity"])
     func candidatesFromAnotherContractOrSchemaAreNotCurrent(field: String) throws {
         let candidate = StudyPublicationCandidate()
         candidate.createdAt = Date().addingTimeInterval(-60)
         candidate.expiresAt = Date().addingTimeInterval(600)
-        candidate.validatorIdentity = QuestionnaireWorkerReply.identity
-        candidate.contractRevision = FHIRValidationClient.contractRevision
+        candidate.validatorIdentity = field == "validatorIdentity" ? "sha256:" + String(repeating: "b", count: 64) : QuestionnaireWorkerReply.identity
+        candidate.contractRevision = field == "contractRevision" ? "8d5aada9d0c443f0feb0a373639d0ef98ad90897" : FHIRValidationClient.contractRevision
         candidate.executionCapability = QuestionnaireValidationService.executionCapability
         candidate.snapshot = try Self.snapshot(
-            contractVersion: field == "contractVersion" ? "0.0.1" : FHIRValidationClient.contractVersion,
+            contractVersion: field == "contractVersion" ? "0.9.0" : FHIRValidationClient.contractVersion,
             definitionSchemaVersion: field == "definitionSchemaVersion" ? "0.0.1" : PublicationEvidence.currentDefinitionSchemaVersion
         )
         #expect(throws: ServerError.self) {
             try candidate.requireCurrentEvidence(validatorIdentity: QuestionnaireWorkerReply.identity, now: Date())
         }
+        candidate.validatorIdentity = QuestionnaireWorkerReply.identity
+        candidate.contractRevision = FHIRValidationClient.contractRevision
         candidate.snapshot = try Self.snapshot(
             contractVersion: FHIRValidationClient.contractVersion, definitionSchemaVersion: PublicationEvidence.currentDefinitionSchemaVersion
         )

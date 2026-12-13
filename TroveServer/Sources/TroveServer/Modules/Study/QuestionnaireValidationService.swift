@@ -152,6 +152,14 @@ extension QuestionnaireValidationService {
         checkResource(resource, at: instant) + checkItems(resource.item ?? [])
     }
 
+    /// Rechecks local item rules before accepting a digest-bound candidate from the same validator contract.
+    static func supportsPublishedItems(_ bytes: Data) -> Bool {
+        guard let resource = try? JSONDecoder().decode(ModelsR4.Questionnaire.self, from: bytes) else {
+            return false
+        }
+        return !checkItems(resource.item ?? []).contains { $0.severity == .error }
+    }
+
     private static func checkResource(_ resource: ModelsR4.Questionnaire, at instant: Date) -> [ValidationDiagnostic] {
         var diagnostics: [ValidationDiagnostic] = []
         if resource.status.value != .active {
@@ -278,15 +286,30 @@ extension QuestionnaireValidationService {
         if type == nil || [.attachment, .reference, .question].contains(type) {
             add("item-type", "type", "The supported study client does not present this item type.")
         }
-        return diagnostics + missingSystems(item, path: path)
+        return diagnostics + checkAnswerValues(item, path: path)
     }
 
-    /// Codings without a system, which a condition matches only against another coding without one.
-    private static func missingSystems(_ item: QuestionnaireItem, path: String) -> [ValidationDiagnostic] {
+    private static func checkAnswerValues(_ item: QuestionnaireItem, path: String) -> [ValidationDiagnostic] {
         var diagnostics: [ValidationDiagnostic] = []
+        let type = item.type.value
         for (index, option) in (item.answerOption ?? []).enumerated() {
-            if case .coding(let coding) = option.value, coding.system == nil {
-                diagnostics.append(QuestionnaireStructure.missingSystem(at: "\(path).answerOption[\(index)].valueCoding"))
+            let optionPath = "\(path).answerOption[\(index)]"
+            switch option.value {
+            case .coding(let coding):
+                if coding.system == nil {
+                    diagnostics.append(QuestionnaireStructure.missingSystem(at: "\(optionPath).valueCoding"))
+                }
+            case .string where type == .openChoice:
+                break
+            default:
+                if type == .choice || type == .openChoice {
+                    diagnostics.append(.trove(
+                        "choice-option-type",
+                        path: optionPath,
+                        message: type == .choice ? "Closed choices require coded options." : "Open choices require coded or text options.",
+                        nextAction: type == .choice ? "Use valueCoding for this option." : "Use valueCoding or valueString for this option."
+                    ))
+                }
             }
         }
         for (index, condition) in (item.enableWhen ?? []).enumerated() {

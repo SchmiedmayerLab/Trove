@@ -308,6 +308,30 @@ extension StudyValidationService {
         }
     }
 
+    /// Checks exact draft bytes under the study lock before first acceptance of a staged archive.
+    static func requireCurrentQuestionnaireItems(_ candidate: StudyPublicationCandidate, on transaction: any Database) async throws {
+        guard transaction.inTransaction else { throw AuditError.transactionRequired }
+        let evidence = candidate.snapshot.questionnaires
+        guard !evidence.isEmpty else {
+            return
+        }
+        let components = try await Component.query(on: transaction)
+            .filter(\.$study.$id == candidate.studyID)
+            .filter(\.$id ~~ evidence.map(\.componentID))
+            .all()
+        let byID = try Dictionary(uniqueKeysWithValues: components.map { (try $0.requireId(), $0) })
+        for entry in evidence {
+            if let component = byID[entry.componentID], case .questionnaire(let content) = component.data {
+                let bytes = Data(content.questionnaire.utf8)
+                if FHIRValidationClient.digest(bytes) == entry.validation.sha256,
+                   QuestionnaireValidationService.supportsPublishedItems(bytes) {
+                    continue
+                }
+            }
+            throw ServerError.conflict("Questionnaire eligibility changed after validation; validate the draft again")
+        }
+    }
+
     /// Every approval a candidate recorded is still in force for the same resource and language.
     static func requireApprovals(_ instruments: [PublishedInstrument], on transaction: any Database) async throws {
         guard transaction.inTransaction else { throw AuditError.transactionRequired }

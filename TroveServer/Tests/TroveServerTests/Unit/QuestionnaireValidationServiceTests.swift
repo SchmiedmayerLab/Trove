@@ -93,6 +93,51 @@ struct QuestionnaireValidationServiceTests {
         try PairValidator().validate(questionnaire: resource, response: response)
     }
 
+    @Test(arguments: ["choice", "open-choice"], [
+        ("valueCoding", #"{"system":"https://example.org/drinks","code":"coffee","display":"Coffee"}"#),
+        ("valueString", #""Coffee""#),
+        ("valueInteger", "1"),
+        ("valueDate", #""2026-01-01""#),
+        ("valueTime", #""12:00:00""#),
+        ("valueReference", #"{"reference":"Patient/synthetic"}"#)
+    ])
+    func choicePresetsMatchPinnedPairTypes(type: String, option: (String, String)) async throws {
+        let (key, value) = option
+        let wireValue = #"{"\#(key)":\#(value)}"#
+        var resource = try JSONDecoder().decode(ModelsR4.Questionnaire.self, from: Self.fixture)
+        resource.id = "synthetic"
+        let item = #"{"linkId":"drink","text":"Drink","type":"\#(type)","answerOption":[\#(wireValue)]}"#
+        resource.item = [try JSONDecoder().decode(QuestionnaireItem.self, from: Data(item.utf8))]
+        let responseJSON = #"""
+        {
+          "resourceType": "QuestionnaireResponse", "id": "synthetic-response", "language": "en-US",
+          "meta": {"profile": ["https://grovealliance.org/fhir/questionnaire/StructureDefinition/grove-questionnaire-response"]},
+          "extension": [{
+            "url": "http://hl7.org/fhir/StructureDefinition/questionnaireresponse-completionMode",
+            "valueCodeableConcept": {"coding": [{"system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationMode", "code": "ELECTRONIC"}]}
+          }],
+          "identifier": {"system": "https://example.org/responses", "value": "synthetic"},
+          "questionnaire": "https://example.org/fhir/Questionnaire/synthetic-branching|1.0.0",
+          "status": "completed", "subject": {"reference": "Patient/synthetic"}, "authored": "2026-01-01T10:00:00Z",
+          "item": [{"linkId": "drink", "text": "Drink", "answer": [\#(wireValue)]}]
+        }
+        """#
+        let response = try JSONDecoder().decode(ModelsR4.QuestionnaireResponse.self, from: Data(responseJSON.utf8))
+        let expected = key == "valueCoding" || (type == "open-choice" && key == "valueString")
+        let bytes = try JSONEncoder().encode(resource)
+        let result = try await Self.service().validate(bytes: bytes, evaluationInstant: Self.instant)
+        #expect(result.status == (expected ? .valid : .invalid))
+        #expect(QuestionnaireValidationService.supportsPublishedItems(bytes) == expected)
+        if expected {
+            #expect(result.evidence?.executionCapability == "grove-questionnaire-core-v2")
+            try PairValidator().validate(questionnaire: resource, response: response)
+        } else {
+            #expect(result.evidence == nil)
+            #expect(result.diagnostics.contains { $0.rule == "choice-option-type" && $0.path == "Questionnaire.item[0].answerOption[0]" })
+            #expect(PairValidator().issues(questionnaire: resource, response: response).contains { $0.code == .answerType })
+        }
+    }
+
     @Test(arguments: [TroveServer.ValidationStatus.invalid, .incomplete, .unavailable])
     func workerResultsOtherThanValidCannotProduceExecutionEvidence(status: TroveServer.ValidationStatus) async throws {
         let finding = status == .invalid ? [QuestionnaireWorkerReply.finding("Synthetic_Error")] : []
