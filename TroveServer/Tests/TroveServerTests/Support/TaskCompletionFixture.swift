@@ -18,7 +18,7 @@ import VaporTesting
 @testable import TroveServer
 
 
-/// A participant's study with one published bilingual Questionnaire and its materialized assignments.
+/// A participant's study with published Questionnaire components and their materialized assignments.
 enum TaskCompletionFixture {
     typealias Publication = (UUID, UUID, UUID) async throws -> Void
 
@@ -100,7 +100,9 @@ enum TaskCompletionFixture {
         notify: Bool = false,
         reminder: Components.Schemas.ScheduleTime? = nil,
         collectionRequirements: [CollectionRequirement] = [],
-        publication: Publication? = nil
+        publication: Publication? = nil,
+        primaryQuestionnaire: QuestionnaireFixture? = nil,
+        additionalQuestionnaire: QuestionnaireFixture? = nil
     ) async throws -> Assignment {
         try await ParticipantFixtures.createParticipant(on: app.db)
         let group = try await GroupFixtures.createGroup(on: app.db)
@@ -116,18 +118,14 @@ enum TaskCompletionFixture {
         study.collectionRequirements = collectionRequirements
         try await study.save(on: app.db)
         let studyID = try study.requireId()
-        let bytes = try QuestionnaireResponseValidationTests.questionnaire()
-        let imported = try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(studyID)/components/questionnaire") { request in
-            request.bearerAuth(researcher)
-            request.headers.replaceOrAdd(name: "If-Match", value: "\"\(study.draftRevision)\"")
-            try request.encodeJSONBody(Components.Schemas.QuestionnaireComponentInput(
-                name: "Questionnaire",
-                data: .init(questionnaire: String(decoding: bytes, as: UTF8.self)),
-                administrationLanguages: ["en-US", "de"]
-            ))
+        let instrument = try primaryQuestionnaire ?? .init(
+            name: "Questionnaire", bytes: QuestionnaireResponseValidationTests.questionnaire(), languages: ["en-US", "de"]
+        )
+        let bytes = instrument.bytes
+        let component = try await Self.importQuestionnaire(instrument, studyID: studyID, app: app, researcher: researcher)
+        if let additionalQuestionnaire {
+            try await Self.addEnrollmentQuestionnaire(additionalQuestionnaire, studyID: studyID, app: app, researcher: researcher)
         }
-        try #require(imported.status == .created)
-        let component = try Self.decode(Components.Schemas.QuestionnaireComponentResponse.self, from: imported).id.requireId()
         return try await publishAndEnroll(
             studyID: studyID,
             component: component,
@@ -137,11 +135,12 @@ enum TaskCompletionFixture {
             availability: .init(sameDay: sameDay, dueOnEnrollment: dueOnEnrollment, includeFuture: includeFuture),
             notify: notify,
             reminder: reminder,
-            publication: publication
+            publication: publication,
+            administrationLanguages: instrument.languages
         )
     }
 
-    /// Schedules an existing Questionnaire component, approves both administration languages of its exact bytes,
+    /// Schedules an existing Questionnaire component, approves the administration languages of its exact bytes,
     /// publishes the study and enrolls the consenting participant.
     static func publishAndEnroll(
         studyID: UUID,
@@ -156,21 +155,16 @@ enum TaskCompletionFixture {
         administrationLanguages: [String] = ["en-US", "de"]
     ) async throws -> Assignment {
         let schedule = try await Self.schedule(component: component, availability: availability, notify: notify, reminder: reminder, on: app)
-        for language in administrationLanguages {
-            let approval = try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(studyID)/components/\(component)/language-approvals") { request in
-                request.bearerAuth(researcher)
-                try request.encodeJSONBody(["sha256": FHIRValidationClient.digest(bytes), "language": language])
-            }
-            try #require(approval.status == .created)
-        }
+        try await Self.approveLanguages(
+            administrationLanguages, instrument: (component, bytes), studyID: studyID, app: app, researcher: researcher
+        )
         try await publish(studyID: studyID, app: app, researcher: researcher, publication: publication)
         return try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
             let enrollment = try await app.grove[ParticipantEnrollmentService.self].enroll(studyId: studyID, invitationCode: nil)
             let consent = try await ClinicalEventStoreTests.acceptConsent(enrollmentID: enrollment.requireID(), on: app)
-            let page = try await app.grove[ConsentService.self].taskPage(enrollmentID: enrollment.requireID(), cursor: nil, limit: 100)
-            let task = try #require(page.items.sorted { $0.dueAt < $1.dueAt }.first { $0.scheduleId == schedule.uuidString.lowercased() })
-            let checkpoint = try #require(page.checkpoint.flatMap(UUID.init(uuidString:)))
-            return try Assignment(task: task, consent: consent.requireID(), study: studyID, checkpoint: checkpoint)
+            let snapshot = try await drain(app.grove[ConsentService.self], enrollment: enrollment.requireID(), from: nil)
+            let task = try #require(snapshot.items.sorted { $0.dueAt < $1.dueAt }.first { $0.scheduleId == schedule.uuidString.lowercased() })
+            return try Assignment(task: task, consent: consent.requireID(), study: studyID, checkpoint: snapshot.checkpoint)
         }
     }
 
@@ -180,8 +174,8 @@ enum TaskCompletionFixture {
             request.bearerAuth(researcher)
             request.headers.replaceOrAdd(name: "If-Match", value: "\"\(draft.draftRevision)\"")
         }
-        try #require(validation.status == .created)
         let report = try Self.decode(Components.Schemas.StudyDraftValidation.self, from: validation)
+        try #require(validation.status == .created, "Publication blockers: \(report.blockers); advisories: \(report.advisories)")
         let candidate = try #require(report.candidate)
         if let publication {
             try await publication(studyID, report.draftRevision.requireId(), candidate.id.requireId())
@@ -297,6 +291,55 @@ enum TaskCompletionFixture {
 
 
 extension TaskCompletionFixture {
+    struct QuestionnaireFixture {
+        let name: String
+        let bytes: Data
+        let languages: [String]
+    }
+
+    private static func importQuestionnaire(
+        _ instrument: QuestionnaireFixture, studyID: UUID, app: Application, researcher: String?
+    ) async throws -> UUID {
+        let study = try #require(try await Study.find(studyID, on: app.db))
+        let imported = try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(studyID)/components/questionnaire") { request in
+            request.bearerAuth(researcher)
+            request.headers.replaceOrAdd(name: "If-Match", value: "\"\(study.draftRevision)\"")
+            try request.encodeJSONBody(Components.Schemas.QuestionnaireComponentInput(
+                name: instrument.name,
+                data: .init(questionnaire: String(decoding: instrument.bytes, as: UTF8.self)),
+                administrationLanguages: instrument.languages
+            ))
+        }
+        try #require(imported.status == .created)
+        return try Self.decode(Components.Schemas.QuestionnaireComponentResponse.self, from: imported).id.requireId()
+    }
+
+    private static func addEnrollmentQuestionnaire(
+        _ instrument: QuestionnaireFixture, studyID: UUID, app: Application, researcher: String?
+    ) async throws {
+        let component = try await importQuestionnaire(instrument, studyID: studyID, app: app, researcher: researcher)
+        _ = try await schedule(component: component, availability: .init(dueOnEnrollment: true), notify: false, reminder: nil, on: app)
+        try await approveLanguages(
+            instrument.languages, instrument: (component, instrument.bytes), studyID: studyID, app: app, researcher: researcher
+        )
+    }
+
+    private static func approveLanguages(
+        _ administrationLanguages: [String],
+        instrument: (component: UUID, bytes: Data),
+        studyID: UUID,
+        app: Application,
+        researcher: String?
+    ) async throws {
+        for language in administrationLanguages {
+            let approval = try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(studyID)/components/\(instrument.component)/language-approvals") { request in
+                request.bearerAuth(researcher)
+                try request.encodeJSONBody(["sha256": FHIRValidationClient.digest(instrument.bytes), "language": language])
+            }
+            try #require(approval.status == .created)
+        }
+    }
+
     static func startHTTPSession(_ task: TaskOccurrenceStore.Item, owner: String, language: String, on app: Application) async throws
         -> Components.Schemas.TaskSession {
         let started = try await app.sendRequest(.POST, "\(apiBasePath)/participant/tasks/\(task.id)/session") { request in
@@ -337,9 +380,14 @@ extension ConsentService {
 
 
 extension TaskCompletionFixture {
-    /// Follows every continuation of a task stream from `cursor` and returns all items and removals.
-    static func drain(_ service: ConsentService, enrollment: UUID, from cursor: UUID?) async throws
-        -> (items: [TaskOccurrenceStore.Item], invalidated: [String]) {
+    struct TaskSnapshot {
+        let items: [TaskOccurrenceStore.Item]
+        let invalidated: [String]
+        let checkpoint: UUID
+    }
+
+    /// Follows every continuation of a task stream and returns its items, removals and final checkpoint.
+    static func drain(_ service: ConsentService, enrollment: UUID, from cursor: UUID?) async throws -> TaskSnapshot {
         var items: [TaskOccurrenceStore.Item] = []
         var invalidated: [String] = []
         var next = cursor
@@ -348,7 +396,7 @@ extension TaskCompletionFixture {
             items += page.items
             invalidated += page.invalidated
             guard let continuation = page.nextCursor.flatMap(UUID.init(uuidString:)) else {
-                return (items, invalidated)
+                return try .init(items: items, invalidated: invalidated, checkpoint: #require(page.checkpoint.flatMap(UUID.init(uuidString:))))
             }
             next = continuation
         }
