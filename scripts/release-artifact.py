@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENTS = ("server", "web")
 ARCHITECTURES = ("amd64", "arm64")
+CANDIDATE_COMPONENTS = (*COMPONENTS, "timescaledb-oss")
 EVIDENCE = ("result.json", "vulnerabilities.json", "sbom.cdx.json", "database.json")
 
 
@@ -156,6 +157,8 @@ def package(root: Path, component: str, architecture: str, image: str, scans: Pa
 
 
 def verify(directory: Path, component: str, architecture: str, revision: str, run: str, attempt: str) -> dict[str, object]:
+    if re.fullmatch(r"[0-9a-f]{40}", revision) is None or not run.isdecimal() or not attempt.isdecimal():
+        raise ValueError("Invalid expected workflow identity")
     artifact = object_file(directory / "artifact.json")
     if type(artifact.get("schemaVersion")) is not int or artifact["schemaVersion"] != 1:
         raise ValueError("Unsupported artifact manifest")
@@ -272,7 +275,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="mode", required=True)
     pack = subcommands.add_parser("package")
-    pack.add_argument("--component", choices=COMPONENTS, required=True)
+    pack.add_argument("--component", choices=CANDIDATE_COMPONENTS, required=True)
     pack.add_argument("--architecture", choices=ARCHITECTURES, required=True)
     pack.add_argument("--image", required=True)
     pack.add_argument("--scans", type=Path, required=True)
@@ -283,6 +286,14 @@ def main() -> int:
     check.add_argument("--run", required=True)
     check.add_argument("--attempt", required=True)
     check.add_argument("--output", type=Path, required=True)
+    single = subcommands.add_parser("verify-component")
+    single.add_argument("--artifact", type=Path, required=True)
+    single.add_argument("--component", choices=CANDIDATE_COMPONENTS, required=True)
+    single.add_argument("--architecture", choices=ARCHITECTURES, required=True)
+    single.add_argument("--revision", required=True)
+    single.add_argument("--run", required=True)
+    single.add_argument("--attempt", required=True)
+    single.add_argument("--output", type=Path, required=True)
     approval = subcommands.add_parser("approval")
     approval.add_argument("--environment", type=Path, required=True)
     registry = subcommands.add_parser("registry")
@@ -296,14 +307,20 @@ def main() -> int:
         elif args.mode == "approval":
             approval_environment(args.environment.resolve())
         else:
-            result = (verify_set(args.artifacts.resolve(), args.revision, args.run, args.attempt)
-                      if args.mode == "verify" else registry_result(args.plan.resolve(), args.directory.resolve()))
+            if args.mode == "verify-component":
+                result = verify(args.artifact.resolve(), args.component, args.architecture, args.revision, args.run, args.attempt)
+            elif args.mode == "verify":
+                result = verify_set(args.artifacts.resolve(), args.revision, args.run, args.attempt)
+            else:
+                result = registry_result(args.plan.resolve(), args.directory.resolve())
             # Refuse to overwrite an earlier plan; callers must stop on failure.
             with args.output.open("x") as stream:
                 json.dump(result, stream, indent=2)
         return 0
     except (OSError, ValueError, TypeError, tarfile.TarError, subprocess.SubprocessError):
-        print("Image artifact verification failed; publication is not authorized.", file=sys.stderr)
+        message = ("Candidate artifact verification failed." if args.mode == "verify-component"
+                   else "Image artifact verification failed; publication is not authorized.")
+        print(message, file=sys.stderr)
         return 1
 
 
