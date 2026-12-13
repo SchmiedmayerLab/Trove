@@ -32,7 +32,11 @@ struct PublishedCollectionPolicyTests {
         #expect(policy.contractRevision == manifest["contractRevision"] as? String)
     }
 
-    @Test(arguments: ["805da4180ac1c42e8d5383a0e74d0f1e91a62a83", "aa185b756bc707fdaf3d202fa69f8061df9c2d6d"])
+    @Test(arguments: [
+        "805da4180ac1c42e8d5383a0e74d0f1e91a62a83",
+        "aa185b756bc707fdaf3d202fa69f8061df9c2d6d",
+        "8d5aada9d0c443f0feb0a373639d0ef98ad90897"
+    ])
     func publishedContractIdentitiesRemainReadable(revision: String) {
         #expect(CollectionContract.supportsPolicy(version: "0.9.0", revision: revision))
         #expect(!CollectionContract.supportsPolicy(version: "0.10.0", revision: revision))

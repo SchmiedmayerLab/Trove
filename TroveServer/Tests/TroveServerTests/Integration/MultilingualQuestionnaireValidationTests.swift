@@ -257,7 +257,7 @@ struct MultilingualQuestionnaireValidationTests {
         let saved = try Data(contentsOf: url)
         try #require(saved.count == 4131)
         try #require(FHIRValidationClient.digest(saved) == "96859bdae2a98e6254db0c6b1728a22840c0c3ad253bfee61b16e7654f527db2")
-        try #require(FHIRValidationClient.contractRevision == "8d5aada9d0c443f0feb0a373639d0ef98ad90897")
+        try #require(FHIRValidationClient.contractRevision == "9979c5e1d9f2a67a05c8dcc78cf33e133f89171e")
         if isDraft {
             try await Self.checkBoundary(bytes: saved, isDraft: true)
         } else {
