@@ -23,11 +23,6 @@ enum FHIRPointProjection {
         let syncIdentifiers: [Identity]
     }
 
-    private struct Header: Decodable {
-        struct Meta: Decodable { let profile: [String] }
-        let meta: Meta?
-    }
-
     static func project(
         validatedBytes bytes: Data, validatorIdentity: String, recordings: [ClinicalRecordingAttachment] = []
     ) throws -> ValidatedExchangeEvent {
@@ -40,7 +35,10 @@ enum FHIRPointProjection {
     }
 
     private static func extract(
-        _ bytes: Data, validatorIdentity: String, recordings: [ClinicalRecordingAttachment]
+        _ bytes: Data,
+        validatorIdentity: String,
+        recordings: [ClinicalRecordingAttachment],
+        receiptBacked: Bool = false
     ) throws -> ValidatedExchangeEvent {
         guard !bytes.isEmpty, bytes.count <= FHIRValidationClient.maximumBytes else { throw FHIRValidationClient.invalid }
         // Enforce the receiver's tighter nesting bound and retain number tokens before
@@ -49,17 +47,17 @@ enum FHIRPointProjection {
         let header = try JSONDecoder().decode(Header.self, from: bytes)
         if let profile = Profile.groveMobileRetractionBundle.value?.url.absoluteString,
            header.meta?.profile.contains(profile) == true {
-            guard recordings.isEmpty else { throw FHIRValidationClient.invalid }
+            guard !receiptBacked, recordings.isEmpty else { throw FHIRValidationClient.invalid }
             return try FHIRRetractionProjection.project(bytes: bytes, validatorIdentity: validatorIdentity)
         }
         // Shared graph/identity rules consume the original bytes; receiver capability and
         // authorization checks remain separate from both this contract and full IG validation.
         let graph = try ExchangeGraph(validating: bytes, kind: .active)
-        try FHIRPointSupportBoundary.validateExtensionLocations(in: bytes)
+        try FHIRPointSupportBoundary.validateExtensionLocations(in: bytes, receiptBacked: receiptBacked)
         guard let entries = graph.bundle.entry, (1...512).contains(entries.count) else { throw FHIRValidationClient.invalid }
         let record = try ExchangeRecord(validating: bytes)
         let (nodes, resources) = try index(entries)
-        try FHIRPointSupportBoundary.validate(resources: resources)
+        try FHIRPointSupportBoundary.validate(resources: resources, receiptBacked: receiptBacked)
         try FHIRWorkoutProjection.validate(resources: resources)
         try FHIRHealthKitECGBoundary.validate(resources: resources)
         try FHIRRecordingSourcePeriod.validate(resources: resources)
@@ -289,5 +287,31 @@ enum FHIRPointProjection {
             throw FHIRValidationClient.invalid
         }
         return try identifier(logical)
+    }
+}
+
+
+extension FHIRPointProjection {
+    private struct Header: Decodable {
+        struct Meta: Decodable { let profile: [String] }
+        let meta: Meta?
+    }
+
+    /// Only the worker's verified receipt can enable receipt-specific projection.
+    static func project(receipt: TaskObservationPreparation.ValidatedRecord) throws -> ValidatedExchangeEvent {
+        try projectReceiptBytes(receipt.record.json, validator: receipt.validatorIdentity)
+    }
+
+    private static func projectReceiptBytes(_ bytes: Data, validator: String) throws -> ValidatedExchangeEvent {
+        do {
+            let event = try extract(bytes, validatorIdentity: validator, recordings: [], receiptBacked: true)
+            guard event.nativeRecordIdentifiers.isEmpty, event.syncRecordIdentifiers.isEmpty, event.sleepSessionIdentifiers.isEmpty,
+                  event.outputs.allSatisfy({ $0.sourceRepositoryKind == nil && $0.sourceTypeIdentifier == nil }) else {
+                throw FHIRValidationClient.invalid
+            }
+            return event
+        } catch {
+            throw FHIRValidationClient.invalid
+        }
     }
 }

@@ -4,6 +4,11 @@
 
 \getenv runtime_name DATABASE_USERNAME
 \getenv cleanup_mode DATABASE_RUNTIME_CLEANUP
+\getenv finalization_enabled TASK_OBSERVATION_FINALIZATION_ENABLED
+\if :{?finalization_enabled}
+\else
+    \set finalization_enabled false
+\endif
 \if :{?cleanup_mode}
     SELECT :'cleanup_mode'::boolean AS cleanup_mode \gset
 \else
@@ -16,6 +21,62 @@ SELECT to_regclass('public.audit_events') IS NULL
 \gset
 \if :missing_schema
     DO $$ BEGIN RAISE EXCEPTION 'Initialize the database schema before granting runtime access'; END $$;
+\endif
+
+SELECT to_regprocedure('public.trove_check_task_observation_finalization()') IS NOT NULL AS finalization_installed
+\gset
+SELECT :'runtime_name' IN ('trove_task_finalization_worker_draft', 'trove_task_finalization_owner_draft') AS reserved_finalization_role
+\gset
+\if :reserved_finalization_role
+    DO $$ BEGIN RAISE EXCEPTION 'Finalization principals cannot be provisioned as general runtime logins'; END $$;
+\endif
+\if :finalization_enabled
+    SELECT EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_database d ON d.datname = pg_catalog.current_database()
+        JOIN pg_catalog.pg_language l ON l.oid = p.prolang
+        WHERE p.oid = pg_catalog.to_regprocedure('public.trove_check_task_observation_finalization()')
+            AND p.proowner = d.datdba AND p.prokind = 'f' AND NOT p.prosecdef
+            AND pg_catalog.has_function_privilege(current_user, p.oid, 'EXECUTE WITH GRANT OPTION')
+            AND p.prorettype = 'pg_catalog.bool'::pg_catalog.regtype AND NOT p.proretset
+            AND p.provolatile = 's' AND l.lanname = 'sql' AND p.proconfig = ARRAY['search_path=pg_catalog']
+            AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p.prosrc, 'UTF8')), 'hex')
+                = 'c523936f74dca86b12845f7e12d070cca8daac391d19c37341d0d1f7a15cba48'
+    ) AS finalization_verifier_pinned
+    \gset
+    \if :finalization_verifier_pinned
+    \else
+        DO $$ BEGIN RAISE EXCEPTION 'The task observation finalization verifier differs from the reviewed definition'; END $$;
+    \endif
+    DO $$
+    BEGIN
+        IF public.trove_check_task_observation_finalization() IS DISTINCT FROM true THEN
+            RAISE EXCEPTION 'The task observation finalization contract is incomplete';
+        END IF;
+    END;
+    $$;
+\else
+    \if :finalization_installed
+        DO $$ BEGIN RAISE EXCEPTION 'The operator configuration does not match the task observation finalization schema'; END $$;
+    \endif
+    DO $$
+    BEGIN
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_constraint
+            WHERE conrelid = pg_catalog.to_regclass('public.task_observation_derivations')
+                AND conname = 'task_observation_finalization_closed' AND contype = 'c' AND convalidated
+                AND pg_catalog.pg_get_expr(conbin, conrelid) = '(clinical_event_id IS NULL)'
+        ) OR pg_catalog.to_regprocedure('public.trove_guard_task_observation_child()') IS NOT NULL
+        OR pg_catalog.to_regprocedure(
+            'public.trove_bind_task_observation_header(uuid,uuid,bigint,text,uuid,text,text,bytea,text,text)'
+        ) IS NOT NULL OR pg_catalog.to_regprocedure(
+            'public.trove_write_task_observation_draft(uuid,uuid,bigint,text,uuid,text,text,bytea,text,text,jsonb,jsonb)'
+        ) IS NOT NULL THEN
+            RAISE EXCEPTION 'The closed task observation finalization contract is incomplete';
+        END IF;
+    END;
+    $$;
 \endif
 
 SELECT format('CREATE ROLE %I NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', :'runtime_name')
@@ -44,6 +105,9 @@ REVOKE ALL ON SCHEMA public FROM :"runtime_name";
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM :"runtime_name";
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM :"runtime_name";
 GRANT USAGE ON SCHEMA public TO :"runtime_name";
+\if :finalization_enabled
+    GRANT EXECUTE ON FUNCTION public.trove_check_task_observation_finalization() TO :"runtime_name";
+\endif
 -- A table-level revoke leaves column grants untouched. Reset this login's explicit column ACLs
 -- on protected export, account and authoring relations, or throughout public for a dedicated cleanup login.
 SELECT format('REVOKE ALL (%I) ON TABLE %I.%I FROM %I', a.attname, n.nspname, c.relname, :'runtime_name')
@@ -56,7 +120,7 @@ WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
         'study_export_capture_builds', 'study_export_capture_members', 'study_export_executions', 'study_export_attempts',
         'study_export_dispatch', 'browser_export_transfers', 'browser_export_session_fences',
         'account_attribute_observations', 'account_attribute_disclosures', 'account_attribute_policy',
-        'expired_account_attribute_observations',
+        'expired_account_attribute_observations', 'task_observation_sources', 'task_observation_derivations',
         'authoring_jobs', 'inference_connections', 'inference_connection_approvals',
         'inference_credential_versions', 'inference_credential_commands', 'inference_route_registrations',
         'inference_connection_check_attempts', 'hosted_authoring_attempts', 'hosted_authoring_allowance_limits',
@@ -80,6 +144,13 @@ REVOKE ALL ON public.account_attribute_observations, public.account_attribute_di
 REVOKE ALL ON FUNCTION public.trove_check_omission_admission_order() FROM PUBLIC, :"runtime_name";
 REVOKE ALL ON FUNCTION public.trove_check_account_attribute_disclosure(), public.trove_guard_disclosed_observation_id()
 FROM PUBLIC, :"runtime_name";
+
+REVOKE ALL ON public.task_observation_sources, public.task_observation_derivations FROM PUBLIC;
+\if :finalization_enabled
+\else
+REVOKE ALL ON FUNCTION public.trove_guard_task_observation_derivation(), public.trove_guard_clinical_event_source_admission()
+FROM PUBLIC, :"runtime_name";
+\endif
 
 REVOKE ALL ON public.authoring_jobs FROM PUBLIC;
 REVOKE ALL (id, study_id, owner_key, request_id, base_revision, format, source_digest, source_bytes,
@@ -129,6 +200,8 @@ REVOKE ALL (id, participant_id, study_id, invitation_code_id, current_revision, 
     ends_at, withdrawn_at, participation_data, created_at, updated_at, task_closure_base) ON public.enrollments FROM :"runtime_name";
 GRANT SELECT, INSERT ON public.enrollments TO :"runtime_name";
 GRANT UPDATE (current_revision, state_version, ends_at, withdrawn_at, updated_at, task_closure_base) ON public.enrollments TO :"runtime_name";
+GRANT SELECT, INSERT ON public.task_observation_sources, public.task_observation_derivations TO :"runtime_name";
+GRANT UPDATE (source_id) ON public.task_observation_derivations TO :"runtime_name";
 -- Outcome claims are written by the receipt triggers. The runtime has no direct access.
 GRANT SELECT, INSERT ON public.task_sessions, public.task_completions, public.task_failures, public.task_excusals TO :"runtime_name";
 GRANT SELECT, INSERT, UPDATE ON public.study_lifecycles TO :"runtime_name";

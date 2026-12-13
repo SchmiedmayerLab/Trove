@@ -155,8 +155,13 @@ struct TaskReceiptTransaction: Sendable {
     }
 
     func commit(
-        evidence: TaskAdmission, authored: String, artifact: ArtifactReference, artifacts: ArtifactStore, store: TaskOccurrenceStore
+        admission: (evidence: TaskAdmission, authored: String),
+        artifact: ArtifactReference,
+        artifacts: ArtifactStore,
+        store: TaskOccurrenceStore,
+        queuesObservationDerivation: Bool
     ) async throws -> Receipt {
+        let (evidence, authored) = admission
         let id = UUID()
         // The response was authored within the window; its upload may arrive after the cutoff while the enrollment is open.
         let (version, now) = try await Self.admitOutcome(
@@ -185,6 +190,9 @@ struct TaskReceiptTransaction: Sendable {
             """
         )
             .run()
+        if queuesObservationDerivation {
+            try await TaskObservationDerivationStore.enqueue(completionID: id, store: store)
+        }
         try await AuditRepository.recordMutation(
             .init(context: store.audit, action: .taskCompletionAccepted, scope: store.scope, target: .init(id: id, version: "\(version)/\(task)")),
             on: store.database

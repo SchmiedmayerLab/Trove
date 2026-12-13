@@ -261,11 +261,11 @@ extension QuestionnaireResponseValidationTests {
             let accepted = try await service.checkTaskResponse(
                 instrument: instrument, sessionLanguage: language, subject: subject, response: Self.response(subject: subject)
             )
-            #expect(accepted.status == .valid && accepted.questionnaireSHA256 == instrument.sha256)
+            #expect(accepted.validation.status == .valid && accepted.validation.questionnaireSHA256 == instrument.sha256)
             let newer = try await service.checkTaskResponse(
                 instrument: instrument, sessionLanguage: language, subject: subject, response: Self.response(.questionnaireVersion, subject: subject)
             )
-            #expect(newer.status == .invalid && newer.diagnostics.contains { $0.rule == Mismatch.questionnaireVersion.rule })
+            #expect(newer.validation.status == .invalid && newer.validation.diagnostics.contains { $0.rule == Mismatch.questionnaireVersion.rule })
         }
     }
 }

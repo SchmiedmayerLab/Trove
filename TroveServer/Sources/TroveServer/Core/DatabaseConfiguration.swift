@@ -19,6 +19,7 @@ public enum DatabaseConfiguration: Sendable {
     case inMemory
 
     private static let exportLeaseID = DatabaseID(string: "export-lease")
+    private static let taskObservationWriterID = DatabaseID(string: "task-observation-writer")
 
     static func validatePrerequisites(serverVersion: Int, extensionVersion: String?, preloadLibraries: String) throws {
         let libraries = preloadLibraries.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -70,22 +71,52 @@ public enum DatabaseConfiguration: Sendable {
         return StudyExportExecution(sql: leaseSQL)
     }
 
+    static func configureTaskObservationWriter(for app: Application) async throws -> any Database {
+        let username = "trove_task_finalization_worker_draft"
+        guard app.environment.isTaskObservationDrain,
+              let password = Environment.get("TASK_OBSERVATION_WORKER_DATABASE_PASSWORD"), !password.isEmpty,
+              username != Environment.Database.username, password != Environment.Database.password else {
+            throw Abort(.internalServerError, reason: "Distinct task observation writer credentials are required")
+        }
+        var configuration = try postgresConfiguration(for: app, username: username, password: password, bounded: true)
+        configuration.coreConfiguration.options.additionalStartupParameters.append(("TimeZone", "UTC"))
+        app.databases.use(.postgres(configuration: configuration, maxConnectionsPerEventLoop: 1), as: taskObservationWriterID, isDefault: false)
+        let database = app.db(taskObservationWriterID)
+        try await DatabaseRuntimePrivileges.validate(on: database, mode: .taskObservationWorkerDraft)
+        return database
+    }
+
+    private static func postgresConfiguration(
+        for app: Application, username: String, password: String, bounded: Bool
+    ) throws -> SQLPostgresConfiguration {
+        let transport = try app.outboundTransport
+        var configuration = SQLPostgresConfiguration(
+            hostname: Environment.Database.host,
+            port: Environment.Database.port,
+            username: username,
+            password: password,
+            database: Environment.Database.name,
+            tls: transport.environment == .development ? .disable : .require(try .init(configuration: transport.tls))
+        )
+        if bounded {
+            configuration.coreConfiguration.options.additionalStartupParameters += [
+                ("lock_timeout", "2s"), ("statement_timeout", "15s"), ("transaction_timeout", "30s")
+            ]
+        }
+        return configuration
+    }
+
     public func configure(for app: Application) throws {
         switch self {
         case .inMemory:
             app.databases.use(.sqlite(.memory), as: .psql, isDefault: true)
 
         case .postgres:
-            let transport = try app.outboundTransport
-            let sqlConfig = SQLPostgresConfiguration(
-                hostname: Environment.Database.host,
-                port: Environment.Database.port,
+            let sqlConfig = try Self.postgresConfiguration(
+                for: app,
                 username: Environment.Database.username,
                 password: Environment.Database.password,
-                database: Environment.Database.name,
-                tls: transport.environment == .development
-                    ? .disable
-                    : .require(try .init(configuration: transport.tls))
+                bounded: app.environment.isTaskObservationDrain
             )
             Self.configurePostgres(for: app, configuration: sqlConfig)
         }

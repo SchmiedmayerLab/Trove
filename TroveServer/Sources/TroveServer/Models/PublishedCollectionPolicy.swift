@@ -84,7 +84,8 @@ struct CollectionRequirement: Codable, Sendable, Hashable {
     }
 
     private static func validSource(_ requirement: Self, requiringSupportedSources: Bool = true) -> Bool {
-        guard let profile = CollectionObservationProfile(rawValue: requirement.profile) else {
+        guard requirement.sourceKind != .taskResponseWorker,
+              let profile = CollectionObservationProfile(rawValue: requirement.profile) else {
             return false
         }
         if requirement.sourceKind == .participantApp {

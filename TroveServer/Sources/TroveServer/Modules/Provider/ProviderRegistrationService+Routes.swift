@@ -53,6 +53,8 @@ struct CollectionRouteAvailability: Sendable {
                 + "and validate the draft again."
         case (.required, .participantApp):
             "Select a source the participant app supports, or mark the requirement optional, and validate the draft again."
+        case (.required, .taskResponseWorker):
+            "Use an eligible task publication for questionnaire-derived measurements."
         case (.optional, _):
             "Validate the draft again; the publication then records the optional requirement as unavailable."
         }
@@ -102,6 +104,8 @@ extension ProviderRegistrationService {
                 available = requirement.providerRegistrationID.flatMap { capabilities[$0] }?.contains {
                     $0.sourceTypeIdentifier == requirement.sourceTypeIdentifier && $0.profiles.contains(requirement.profile)
                 } ?? false
+            case .taskResponseWorker:
+                available = false
             }
             return CollectionRouteAvailability(index: index, requirement: requirement, available: available)
         }

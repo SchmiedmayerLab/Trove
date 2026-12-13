@@ -18,6 +18,11 @@ extension PublishedStudyService {
         let sha256: String
     }
 
+    struct CheckedTaskResponse: Sendable {
+        let validation: QuestionnaireResponseValidationService.Result
+        let queuesObservationDerivation: Bool
+    }
+
     /// Runs outside the enrollment transaction. Acceptance rechecks the occurrence and session against these inputs.
     ///
     /// Grove's pair rules check the response against the exact published Questionnaire bytes. Task admission then binds
@@ -25,7 +30,7 @@ extension PublishedStudyService {
     /// validator throws when it rejects the bytes or is unavailable.
     func checkTaskResponse(
         instrument: TaskInstrument, sessionLanguage: LanguageTag, subject: Components.Schemas.TaskSubjectIdentifier, response: Data
-    ) async throws -> QuestionnaireResponseValidationService.Result {
+    ) async throws -> CheckedTaskResponse {
         guard response.count <= FHIRValidationClient.maximumBytes else { throw TaskResultEvidence.tooLarge }
         guard let publication = try await repository.find(studyId: instrument.studyID, revision: instrument.revision),
               try publication.requireId() == instrument.publicationID, publication.artifactID == instrument.artifactID else {
@@ -36,19 +41,16 @@ extension PublishedStudyService {
             questionnaire: questionnaire, response: response, language: sessionLanguage
         )
         guard result.status == .valid else {
-            return result
+            return .init(validation: result, queuesObservationDerivation: false)
         }
-        try TaskResponseAttribution.check(
-            response,
-            requiresAuthor: TaskQuestionnaireExtraction.isSupported(questionnaire),
-            subject: (subject.system, subject.value)
-        )
+        let supportsExtraction = TaskQuestionnaireExtraction.isSupported(questionnaire)
+        try TaskResponseAttribution.check(response, requiresAuthor: supportsExtraction, subject: (subject.system, subject.value))
         do {
             _ = try await validationService.validator.validateResponseStructure(response)
         } catch let error as ServerError where error.status == .unprocessableContent {
             throw ServerError(status: .unprocessableContent, title: "Invalid task response", detail: "The response did not pass the task checks")
         }
-        return result
+        return .init(validation: result, queuesObservationDerivation: supportsExtraction)
     }
 
     /// Reads the pinned Questionnaire from the derived artifact cache of the publication archive. A miss or a digest

@@ -152,10 +152,11 @@ enum TaskCompletionFixture {
         availability: ScheduleAvailability = .init(),
         notify: Bool = false,
         reminder: Components.Schemas.ScheduleTime? = nil,
-        publication: Publication? = nil
+        publication: Publication? = nil,
+        administrationLanguages: [String] = ["en-US", "de"]
     ) async throws -> Assignment {
         let schedule = try await Self.schedule(component: component, availability: availability, notify: notify, reminder: reminder, on: app)
-        for language in ["en-US", "de"] {
+        for language in administrationLanguages {
             let approval = try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(studyID)/components/\(component)/language-approvals") { request in
                 request.bearerAuth(researcher)
                 try request.encodeJSONBody(["sha256": FHIRValidationClient.digest(bytes), "language": language])
@@ -238,7 +239,7 @@ enum TaskCompletionFixture {
     }
 
     /// Choose a representable authored time that has arrived even when the test clock is frozen.
-    private static func authoredTimestamp(at now: Date) -> String {
+    static func authoredTimestamp(at now: Date) -> String {
         let second = now.flooredToSecond
         let micros = Int((now.timeIntervalSince(second) * 1_000_000).rounded(.down))
         let whole = second.formatted(.iso8601).dropLast()

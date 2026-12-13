@@ -86,6 +86,7 @@ let package = Package(
                 .product(name: "SotoSTS", package: "soto"),
                 .product(name: "ModelsR4", package: "FHIRModels")
             ],
+            resources: [.copy("Migrations/Postgres/SQL/CreateTaskObservationFinalization.sql")],
             swiftSettings: swiftSettings,
             plugins: [] + swiftLintPlugin()
         ),

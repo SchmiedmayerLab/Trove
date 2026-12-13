@@ -12,7 +12,7 @@ import Vapor
 
 /// Creates the current schema in a fresh primary database (`.psql`).
 /// Development schema changes require recreating the database, not upgrading old rows.
-func configurePostgresMigrations(for app: Application) {
+func configurePostgresMigrations(for app: Application, taskObservationFinalization: Bool) {
     app.migrations.add(CreateGroups())
     app.migrations.add(CreateStudy())
     app.migrations.add(CreateStudyDelegations())
@@ -51,10 +51,14 @@ func configurePostgresMigrations(for app: Application) {
     // Task sessions, accepted completions, failures and excusals.
     app.migrations.add(CreateTaskCompletions())
     app.migrations.add(ProtectTaskHistory())
+    app.migrations.add(CreateTaskObservationDerivations())
     app.migrations.add(CreateCollectionOmissions())
     // Study lifecycle state and its transition history.
     app.migrations.add(CreateStudyLifecycles())
     // Frozen study export jobs and their written files.
     app.migrations.add(CreateStudyExports())
     app.migrations.add(CreateStudyExportBrowserDownloads())
+    if taskObservationFinalization {
+        app.migrations.add(CreateTaskObservationFinalization())
+    }
 }

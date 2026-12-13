@@ -203,6 +203,8 @@ struct ClinicalEventStore: Sendable {
         case .serverWorker:
             nativeIdentifiersMatch = event.nativeRecordIdentifiers.isEmpty && event.sleepSessionIdentifiers.isEmpty
                 && event.syncRecordIdentifiers.isEmpty
+        case .taskResponseWorker:
+            throw ServerError.forbidden("Task responses require receipt-scoped clinical admission")
         }
         // A shared record is retracted only on HealthKit's own deletion report for it. No other repository reports
         // deletions, and a sample that is merely absent on one installation produces no event at all.

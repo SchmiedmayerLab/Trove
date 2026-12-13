@@ -153,7 +153,9 @@ extension ConsentService {
                 subject: evidence.subjectIdentifier,
                 response: response
             )
-            guard check.status == .valid, check.questionnaireSHA256 == evidence.instrument.sha256, check.responseSHA256 == digest else {
+            let validation = check.validation
+            guard validation.status == .valid, validation.questionnaireSHA256 == evidence.instrument.sha256,
+                  validation.responseSHA256 == digest else {
                 throw ServerError(
                     status: .unprocessableContent,
                     title: "Invalid task response",
@@ -172,7 +174,11 @@ extension ConsentService {
                         throw ServerError.conflict("The task changed during validation")
                     }
                     return try await command.commit(
-                        evidence: current, authored: authored, artifact: artifact, artifacts: artifacts, store: store
+                        admission: (current, authored),
+                        artifact: artifact,
+                        artifacts: artifacts,
+                        store: store,
+                        queuesObservationDerivation: check.queuesObservationDerivation
                     )
                 }
             }
