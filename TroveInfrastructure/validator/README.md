@@ -15,6 +15,13 @@ use these same bytes. The [snapshot receipt](snapshot/aa185b756bc707fdaf3d202fa6
 records the build inputs, checksums and upstream MIT license files. Each
 ImplementationGuide resource includes the upstream notices for its contents.
 
+The manifest is the source for the active guide version and revision embedded in Trove's Swift clients and new study publications.
+Use `bash scripts/check validator-contract --write` after changing the guide pin.
+Run `bash scripts/check validator-contract` to check the generated source.
+Previously published policies retain their original contract identity.
+Retain supported historical version and revision pairs in `CollectionContract.supportsPolicy` when changing the active pin.
+Validate regenerated draft bundles with the pinned worker and publish reissued content as a new study revision.
+
 Run `bash scripts/check validator-pin` to compare the locked Java tool with its
 official GitHub release asset. This online check is separate from offline context
 preparation and is also required by Repository Standards. A missing or changed

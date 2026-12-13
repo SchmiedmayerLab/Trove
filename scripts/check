@@ -178,6 +178,11 @@ case "${1:-}" in
         require_tool python3
         python3 -B TroveInfrastructure/validator/check_tool_pin.py
         ;;
+    validator-contract)
+        require_tool python3
+        shift
+        python3 -B TroveInfrastructure/validator/sync_contract.py "$@"
+        ;;
     tooling)
         require_tool kubectl
         require_tool actionlint
@@ -196,7 +201,7 @@ case "${1:-}" in
         python3 -B -m unittest discover -s TroveInfrastructure/validator -p 'test_*.py' -v
         ;;
     *)
-        echo "Usage: bash scripts/check {swift <TroveAPI|TroveServer> [artifact.lcov]|web|tooling|secrets <output-directory>|vulnerabilities <dependencies|image> --output <directory> --cache <directory> [--image <image>]|authoring-worker <image-tag>|validator-pin}" >&2
+        echo "Usage: bash scripts/check {swift <TroveAPI|TroveServer> [artifact.lcov]|web|tooling|secrets <output-directory>|vulnerabilities <dependencies|image> --output <directory> --cache <directory> [--image <image>]|authoring-worker <image-tag>|validator-pin|validator-contract [--write]}" >&2
         exit 2
         ;;
 esac
