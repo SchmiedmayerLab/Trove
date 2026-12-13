@@ -1,0 +1,95 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+name: TimescaleDB Extension Candidate
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/timescaledb-extension.yml'
+      - '.github/actions/setup-trivy/**'
+      - 'TroveInfrastructure/timescaledb-extension/**'
+      - 'scripts/release-artifact.py'
+      - 'scripts/check-vulnerabilities.py'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: TimescaleDB Extension (${{ matrix.architecture }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: amd64
+            runner: ubuntu-24.04
+            kind_sha: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+            kind_sha: 20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      ARCH: ${{ matrix.architecture }}
+      RECIPE: TroveInfrastructure/timescaledb-extension
+      IMAGE: ghcr.io/schmiedmayerlab/trove-timescaledb-oss:sha-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
+        with:
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
+      - uses: ./.github/actions/setup-trivy
+      - name: Verify the OCI fixture controls
+        run: python3 -B "$RECIPE/test-name-oci-import.py"
+      - name: Prepare verified chart and kind binary
+        env:
+          KIND_SHA: ${{ matrix.kind_sha }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/extension-tools"
+          kind_binary="$RUNNER_TEMP/extension-tools/kind"
+          chart="$RUNNER_TEMP/cloudnative-pg-0.29.1.tgz"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' \
+            "https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-$ARCH" -o "$kind_binary"
+          printf '%s  %s\n' "$KIND_SHA" "$kind_binary" | sha256sum --check --strict
+          chmod +x "$kind_binary"
+          echo "$RUNNER_TEMP/extension-tools" >> "$GITHUB_PATH"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' \
+            https://github.com/cloudnative-pg/charts/releases/download/cloudnative-pg-v0.29.1/cloudnative-pg-0.29.1.tgz -o "$chart"
+      - name: Build the native extension payload without network access
+        run: |
+          set -euo pipefail
+          case "$ARCH/$(uname -s)/$(uname -m)" in
+            amd64/Linux/x86_64|arm64/Linux/aarch64) ;;
+            *) exit 1 ;;
+          esac
+          bash "$RECIPE/stage.sh" "$ARCH" "$RUNNER_TEMP/extension-packages" "$RUNNER_TEMP/extension-context" --fetch
+          docker build --platform "linux/$ARCH" --network=none --provenance=mode=max --sbom=true \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$IMAGE" "$RUNNER_TEMP/extension-context"
+      - name: Scan and package the exact image
+        run: |
+          set -euo pipefail
+          scan="$RUNNER_TEMP/extension-scan"
+          artifact="$RUNNER_TEMP/trove-timescaledb-oss"
+          bash scripts/check vulnerabilities image --image "$IMAGE" --output "$scan" --cache "$RUNNER_TEMP/trivy-cache"
+          jq -e --arg arch "$ARCH" '
+            [.Results[] | select(.Class == "os-pkgs" and .Type == "debian") | .Packages[]]
+            | all(.[]; .Version == "2.32.3~debian13" and .Release == "1807" and .Arch == $arch)
+              and (map(.Name) | sort == ["timescaledb-2-loader-postgresql-18", "timescaledb-2-oss-postgresql-18"])
+          ' "$scan/vulnerabilities.json"
+          python3 -B scripts/release-artifact.py package --component timescaledb-oss --architecture "$ARCH" \
+            --image "$IMAGE" --scans "$scan" --output "$artifact"
+          cp "$RUNNER_TEMP/extension-context/licenses/"*.sha256 "$artifact/"
+      - name: Verify the candidate mount and logical restore
+        run: |
+          set -euo pipefail
+          artifact="$RUNNER_TEMP/trove-timescaledb-oss"
+          bash "$RECIPE/verify-kind.sh" "$ARCH" "$RUNNER_TEMP/cloudnative-pg-0.29.1.tgz" "$artifact" \
+            "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+            | tee "$artifact/runtime.log"
+          jq -c . "$artifact/runtime-proof.json"
