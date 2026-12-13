@@ -2412,6 +2412,173 @@ extension Components {
                 case scenarios
             }
         }
+        /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewInput`.
+        public struct QuestionnaireObservationPreviewInput: Codable, Hashable, Sendable {
+            /// Synthetic items in the shape of `QuestionnaireResponse.item`, with no participant identifiers.
+            ///
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewInput/item`.
+            public var item: [Components.Schemas.QuestionnaireScenarioItem]
+            /// Creates a new `QuestionnaireObservationPreviewInput`.
+            ///
+            /// - Parameters:
+            ///   - item: Synthetic items in the shape of `QuestionnaireResponse.item`, with no participant identifiers.
+            public init(item: [Components.Schemas.QuestionnaireScenarioItem]) {
+                self.item = item
+            }
+            public enum CodingKeys: String, CodingKey {
+                case item
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.item = try container.decode(
+                    [Components.Schemas.QuestionnaireScenarioItem].self,
+                    forKey: .item
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "item"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReport`.
+        public struct QuestionnaireObservationPreviewReport: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReport/componentId`.
+            public var componentId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReport/draftRevision`.
+            public var draftRevision: Swift.String
+            /// SHA-256 of the exact stored Questionnaire.
+            ///
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReport/sha256`.
+            public var sha256: Swift.String
+            /// Source revision of the pinned Grove FHIR guide.
+            ///
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReport/guideRevision`.
+            public var guideRevision: Swift.String
+            /// One preview per extractable measurement, including panel components where declared.
+            ///
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReport/observations`.
+            public var observations: [Components.Schemas.QuestionnaireObservationPreviewReading]
+            /// Creates a new `QuestionnaireObservationPreviewReport`.
+            ///
+            /// - Parameters:
+            ///   - componentId:
+            ///   - draftRevision:
+            ///   - sha256: SHA-256 of the exact stored Questionnaire.
+            ///   - guideRevision: Source revision of the pinned Grove FHIR guide.
+            ///   - observations: One preview per extractable measurement, including panel components where declared.
+            public init(
+                componentId: Swift.String,
+                draftRevision: Swift.String,
+                sha256: Swift.String,
+                guideRevision: Swift.String,
+                observations: [Components.Schemas.QuestionnaireObservationPreviewReading]
+            ) {
+                self.componentId = componentId
+                self.draftRevision = draftRevision
+                self.sha256 = sha256
+                self.guideRevision = guideRevision
+                self.observations = observations
+            }
+            public enum CodingKeys: String, CodingKey {
+                case componentId
+                case draftRevision
+                case sha256
+                case guideRevision
+                case observations
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReading`.
+        public struct QuestionnaireObservationPreviewReading: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReading/code`.
+            public var code: Components.Schemas.QuestionnaireObservationPreviewConcept
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReading/category`.
+            public var category: [Components.Schemas.QuestionnaireObservationPreviewConcept]?
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReading/valueQuantity`.
+            public var valueQuantity: Components.Schemas.QuestionnaireScenarioQuantity?
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReading/valueBoolean`.
+            public var valueBoolean: Swift.Bool?
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReading/valueCodeableConcept`.
+            public var valueCodeableConcept: Components.Schemas.QuestionnaireObservationPreviewConcept?
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewReading/component`.
+            public var component: [Components.Schemas.QuestionnaireObservationPreviewComponent]?
+            /// Creates a new `QuestionnaireObservationPreviewReading`.
+            ///
+            /// - Parameters:
+            ///   - code:
+            ///   - category:
+            ///   - valueQuantity:
+            ///   - valueBoolean:
+            ///   - valueCodeableConcept:
+            ///   - component:
+            public init(
+                code: Components.Schemas.QuestionnaireObservationPreviewConcept,
+                category: [Components.Schemas.QuestionnaireObservationPreviewConcept]? = nil,
+                valueQuantity: Components.Schemas.QuestionnaireScenarioQuantity? = nil,
+                valueBoolean: Swift.Bool? = nil,
+                valueCodeableConcept: Components.Schemas.QuestionnaireObservationPreviewConcept? = nil,
+                component: [Components.Schemas.QuestionnaireObservationPreviewComponent]? = nil
+            ) {
+                self.code = code
+                self.category = category
+                self.valueQuantity = valueQuantity
+                self.valueBoolean = valueBoolean
+                self.valueCodeableConcept = valueCodeableConcept
+                self.component = component
+            }
+            public enum CodingKeys: String, CodingKey {
+                case code
+                case category
+                case valueQuantity
+                case valueBoolean
+                case valueCodeableConcept
+                case component
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewComponent`.
+        public struct QuestionnaireObservationPreviewComponent: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewComponent/code`.
+            public var code: Components.Schemas.QuestionnaireObservationPreviewConcept
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewComponent/valueQuantity`.
+            public var valueQuantity: Components.Schemas.QuestionnaireScenarioQuantity
+            /// Creates a new `QuestionnaireObservationPreviewComponent`.
+            ///
+            /// - Parameters:
+            ///   - code:
+            ///   - valueQuantity:
+            public init(
+                code: Components.Schemas.QuestionnaireObservationPreviewConcept,
+                valueQuantity: Components.Schemas.QuestionnaireScenarioQuantity
+            ) {
+                self.code = code
+                self.valueQuantity = valueQuantity
+            }
+            public enum CodingKeys: String, CodingKey {
+                case code
+                case valueQuantity
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewConcept`.
+        public struct QuestionnaireObservationPreviewConcept: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewConcept/coding`.
+            public var coding: [Components.Schemas.QuestionnaireScenarioCoding]?
+            /// - Remark: Generated from `#/components/schemas/QuestionnaireObservationPreviewConcept/text`.
+            public var text: Swift.String?
+            /// Creates a new `QuestionnaireObservationPreviewConcept`.
+            ///
+            /// - Parameters:
+            ///   - coding:
+            ///   - text:
+            public init(
+                coding: [Components.Schemas.QuestionnaireScenarioCoding]? = nil,
+                text: Swift.String? = nil
+            ) {
+                self.coding = coding
+                self.text = text
+            }
+            public enum CodingKeys: String, CodingKey {
+                case coding
+                case text
+            }
+        }
         /// - Remark: Generated from `#/components/schemas/QuestionnaireGraph`.
         public struct QuestionnaireGraph: Codable, Hashable, Sendable {
             /// True when no finding is an error or a warning. Broken references, unsupported or mismatched conditions, dependency cycles, expressions that are not evaluated, references that can read another repeat instance and codings without a system make the analysis incomplete.

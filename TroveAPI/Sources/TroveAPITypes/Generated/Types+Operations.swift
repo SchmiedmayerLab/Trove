@@ -8247,6 +8247,196 @@ public enum Operations {
             }
         }
     }
+    /// Preview the measurements extracted from synthetic questionnaire answers
+    ///
+    /// Applies Grove's Observation extraction rules to the exact stored Questionnaire and the supplied synthetic answers. The response gives the codes, values, categories and panel components that the instrument maps. Preview creates no participant records, draft changes or publication evidence. A stale draft revision returns 412.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/observation-preview`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/observation-preview/post(previewQuestionnaireObservations)`.
+    public enum PreviewQuestionnaireObservations {
+        public static let id: Swift.String = "previewQuestionnaireObservations"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/path/studyId`.
+                public var studyId: Components.Parameters.StudyId
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/path/componentId`.
+                public var componentId: Components.Parameters.ComponentId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - studyId:
+                ///   - componentId:
+                public init(
+                    studyId: Components.Parameters.StudyId,
+                    componentId: Components.Parameters.ComponentId
+                ) {
+                    self.studyId = studyId
+                    self.componentId = componentId
+                }
+            }
+            public var path: Operations.PreviewQuestionnaireObservations.Input.Path
+            /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                /// Selects a server-side grant for a registered draft-only OAuth client. It cannot authorize a request by itself. Interactive clients must omit it.
+                ///
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/header/Trove-Delegation-ID`.
+                public var troveDelegationID: Components.Parameters.DelegationId?
+                /// The draftRevision returned by the study read, enclosed in double quotes. One strong revision covers metadata, components and schedules. A stale revision returns 412 without changing the draft; clients must reload and review the conflict rather than automatically replaying an edit.
+                ///
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/header/If-Match`.
+                public var ifMatch: Components.Parameters.DraftIfMatch
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PreviewQuestionnaireObservations.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - troveDelegationID: Selects a server-side grant for a registered draft-only OAuth client. It cannot authorize a request by itself. Interactive clients must omit it.
+                ///   - ifMatch: The draftRevision returned by the study read, enclosed in double quotes. One strong revision covers metadata, components and schedules. A stale revision returns 412 without changing the draft; clients must reload and review the conflict rather than automatically replaying an edit.
+                ///   - accept:
+                public init(
+                    troveDelegationID: Components.Parameters.DelegationId? = nil,
+                    ifMatch: Components.Parameters.DraftIfMatch,
+                    accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PreviewQuestionnaireObservations.AcceptableContentType>] = .defaultValues()
+                ) {
+                    self.troveDelegationID = troveDelegationID
+                    self.ifMatch = ifMatch
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PreviewQuestionnaireObservations.Input.Headers
+            /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.QuestionnaireObservationPreviewInput)
+            }
+            public var body: Operations.PreviewQuestionnaireObservations.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.PreviewQuestionnaireObservations.Input.Path,
+                headers: Operations.PreviewQuestionnaireObservations.Input.Headers,
+                body: Operations.PreviewQuestionnaireObservations.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.QuestionnaireObservationPreviewReport)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.QuestionnaireObservationPreviewReport {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PreviewQuestionnaireObservations.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PreviewQuestionnaireObservations.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// Measurement preview bound to the exact draft resource and active guide revision
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/observation-preview/post(previewQuestionnaireObservations)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.PreviewQuestionnaireObservations.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.PreviewQuestionnaireObservations.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/observation-preview/post(previewQuestionnaireObservations)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
     /// Approve one administration language of a questionnaire's exact resource
     ///
     /// Records that a study administrator approved the stored Questionnaire with the given SHA-256 for administration in one language. Requires interactive administrator authority; delegated clients cannot approve. The digest must be the digest of the stored resource, and the language must be the resource's base language or one of its translation languages. An approval applies only to that exact resource: any edit changes the digest, and publication then requires a new approval for every administration language. Approving does not change the draft revision; validate the draft again before publishing. Repeating an approval that is in force returns it unchanged with status 200.

@@ -290,6 +290,14 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/scenarios`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/scenarios/post(evaluateQuestionnaireScenarios)`.
     func evaluateQuestionnaireScenarios(_ input: Operations.EvaluateQuestionnaireScenarios.Input) async throws -> Operations.EvaluateQuestionnaireScenarios.Output
+    /// Preview the measurements extracted from synthetic questionnaire answers
+    ///
+    /// Applies Grove's Observation extraction rules to the exact stored Questionnaire and the supplied synthetic answers. The response gives the codes, values, categories and panel components that the instrument maps. Preview creates no participant records, draft changes or publication evidence. A stale draft revision returns 412.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/observation-preview`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/observation-preview/post(previewQuestionnaireObservations)`.
+    func previewQuestionnaireObservations(_ input: Operations.PreviewQuestionnaireObservations.Input) async throws -> Operations.PreviewQuestionnaireObservations.Output
     /// Approve one administration language of a questionnaire's exact resource
     ///
     /// Records that a study administrator approved the stored Questionnaire with the given SHA-256 for administration in one language. Requires interactive administrator authority; delegated clients cannot approve. The digest must be the digest of the stored resource, and the language must be the resource's base language or one of its translation languages. An approval applies only to that exact resource: any edit changes the digest, and publication then requires a new approval for every administration language. Approving does not change the draft revision; validate the draft again before publishing. Repeating an approval that is in force returns it unchanged with status 200.
@@ -1496,6 +1504,24 @@ extension APIProtocol {
         body: Operations.EvaluateQuestionnaireScenarios.Input.Body
     ) async throws -> Operations.EvaluateQuestionnaireScenarios.Output {
         try await evaluateQuestionnaireScenarios(Operations.EvaluateQuestionnaireScenarios.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Preview the measurements extracted from synthetic questionnaire answers
+    ///
+    /// Applies Grove's Observation extraction rules to the exact stored Questionnaire and the supplied synthetic answers. The response gives the codes, values, categories and panel components that the instrument maps. Preview creates no participant records, draft changes or publication evidence. A stale draft revision returns 412.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/observation-preview`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/observation-preview/post(previewQuestionnaireObservations)`.
+    public func previewQuestionnaireObservations(
+        path: Operations.PreviewQuestionnaireObservations.Input.Path,
+        headers: Operations.PreviewQuestionnaireObservations.Input.Headers,
+        body: Operations.PreviewQuestionnaireObservations.Input.Body
+    ) async throws -> Operations.PreviewQuestionnaireObservations.Output {
+        try await previewQuestionnaireObservations(Operations.PreviewQuestionnaireObservations.Input(
             path: path,
             headers: headers,
             body: body

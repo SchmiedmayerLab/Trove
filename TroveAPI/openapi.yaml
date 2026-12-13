@@ -1271,6 +1271,39 @@ paths:
         default:
           $ref: '#/components/responses/OperationFailure'
 
+  /studies/{studyId}/components/{componentId}/observation-preview:
+    parameters:
+      - $ref: '#/components/parameters/DelegationId'
+    post:
+      operationId: previewQuestionnaireObservations
+      tags:
+        - Components
+      summary: Preview the measurements extracted from synthetic questionnaire answers
+      description: >
+        Applies Grove's Observation extraction rules to the exact stored Questionnaire and the
+        supplied synthetic answers. The response gives the codes, values, categories and panel
+        components that the instrument maps. Preview creates no participant records, draft
+        changes or publication evidence. A stale draft revision returns 412.
+      parameters:
+        - $ref: '#/components/parameters/StudyId'
+        - $ref: '#/components/parameters/ComponentId'
+        - $ref: '#/components/parameters/DraftIfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QuestionnaireObservationPreviewInput'
+      responses:
+        '200':
+          description: Measurement preview bound to the exact draft resource and active guide revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuestionnaireObservationPreviewReport'
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
   /studies/{studyId}/components/{componentId}/language-approvals:
     post:
       operationId: approveQuestionnaireLanguage
@@ -5709,6 +5742,81 @@ components:
           description: One result per requested scenario, in request order.
           items:
             $ref: '#/components/schemas/QuestionnaireScenarioResult'
+
+    QuestionnaireObservationPreviewInput:
+      type: object
+      additionalProperties: false
+      required: [item]
+      properties:
+        item:
+          type: array
+          maxItems: 512
+          description: Synthetic items in the shape of `QuestionnaireResponse.item`, with no participant identifiers.
+          items:
+            $ref: '#/components/schemas/QuestionnaireScenarioItem'
+
+    QuestionnaireObservationPreviewReport:
+      type: object
+      required: [componentId, draftRevision, sha256, guideRevision, observations]
+      properties:
+        componentId:
+          type: string
+          format: uuid
+        draftRevision:
+          type: string
+          format: uuid
+        sha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: SHA-256 of the exact stored Questionnaire.
+        guideRevision:
+          type: string
+          description: Source revision of the pinned Grove FHIR guide.
+        observations:
+          type: array
+          description: One preview per extractable measurement, including panel components where declared.
+          items:
+            $ref: '#/components/schemas/QuestionnaireObservationPreviewReading'
+
+    QuestionnaireObservationPreviewReading:
+      type: object
+      required: [code]
+      properties:
+        code:
+          $ref: '#/components/schemas/QuestionnaireObservationPreviewConcept'
+        category:
+          type: array
+          items:
+            $ref: '#/components/schemas/QuestionnaireObservationPreviewConcept'
+        valueQuantity:
+          $ref: '#/components/schemas/QuestionnaireScenarioQuantity'
+        valueBoolean:
+          type: boolean
+        valueCodeableConcept:
+          $ref: '#/components/schemas/QuestionnaireObservationPreviewConcept'
+        component:
+          type: array
+          items:
+            $ref: '#/components/schemas/QuestionnaireObservationPreviewComponent'
+
+    QuestionnaireObservationPreviewComponent:
+      type: object
+      required: [code, valueQuantity]
+      properties:
+        code:
+          $ref: '#/components/schemas/QuestionnaireObservationPreviewConcept'
+        valueQuantity:
+          $ref: '#/components/schemas/QuestionnaireScenarioQuantity'
+
+    QuestionnaireObservationPreviewConcept:
+      type: object
+      properties:
+        coding:
+          type: array
+          items:
+            $ref: '#/components/schemas/QuestionnaireScenarioCoding'
+        text:
+          type: string
 
     QuestionnaireGraph:
       type: object
