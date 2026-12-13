@@ -122,15 +122,20 @@ struct StudyParticipantCollectionStatusTests {
 
     @Test
     func providerWindowReportsScanProgressAndRecordedProviderFailures() async throws {
+        // The fixture writes dates directly, so give both studies an exact boundary at database precision.
+        let anchor = Date(timeIntervalSinceReferenceDate: Date().timeIntervalSinceReferenceDate.rounded(.down))
+        let start = anchor.addingTimeInterval(-3600)
         try await TestApp.withApp { app, _ in
             let authorization = ProviderFixture.Authorization()
             let registration = try ProviderFixture.registration(sourceTokens: ["getmeas:1"])
-            let fixture = try await ProviderIngestionFixture.prepare(on: app, authorization: authorization, registration: registration)
+            let fixture = try await ProviderIngestionFixture.prepare(
+                on: app, authorization: authorization, registration: registration, measurementStarts: [start, start]
+            )
             let study = fixture.studyIDs[0]
             let connected = try #require(try await Self.collection(study, on: app).first)
             #expect(connected.state == .noDataYet && connected.sourceKind == .serverWorker && connected.acceptedThrough == nil)
 
-            let upstream = ProviderIngestionFixture.Upstream(measuredAt: Date().addingTimeInterval(-30))
+            let upstream = ProviderIngestionFixture.Upstream(measuredAt: anchor.addingTimeInterval(-30))
             let worker = try ProviderIngestionFixture.worker(
                 on: app, prepared: fixture, authorization: authorization, upstream: upstream, validator: ClinicalEventBatchTests.validator()
             )
