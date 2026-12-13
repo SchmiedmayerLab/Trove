@@ -52,5 +52,29 @@ extension StudyExportCaptureStore {
                 .all()
             guard matches.count == page.count else { throw ServerError.unexpectedError }
         }
+
+        /// Pages only the enrollments encountered by this replay, in stable identifier order.
+        nonisolated(nonsending) func forEachEnrollment(_ visit: (UUID, Date?) throws -> Void) async throws {
+            let limit = 64
+            var after: UUID?
+            repeat {
+                try _Concurrency.Task.checkCancellation()
+                let filter: SQLQueryString = after.map { "WHERE enrollment > \(bind: $0)" } ?? ""
+                let rows = try await sql.raw("""
+                    SELECT enrollment, captured_end FROM enrollment_ends
+                    \(filter) ORDER BY enrollment LIMIT \(bind: limit)
+                    """)
+                    .all()
+                for row in rows {
+                    let id = try row.decode(column: "enrollment", as: UUID.self)
+                    let end = try row.decode(column: "captured_end", as: Double?.self)
+                    try visit(id, end.map(Date.init(timeIntervalSinceReferenceDate:)))
+                    after = id
+                }
+                if rows.count < limit {
+                    return
+                }
+            } while true
+        }
     }
 }

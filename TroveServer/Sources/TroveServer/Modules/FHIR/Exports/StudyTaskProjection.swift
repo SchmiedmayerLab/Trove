@@ -68,6 +68,23 @@ enum StudyTaskProjection {
         }
     }
 
+    static func enrollmentEntry(study: UUID, enrollment: UUID, endsAt: Date?, capturedAt: Date) throws -> StudyProjectionJSON {
+        let identifiers = StudyDataIdentifiers(studyID: study)
+        let identifier = try identifiers.enrollmentIdentifier(id: enrollment)
+        let subject = try identifiers.subject(enrollmentID: enrollment)
+        let studyIdentifier = try identifiers.studyIdentifier
+        let ended = endsAt.map { $0 <= capturedAt } ?? false
+        let resource: [String: Any] = [
+            "resourceType": "ResearchSubject",
+            "id": identifier.value,
+            "identifier": [["system": identifier.system.rawValue, "value": identifier.value]],
+            "status": ended ? "off-study" : "on-study",
+            "individual": reference("Patient", subject.system.rawValue, subject.value),
+            "study": reference("ResearchStudy", studyIdentifier.system.rawValue, studyIdentifier.value)
+        ]
+        return try json(["fullUrl": "urn:uuid:" + identifier.value, "resource": resource])
+    }
+
     private static func fields(id: String) throws -> [String: StudyProjectionJSON] {
         try ["resourceType": .string("Bundle"), "id": .string(id), "type": .string("collection")]
     }
@@ -88,6 +105,7 @@ enum StudyTaskProjection {
         let dates = TroveDateTranscoder()
         let root = root(member.instrument.studyID)
         let subject = TaskExportMember.subject(study: member.instrument.studyID, enrollment: member.enrollment)
+        let enrollment = try StudyDataIdentifiers(studyID: member.instrument.studyID).enrollmentIdentifier(id: member.enrollment)
         guard [pins.activity, pins.plan, questionnaire].allSatisfy(StudyTaskDefinitions.pinnedCanonical),
               member.assignedAt <= member.lastModified else { throw ServerError.conflict("Invalid task assignment evidence") }
         // A window without an end has no deadline; its start alone is stated.
@@ -107,7 +125,10 @@ enum StudyTaskProjection {
             "lastModified": try dates.encode(member.lastModified),
             "input": [
                 ["type": coding(inputSystem, "performance-window"), "valuePeriod": window],
-                ["type": coding(inputSystem, "enrollment"), "valueReference": reference("ResearchSubject", root + ":enrollments", subject.value)],
+                [
+                    "type": coding(inputSystem, "enrollment"),
+                    "valueReference": reference("ResearchSubject", enrollment.system.rawValue, enrollment.value)
+                ],
                 ["type": coding(inputSystem, "protocol"), "valueCanonical": pins.plan],
                 ["type": coding(sdc, "questionnaire"), "valueCanonical": questionnaire]
             ]
