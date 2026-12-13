@@ -30,6 +30,7 @@ struct StudyPointResourceProjection {
     let recordingURLs: [String: String]
     let receivesDeviceUnitIdentifiers: Bool
     var filtersClinicalOutputs = false
+    var withholdsTaskWriter = false
 
     func resource(at address: String) throws -> StudyProjectionJSON {
         guard let original = resources[address], var resource = original.object,
@@ -109,6 +110,13 @@ struct StudyPointResourceProjection {
 
     private func observation(_ resource: inout [String: StudyProjectionJSON]) throws {
         resource["subject"] = try participant()
+        if withholdsTaskWriter {
+            resource["device"] = nil
+            resource["identifier"] = nil
+            let method = Canonicals.recordingMethod.value?.url.absoluteString
+            let safe = resource["extension"]?.array?.filter { $0["url"]?.string == method } ?? []
+            resource["extension"] = safe.isEmpty ? nil : .array(safe)
+        }
         if let performers = resource["performer"]?.array {
             resource["performer"] = try .array(performers.map { _ in try participant() })
         }

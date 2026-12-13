@@ -18,6 +18,10 @@ enum StudyTaskProjection {
         "urn:trove:study:" + study.uuidString.lowercased()
     }
 
+    static func responseReference(id: UUID, version: Int64) -> String {
+        "QuestionnaireResponse/" + id.uuidString.lowercased() + "/_history/" + String(version)
+    }
+
     /// One collection Bundle with the Task and, for a completed occurrence, its version-linked QuestionnaireResponse.
     static func delivery(
         _ member: TaskExportMember,
@@ -138,7 +142,7 @@ enum StudyTaskProjection {
             task["statusReason"] = coding(statusReasonSystem, "excused")
         }
         if let completion = member.completion {
-            let link = "QuestionnaireResponse/" + completion.id.uuidString.lowercased() + "/_history/" + String(completion.version)
+            let link = responseReference(id: completion.id, version: completion.version)
             task["output"] = [["type": coding(sdc, "questionnaire-response"), "valueReference": ["reference": link]]]
         }
         return task

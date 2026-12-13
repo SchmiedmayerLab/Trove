@@ -33,6 +33,8 @@ struct StudyExportCaptureStore: Sendable {
         fileprivate let omissionEvidenceRows: Int64
         fileprivate let omissionWatermark: Int64
         let outputCount: Int
+
+        var hasClinicalEvents: Bool { eventCount > 0 }
     }
 
     private struct Row {
@@ -306,6 +308,32 @@ extension StudyExportCaptureStore {
             receipt.header, scope: scope, through: receipt.omissionWatermark, after: after, on: sql, limit: 1
         )
         guard extra.isEmpty else { throw ServerError.unexpectedError }
+    }
+
+    /// The caller holds the owner locks. A tombstone suppresses the source record across all versions.
+    /// Read only the sealed event rows and use the same active-tombstone rule as live eligibility.
+    nonisolated(nonsending) func requireNoClinicalRetractions(_ receipt: Receipt) async throws {
+        let decoder = JSONDecoder()
+        try await read(receipt, kind: .event) { rows in
+            var records: Set<UUID> = []
+            for row in rows {
+                let event = try Self.decode(Event.self, from: row.bytes, using: decoder)
+                _ = try Self.validate(event, owner: row.owner)
+                records.formUnion(event.outputs.map(\.recordID))
+            }
+            let ids = Array(records)
+            for offset in stride(from: 0, to: ids.count, by: 128) {
+                try Task.checkCancellation()
+                let batch = Array(ids[offset..<min(offset + 128, ids.count)])
+                let retracted = try await sql.raw("""
+                    SELECT 1 FROM clinical_source_records r
+                    WHERE r.id IN (\(binds: batch)) AND \(ClinicalRecordStore.retracted("r.id"))
+                    LIMIT 1
+                    """)
+                    .first()
+                guard retracted == nil else { throw ServerError.forbidden }
+            }
+        }
     }
 
     /// Visits each sealed group of up to 16 events in capture order. Each event's cursor names its own grant pages.

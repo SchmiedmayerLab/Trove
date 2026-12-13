@@ -297,9 +297,25 @@ extension FHIRPointProjection {
         let meta: Meta?
     }
 
-    /// Only the worker's verified receipt can enable receipt-specific projection.
+    /// The worker and frozen archive each supply their own restricted proof of provenance.
     static func project(receipt: TaskObservationPreparation.ValidatedRecord) throws -> ValidatedExchangeEvent {
         try projectReceiptBytes(receipt.record.json, validator: receipt.validatorIdentity)
+    }
+
+    static func project(frozen bytes: Data, lineage: FrozenTaskObservationLineage) throws -> ValidatedExchangeEvent {
+        guard !lineage.validator.isEmpty, FHIRValidationClient.digest(bytes) == lineage.digest else { throw FHIRValidationClient.invalid }
+        var event = try projectReceiptBytes(bytes, validator: lineage.validator)
+        let subject = TaskExportMember.subject(study: lineage.membership.study, enrollment: lineage.membership.enrollment)
+        let bounds = try ClinicalMeasurementBounds(sourceStart: lineage.authored)
+        let urls = Set(event.outputs.map(\.fullURL))
+        guard event.participants == [.init(system: subject.system, value: subject.value)],
+              event.outputs.allSatisfy({ $0.measurementBounds == bounds && $0.value.resourceType == "Observation" }),
+              event.questionnaireContexts.count == 1, let context = event.questionnaireContexts.first,
+              event.derivations.count == urls.count, Set(event.derivations.map(\.outputFullURL)) == urls,
+              event.derivations.allSatisfy({ $0.target == .local(context.fullURL) }),
+              event.outputDependencies.isEmpty else { throw FHIRValidationClient.invalid }
+        event.frozenTaskLineage = lineage
+        return event
     }
 
     private static func projectReceiptBytes(_ bytes: Data, validator: String) throws -> ValidatedExchangeEvent {

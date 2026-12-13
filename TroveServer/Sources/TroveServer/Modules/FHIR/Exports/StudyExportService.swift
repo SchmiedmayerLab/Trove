@@ -231,11 +231,12 @@ extension StudyService {
         try await StudyExportCaptureStore.Replay.with { replay in
             try await store.forEachTaskPage(receipt, replay: replay) { tasks in
                 try await TaskExportMember.check(tasks, study: study, scope: scope, pauses: pauses, on: database)
+                if receipt.hasClinicalEvents { try await replay.rememberTaskResponses(tasks) }
                 outputCount += tasks.reduce(0) { $0 + ($1.completion == nil ? 1 : 2) }
             }
             let pass = ClinicalPass(header: header, scope: scope, query: query)
             try await store.forEachClinicalBatch(receipt, replay: replay) { batch in
-                try await self.authorizeClinicalBatch(batch, in: pass, consumer: consumer)
+                try await self.authorizeClinicalBatch(batch, in: pass, replay: replay, consumer: consumer)
                 outputCount += batch.reduce(0) { $0 + $1.event.outputs.count }
             }
         }

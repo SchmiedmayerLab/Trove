@@ -131,7 +131,7 @@ extension StudyService {
             for first in outputs where seen.insert(first.eventID).inserted {
                 guard let eventOutputs = events[first.eventID], let enrollment = ends[first.enrollmentID] else { throw ServerError.unexpectedError }
                 let ids = eventOutputs.map(\.nodeID)
-                let event = try await StudyDataExportStore(database: query.database).retainedEvent(id: first.eventID)
+                let event = try await StudyDataExportStore(database: query.database).retainedEvent(id: first.eventID, forStudyDisclosure: true)
                 try await writer.appendEvent(eventOutputs, enrollment: enrollment, receiving: receiving.contains(first.eventID)) { after in
                     let grants = if let after {
                         try await query.captureGrantPage(nodeIDs: ids, studyID: studyID, eligible: eligible, after: after)
@@ -190,6 +190,7 @@ extension StudyService {
         query: StudyDataQuery,
         authorities: StudyDataQuery.RowSelectionAuthorities
     ) async throws {
+        try event.frozenTaskLineage?.requireScope(outputs: outputs, grants: grants, study: studyID)
         let facts = Dictionary(uniqueKeysWithValues: event.outputs.map { ($0.fullURL, $0) })
         let extents = Dictionary(uniqueKeysWithValues: event.collectionOutputs.compactMap { output in
             output.rowExtent.map { (output.fullURL, $0) }

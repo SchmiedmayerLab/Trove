@@ -23,6 +23,10 @@ extension StudyExportCaptureStore {
                     CREATE TABLE enrollment_ends (enrollment TEXT PRIMARY KEY, captured_end REAL) WITHOUT ROWID
                     """)
                     .run()
+                try await sql.raw("""
+                    CREATE TABLE task_responses (occurrence TEXT PRIMARY KEY, membership BLOB NOT NULL) WITHOUT ROWID
+                    """)
+                    .run()
                 try await body(Replay(sql: sql))
             } catch {
                 // The future overload submits cleanup even when the replay task is cancelled.
@@ -51,6 +55,32 @@ extension StudyExportCaptureStore {
                 """)
                 .all()
             guard matches.count == page.count else { throw ServerError.unexpectedError }
+        }
+
+        /// Store only completion evidence that already passed frozen task authorization.
+        func rememberTaskResponses(_ tasks: [TaskExportMember]) async throws {
+            let completed = tasks.compactMap(FrozenTaskObservationLineage.Membership.init(task:))
+            guard !completed.isEmpty else {
+                return
+            }
+            var values: SQLQueryString = ""
+            let encoder = JSONEncoder()
+            for (index, member) in completed.enumerated() {
+                if index > 0 { values += ", " }
+                values += "(\(bind: member.occurrence), \(bind: try encoder.encode(member)))"
+            }
+            try await sql.raw("INSERT INTO task_responses (occurrence, membership) VALUES \(values)").run()
+        }
+
+        func authorizeTaskResponse(_ origin: FrozenTaskObservationLineage) async throws -> FrozenTaskObservationLineage {
+            let row = try await sql.raw("""
+                SELECT membership FROM task_responses WHERE occurrence = \(bind: origin.membership.occurrence)
+                """)
+                .first()
+            let member = try row.map {
+                try JSONDecoder().decode(FrozenTaskObservationLineage.Membership.self, from: $0.decode(column: "membership", as: Data.self))
+            }
+            return try origin.authorizingResponse(member)
         }
 
         /// Pages only the enrollments encountered by this replay, in stable identifier order.

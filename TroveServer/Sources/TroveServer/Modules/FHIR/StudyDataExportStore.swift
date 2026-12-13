@@ -126,9 +126,13 @@ struct StudyDataExportStore {
                 enrollment: identities.enrollment(id: grant.enrollmentID, revision: grant.revision)
             )
         }
-        let event = try await retainedEvent(id: first.eventID)
-        for grant in evidence.grants {
-            guard let output = nodes[grant.nodeID] else { continue }
+        let event = try await retainedEvent(id: first.eventID, forStudyDisclosure: true)
+        if let lineage = event.frozenTaskLineage {
+            guard Set(ordered.map(\.nodeID)) == Set(outputs.map(\.nodeID)) else { throw ServerError.forbidden }
+            try lineage.requireScope(outputs: outputs, grants: ordered, study: studyID)
+        }
+        for grant in ordered {
+            guard let output = nodes[grant.nodeID] else { throw ServerError.unexpectedError }
             // A grant that lacks row proof fails the page; it is never silently narrowed or released.
             try await StudyDataQuery(database: database).requireEveryRowSelected(
                 event, output: output, grant: grant, studyID: studyID, otherwise: .internalServerError("Study data is unavailable")
@@ -137,7 +141,8 @@ struct StudyDataExportStore {
         let recordingURLs = Self.recordingURLs(event, studyID: studyID, versions: versions) { address in
             grants.first { $0.outputFullURL == address }?.id
         }
-        let context = try identities.context(enrollmentID: enrollment.id, endsAt: enrollment.endsAt, recordedAt: recordedAt)
+        var context = try identities.context(enrollmentID: enrollment.id, endsAt: enrollment.endsAt, recordedAt: recordedAt)
+        context.filtersClinicalOutputs = event.frozenTaskLineage != nil
         let result = try StudyPointExport.build(
             event,
             grants: grants,
@@ -148,11 +153,22 @@ struct StudyDataExportStore {
         return try Self.record(result, outputs: outputs)
     }
 
-    func retainedEvent(id: UUID) async throws -> ValidatedExchangeEvent {
+    func retainedEvent(id: UUID, forStudyDisclosure: Bool = false) async throws -> ValidatedExchangeEvent {
         guard database.inTransaction else { throw AuditError.transactionRequired }
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
-        let row = try await sql.raw("SELECT raw_bytes, raw_sha256, validator_identity FROM clinical_events WHERE id = \(bind: id)").first()
-        guard let row else { throw ServerError.internalServerError("Study data is unavailable") }
+        let row: any SQLRow
+        if forStudyDisclosure {
+            let retained = try await FrozenTaskObservationLineage.retained(eventID: id, on: sql)
+            if let lineage = retained.lineage {
+                let bytes = try retained.row.decode(column: "raw_bytes", as: Data.self)
+                return try FHIRPointProjection.project(frozen: bytes, lineage: lineage)
+            }
+            row = retained.row
+        } else {
+            guard let generic = try await sql.raw("SELECT raw_bytes, raw_sha256, validator_identity FROM clinical_events WHERE id = \(bind: id)").first()
+            else { throw ServerError.internalServerError("Study data is unavailable") }
+            row = generic
+        }
         let bytes = try row.decode(column: "raw_bytes", as: Data.self)
         let digest = try row.decode(column: "raw_sha256", as: String.self)
         let validator = try row.decode(column: "validator_identity", as: String.self)
