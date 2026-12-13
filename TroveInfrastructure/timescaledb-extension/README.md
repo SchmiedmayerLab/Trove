@@ -25,4 +25,5 @@ The [candidate workflow](../../.github/workflows/timescaledb-extension.yml) buil
 It checks the artifact, scan freshness, chart checksum, and OCI contents before contacting Docker or kind.
 It requires a native Linux Docker host and creates a disposable kind cluster using a private kubeconfig.
 It loads the runtime manifest from the candidate archive and checks its read-only mount, SQL version, disabled scheduler, hypertable and logical restore.
-The workflow records the runtime, config and archive digests with the verified workflow identity beside the scan evidence on the runner.
+The workflow records the runtime, config and archive digests with the verified workflow identity beside the scan evidence.
+A manual run on `main` can retain the validated archives and their evidence as workflow artifacts.

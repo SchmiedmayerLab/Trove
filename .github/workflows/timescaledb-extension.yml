@@ -6,6 +6,12 @@ name: TimescaleDB Extension Candidate
 
 on:
   workflow_dispatch:
+    inputs:
+      retain_candidate:
+        description: Retain the validated Linux AMD64 and ARM64 candidate archives
+        type: boolean
+        required: true
+        default: false
   pull_request:
     paths:
       - '.github/workflows/timescaledb-extension.yml'
@@ -93,3 +99,12 @@ jobs:
             "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
             | tee "$artifact/runtime.log"
           jq -c . "$artifact/runtime-proof.json"
+
+      - name: Retain the validated extension candidate
+        if: ${{ success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.retain_candidate }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Trove-TimescaleDB-Extension-${{ matrix.architecture }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/trove-timescaledb-oss/
+          if-no-files-found: error
+          retention-days: 7
