@@ -56,6 +56,7 @@ struct ProviderCoverageStore {
 
     private func firstGap(profile: String, window: Range<Date>, purpose: ProviderCheckpoint.Purpose) async throws -> Range<Date>? {
         // Window functions merge overlapping and nested ranges without loading the lifetime ledger into memory.
+        // NULL marks a requested boundary so timestamp round-tripping cannot move either end of the gap.
         let row = try await sql.raw("""
             WITH covered AS (
                 SELECT CASE WHEN coverage.window_start < \(bind: window.lowerBound) THEN \(bind: window.lowerBound)
@@ -76,17 +77,18 @@ struct ProviderCoverageStore {
                     MAX(upper_bound) OVER (ORDER BY lower_bound, upper_bound ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior_end
                 FROM covered
             ), gaps AS (
-                SELECT \(bind: window.lowerBound) AS gap_start, COALESCE(MIN(lower_bound), \(bind: window.upperBound)) AS gap_end
+                SELECT NULL AS gap_start, MIN(lower_bound) AS gap_end
                 FROM covered HAVING COUNT(*) = 0 OR MIN(lower_bound) > \(bind: window.lowerBound)
                 UNION ALL SELECT prior_end, lower_bound FROM ordered WHERE prior_end < lower_bound
-                UNION ALL SELECT MAX(upper_bound), \(bind: window.upperBound) FROM covered HAVING MAX(upper_bound) < \(bind: window.upperBound)
-            ) SELECT gap_start, gap_end FROM gaps ORDER BY gap_start LIMIT 1
+                UNION ALL SELECT MAX(upper_bound), NULL FROM covered HAVING MAX(upper_bound) < \(bind: window.upperBound)
+            ) SELECT gap_start, gap_end FROM gaps ORDER BY gap_start NULLS FIRST LIMIT 1
             """)
             .first()
         guard let row else {
             return nil
         }
-        let start = try row.decode(column: "gap_start", as: Date.self), end = try row.decode(column: "gap_end", as: Date.self)
+        let start = try row.decode(column: "gap_start", as: Date?.self) ?? window.lowerBound
+        let end = try row.decode(column: "gap_end", as: Date?.self) ?? window.upperBound
         guard window.lowerBound <= start, start < end, end <= window.upperBound else { throw ProviderFailure.unavailable }
         return start..<end
     }

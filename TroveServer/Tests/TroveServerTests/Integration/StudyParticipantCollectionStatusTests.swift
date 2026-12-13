@@ -163,6 +163,21 @@ struct StudyParticipantCollectionStatusTests {
         }
     }
 
+    @Test(arguments: [800_000_000.000_000_4, 800_000_000.000_111_938])
+    func unscannedProviderWindowHasNoProgressWithFractionalBounds(startSeconds: Double) async throws {
+        try await TestApp.withApp { app, _ in
+            let authorization = ProviderFixture.Authorization()
+            let fixture = try await ProviderIngestionFixture.prepare(on: app, authorization: authorization)
+            // A database timestamp round trip can move either of these starts to a neighboring microsecond.
+            let start = Date(timeIntervalSinceReferenceDate: startSeconds)
+            let end = Date(timeIntervalSinceReferenceDate: 800_000_120)
+            let window = start..<end
+            let store = try ProviderCoverageStore(connectionID: fixture.connection.id, sourceToken: "getmeas:1", sql: ProviderSQL.sql(app.db))
+            let profile = CollectionObservationProfile.bodyWeight.rawValue
+            #expect(try await store.coveredThrough(profile: profile, window: window, purpose: .ordinary) == nil)
+        }
+    }
+
     @Test
     func providerRequirementWithoutConnectionIsUnknown() async throws {
         try await TestApp.withApp { app, _ in
