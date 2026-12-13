@@ -22,12 +22,21 @@ struct ChildProcessTests {
                 group.addTask {
                     for _ in 0..<25 {
                         let process = Process()
+                        #if os(Linux)
+                        // Reset SIGTERM in the child before exec. Swift Testing workers can inherit it blocked.
+                        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+                        process.arguments = ["--default-signal=TERM", "/bin/sleep", "30"]
+                        #else
                         process.executableURL = URL(fileURLWithPath: "/bin/sleep")
                         process.arguments = ["30"]
+                        #endif
                         let child = try ChildProcess(launching: process)
                         try await Task.sleep(for: .milliseconds(1))
                         child.stop()
                         #expect(!process.isRunning)
+                        #if os(Linux)
+                        #expect(process.terminationReason == .uncaughtSignal && process.terminationStatus == SIGTERM)
+                        #endif
                     }
                 }
             }
