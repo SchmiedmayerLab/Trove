@@ -7,9 +7,15 @@
 # through a running development stack with this directory's Compose and validator
 # overlays. The CLI creates and extracts both jobs, then submits and applies the
 # Word candidate. Run from the repository root with the CLI path
-# as the first argument, or with trove on PATH.
+# as the first argument, or with trove on PATH. Append --token-stdin to
+# use an already issued fixture token with the isolated test server.
 set -euo pipefail
 trove="${1:-trove}"
+auth="${2:-}"
+if [[ $# -gt 2 || ( -n "$auth" && "$auth" != --token-stdin ) ]]; then
+    echo "Usage: $0 [CLI [--token-stdin]]" >&2
+    exit 2
+fi
 KEYCLOAK_URL="${KEYCLOAK_URL:-http://localhost:8180}"
 SERVER_URL="${SERVER_URL:-http://127.0.0.1:8080/api/v0}"
 REALM="${KEYCLOAK_REALM:-trove}"
@@ -36,15 +42,21 @@ sha256() {
 }
 
 unset token
-token="$(printf '%s' "$authoring_dev_password" | curl --fail --silent --show-error --request POST \
-    "$KEYCLOAK_URL/realms/$REALM/protocol/openid-connect/token" \
-    --data-urlencode grant_type=password --data-urlencode "client_id=$DEV_CLIENT" \
-    --data-urlencode "username=$DEV_USER" --data-urlencode 'password@-' | jq --exit-status --raw-output '.access_token')"
+if [[ "$auth" == --token-stdin ]]; then
+    [[ "$SERVER_URL" =~ ^http://127\.0\.0\.1:[0-9]{1,5}/api/v0$ ]]
+    IFS= read -r token
+    [[ "$token" =~ ^[A-Za-z0-9_.-]+$ ]]
+else
+    token="$(printf '%s' "$authoring_dev_password" | curl --fail --silent --show-error --request POST \
+        "$KEYCLOAK_URL/realms/$REALM/protocol/openid-connect/token" \
+        --data-urlencode grant_type=password --data-urlencode "client_id=$DEV_CLIENT" \
+        --data-urlencode "username=$DEV_USER" --data-urlencode 'password@-' | jq --exit-status --raw-output '.access_token')"
+fi
 export -n token
 unset authoring_dev_password
 
 authorized_curl() {
-    printf 'Authorization: Bearer %s\n' "$token" | curl --header @- "$@"
+    printf 'Authorization: Bearer %s\n' "$token" | curl --disable --noproxy 127.0.0.1 --header @- "$@"
 }
 
 call() {
