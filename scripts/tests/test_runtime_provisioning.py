@@ -80,7 +80,18 @@ esac
     def test_sql_rejections_are_errors_not_successful_psql_quit(self):
         source = (SCRIPT.parent / "grant-runtime.sql").read_text()
         self.assertNotIn("\\quit", source)
-        self.assertEqual(source.count("RAISE EXCEPTION"), 2)
+        self.assertNotRegex(source, r"(?m)^\s*\\q(?=\s|$)")
+        for condition, message in (
+            ("missing_schema", "Initialize the database schema before granting runtime access"),
+            ("unsafe_role", "Refusing to repurpose an owner, privileged, or member role as the application login"),
+            ("reserved_finalization_role", "Finalization principals cannot be provisioned as general runtime logins"),
+            ("finalization_installed", "The operator configuration does not match the task observation finalization schema"),
+        ):
+            with self.subTest(condition=condition):
+                self.assertRegex(
+                    source,
+                    rf"\\if :{condition}\s+DO \$\$ BEGIN RAISE EXCEPTION '{message}'; END \$\$;\s+\\endif",
+                )
 
     def test_runtime_grants_cover_exactly_the_clinical_custody_tables(self):
         migration = (ROOT / "TroveServer/Sources/TroveServer/Migrations/Postgres/CreateClinicalEvents.swift").read_text()
