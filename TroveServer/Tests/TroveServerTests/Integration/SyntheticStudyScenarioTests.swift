@@ -15,6 +15,7 @@ import VaporTesting
 struct SyntheticStudyScenarioTests {
     private typealias Fixture = TaskCompletionFixture
     private typealias Export = FrozenTaskExportTests
+    private typealias StudyReceipts = (bilingual: [Components.Schemas.TaskCompletionReceipt], homeVitals: HomeVitals?)
 
     private static let authority = GrantorAuthorityProvider { actor in
         .init(
@@ -118,7 +119,8 @@ extension SyntheticStudyScenarioTests {
         } else {
             publication = nil
         }
-        let homeVitals = try HomeVitals.questionnaire()
+        // Home Vitals publication requires the private worker's LOINC terminology.
+        let homeVitals = Self.usesReceiptDrain ? try HomeVitals.questionnaire() : nil
         let assignment = try await Fixture.assign(
             app: app,
             researcher: researcher,
@@ -134,23 +136,34 @@ extension SyntheticStudyScenarioTests {
                 )
             ],
             publication: publication,
-            additionalQuestionnaire: .init(name: "Home Vitals", bytes: homeVitals, languages: ["en-US"]),
+            additionalQuestionnaire: homeVitals.map { .init(name: "Home Vitals", bytes: $0, languages: ["en-US"]) },
             preparePrimary: try Self.documentAuthoring(cli: cli, researcher: researcher)
         )
         let owner = try await Fixture.token()
-        let receipt = try await Self.completeGermanTask(assignment, bearer: owner, on: app)
-        let english = try await Self.completeEnglishTask(assignment, on: app)
-        let homeVitalsEvidence = try await HomeVitals.complete(in: assignment, questionnaire: homeVitals, bearer: owner, on: app)
+        let receipts = try await Self.completeStudyTasks(assignment, homeVitals: homeVitals, bearer: owner, on: app)
         let coordinator = try await Export.exporter()
-        try await Self.checkAdherence(assignment, receipts: [receipt, english, homeVitalsEvidence.receipt], bearer: coordinator, on: app)
+        let adherenceReceipts = receipts.bilingual + (receipts.homeVitals.map { [$0.receipt] } ?? [])
+        try await Self.checkAdherence(assignment, receipts: adherenceReceipts, bearer: coordinator, on: app)
 
         try await Self.collectMeasurementsAndCheckClosure(assignment, registration: registration, owner: owner, researcher: researcher, on: app)
-        if Self.usesReceiptDrain {
+        if let homeVitalsEvidence = receipts.homeVitals {
             let custody = try await Self.finalizeHomeVitals(homeVitalsEvidence, on: app)
             try await Self.checkLiveWeights(study: assignment.study, bearer: coordinator, custody: custody, on: app)
         }
-        let receipts = (bilingual: [receipt, english], homeVitals: homeVitalsEvidence)
         return try await Self.checkFrozenExport(assignment, receipts: receipts, bearer: coordinator, cli: cli, on: app)
+    }
+
+    private static func completeStudyTasks(
+        _ assignment: Fixture.Assignment, homeVitals: Data?, bearer: String, on app: Application
+    ) async throws -> StudyReceipts {
+        let german = try await Self.completeGermanTask(assignment, bearer: bearer, on: app)
+        let english = try await Self.completeEnglishTask(assignment, on: app)
+        let homeVitalsEvidence: HomeVitals? = if let homeVitals {
+            try await HomeVitals.complete(in: assignment, questionnaire: homeVitals, bearer: bearer, on: app)
+        } else {
+            nil
+        }
+        return ([german, english], homeVitalsEvidence)
     }
 
     private static func collectMeasurementsAndCheckClosure(
@@ -237,7 +250,7 @@ extension SyntheticStudyScenarioTests {
 
     private static func checkFrozenExport(
         _ assignment: Fixture.Assignment,
-        receipts: (bilingual: [Components.Schemas.TaskCompletionReceipt], homeVitals: HomeVitals),
+        receipts: StudyReceipts,
         bearer: String,
         cli: SyntheticStudyExportCLI?,
         on app: Application
@@ -247,7 +260,7 @@ extension SyntheticStudyScenarioTests {
             let version = try await Export.completionVersion(receipt, on: app)
             completions.append(.init(receipt: receipt, version: version))
         }
-        completions.append(receipts.homeVitals.acceptedCompletion)
+        if let homeVitals = receipts.homeVitals { completions.append(homeVitals.acceptedCompletion) }
         let request = UUID()
         let (path, export): (String, Export.Export)
         if let cli {
@@ -258,8 +271,7 @@ extension SyntheticStudyScenarioTests {
                 request: request,
                 exportID: export.manifest.id,
                 bearer: bearer,
-                homeVitals: HomeVitals.questionnaire(),
-                homeVitalsReceiptOnly: !Self.usesReceiptDrain,
+                homeVitals: try receipts.homeVitals.map { _ in try HomeVitals.questionnaire() },
                 completions: completions,
                 sourceVersions: sourceVersions(assignment.study, history: export.manifest.versions == .history, on: app)
             )
@@ -279,12 +291,10 @@ extension SyntheticStudyScenarioTests {
         let profiles = Set(clinical.flatMap(\.outputs).flatMap(\.sourceProfiles))
         #expect(profiles.contains(CollectionObservationProfile.heartRate.rawValue))
         #expect(profiles.contains(CollectionObservationProfile.bodyWeight.rawValue))
-        try Self.checkArchiveContent(
-            export, task: assignment.task, receipts: receipts.bilingual, completions: completions
-        )
-        try receipts.homeVitals.checkArchive(export, clinicalScope: Self.usesReceiptDrain ? .weightAndPressure : .none)
-        if Self.usesReceiptDrain {
-            try await receipts.homeVitals.checkMeasurementOnlyCapture(study: assignment.study, bearer: bearer, on: app)
+        try Self.checkArchiveContent(export, task: assignment.task, receipts: receipts.bilingual, completions: completions)
+        if let homeVitals = receipts.homeVitals {
+            try homeVitals.checkArchive(export, clinicalScope: .weightAndPressure)
+            try await homeVitals.checkMeasurementOnlyCapture(study: assignment.study, bearer: bearer, on: app)
         }
 
         let replayPath = try await Export.create(assignment.study, app: app, bearer: bearer, request: request)
