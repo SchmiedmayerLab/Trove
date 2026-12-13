@@ -15,13 +15,13 @@ extension StudyService {
         let studyID: UUID
         let jobID: UUID
         /// Stable logical generation request ID used by the reservation store.
-        let requestID: UUID
+        var requestID: UUID
         let baseRevision: UUID
         let componentID: UUID
     }
 
     struct HostedAuthoringBinding: Sendable, Equatable {
-        let target: HostedAuthoringTarget
+        var target: HostedAuthoringTarget
         let ownerKey: String
         let questionnaireSHA256: String
         let sourceSHA256: String
@@ -48,6 +48,7 @@ extension StudyService {
         let credential: InferenceConnectionService.ApprovedCredential
         let reservation: HostedAuthoringUsage.Reservation
         let route: HostedAuthoringRoute
+        let budget: HostedAuthoringInference.Budget
         fileprivate let input: HostedAuthoringInput
 
         var binding: HostedAuthoringBinding { input.measurement.binding }
@@ -161,11 +162,14 @@ extension StudyService {
     func claimHostedAuthoringInput(
         _ measurement: HostedAuthoringMeasurement,
         connectionID: UUID,
-        connections: InferenceConnectionService
+        connections: InferenceConnectionService,
+        after previous: HostedAuthoringClaim? = nil,
+        correctionsNeeded: Int = 0
     ) async throws -> HostedAuthoringClaim {
         let database = repository.database
         guard !database.inTransaction else { throw AuditError.disclosureInsideTransaction }
-        let binding = measurement.binding
+        guard (previous != nil) == (correctionsNeeded > 0) else { throw HostedAuthoringUsage.Failure.unavailable }
+        let binding = try measurement.binding.forDispatch(after: previous)
         let target = binding.target
         let access = try await prepareHostedDraftAccess(.admission)
         guard let request = access.request, try Self.authoringOwner(request.auditContext) == binding.ownerKey else {
@@ -195,9 +199,10 @@ extension StudyService {
             let route = try connections.hostedAuthoringRoute(for: credential)
             try Task.checkCancellation()
             try binding.requireOpen()
-            let reservation = try await HostedAuthoringUsage.reserve(route.tokens, credential: credential, binding: binding, on: transaction) {
-                try await authorize(transaction, true)
-            }
+            try await previous?.requireContinuation(credential, on: transaction)
+            let (reservation, budget) = try await binding.reserve(
+                route.budget, credential: credential, correctionsNeeded: correctionsNeeded, on: transaction
+            ) { try await authorize(transaction, true) }
             // Reservation and audit can wait. Recheck timed authority and the exact approved version before commit.
             let current = try await connections.approvedCredential(
                 groupID: groupID, connectionID: connectionID, on: transaction, authorize: authorize
@@ -206,14 +211,51 @@ extension StudyService {
                 throw ServerError.conflict("Hosted authoring authority expired or changed")
             }
             try Task.checkCancellation()
-            return HostedAuthoringClaim(credential: credential, reservation: reservation, route: route, input: input)
+            return HostedAuthoringClaim(credential: credential, reservation: reservation, route: route, budget: budget, input: input)
         }
     }
 }
 
 
 extension StudyService.HostedAuthoringBinding {
+    fileprivate func forDispatch(after previous: StudyService.HostedAuthoringClaim?) throws -> Self {
+        guard let previous else {
+            return self
+        }
+        var binding = self
+        binding.target.requestID = previous.binding.target.requestID
+        guard binding == previous.binding else { throw HostedAuthoringUsage.Failure.unavailable }
+        // An immutable audit ID identifies exactly one continuation of the preceding dispatch.
+        binding.target.requestID = previous.reservation.auditID
+        return binding
+    }
+
+    fileprivate func reserve(
+        _ limit: HostedAuthoringInference.Budget,
+        credential: InferenceConnectionService.ApprovedCredential,
+        correctionsNeeded: Int,
+        on transaction: any Database,
+        authorize: @Sendable () async throws -> AuditEvent.Context
+    ) async throws -> (HostedAuthoringUsage.Reservation, HostedAuthoringInference.Budget) {
+        let budget = try await HostedAuthoringUsage.remainingBudget(
+            limit, binding: self, credential: credential, correctionsNeeded: correctionsNeeded, on: transaction
+        )
+        let tokens = HostedAuthoringUsage.Tokens(input: Int64(budget.inputTokens), output: Int64(budget.outputTokens))
+        let reservation = try await HostedAuthoringUsage.reserve(
+            tokens, credential: credential, binding: self, on: transaction, authorize: authorize
+        )
+        return (reservation, budget)
+    }
+
     fileprivate func requireOpen() throws {
         guard workUntil > Date() else { throw ServerError.conflict("Authoring job expired") }
+    }
+}
+
+
+extension StudyService.HostedAuthoringClaim {
+    fileprivate func requireContinuation(_ current: InferenceConnectionService.ApprovedCredential, on transaction: any Database) async throws {
+        guard StudyService.sameHostedCredential(credential, current) else { throw HostedAuthoringUsage.Failure.unavailable }
+        try await HostedAuthoringUsage.requirePermit(reservation, for: .candidate, credential: current, binding: binding, on: transaction)
     }
 }

@@ -149,7 +149,7 @@ enum HostedAuthoringWireRequest {
         try validate(
             bytes,
             model: claim.route.model,
-            outputTokens: claim.route.budget.outputTokens,
+            outputTokens: claim.budget.outputTokens,
             document: document
         )
     }

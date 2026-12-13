@@ -134,7 +134,7 @@ struct AuthoringProposalShape: Decodable {
                 administrationLanguages: instrument.administrationLanguages
             ),
             citations: citations.map {
-                .init(linkId: $0.linkId, option: $0.option, language: $0.language, location: $0.location, quote: $0.quote)
+                .init(linkId: $0.linkId, path: $0.path, option: $0.option, language: $0.language, location: $0.location, quote: $0.quote)
             },
             unresolved: unresolved,
             scenarios: scenarios.map { scenario in
@@ -178,12 +178,13 @@ extension AuthoringProposalShape {
 
     struct Citation: Decodable {
         private enum CodingKeys: String, CodingKey {
-            case linkId, option, language, location, quote
+            case linkId, path, option, language, location, quote
         }
 
-        static let members: Set<String> = ["linkId", "option", "language", "location", "quote"]
+        static let members: Set<String> = ["linkId", "path", "option", "language", "location", "quote"]
 
-        let linkId: String
+        let linkId: String?
+        let path: String?
         let option: String?
         let language: String
         let location: String
@@ -192,7 +193,8 @@ extension AuthoringProposalShape {
         init(from decoder: any Decoder) throws {
             try decoder.rejectUnknownMembers(Self.members)
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            linkId = try container.decode(String.self, forKey: .linkId)
+            linkId = try container.decodeIfPresent(String.self, forKey: .linkId)
+            path = try container.decodeIfPresent(String.self, forKey: .path)
             option = try container.decodeIfPresent(String.self, forKey: .option)
             language = try container.decode(String.self, forKey: .language)
             location = try container.decode(String.self, forKey: .location)

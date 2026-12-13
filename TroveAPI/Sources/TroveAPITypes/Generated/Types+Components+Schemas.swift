@@ -11956,8 +11956,14 @@ extension Components {
             public var instrument: Components.Schemas.QuestionnaireComponentInput
             /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/CitationsPayload`.
             public struct CitationsPayloadPayload: Codable, Hashable, Sendable {
+                /// Item linkId for an item or option citation. Omit when supplying a path.
+                ///
                 /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/CitationsPayload/linkId`.
-                public var linkId: Swift.String
+                public var linkId: Swift.String?
+                /// Indexed Questionnaire path for a translated metadata field. Omit linkId and option when supplying a path.
+                ///
+                /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/CitationsPayload/path`.
+                public var path: Swift.String?
                 /// Code of the cited `answerOption.valueCoding`, or its `valueString`. Omitted for the item's text.
                 ///
                 /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/CitationsPayload/option`.
@@ -11966,7 +11972,7 @@ extension Components {
                 public var language: Swift.String
                 /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/CitationsPayload/location`.
                 public var location: Swift.String
-                /// The item's text or the option's display in this language, byte for byte, as it appears in the passage at `location`.
+                /// The cited wording in this language, byte for byte, as it appears in the passage at `location`.
                 ///
                 ///
                 /// - Remark: Generated from `#/components/schemas/AuthoringCandidateInput/CitationsPayload/quote`.
@@ -11974,19 +11980,22 @@ extension Components {
                 /// Creates a new `CitationsPayloadPayload`.
                 ///
                 /// - Parameters:
-                ///   - linkId:
+                ///   - linkId: Item linkId for an item or option citation. Omit when supplying a path.
+                ///   - path: Indexed Questionnaire path for a translated metadata field. Omit linkId and option when supplying a path.
                 ///   - option: Code of the cited `answerOption.valueCoding`, or its `valueString`. Omitted for the item's text.
                 ///   - language:
                 ///   - location:
-                ///   - quote: The item's text or the option's display in this language, byte for byte, as it appears in the passage at `location`.
+                ///   - quote: The cited wording in this language, byte for byte, as it appears in the passage at `location`.
                 public init(
-                    linkId: Swift.String,
+                    linkId: Swift.String? = nil,
+                    path: Swift.String? = nil,
                     option: Swift.String? = nil,
                     language: Swift.String,
                     location: Swift.String,
                     quote: Swift.String
                 ) {
                     self.linkId = linkId
+                    self.path = path
                     self.option = option
                     self.language = language
                     self.location = location
@@ -11994,6 +12003,7 @@ extension Components {
                 }
                 public enum CodingKeys: String, CodingKey {
                     case linkId
+                    case path
                     case option
                     case language
                     case location

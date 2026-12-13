@@ -9771,9 +9771,14 @@ components:
           maxItems: 256
           items:
             type: object
-            required: [linkId, language, location, quote]
+            required: [language, location, quote]
             properties:
-              linkId: {type: string}
+              linkId:
+                type: string
+                description: Item linkId for an item or option citation. Omit when supplying a path.
+              path:
+                type: string
+                description: Indexed Questionnaire path for a translated metadata field. Omit linkId and option when supplying a path.
               option:
                 type: string
                 description: Code of the cited `answerOption.valueCoding`, or its `valueString`. Omitted for the item's text.
@@ -9782,7 +9787,7 @@ components:
               quote:
                 type: string
                 description: >
-                  The item's text or the option's display in this language, byte for byte, as it appears in the
+                  The cited wording in this language, byte for byte, as it appears in the
                   passage at `location`.
         unresolved:
           type: array
