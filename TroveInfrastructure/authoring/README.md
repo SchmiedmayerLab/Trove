@@ -37,8 +37,9 @@ extraction of each Word fixture in
 with its `.passages.json` file, which the server tests use as worker output.
 With the stack running with this overlay and the validator overlay,
 `bash TroveInfrastructure/authoring/verify-stack.sh /path/to/trove` authors
-the bilingual fixture through the CLI, the server, the worker and the pinned
-validator. The command uses `trove` from `PATH` when no path is supplied.
+the bilingual Word fixture through the CLI, the server, the worker and the pinned validator.
+It also checks PDF extraction through the CLI and verifies the persisted source digest, passages, and worker fingerprint for both formats.
+The command uses `trove` from `PATH` when no path is supplied.
 
 ## Authoring commands
 

@@ -3,10 +3,10 @@
 # SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 # SPDX-License-Identifier: MIT
 
-# Authors the bilingual Word fixture through a running development stack with this
-# directory's Compose overlay and the validator overlay: the server stores the document,
-# the restricted worker extracts it, the pinned validator reviews the candidate and the
-# built CLI submits and applies it. Run from the repository root with the CLI path
+# Authors the bilingual Word fixture and checks the corresponding PDF extraction
+# through a running development stack with this directory's Compose and validator
+# overlays. The CLI creates and extracts both jobs, then submits and applies the
+# Word candidate. Run from the repository root with the CLI path
 # as the first argument, or with trove on PATH.
 set -euo pipefail
 trove="${1:-trove}"
@@ -15,7 +15,9 @@ SERVER_URL="${SERVER_URL:-http://127.0.0.1:8080/api/v0}"
 REALM="${KEYCLOAK_REALM:-trove}"
 DEV_CLIENT="${KEYCLOAK_DEV_CLIENT:-trove-dev-cli}"
 DEV_USER="${KEYCLOAK_DEV_USER:-leland@example.com}"
-DEV_PASSWORD="${KEYCLOAK_DEV_PASSWORD:-password123}"
+authoring_dev_password="${KEYCLOAK_DEV_PASSWORD:-password123}"
+export -n authoring_dev_password
+unset KEYCLOAK_DEV_PASSWORD
 fixtures=TroveAPI/Tests/Fixtures/Authoring
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -25,16 +27,21 @@ if [[ -z "$fingerprint" ]]; then
         docker compose exec -T authoring-worker cat /worker/extractor-sha256)"
 fi
 [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]]
-if command -v sha256sum >/dev/null; then
-    source_digest="$(sha256sum "$fixtures/weekly.docx" | cut -d ' ' -f 1)"
-else
-    source_digest="$(shasum -a 256 "$fixtures/weekly.docx" | cut -d ' ' -f 1)"
-fi
+sha256() {
+    if command -v sha256sum >/dev/null; then
+        sha256sum < "$1"
+    else
+        shasum -a 256 < "$1"
+    fi | cut -d ' ' -f 1
+}
 
-token="$(printf '%s' "$DEV_PASSWORD" | curl --fail --silent --show-error --request POST \
+unset token
+token="$(printf '%s' "$authoring_dev_password" | curl --fail --silent --show-error --request POST \
     "$KEYCLOAK_URL/realms/$REALM/protocol/openid-connect/token" \
     --data-urlencode grant_type=password --data-urlencode "client_id=$DEV_CLIENT" \
     --data-urlencode "username=$DEV_USER" --data-urlencode 'password@-' | jq --exit-status --raw-output '.access_token')"
+export -n token
+unset authoring_dev_password
 
 authorized_curl() {
     printf 'Authorization: Bearer %s\n' "$token" | curl --header @- "$@"
@@ -53,8 +60,36 @@ revision() {
 }
 
 authoring() {
-    printf '%s\n' "$token" | "$trove" authoring "$1" "$job" --study "$study" \
-        --server "$SERVER_URL" --allow-insecure-loopback --token-stdin "${@:2}"
+    printf '%s\n' "$token" | "$trove" authoring "$@" --study "$study" \
+        --server "$SERVER_URL" --allow-insecure-loopback --token-stdin
+}
+
+verify_extraction() {
+    local format="$1" source="$2" passages="$3" digest id
+    digest="$(sha256 "$source")"
+    authoring create --revision "$base" --request-id "$(uuidgen)" \
+        --format "$format" --file "$source" > "$work/$format-created.json"
+    id="$(jq --exit-status --raw-output '.id' "$work/$format-created.json")"
+    authoring extract "$id" > "$work/$format-extracted.json"
+    authoring get "$id" > "$work/$format-retained.json"
+    jq --exit-status --slurpfile expected "$passages" \
+        --arg id "$id" --arg study "$study" --arg base "$base" --arg format "$format" \
+        --arg extractor "sha256:$fingerprint" --arg digest "$digest" \
+        -s 'length == 3 and all(.[];
+               (.id | ascii_downcase) == ($id | ascii_downcase)
+               and (.studyId | ascii_downcase) == ($study | ascii_downcase)
+               and (.baseRevision | ascii_downcase) == ($base | ascii_downcase)
+               and .format == $format and .sourceDigest == $digest)
+            and all(.[1:][]; .status == "extracted" and .passages == $expected[0]
+                    and .extractorIdentity == $extractor)' \
+        "$work/$format-created.json" "$work/$format-extracted.json" "$work/$format-retained.json" > /dev/null
+    [[ "$(revision)" == "$base" ]]
+    call GET "/studies/$study/components/questionnaire/$component" "$work/$format-placeholder.json"
+    jq --exit-status --slurpfile initial "$work/component-created.json" \
+        '.id == $initial[0].id and .sha256 == $initial[0].sha256
+         and .name == $initial[0].name and .data == $initial[0].data
+         and .administrationLanguages == $initial[0].administrationLanguages' "$work/$format-placeholder.json" > /dev/null
+    echo "ok: the CLI and restricted worker verified $format passages and retained source identity"
 }
 
 call GET /groups "$work/groups.json"
@@ -73,20 +108,13 @@ jq --exit-status --slurpfile proposal "$fixtures/weekly.json" \
     '.data.questionnaire != $proposal[0].instrument.data.questionnaire' "$work/component-created.json" > /dev/null
 
 base="$(revision)"
-jq --null-input --arg source "$(base64 < "$fixtures/weekly.docx" | tr -d '\n')" --arg request "$(uuidgen)" \
-    '{requestId: ($request | ascii_downcase), format: "docx", sourceBase64: $source}' > "$work/source.json"
-call POST "/studies/$study/authoring-jobs" "$work/job.json" --header "If-Match: \"$base\"" --data-binary "@$work/source.json"
-job="$(jq --exit-status --raw-output '.id' "$work/job.json")"
-
-call POST "/studies/$study/authoring-jobs/$job/extraction" "$work/extracted.json"
-jq --exit-status --slurpfile expected "$fixtures/weekly.passages.json" \
-    --arg extractor "sha256:$fingerprint" --arg digest "$source_digest" \
-    '.status == "extracted" and .passages == $expected[0]
-     and .extractorIdentity == $extractor and .sourceDigest == $digest' "$work/extracted.json" > /dev/null
-echo "ok: the restricted worker extracted the reviewed bilingual passages"
+verify_extraction docx "$fixtures/weekly.docx" "$fixtures/weekly.passages.json"
+verify_extraction pdf "$fixtures/weekly.pdf" "$fixtures/weekly-pdf.passages.json"
+job="$(jq --exit-status --raw-output '.id' "$work/docx-created.json")"
+source_digest="$(sha256 "$fixtures/weekly.docx")"
 
 jq --arg id "$component" '.componentId = $id' "$fixtures/weekly.json" > "$work/proposal.json"
-authoring candidate --file "$work/proposal.json" > "$work/reviewed.json"
+authoring candidate "$job" --file "$work/proposal.json" > "$work/reviewed.json"
 if ! jq --exit-status --slurpfile proposal "$work/proposal.json" \
     '.candidate.validation == "valid"
      and (.candidate.evidence | length) == ($proposal[0].scenarios | length)
@@ -100,7 +128,7 @@ echo "ok: the candidate passed the pinned validator, paired responses and branch
 
 review_sha256="$(jq --exit-status --raw-output '.reviewSHA256 | select(test("^[0-9a-f]{64}$"))' "$work/reviewed.json")"
 questionnaire_digest="$(jq --exit-status --raw-output '.candidate.questionnaireDigest | select(test("^[0-9a-f]{64}$"))' "$work/reviewed.json")"
-authoring apply --revision "$base" --digest "$questionnaire_digest" --review-sha256 "$review_sha256" > "$work/applied.json"
+authoring apply "$job" --revision "$base" --digest "$questionnaire_digest" --review-sha256 "$review_sha256" > "$work/applied.json"
 applied_revision="$(revision)"
 [[ "$applied_revision" != "$base" ]]
 call GET "/studies/$study/components/questionnaire/$component" "$work/stored-component.json"
@@ -111,12 +139,12 @@ jq --exit-status --slurpfile proposal "$work/proposal.json" --slurpfile applied 
        and .name == $expected.name and .data == $expected.data
        and .administrationLanguages == $expected.administrationLanguages)' "$work/stored-component.json" > /dev/null
 status=0
-authoring apply --revision "$base" --digest "$questionnaire_digest" --review-sha256 "$review_sha256" \
+authoring apply "$job" --revision "$base" --digest "$questionnaire_digest" --review-sha256 "$review_sha256" \
     > "$work/stale-output.json" 2> "$work/stale-error.json" || status=$?
 [[ "$status" == 12 && ! -s "$work/stale-output.json" ]]
 jq --exit-status '.error.code == "conflict" and .error.httpStatus == 412' "$work/stale-error.json" > /dev/null
 [[ "$(revision)" == "$applied_revision" ]]
-call GET "/studies/$study/authoring-jobs/$job" "$work/final.json"
+authoring get "$job" > "$work/final.json"
 jq --exit-status --arg revision "$applied_revision" \
     --arg extractor "sha256:$fingerprint" --arg digest "$source_digest" \
     '.appliedRevision == $revision and .extractorIdentity == $extractor and .sourceDigest == $digest' "$work/final.json" > /dev/null
