@@ -84,7 +84,7 @@ Set the site values in the AWS files before rendering or synchronizing.
 
 | File | Values |
 | --- | --- |
-| [Application overlay](apps/aws/kustomization.yaml) | Site hostname in the server and web URLs, published server and web image digests, server IRSA role ARN, bucket name and bucket region |
+| [Application overlay](apps/aws/kustomization.yaml) | Site hostname in the server and web URLs and `TROVE_STUDY_CANONICAL_BASE`, published server and web image digests, server IRSA role ARN, bucket name and bucket region. |
 | [Infrastructure overlay](infrastructure/aws/kustomization.yaml) | Same site hostname in the route matches, Traefik backend identity, and Keycloak and realm import URLs. |
 | [Secret store patch](infrastructure/aws/secret-store.yaml) | Secrets Manager region. |
 | [AWS External Secrets Helm values](argocd-apps/aws/kustomization.yaml) | Reader IRSA role ARN in the controller's ServiceAccount annotation. |

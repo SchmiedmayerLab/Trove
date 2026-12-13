@@ -298,6 +298,14 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertIn(f"| `{subject}` | `secretsmanager:GetSecretValue`", procedure)
         self.assertIn(f"--as={subject}\n", procedure)
 
+    def test_study_canonicals_use_the_site_origin_in_each_serving_overlay(self):
+        for site in ("dev", "prod", "gke", "aws"):
+            with self.subTest(site=site):
+                apps = render(ROOT / "apps" / site) if site == "gke" else self.rendered["apps", site]
+                server = named(apps, "ConfigMap", "trove-server-config")["data"]
+                web = named(apps, "ConfigMap", "trove-web-config")["data"]
+                self.assertEqual(server["TROVE_STUDY_CANONICAL_BASE"], web["VITE_API_BASE_PATH"] + "/fhir")
+
     def test_gke_iam_names_cover_all_seven_external_secrets(self):
         expected = {
             "server-db-credentials": {OWNER},
