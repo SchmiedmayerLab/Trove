@@ -204,15 +204,18 @@ struct SyntheticStudyExportCLI {
         try await Self.process(executable, args + connection, bearer: bearer, output: output)
     }
 
-    func verifyDocumentAuthoring(in repository: URL, fingerprint: String, bearer: String) async throws {
+    func verifyDocumentAuthoring(
+        in repository: URL, fingerprint: String, bearer: String, target: (study: UUID, component: UUID)? = nil
+    ) async throws {
         try await Self.withOutputDirectory { directory in
             let output = directory.appending(path: "authoring.txt")
+            let existing = target.map { ["--existing-study", $0.study.uuidString, $0.component.uuidString] } ?? []
             try await Self.process(
                 URL(filePath: "/usr/bin/env"),
                 [
                     "SERVER_URL=http://127.0.0.1:\(port)/\(apiBasePath)", "AUTHORING_EXTRACTOR_SHA256=\(fingerprint)",
                     "/bin/bash", "TroveInfrastructure/authoring/verify-stack.sh", executable.path, "--token-stdin"
-                ],
+                ] + existing,
                 bearer: bearer,
                 output: output,
                 directory: repository

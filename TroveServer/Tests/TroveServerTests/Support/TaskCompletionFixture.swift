@@ -102,7 +102,8 @@ enum TaskCompletionFixture {
         collectionRequirements: [CollectionRequirement] = [],
         publication: Publication? = nil,
         primaryQuestionnaire: QuestionnaireFixture? = nil,
-        additionalQuestionnaire: QuestionnaireFixture? = nil
+        additionalQuestionnaire: QuestionnaireFixture? = nil,
+        preparePrimary: ((UUID, UUID) async throws -> Void)? = nil
     ) async throws -> Assignment {
         try await ParticipantFixtures.createParticipant(on: app.db)
         let group = try await GroupFixtures.createGroup(on: app.db)
@@ -123,6 +124,7 @@ enum TaskCompletionFixture {
         )
         let bytes = instrument.bytes
         let component = try await Self.importQuestionnaire(instrument, studyID: studyID, app: app, researcher: researcher)
+        try await preparePrimary?(studyID, component)
         if let additionalQuestionnaire {
             try await Self.addEnrollmentQuestionnaire(additionalQuestionnaire, studyID: studyID, app: app, researcher: researcher)
         }

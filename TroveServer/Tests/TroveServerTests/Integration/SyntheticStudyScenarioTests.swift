@@ -29,10 +29,12 @@ struct SyntheticStudyScenarioTests {
     private static var usesReceiptDrain: Bool { Environment.get("TROVE_BILINGUAL_PRIVATE_RECEIPT_REPLAY") == "1" }
 
     @Test(.enabled(
-        if: Environment.get("TROVE_BILINGUAL_PRIVATE_RECEIPT_REPLAY") == "1" || Environment.get("TROVE_TEST_VALIDATOR_ASSETS") != nil,
+        if: Environment.get("TROVE_TEST_JOINED_DOCUMENT_AUTHORING") == "1" ||
+            Environment.get("TROVE_BILINGUAL_PRIVATE_RECEIPT_REPLAY") == "1" || Environment.get("TROVE_TEST_VALIDATOR_ASSETS") != nil,
         "Requires isolated PostgreSQL, retained S3 and the pinned validator"
     ))
     func bilingualStudyCollectsAndReplaysItsFrozenExport() async throws {
+        try #require(!Self.authorsFromDocuments || Self.usesReceiptDrain, "Joined document authoring requires the isolated receipt-drain replay")
         if Self.usesReceiptDrain {
             try await replayWithReceiptDrain()
         } else {
@@ -48,7 +50,7 @@ struct SyntheticStudyScenarioTests {
         let configuration = try S3ObjectStorageConfiguration()
         let registration = try ProviderFixture.registration(sourceTokens: ["getmeas:1"])
         let export = try await Self.withApplication(
-            storage: configuration, authority: Self.authority, registration: registration
+            storage: configuration, authority: Self.authority, registration: registration, authoringWorkerSocket: try Self.documentWorkerSocket()
         ) { app, researcher in
             var frozen: Export.Export?
             try await SyntheticStudyExportCLI.withConfigured(on: app) { cli in
@@ -132,7 +134,8 @@ extension SyntheticStudyScenarioTests {
                 )
             ],
             publication: publication,
-            additionalQuestionnaire: .init(name: "Home Vitals", bytes: homeVitals, languages: ["en-US"])
+            additionalQuestionnaire: .init(name: "Home Vitals", bytes: homeVitals, languages: ["en-US"]),
+            preparePrimary: try Self.documentAuthoring(cli: cli, researcher: researcher)
         )
         let owner = try await Fixture.token()
         let receipt = try await Self.completeGermanTask(assignment, bearer: owner, on: app)

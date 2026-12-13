@@ -10,11 +10,20 @@
 # as the first argument, or with trove on PATH. Append --token-stdin to
 # use an already issued fixture token with the isolated test server.
 # TROVE_VERIFY_PUBLICATION=1 also validates and publishes its synthetic study and writes a fixture receipt.
+# Append --existing-study STUDY COMPONENT to run extraction and review in a preseeded synthetic draft.
 set -euo pipefail
 trove="${1:-trove}"
 auth="${2:-}"
-if [[ $# -gt 2 || ( -n "$auth" && "$auth" != --token-stdin ) ]]; then
-    echo "Usage: $0 [CLI [--token-stdin]]" >&2
+existing_study=
+existing_component=
+uuid_pattern='^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$'
+if [[ $# == 5 && "$auth" == --token-stdin && "$3" == --existing-study &&
+    "$4" =~ $uuid_pattern && "$5" =~ $uuid_pattern &&
+    "${TROVE_VERIFY_PUBLICATION:-0}" != 1 ]]; then
+    existing_study=$4
+    existing_component=$5
+elif [[ $# -gt 2 || ( -n "$auth" && "$auth" != --token-stdin ) ]]; then
+    echo "Usage: $0 [CLI [--token-stdin [--existing-study STUDY COMPONENT]]]" >&2
     exit 2
 fi
 KEYCLOAK_URL="${KEYCLOAK_URL:-http://localhost:8180}"
@@ -116,11 +125,20 @@ verify_extraction() {
     echo "ok: the CLI and restricted worker verified $format passages and retained source identity"
 }
 
-call GET /groups "$work/groups.json"
-group="$(jq --exit-status --raw-output '.[0].id' "$work/groups.json")"
-jq --null-input '{title: "Authoring verification", sourceLanguage: "en-US", icon: "doc"}' > "$work/create.json"
-call POST "/groups/$group/studies" "$work/created.json" --data-binary "@$work/create.json"
-study="$(jq --exit-status --raw-output '.id' "$work/created.json")"
+if [[ -n "$existing_study" ]]; then
+    study=$existing_study
+    call GET "/studies/$study" "$work/study.json"
+    jq --exit-status '.details.content.en.title == "Test Study"' "$work/study.json" > /dev/null
+    existing_revision="$(jq --exit-status --raw-output '.draftRevision' "$work/study.json")"
+    call GET "/studies/$study/published" "$work/published-list.json"
+    jq --exit-status '. == []' "$work/published-list.json" > /dev/null
+else
+    call GET /groups "$work/groups.json"
+    group="$(jq --exit-status --raw-output '.[0].id' "$work/groups.json")"
+    jq --null-input '{title: "Authoring verification", sourceLanguage: "en-US", icon: "doc"}' > "$work/create.json"
+    call POST "/groups/$group/studies" "$work/created.json" --data-binary "@$work/create.json"
+    study="$(jq --exit-status --raw-output '.id' "$work/created.json")"
+fi
 
 if [[ "${TROVE_VERIFY_PUBLICATION:-0}" == 1 ]]; then
     jq --null-input '{readinessFacts: {
@@ -143,13 +161,25 @@ fi
 jq '.instrument | .name = "Placeholder"
     | .data.questionnaire |= (fromjson | .title = "Unreviewed placeholder" | tojson)' \
     "$fixtures/weekly.json" > "$work/component.json"
-call POST "/studies/$study/components/questionnaire" "$work/component-created.json" \
-    --header "If-Match: \"$(revision)\"" --data-binary "@$work/component.json"
-component="$(jq --exit-status --raw-output '.id' "$work/component-created.json")"
+if [[ -n "$existing_component" ]]; then
+    component=$existing_component
+    path="/studies/$study/components/questionnaire/$component"
+    call GET "$path" "$work/original-component.json"
+    jq --exit-status --slurpfile proposal "$fixtures/weekly.json" \
+        '.data == $proposal[0].instrument.data and .administrationLanguages == $proposal[0].instrument.administrationLanguages' \
+        "$work/original-component.json" > /dev/null
+    call PUT "$path" "$work/component-created.json" --header "If-Match: \"$existing_revision\"" --data-binary "@$work/component.json"
+    base="$(jq --exit-status --raw-output '.draftRevision' "$work/component-created.json")"
+    [[ "$base" != "$existing_revision" ]]
+else
+    call POST "/studies/$study/components/questionnaire" "$work/component-created.json" \
+        --header "If-Match: \"$(revision)\"" --data-binary "@$work/component.json"
+    component="$(jq --exit-status --raw-output '.id' "$work/component-created.json")"
+    base="$(revision)"
+fi
 jq --exit-status --slurpfile proposal "$fixtures/weekly.json" \
     '.data.questionnaire != $proposal[0].instrument.data.questionnaire' "$work/component-created.json" > /dev/null
 
-base="$(revision)"
 verify_extraction docx "$fixtures/weekly.docx" "$fixtures/weekly.passages.json"
 verify_extraction pdf "$fixtures/weekly.pdf" "$fixtures/weekly-pdf.passages.json"
 job="$(jq --exit-status --raw-output '.id' "$work/docx-created.json")"
