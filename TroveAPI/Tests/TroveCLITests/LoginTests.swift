@@ -425,19 +425,21 @@ extension LoginTests {
             try TroveCommand.parseAsRoot(["login", "--server", Self.server.absoluteString, "--issuer", "x", "--token", "secret"])
         }
     }
+}
 
-    #if canImport(Security)
+
+#if os(macOS)
+extension CredentialKeychainTests {
     @Test
     func keychainStoresReplacesAndDeletesOneSessionPerServerAndClient() throws {
-        let store = KeychainCredentialStore(service: "Trove CLI Tests \(UUID().uuidString)")
-        let key = SessionKey(server: Self.server, client: .interactive)
-        let other = SessionKey(server: Self.server, client: .draftEditor)
-        defer {
-            _ = try? store.delete(key)
-            _ = try? store.delete(other)
-        }
+        let fixture = try CredentialTestKeychain()
+        defer { fixture.remove() }
+        let store = fixture.store
+        let server = LoginTests.server.appending(path: UUID().uuidString)
+        let key = SessionKey(server: server, client: .interactive)
+        let other = SessionKey(server: server, client: .draftEditor)
         #expect(try store.load(key) == nil)
-        var session = Self.session(expiresIn: 300)
+        var session = LoginTests.session(expiresIn: 300)
         session.accessTokenExpiresAt = Date(timeIntervalSince1970: 1_800_000_000)
         session.refreshTokenExpiresAt = Date(timeIntervalSince1970: 1_800_001_800)
         try store.save(session, for: key)
@@ -452,5 +454,5 @@ extension LoginTests {
         #expect(try store.load(key) == nil)
         #expect(try !store.delete(key))
     }
-    #endif
 }
+#endif

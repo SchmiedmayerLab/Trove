@@ -14,9 +14,15 @@ import Testing
 @testable import TroveCLI
 
 
-extension LoginTests {
-    private static func runProcessWaiter(_ run: UUID, logout: Bool) async throws {
-        let store = processStore(run)
+extension CredentialKeychainTests {
+    private struct FixtureTimeout: Error, CustomStringConvertible {
+        let marker: String
+
+        var description: String { "Credential provider did not write the \(marker) marker within 15 seconds." }
+    }
+
+    private static func runProcessWaiter(_ run: UUID, keychainPath: String, logout: Bool) async throws {
+        let store = try CredentialTestKeychain.reopen(keychainPath)
         let key = processKey(run)
         let marker = directory(run).appending(path: "observed")
         let old = try store.load(key)
@@ -38,12 +44,16 @@ extension LoginTests {
         }
     }
 
-    private static func processStore(_ run: UUID) -> KeychainCredentialStore {
-        KeychainCredentialStore(service: "Trove CLI Process Tests " + run.uuidString)
+    private static func expectProcessWaiter(_ run: UUID, path: String, logout: Bool) async {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        _ = await #expect(processExitsWith: .success) { [run = run as UUID, path = path as String, logout = logout as Bool, pid = pid as Int32] in
+            guard ProcessInfo.processInfo.processIdentifier != pid else { throw CLIError.loginFailed }
+            try await CredentialKeychainTests.runProcessWaiter(run, keychainPath: path, logout: logout)
+        }
     }
 
     private static func processKey(_ run: UUID) -> SessionKey {
-        SessionKey(server: server.appendingPathComponent(run.uuidString), client: .interactive)
+        SessionKey(server: LoginTests.server.appendingPathComponent(run.uuidString), client: .interactive)
     }
 
     private static func directory(_ run: UUID) -> URL {
@@ -53,7 +63,7 @@ extension LoginTests {
     private static func waitForFile(_ file: URL) async throws {
         let deadline = ContinuousClock.now + .seconds(15)
         while !FileManager.default.fileExists(atPath: file.path) {
-            guard ContinuousClock.now < deadline else { throw CLIError.loginTimedOut }
+            guard ContinuousClock.now < deadline else { throw FixtureTimeout(marker: file.lastPathComponent) }
             try await Task.sleep(for: .milliseconds(10))
         }
     }
@@ -78,8 +88,10 @@ extension LoginTests {
     @Test(arguments: [true, false])
     func anotherProcessWaitsForTheRefreshAndUsesItsRotation(logout: Bool) async throws {
         let run = UUID()
-        let parentPID = ProcessInfo.processInfo.processIdentifier
-        let store = Self.processStore(run)
+        let keychain = try CredentialTestKeychain()
+        defer { keychain.remove() }
+        let store = keychain.store
+        let keychainPath = keychain.path
         let key = Self.processKey(run)
         let directory = Self.directory(run)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -89,7 +101,7 @@ extension LoginTests {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = ["python3", "-I", fixture.path, directory.path]
         process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
+        process.standardError = FileHandle.standardError
         let child = try ChildProcess(launching: process)
         defer { child.stop() }
         let portFile = directory.appending(path: "port")
@@ -97,15 +109,25 @@ extension LoginTests {
         let port = try #require(UInt16(String(contentsOf: portFile, encoding: .utf8)))
         let issuer = try #require(URL(string: "http://127.0.0.1:\(port)"))
         try store.save(Self.storedSession(issuer: issuer, key: key), for: key)
-        defer { _ = try? store.delete(key) }
         let http = URLSessionIdentityHTTP()
-        async let refresh = SessionCredentials(store: store, http: http).accessToken(for: key)
-        try await Self.waitForFile(directory.appending(path: "refreshing"))
-        _ = await #expect(processExitsWith: .success) { [run = run as UUID, logout, parentPID = parentPID as Int32] in
-            guard ProcessInfo.processInfo.processIdentifier != parentPID else { throw CLIError.loginFailed }
-            try await LoginTests.runProcessWaiter(run, logout: logout)
+        let value = try await withThrowingTaskGroup(of: String?.self) { group in
+            group.addTask {
+                try await SessionCredentials(store: store, http: http).accessToken(for: key)
+            }
+            group.addTask {
+                try await Self.waitForFile(directory.appending(path: "refreshing"))
+                await Self.expectProcessWaiter(run, path: keychainPath, logout: logout)
+                return nil
+            }
+            var refreshed: String?
+            // Observe errors from either task as soon as they occur.
+            for try await result in group {
+                if let result {
+                    refreshed = result
+                }
+            }
+            return try #require(refreshed)
         }
-        let value = try await refresh
         let current = try store.load(key)
         let expectedState = logout ? current == nil : current?.accessToken == value
         let (status, data) = try await http.get(issuer.appending(path: "counts"))
