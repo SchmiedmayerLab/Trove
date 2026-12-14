@@ -41,16 +41,38 @@ class WolfiRuntimeRefreshTests(unittest.TestCase):
     def test_newest_version_must_exist_on_every_architecture(self):
         amd64 = {"tool": ["1-r0", "1-r1", "2-r0"]}
         arm64 = {"tool": ["1-r0", "1-r1"]}
-        self.assertEqual(REFRESH.newest_common("tool", "1-r0", [amd64, arm64]), "1-r1")
+        self.assertEqual(REFRESH.newest_common("tool", [amd64, arm64]), "1-r1")
         with self.assertRaises(ValueError):
-            REFRESH.newest_common("tool", "1-r0", [amd64, {"tool": []}])
+            REFRESH.newest_common("tool", [amd64, {"tool": []}])
 
-    def test_a_current_pin_that_is_missing_or_newer_fails(self):
-        versions = [{"tool": ["1-r0", "1-r1"]}]
-        with self.assertRaises(ValueError):
-            REFRESH.newest_common("tool", "0-r9", versions)
-        with self.assertRaises(ValueError):
-            REFRESH.newest_common("tool", "1-r1", [{"tool": ["1-r0", "1-r1"]}, {"tool": ["1-r0"]}])
+    def test_apk_comparison_accepts_newer_candidates_when_the_pin_is_retired(self):
+        apk = self.root / "apk"
+        apk.write_text(textwrap.dedent("""\
+            #!/bin/sh
+            case "$1" in
+                update) ;;
+                policy) printf 'tool policy:\n  1-r8:\n  2-r1:\n  2-r2:\n' ;;
+                version)
+                    [ "$2" = -t ] && [ "$4" = 2-r0 ] || exit 1
+                    case "$3" in
+                        1-r8) printf '<\n' ;;
+                        2-r1|2-r2) printf '>\n' ;;
+                        *) exit 1 ;;
+                    esac ;;
+                *) exit 1 ;;
+            esac
+            """))
+        apk.chmod(0o700)
+        result = subprocess.run(
+            ["sh", "-euc", REFRESH.ELIGIBLE_PACKAGE_VERSIONS, "wolfi-versions", "tool=2-r0"],
+            env=dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}"),
+            capture_output=True, text=True, check=True,
+        )
+        eligible = REFRESH.parse_policy(result.stdout)
+        self.assertEqual(eligible, {"tool": ["2-r1", "2-r2"]})
+        self.assertEqual(REFRESH.newest_common("tool", [eligible, {"tool": ["2-r1"]}]), "2-r1")
+        with self.assertRaisesRegex(ValueError, "No current or newer version"):
+            REFRESH.newest_common("tool", [eligible, {"tool": []}])
 
     def test_refresh_keeps_the_dockerfiles_and_manifest_identical(self):
         current = REFRESH.pins((ROOT / REFRESH.RUNTIME).read_text())
@@ -84,29 +106,34 @@ class WolfiRuntimeRefreshTests(unittest.TestCase):
 class WolfiDispatchTests(unittest.TestCase):
     def test_retry_dispatches_only_missing_checks_for_the_unchanged_pull_request(self):
         workflow = (ROOT / ".github/workflows/wolfi-runtime-refresh.yml").read_text()
-        step = workflow.split("      - name: Commit, open or update the pull request, and dispatch its checks\n", 1)[1]
+        step = workflow.split("      - name: Commit, open or reuse the pull request, and dispatch its checks\n", 1)[1]
         command = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        find_step = workflow.split("      - id: find\n", 1)[1].split("  base:\n", 1)[0]
+        find_command = textwrap.dedent(find_step.split("        run: |\n", 1)[1])
+        commit = "0" * 39 + "4"
+        branch = "automation/wolfi-runtime-" + commit
         with tempfile.TemporaryDirectory() as directory:
             files = Path(directory)
-            (files / "changes.md").write_text("Synthetic runtime update\n")
             stub = files / "gh"
             stub.write_text(textwrap.dedent("""\
                 #!/bin/bash
                 set -euo pipefail
                 case "$1 $2" in
-                    'api repos/example/repo/git/commits/'*) printf '%040d\n' 1 ;;
-                    'api repos/example/repo/git/blobs') printf '%040d\n' 2 ;;
-                    'api repos/example/repo/git/trees') cat >/dev/null; printf '%040d\n' 3 ;;
-                    'api repos/example/repo/commits/automation/wolfi-runtime')
-                        printf '%040d %040d %s\n' 4 3 "$BASE_SHA"
+                    'api --paginate')
+                        printf '[[{"number":123,"head":{"ref":"%s","sha":"%040d","repo":{"full_name":"example/repo"}},"base":{"ref":"%s","repo":{"full_name":"example/repo"}}}]]\\n' \
+                          "$EXISTING_BRANCH" "${PR_SHA:-4}" "${PR_BASE:-main}"
                         ;;
-                    'api repos/example/repo/git/ref/heads/automation/wolfi-runtime')
-                        printf '%040d\n' "${REF_SHA:-4}"
+                    'api repos/example/repo/rules/branches/'*)
+                        if [ "${NO_RULES:-}" ]; then echo '[]'
+                        else echo '[{"type":"update"},{"type":"deletion"}]'; fi
+                        ;;
+                    'api repos/example/repo/git/ref/heads/'*)
+                        [[ "$2" == "repos/example/repo/git/ref/heads/$EXISTING_BRANCH" ]]
+                        printf '%040d\\n' "${REF_SHA:-4}"
                         ;;
                     'api --method')
-                        if [[ "$3" == GET && "$4" == repos/example/repo/pulls ]]; then
-                            printf '[{"number":123,"head":{"ref":"automation/wolfi-runtime","repo":{"full_name":"example/repo"}},"base":{"ref":"%s","repo":{"full_name":"example/repo"}}}]\n' "${PR_BASE:-main}"
-                        elif [[ "$3" == POST && "$4" == repos/example/repo/actions/workflows/*/dispatches ]]; then
+                        if [[ "$3" == POST && "$4" == repos/example/repo/actions/workflows/*/dispatches ]]; then
+                            [[ "$*" == *"ref=$EXISTING_BRANCH"* ]]
                             workflow="${4%/dispatches}"
                             workflow="${workflow##*/}"
                             if [[ "$workflow" == repository-standards.yml && ! -e "$RUNNER_TEMP/failed-once" ]]; then
@@ -120,29 +147,37 @@ class WolfiDispatchTests(unittest.TestCase):
                         fi
                         ;;
                     'api repos/example/repo/actions/runs/123')
-                        printf '%040d automation/wolfi-runtime workflow_dispatch\n' "${RUN_SHA:-4}"
+                        printf '%040d %s workflow_dispatch\n' "${RUN_SHA:-4}" "$EXISTING_BRANCH"
                         ;;
                     'run list')
                         [[ " $* " == *" --commit $(printf '%040d' 4) --event workflow_dispatch "* ]]
-                        [[ " $* " == *" --branch automation/wolfi-runtime "* ]]
+                        [[ " $* " == *" --branch $EXISTING_BRANCH "* ]]
                         if grep -qx "$6" "$RUNNER_TEMP/started"; then echo 123; fi
                         ;;
                     *) echo "Unexpected gh invocation: $1 $2" >&2; exit 50 ;;
                 esac
                 """))
             stub.chmod(0o700)
-            encoder = files / "base64"
-            encoder.write_text("#!/bin/bash\necho placeholder\n")
-            encoder.chmod(0o700)
             started = files / "started"
             started.touch()
-            env = dict(os.environ, PATH=f"{files}:{os.environ['PATH']}", BRANCH="automation/wolfi-runtime",
+            env = dict(os.environ, PATH=f"{files}:{os.environ['PATH']}", BRANCH_PREFIX="automation/wolfi-runtime-", EXISTING_BRANCH=branch, EXISTING_COMMIT=commit,
                        RUNNER_TEMP=str(files), GITHUB_STEP_SUMMARY=str(files / "summary"), REPOSITORY="example/repo",
-                       BASE_SHA="0" * 39 + "1", DEFAULT_BRANCH="main")
+                       BASE_SHA="0" * 39 + "1", DEFAULT_BRANCH="main", GITHUB_OUTPUT=str(files / "outputs"))
 
             def run_step(**overrides):
                 return subprocess.run(["bash", "-c", command], cwd=ROOT, env=env | overrides,
                                       capture_output=True, text=True)
+
+            found = subprocess.run(["bash", "-c", find_command], env=env, capture_output=True, text=True)
+            self.assertEqual(found.returncode, 0, found.stderr)
+            self.assertEqual((files / "outputs").read_text(), f"branch={branch}\ncommit={commit}\n")
+            for override in ({"PR_BASE": "release"}, {"PR_SHA": "5"}):
+                wrong_pr = subprocess.run(["bash", "-xc", find_command], env=env | override,
+                                          capture_output=True, text=True)
+                self.assertNotEqual(wrong_pr.returncode, 0, wrong_pr.stderr)
+            unprotected = run_step(NO_RULES="1")
+            self.assertEqual(unprotected.returncode, 1, unprotected.stderr)
+            self.assertEqual(started.read_text(), "")
 
             first = run_step()
             self.assertEqual(first.returncode, 42, first.stderr)
@@ -153,9 +188,6 @@ class WolfiDispatchTests(unittest.TestCase):
                 "build-and-test.yml", "repository-standards.yml", "codeql.yml", "static-analysis.yml",
             ])
             self.assertEqual(run_step(REF_SHA="5").returncode, 1)
-            wrong_base = run_step(PR_BASE="release")
-            self.assertNotEqual(wrong_base.returncode, 0)
-            self.assertIn("Unexpected maintenance pull request", wrong_base.stderr)
             started.write_text("")
             self.assertEqual(run_step(RUN_SHA="5").returncode, 1)
             self.assertEqual(started.read_text().splitlines(), ["build-and-test.yml"])
