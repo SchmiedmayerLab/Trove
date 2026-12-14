@@ -229,23 +229,23 @@ extension SyntheticStudyScenarioTests {
         let prepared = try ProviderIngestionFixture.Prepared(
             connection: connection, enrollmentIDs: [assignment.task.enrollmentId.requireId()], studyIDs: [assignment.study], vault: connections.vault
         )
-        let measuredAt = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 30)
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.up))
+        let measuredAt = now.addingTimeInterval(-30) // The synthetic provider reports whole seconds.
         let upstream = ProviderIngestionFixture.Upstream(measuredAt: measuredAt)
         let worker = try ProviderIngestionFixture.worker(
             on: app, prepared: prepared, authorization: authorization, upstream: upstream, validator: FHIRValidationClient(application: app)
         )
         let store = ProviderWorkerStore(database: app.db, registrationIDs: [registration.id], minimumDispatchInterval: 5)
-        let now = Date()
         try #require(try await ProviderWorkerService(store: store, workers: [.withings: worker]).tick(now: now))
         #expect(await upstream.requests == 1)
         #expect(await authorization.exchanges == 1)
-
         let statuses = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) { try await connections.statuses() }
         let status = try #require(statuses.first { $0.id == connection.id })
         let acceptedThrough = try #require(status.acceptedThrough)
         #expect(status.state == .active && status.lastSuccessfulFetch != nil)
         #expect(status.collectionAttempt?.sourceTypeIdentifier == "getmeas:1" && status.collectionAttempt?.outcome == .accepted)
-        #expect(measuredAt < acceptedThrough && acceptedThrough <= now)
+        #expect(measuredAt < acceptedThrough)
+        #expect(acceptedThrough <= now)
     }
 
     private static func checkFrozenExport(
