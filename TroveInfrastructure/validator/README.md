@@ -11,8 +11,7 @@ Trove separately authorizes the participant, source, supported output shape, con
 
 [`manifest.json`](manifest.json) records the exact companion source revision, worker implementation, runtime images, Java validator and package archive checksums.
 The worker verifies its own implementation hash before startup.
-For a snapshot, `snapshot/<contractRevision>/PROVENANCE.md` records the build inputs, package version, checksums and upstream MIT license files.
-The copied license and contributor files identify Grove FHIR as the upstream project and preserve its license text, copyright, and contributor attributions.
+For a snapshot, `snapshot/<contractRevision>/PROVENANCE.md` records the build inputs, package version, checksums and [upstream attribution](snapshot/NOTICE.md).
 Local and CI builds use the same compressed archive bytes.
 Each ImplementationGuide resource includes the upstream notices for its contents.
 

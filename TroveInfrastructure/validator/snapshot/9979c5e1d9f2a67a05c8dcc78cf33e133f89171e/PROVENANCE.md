@@ -11,5 +11,4 @@ The offline build used the source tree's pinned Publisher, Validator and package
 The corresponding source archive has SHA-256 `8e9bdcdc86ebc7782d7dcda84307fb9f146145ad9c6ebff6fb41c55c2051ca5a`.
 The Trove validator manifest has SHA-256 `79ef47010577b80262c03b0e8d96ae3d62d1eb88967ef441598dc56d33539495`.
 The [archive checksums](SHA256SUMS) identify the exact compressed guide packages.
-The [MIT text](LICENSES/MIT.txt) is copied byte for byte from the signed source.
-The [source license](LICENSE.md) and [contributor list](CONTRIBUTORS.md) retain the upstream license terms and contributor attributions, with Grove FHIR identified in the Markdown header.
+See the [Grove FHIR attribution](../NOTICE.md) for the upstream copyright and license.

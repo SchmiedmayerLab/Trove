@@ -22,11 +22,10 @@ path = [
 SPDX-FileCopyrightText = "2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)"
 SPDX-License-Identifier = "MIT"
 
-# Vendored Grove FHIR packages and upstream license text. The ImplementationGuide
-# resources retain their third-party notices. The contributor list is shipped with the guides.
+# Vendored Grove FHIR packages retain their upstream notices.
 [[annotations]]
-path = ["TroveInfrastructure/validator/snapshot/**/*.tgz", "TroveInfrastructure/validator/snapshot/**/LICENSES/MIT.txt"]
-SPDX-FileCopyrightText = "2026 Schmiedmayer Lab and the Grove FHIR project authors (see the snapshot's CONTRIBUTORS.md)"
+path = ["TroveInfrastructure/validator/snapshot/**/*.tgz"]
+SPDX-FileCopyrightText = "2026 Schmiedmayer Lab and the Grove FHIR project authors (see TroveInfrastructure/validator/snapshot/NOTICE.md)"
 SPDX-License-Identifier = "MIT"
 
 # Xcode-generated project files and asset catalogs.
