@@ -159,7 +159,7 @@ test.describe("study authoring", () => {
     );
     await page.getByRole("button", { name: "Save", exact: true }).click();
     expect((await saved).status()).toBe(200);
-    await page.reload();
+    await page.reload({ waitUntil: "commit" });
     await expect(
       page.getByRole("spinbutton", { name: "Minimum age" }),
     ).toHaveValue("21");
