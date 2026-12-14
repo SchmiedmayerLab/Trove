@@ -119,21 +119,40 @@ class WolfiDispatchTests(unittest.TestCase):
                 #!/bin/bash
                 set -euo pipefail
                 case "$1 $2" in
+                    'api repos/example/repo/git/commits/'*) printf '%040d\n' 1 ;;
+                    'api repos/example/repo/git/blobs') printf '%040d\n' 2 ;;
+                    'api repos/example/repo/git/trees')
+                        jq -e '.tree | length == 3' >/dev/null
+                        printf '%040d\n' 3
+                        ;;
+                    'api repos/example/repo/git/commits')
+                        jq -e --arg base "$BASE_SHA" '.parents == [$base]' >/dev/null
+                        printf '%040d\n' 4
+                        ;;
+                    'api repos/example/repo/git/refs')
+                        [[ "$*" == *"ref=refs/heads/$CANDIDATE_BRANCH"* ]]
+                        [[ "$*" == *"sha=$CANDIDATE_SHA"* ]]
+                        touch "$RUNNER_TEMP/created-ref"
+                        ;;
+                    'pr create')
+                        [[ "$*" == *"--head $CANDIDATE_BRANCH --base main"* ]]
+                        touch "$RUNNER_TEMP/created-pr"
+                        ;;
                     'api --paginate')
-                        printf '[[{"number":123,"head":{"ref":"%s","sha":"%040d","repo":{"full_name":"example/repo"}},"base":{"ref":"%s","repo":{"full_name":"example/repo"}}}]]\\n' \
-                          "$EXISTING_BRANCH" "${PR_SHA:-4}" "${PR_BASE:-main}"
+                        printf '[[{"number":123,"head":{"ref":"%s","sha":"%040d","repo":{"full_name":"example/repo"}},"base":{"ref":"%s","repo":{"full_name":"example/repo"}},"user":{"id":%d,"type":"%s"}}]]\\n' \
+                          "$EXISTING_BRANCH" "${PR_SHA:-4}" "${PR_BASE:-main}" "${PR_AUTHOR_ID:-41898282}" "${PR_AUTHOR_TYPE:-Bot}"
                         ;;
                     'api repos/example/repo/rules/branches/'*)
                         if [ "${NO_RULES:-}" ]; then echo '[]'
                         else echo '[{"type":"update"},{"type":"deletion"}]'; fi
                         ;;
                     'api repos/example/repo/git/ref/heads/'*)
-                        [[ "$2" == "repos/example/repo/git/ref/heads/$EXISTING_BRANCH" ]]
+                        [[ "$2" == "repos/example/repo/git/ref/heads/$CANDIDATE_BRANCH" ]]
                         printf '%040d\\n' "${REF_SHA:-4}"
                         ;;
                     'api --method')
                         if [[ "$3" == POST && "$4" == repos/example/repo/actions/workflows/*/dispatches ]]; then
-                            [[ "$*" == *"ref=$EXISTING_BRANCH"* ]]
+                            [[ "$*" == *"ref=$CANDIDATE_BRANCH"* ]]
                             workflow="${4%/dispatches}"
                             workflow="${workflow##*/}"
                             if [[ "$workflow" == repository-standards.yml && ! -e "$RUNNER_TEMP/failed-once" ]]; then
@@ -147,22 +166,26 @@ class WolfiDispatchTests(unittest.TestCase):
                         fi
                         ;;
                     'api repos/example/repo/actions/runs/123')
-                        printf '%040d %s workflow_dispatch\n' "${RUN_SHA:-4}" "$EXISTING_BRANCH"
+                        printf '%040d %s workflow_dispatch\n' "${RUN_SHA:-4}" "$CANDIDATE_BRANCH"
                         ;;
                     'run list')
                         [[ " $* " == *" --commit $(printf '%040d' 4) --event workflow_dispatch "* ]]
-                        [[ " $* " == *" --branch $EXISTING_BRANCH "* ]]
+                        [[ " $* " == *" --branch $CANDIDATE_BRANCH "* ]]
                         if grep -qx "$6" "$RUNNER_TEMP/started"; then echo 123; fi
                         ;;
                     *) echo "Unexpected gh invocation: $1 $2" >&2; exit 50 ;;
                 esac
                 """))
             stub.chmod(0o700)
+            encoder = files / "base64"
+            encoder.write_text("#!/bin/sh\nprintf placeholder\n")
+            encoder.chmod(0o700)
             started = files / "started"
             started.touch()
             env = dict(os.environ, PATH=f"{files}:{os.environ['PATH']}", BRANCH_PREFIX="automation/wolfi-runtime-", EXISTING_BRANCH=branch, EXISTING_COMMIT=commit,
                        RUNNER_TEMP=str(files), GITHUB_STEP_SUMMARY=str(files / "summary"), REPOSITORY="example/repo",
-                       BASE_SHA="0" * 39 + "1", DEFAULT_BRANCH="main", GITHUB_OUTPUT=str(files / "outputs"))
+                       BASE_SHA="0" * 39 + "1", DEFAULT_BRANCH="main", GITHUB_OUTPUT=str(files / "outputs"),
+                       CANDIDATE_BRANCH=branch, CANDIDATE_SHA=commit, GITHUB_REF="refs/heads/main")
 
             def run_step(**overrides):
                 return subprocess.run(["bash", "-c", command], cwd=ROOT, env=env | overrides,
@@ -171,12 +194,17 @@ class WolfiDispatchTests(unittest.TestCase):
             found = subprocess.run(["bash", "-c", find_command], env=env, capture_output=True, text=True)
             self.assertEqual(found.returncode, 0, found.stderr)
             self.assertEqual((files / "outputs").read_text(), f"branch={branch}\ncommit={commit}\n")
-            for override in ({"PR_BASE": "release"}, {"PR_SHA": "5"}):
-                wrong_pr = subprocess.run(["bash", "-xc", find_command], env=env | override,
+            for override in (
+                {"PR_BASE": "release"}, {"PR_SHA": "5"}, {"PR_AUTHOR_ID": "123", "PR_AUTHOR_TYPE": "User"},
+                {"GITHUB_REF": "refs/heads/Main"},
+            ):
+                wrong_pr = subprocess.run(["bash", "-c", find_command], env=env | override,
                                           capture_output=True, text=True)
                 self.assertNotEqual(wrong_pr.returncode, 0, wrong_pr.stderr)
             unprotected = run_step(NO_RULES="1")
             self.assertEqual(unprotected.returncode, 1, unprotected.stderr)
+            wrong_case = run_step(GITHUB_REF="refs/heads/Main")
+            self.assertEqual(wrong_case.returncode, 1, wrong_case.stderr)
             self.assertEqual(started.read_text(), "")
 
             first = run_step()
@@ -187,10 +215,24 @@ class WolfiDispatchTests(unittest.TestCase):
             self.assertEqual(started.read_text().splitlines(), [
                 "build-and-test.yml", "repository-standards.yml", "codeql.yml", "static-analysis.yml",
             ])
+            self.assertFalse((files / "created-ref").exists())
+            self.assertFalse((files / "created-pr").exists())
             self.assertEqual(run_step(REF_SHA="5").returncode, 1)
             started.write_text("")
             self.assertEqual(run_step(RUN_SHA="5").returncode, 1)
             self.assertEqual(started.read_text().splitlines(), ["build-and-test.yml"])
+            started.write_text("")
+            (files / "changes.md").write_text("Synthetic runtime update\n")
+            rejected = run_step(EXISTING_BRANCH="", EXISTING_COMMIT="", NO_RULES="1")
+            self.assertEqual(rejected.returncode, 1, rejected.stderr)
+            self.assertFalse((files / "created-ref").exists())
+            self.assertFalse((files / "created-pr").exists())
+            self.assertEqual(started.read_text(), "")
+            fresh = run_step(EXISTING_BRANCH="", EXISTING_COMMIT="")
+            self.assertEqual(fresh.returncode, 0, fresh.stderr)
+            self.assertTrue((files / "created-ref").exists())
+            self.assertTrue((files / "created-pr").exists())
+            self.assertEqual(len(started.read_text().splitlines()), 4)
 
 
 if __name__ == "__main__":

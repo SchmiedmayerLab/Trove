@@ -37,11 +37,17 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "The workflow must run on the repository's default branch." >&2
+            exit 1
+          fi
+          # Pull request author ID 41898282 is the GitHub Actions bot.
           candidate="$(gh api --paginate --slurp "repos/$REPOSITORY/pulls?state=open&per_page=100" \
             | jq -r --arg repo "$REPOSITORY" --arg prefix "$BRANCH_PREFIX" --arg base "$DEFAULT_BRANCH" '
               [ .[][] | select(.head.repo.full_name == $repo and (.head.ref | startswith($prefix))) ]
               | if length == 0 then empty
                 elif length == 1 and .[0].base.repo.full_name == $repo and .[0].base.ref == $base
+                  and .[0].user.id == 41898282 and .[0].user.type == "Bot"
                   then .[0] | [.head.ref, .head.sha] | @tsv
                 else error("Unexpected maintenance pull request") end
             ')"
@@ -137,6 +143,10 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "The workflow must run on the repository's default branch." >&2
+            exit 1
+          fi
           require_protected_branch() {
             local encoded_branch
             encoded_branch="$(jq -rn --arg branch "$branch" '$branch | @uri')"
