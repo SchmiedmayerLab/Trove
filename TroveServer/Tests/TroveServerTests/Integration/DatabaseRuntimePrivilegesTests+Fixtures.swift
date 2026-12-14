@@ -23,4 +23,14 @@ extension DatabaseRuntimePrivilegesTests {
         }
         try await removeRole(group, databaseName: fixture.databaseName, on: fixture.admin)
     }
+
+    static func grantExportRuntime(_ role: String, on sql: any SQLDatabase) async throws {
+        try await StudyExportPrivilegesTests.grantRuntime(role: role, on: sql)
+        try await sql.raw("""
+            GRANT SELECT, INSERT, DELETE ON public.browser_export_transfers, public.browser_export_session_fences TO \(ident: role)
+            """)
+            .run()
+        try await sql.raw("GRANT UPDATE (state, bytes_sent, expires_at) ON public.browser_export_transfers TO \(ident: role)").run()
+        try await sql.raw("GRANT UPDATE (closed, expires_at) ON public.browser_export_session_fences TO \(ident: role)").run()
+    }
 }
