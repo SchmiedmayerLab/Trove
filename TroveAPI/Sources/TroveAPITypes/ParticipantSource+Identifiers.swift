@@ -11,11 +11,27 @@ import GroveFHIRContract
 
 
 extension Components.Schemas.ParticipantSource {
+    /// The sleep-session identifier forms Trove discloses and admits: canonical UUID text, entirely uppercase as `NSUUID`
+    /// writes it or entirely lowercase. SensorKit documents `SRSleepSession.identifier` only as a string, so the app
+    /// withholds any other form instead of letting it block the session.
+    public static func isSleepSessionIdentifier(_ value: String) -> Bool {
+        UUID(uuidString: value).map { value == $0.uuidString || value == $0.uuidString.lowercased() } ?? false
+    }
+
     /// Clear native IDs remain separate from keyed Grove identities and installation credentials.
     /// The store-scoped namespace survives key rotation and reinstall; it conveys no authority.
     public func nativeRecordIdentifierSystem() throws -> IdentifierSystem {
         _ = try identifierSystems()
         return try IdentifierSystem(identifierRoot + "/NamingSystem/" + repositoryKind.rawValue + "-native-record")
+    }
+
+    /// SensorKit names its sleep sessions in a key space of their own, separate from the store's native record IDs.
+    public func sleepSessionIdentifierSystem() throws -> IdentifierSystem {
+        _ = try identifierSystems()
+        guard repositoryKind == .sensorkit else {
+            throw ExchangeIdentityError.invalidIdentifierSystem(identifierRoot)
+        }
+        return try IdentifierSystem(identifierRoot + "/NamingSystem/sensorkit-sleep-session")
     }
 
     /// Derives Grove's complete namespace set from the immutable server assignment.

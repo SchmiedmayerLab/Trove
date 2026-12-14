@@ -648,6 +648,12 @@ source ownership, consent, retraction authority or revision selection. Existing
 records without this optional evidence remain admissible. The study data endpoint
 preserves this evidence in authorized derived exports.
 
+A SensorKit sleep-session Observation may instead carry its `SRSleepSession.identifier`
+under the SensorKit source's `<identifierRoot>/NamingSystem/sensorkit-sleep-session`
+namespace. The receiver accepts it only as canonical UUID text, entirely uppercase or
+entirely lowercase, retains it verbatim like the native UUID and preserves it in
+authorized derived exports. It takes the place of the record UUID on that Observation.
+
 A primary HealthKit Observation or DocumentReference that carries its native
 UUID, the writer-record identity and exactly one writer-record version may also
 carry one readable HealthKit sync identifier, typed only

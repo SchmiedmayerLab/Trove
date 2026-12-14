@@ -199,10 +199,10 @@ struct ClinicalEventStore: Sendable {
         let nativeIdentifiersMatch: Bool
         switch source.kind {
         case .participantApp:
-            let nativeSystem = try Components.Schemas.ParticipantSource(source).nativeRecordIdentifierSystem().rawValue
-            nativeIdentifiersMatch = event.nativeRecordIdentifiers.allSatisfy { $0.system == nativeSystem }
+            nativeIdentifiersMatch = try FHIRNativeRecordIdentifiers.areRegistered(in: event, to: source)
         case .serverWorker:
-            nativeIdentifiersMatch = event.nativeRecordIdentifiers.isEmpty && event.syncRecordIdentifiers.isEmpty
+            nativeIdentifiersMatch = event.nativeRecordIdentifiers.isEmpty && event.sleepSessionIdentifiers.isEmpty
+                && event.syncRecordIdentifiers.isEmpty
         }
         // A shared record is retracted only on HealthKit's own deletion report for it. No other repository reports
         // deletions, and a sample that is merely absent on one installation produces no event at all.

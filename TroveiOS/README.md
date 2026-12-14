@@ -124,10 +124,11 @@ SensorKit is disabled in the default build configuration. Before enabling it:
   `NSSensorKitUsageDetail` descriptions aligned with the deployment's approved
   sensor selection. Study consent still controls each source and output separately.
 
-The sleep-session adapter retains the native identifier and exact supplied bounds,
-but it is not included in the deployment sensor list: the exact managed entitlement
-and usage-description keys require confirmation for that sensor. Do not substitute
-a guessed signing token. The raw and hybrid adapters, including photoplethysmogram,
+The sleep-session adapter keeps the exact supplied bounds and uploads the session's
+`SRSleepSession.identifier` under `<identifierRoot>/NamingSystem/sensorkit-sleep-session`
+when it is canonical UUID text; it withholds any other form. It is not included in the deployment sensor list: the
+exact managed entitlement and usage-description keys require confirmation for that
+sensor. Do not substitute a guessed signing token. The raw and hybrid adapters, including photoplethysmogram,
 are not part of the default deployment sensor list either; a deployment adds them
 together with its approved entitlement and usage descriptions.
 

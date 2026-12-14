@@ -107,6 +107,9 @@ struct ValidatedExchangeEvent: Sendable {
     var retraction: Retraction?
     /// Informative native UUID evidence, never a source authority or deduplication key.
     var nativeRecordIdentifiers: [Identifier] = []
+    /// The governed identifier of a SensorKit sleep-session Observation, verbatim: its `SRSleepSession.identifier` or
+    /// the record's native UUID, told apart by the source's registered systems. Informative like the native UUID.
+    var sleepSessionIdentifiers: [Identifier] = []
     /// The readable HealthKit sync identifier, verbatim: informative evidence like the native UUID, never an identity,
     /// entry key, deduplication key, version selector, receipt or retraction target.
     var syncRecordIdentifiers: [Identifier] = []
