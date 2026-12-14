@@ -17,7 +17,7 @@ import {
 } from "@/lib/queries/component";
 import { useHealthDataForm } from "../../lib/useHealthDataForm";
 import { useInformationForm } from "../../lib/useInformationForm";
-import { useQuestionnaireForm } from "../../lib/useQuestionnaireForm";
+import { useNewQuestionnaireForm } from "../../lib/useQuestionnaireForm";
 import { ComponentPageShell } from "../components/ComponentPageShell";
 import { HealthDataComponentForm } from "../components/HealthDataComponentForm";
 import { InformationComponentForm } from "../components/InformationComponentForm";
@@ -73,7 +73,8 @@ const NewInformationPage = () => {
 const NewQuestionnairePage = () => {
   const params = Route.useParams();
   const navigateToList = useNavigateToComponentList();
-  const { form, toInput, getDraftHeaders } = useQuestionnaireForm();
+  const { form, toInput, getDraftHeaders, visitRef } =
+    useNewQuestionnaireForm();
   const mutation = useCreateQuestionnaireMutation();
 
   const handleSubmit = form.handleSubmit((data) => {
@@ -100,7 +101,11 @@ const NewQuestionnairePage = () => {
       layout={NewComponentLayout}
       blockOnlyWhileIdle
     >
-      <QuestionnaireComponentForm form={form} onSubmit={handleSubmit} />
+      <QuestionnaireComponentForm
+        form={form}
+        onSubmit={handleSubmit}
+        visitRef={visitRef}
+      />
     </ComponentPageShell>
   );
 };
@@ -141,14 +146,14 @@ const NewHealthDataPage = () => {
 };
 
 const NewComponentRoute = () => {
-  const { componentType } = Route.useParams();
+  const { componentType, group, study } = Route.useParams();
   const normalized = normalizeComponentType(componentType);
 
   switch (normalized) {
     case "informational":
       return <NewInformationPage />;
     case "questionnaire":
-      return <NewQuestionnairePage />;
+      return <NewQuestionnairePage key={JSON.stringify([group, study])} />;
     case "health-data":
       return <NewHealthDataPage />;
     default: {

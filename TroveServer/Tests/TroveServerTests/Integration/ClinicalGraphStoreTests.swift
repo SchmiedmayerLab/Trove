@@ -172,8 +172,7 @@ struct ClinicalGraphStoreTests {
     func failedAuditLeavesNeitherContextNorDerivation() async throws {
         try await TestApp.withApp { app, _ in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
-            let sql = try #require(app.db as? any SQLDatabase)
-            try await sql.raw("DROP TABLE audit_events").run()
+            try await TestDatabase.rejectAuditInserts(on: app.db)
             let event = try Self.event(source: fixture.source, sequence: 1, includesContext: true)
             await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 await #expect(throws: (any Error).self) {

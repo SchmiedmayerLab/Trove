@@ -95,7 +95,7 @@ struct StudyDraftIntegrationTests {
             let initial = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
             let studyID = try initial.requireId()
             // Only this test's fresh disposable database is affected.
-            try await app.db.schema("audit_events").delete()
+            try await TestDatabase.rejectAuditInserts(on: app.db)
             try await app.test(.PATCH, "\(apiBasePath)/studies/\(studyID)", beforeRequest: { request in
                 request.bearerAuth(token)
                 request.headers.replaceOrAdd(name: "If-Match", value: "\"\(initial.draftRevision.uuidString)\"")

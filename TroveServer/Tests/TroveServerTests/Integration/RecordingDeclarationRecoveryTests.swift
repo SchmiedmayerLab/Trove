@@ -7,7 +7,6 @@
 //
 
 import Foundation
-import SQLKit
 import Testing
 @testable import TroveServer
 
@@ -39,8 +38,7 @@ struct RecordingDeclarationRecoveryTests {
         try await TestApp.withApp { app, _ in
             let fixture = try await RecordingTransferHTTPTests.prepare(on: app)
             let declaration = try RecordingTransferDeclaration(RecordingTransferHTTPTests.declaration(fixture))
-            let sql = try #require(app.db as? any SQLDatabase)
-            try await sql.raw("DROP TABLE audit_events").run()
+            try await TestDatabase.rejectAuditInserts(on: app.db)
             await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 await #expect(throws: (any Error).self) {
                     try await app.grove[RecordingTransferService.self].register(

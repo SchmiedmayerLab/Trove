@@ -37,7 +37,7 @@ export const signInResearcher = async (page: Page) => {
 
 export const openNewStudyDialog = async (page: Page) => {
   const firstStudyButton = page.getByRole("button", { name: "Create study" });
-  const studySelector = page.locator("[data-element='header-selector']").nth(1);
+  const studySelector = page.getByTestId("study-selector");
   await expect(firstStudyButton.or(studySelector)).toBeVisible();
   if (await firstStudyButton.isVisible()) {
     await firstStudyButton.click();

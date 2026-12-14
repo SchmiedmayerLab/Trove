@@ -22,6 +22,7 @@ interface ComponentPageShellProps {
   };
   onSubmit: () => void;
   layout: (props: { saveButton: ReactNode; children: ReactNode }) => ReactNode;
+  saveButton?: ReactNode;
   /**
    * When true, blocks navigation only if the mutation hasn't started yet.
    * Useful for create pages where success navigates away.
@@ -35,6 +36,7 @@ export const ComponentPageShell = ({
   mutation,
   onSubmit,
   layout: Layout,
+  saveButton,
   blockOnlyWhileIdle = false,
   children,
 }: ComponentPageShellProps) => {
@@ -53,14 +55,16 @@ export const ComponentPageShell = ({
   return (
     <Layout
       saveButton={
-        <SaveButton
-          size="sm"
-          className="text-sm"
-          onClick={onSubmit}
-          isPending={mutation.isPending}
-          isSuccess={mutation.isSuccess}
-          isError={mutation.isError}
-        />
+        saveButton ?? (
+          <SaveButton
+            size="sm"
+            className="text-sm"
+            onClick={onSubmit}
+            isPending={mutation.isPending}
+            isSuccess={mutation.isSuccess}
+            isError={mutation.isError}
+          />
+        )
       }
     >
       <div className="flex max-w-4xl p-6">

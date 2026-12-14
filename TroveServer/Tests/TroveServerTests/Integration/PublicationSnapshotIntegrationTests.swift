@@ -11,7 +11,6 @@ import Fluent
 import Foundation
 import GroveLocalization
 import JWTKit
-import SQLKit
 import Testing
 import TroveAPIServer
 @testable import TroveServer
@@ -51,34 +50,51 @@ actor PublicationStorage: BufferedTestObjectStorageProvider {
 
 
 struct PublicationSnapshotIntegrationTests {
-    @Test
-    func mismatchedTaskPublicationOrArtifactCannotReadTheBundle() async throws {
+    @Test(arguments: [true, false])
+    func validationReservesAnArchiveOnlyIfTheGrantSurvivesTheValidator(revoke: Bool) async throws {
+        let app = try await TestApp.makeApplication()
         let storage = PublicationStorage()
-        try await TestApp.withApp(storageProvider: storage) { app, _ in
-            let study = try await Self.study(on: app)
-            let studyID = try study.requireId()
-            let published = try await PublishedStudyFixtures.createPublishedStudy(on: app.db, studyId: studyID, revision: 1)
-            let language = try #require(LanguageTag(rawValue: "en-US"))
-            let service = app.grove[PublishedStudyService.self]
-            for (publicationID, artifactID) in [(UUID(), published.artifactID), (try published.requireId(), UUID())] {
-                let instrument = PublishedStudyService.TaskInstrument(
-                    studyID: studyID,
-                    publicationID: publicationID,
-                    revision: 1,
-                    artifactID: artifactID,
-                    componentID: UUID(),
-                    baseLanguage: language.rawValue,
-                    sha256: FHIRValidationClient.digest(Data())
-                )
-                await #expect {
-                    try await service.checkTaskResponse(instrument: instrument, sessionLanguage: language, response: Data())
-                } throws: { ($0 as? ServerError)?.status == .internalServerError }
-                let oversized = Data(repeating: 0, count: FHIRValidationClient.maximumBytes + 1)
-                await #expect {
-                    try await service.checkTaskResponse(instrument: instrument, sessionLanguage: language, response: oversized)
-                } throws: { ($0 as? ServerError)?.status == .contentTooLarge }
+        let studyID = UUID()
+        let grantID = UUID()
+        let validator = FHIRValidationClient(expectedIdentity: QuestionnaireWorkerReply.identity, sendForPurpose: { purpose, bytes in
+            try #require(purpose == .questionnaire)
+            let reply = try QuestionnaireWorkerReply.body(for: bytes)
+            if revoke {
+                try await Self.revokeValidationGrant(grantID, studyID: studyID, on: app)
             }
-            #expect(await storage.downloads.isEmpty)
+            return (200, reply)
+        })
+        do {
+            let authority = GrantorAuthorityProvider { actor in
+                .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: ["/Test Group/admin"])
+            }
+            let keys = try await TestApp.configureTesting(app, storageProvider: storage, validator: validator, grantorAuthority: authority)
+            let study = try await Self.delegatedValidationStudy(studyID, grantID: grantID, on: app)
+            let token = try await TestApp.signToken(
+                keys: keys, subject: "grantor", roles: [TestApp.researcherRole], groups: [], clientID: "trove-draft-editor"
+            )
+            let response = try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(studyID)/draft/validations", beforeRequest: { request in
+                request.bearerAuth(token)
+                request.headers.replaceOrAdd(name: "If-Match", value: "\"\(study.draftRevision)\"")
+                request.headers.replaceOrAdd(name: "Trove-Delegation-ID", value: grantID.uuidString)
+            })
+            #expect(response.status == (revoke ? .forbidden : .created))
+            let expectedCount = revoke ? 0 : 1
+            #expect(try await StoredArtifact.query(on: app.db).count() == expectedCount)
+            #expect(await storage.uploads.count == expectedCount)
+            #expect(try await StudyPublicationCandidate.query(on: app.db).count() == expectedCount)
+            if !revoke {
+                let candidate = try #require(try await StudyPublicationCandidate.query(on: app.db).first())
+                let artifact = try #require(try await StoredArtifact.find(candidate.artifactID, on: app.db))
+                let bundle = try await storage.download(key: candidate.artifact.key)
+                #expect(artifact.state == .ready)
+                #expect(artifact.digest == candidate.bundleDigest && candidate.bundleDigest == Self.digest(bundle))
+                #expect(artifact.byteCount == candidate.byteCount && candidate.byteCount == bundle.count)
+            }
+            try await TestDatabase.shutdown(app)
+        } catch {
+            try? await TestDatabase.shutdown(app)
+            throw error
         }
     }
 
@@ -124,8 +140,7 @@ struct PublicationSnapshotIntegrationTests {
         let storage = PublicationStorage()
         try await PublicationWorkflowFixtures.withApp(storageProvider: storage) { app, token in
             let study = try await Self.study(on: app)
-            let sql = try #require(app.db as? any SQLDatabase)
-            try await sql.raw("DROP TABLE audit_events").run()
+            try await TestDatabase.rejectAuditInserts(on: app.db)
             #expect(try await PublicationWorkflowFixtures.validate(study.requireId(), app: app, token: token).status == .internalServerError)
             #expect(try await PublishedStudy.query(on: app.db).count() == 0)
             #expect(try await StudyPublicationCandidate.query(on: app.db).count() == 0)
@@ -299,6 +314,70 @@ struct PublicationSnapshotIntegrationTests {
 
 
 extension PublicationSnapshotIntegrationTests {
+    @Test
+    func mismatchedTaskPublicationOrArtifactCannotReadTheBundle() async throws {
+        let storage = PublicationStorage()
+        try await TestApp.withApp(storageProvider: storage) { app, _ in
+            let study = try await Self.study(on: app)
+            let studyID = try study.requireId()
+            let published = try await PublishedStudyFixtures.createPublishedStudy(on: app.db, studyId: studyID, revision: 1)
+            let language = try #require(LanguageTag(rawValue: "en-US"))
+            let service = app.grove[PublishedStudyService.self]
+            for (publicationID, artifactID) in [(UUID(), published.artifactID), (try published.requireId(), UUID())] {
+                let instrument = PublishedStudyService.TaskInstrument(
+                    studyID: studyID,
+                    publicationID: publicationID,
+                    revision: 1,
+                    artifactID: artifactID,
+                    componentID: UUID(),
+                    baseLanguage: language.rawValue,
+                    sha256: FHIRValidationClient.digest(Data())
+                )
+                await #expect {
+                    try await service.checkTaskResponse(instrument: instrument, sessionLanguage: language, response: Data())
+                } throws: { ($0 as? ServerError)?.status == .internalServerError }
+                let oversized = Data(repeating: 0, count: FHIRValidationClient.maximumBytes + 1)
+                await #expect {
+                    try await service.checkTaskResponse(instrument: instrument, sessionLanguage: language, response: oversized)
+                } throws: { ($0 as? ServerError)?.status == .contentTooLarge }
+            }
+            #expect(await storage.downloads.isEmpty)
+        }
+    }
+}
+
+
+extension PublicationSnapshotIntegrationTests {
+    private static func delegatedValidationStudy(_ studyID: UUID, grantID: UUID, on app: Application) async throws -> Study {
+        let group = try await GroupFixtures.createGroup(on: app.db)
+        let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId(), id: studyID)
+        try await ComponentFixtures.createQuestionnaireComponent(on: app.db, studyId: studyID)
+        try await StudyFixtures.approveAdministrationLanguages(studyID: studyID, on: app.db)
+        let grant = DelegationGrant(
+            id: grantID,
+            studyID: studyID,
+            grantor: .init(issuer: TestApp.issuer, subject: "grantor"),
+            clientID: "trove-draft-editor",
+            preset: .editStudyDraft,
+            createdAt: Date(),
+            expiresAt: Date().addingTimeInterval(600)
+        )
+        try await app.db.transaction { transaction in
+            try await app.grove[StudyRepository.self].lockStudy(id: studyID, on: transaction)
+            try await DelegationRepository.create(grant, on: transaction)
+        }
+        return study
+    }
+
+    private static func revokeValidationGrant(_ grantID: UUID, studyID: UUID, on app: Application) async throws {
+        try await app.db.transaction { transaction in
+            try await app.grove[StudyRepository.self].lockStudy(id: studyID, on: transaction)
+            let grant = try #require(try await DelegationRepository.find(id: grantID, studyID: studyID, on: transaction))
+            let revoked = try await DelegationRepository.revoke(grant, at: Date(), on: transaction)
+            try #require(revoked.revokedAt != nil)
+        }
+    }
+
     private static func study(on app: Application) async throws -> Study {
         let group = try await GroupFixtures.createGroup(on: app.db)
         let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())

@@ -122,8 +122,7 @@ struct SourceInstallationTests {
             let proof = try Self.credential()
             let registered = try await service.register(registrationID: id, repositoryKind: .healthKit, credential: proof)
             await #expect(throws: CreateSourceInstallations.RollbackError.self) { try await CreateSourceInstallations().revert(on: app.db) }
-            let sql = try #require(app.db as? any SQLDatabase)
-            try await sql.raw("DROP TABLE audit_events").run()
+            try await TestDatabase.rejectAuditInserts(on: app.db)
             await #expect(throws: (any Error).self) { try await service.recover(registrationID: id, credential: proof) }
             #expect(try await service.find(registrationID: id) == registered)
         }

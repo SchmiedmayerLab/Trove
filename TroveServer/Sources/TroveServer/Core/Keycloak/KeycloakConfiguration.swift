@@ -37,7 +37,10 @@ public struct KeycloakConfiguration: Sendable {
         self.clientSecret = Environment.Keycloak.clientSecret
         self.researcherRole = Environment.Keycloak.researcherRole
         self.participantRole = Environment.Keycloak.participantRole
-        self.clientPolicy = Environment.appEnvironment == .development ? .development : .production
+        self.clientPolicy = .configured(
+            dashboardClientID: Environment.get("VITE_KEYCLOAK_CLIENT_ID") ?? KeycloakClientPolicy.defaultDashboardClientID,
+            development: Environment.appEnvironment == .development
+        )
     }
 
     /// Explicit configuration supports isolated deployments and tests without changing process state.

@@ -67,10 +67,10 @@ struct PublicationAuthorityTests {
         )
         try await AuthContext.$current.withValue(context) {
             let authorization = app.grove[AuthorizationService.self]
-            let access = try await authorization.prepareDraftAccess(operation: .publish)
+            let access = try await authorization.delegation.prepare(.apply, operation: .publish)
             try await app.db.transaction { transaction in
                 let study = try await app.grove[StudyRepository.self].lockStudy(id: studyID, on: transaction)
-                _ = try await authorization.authorizeDraft(access, study: study, on: transaction)
+                _ = try await authorization.delegation.recheck(access, stage: .apply, study: study, on: transaction)
             }
         }
     }

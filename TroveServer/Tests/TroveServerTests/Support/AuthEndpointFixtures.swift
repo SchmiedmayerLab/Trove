@@ -407,40 +407,6 @@ extension AuthIntegrationTests {
             participant(.GET, "\(base)/participant/enrollments/\(dummyId)/consents/\(dummyId)/pdf", successStatus: .notFound)
         ]
     }
-
-    static func normalizedRoutes(from app: Application) -> Set<String> {
-        let healthRoute = "GET /\(apiBasePath)/health"
-        return Set(
-            app.routes.all.compactMap { route -> String? in
-                let path = route.path
-                    .map { component -> String in
-                        switch component {
-                        case .parameter:
-                            return "*"
-                        case .constant(let value):
-                            return value
-                        default:
-                            return String(describing: component)
-                        }
-                    }
-                    .joined(separator: "/")
-                let normalized = "\(route.method.rawValue) /\(path)"
-                return normalized == healthRoute ? nil : normalized
-            }
-        )
-    }
-
-    static func normalizedTestedRoutes() -> Set<String> {
-        Set(
-            allEndpoints(.dummy)
-                .map {
-                    "\($0.method.rawValue) /\($0.path.split(separator: "?", maxSplits: 1).first ?? "")"
-                        .replacingOccurrences(of: dummyUUID.uuidString, with: "*")
-                        .replacingOccurrences(of: dummyRevision, with: "*")
-                        .replacingOccurrences(of: dummyTask, with: "*")
-                }
-        )
-    }
 }
 
 private func jsonData(_ dict: [String: Any]) -> Data? {

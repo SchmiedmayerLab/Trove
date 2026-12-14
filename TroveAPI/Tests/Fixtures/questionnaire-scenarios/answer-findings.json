@@ -1,5 +1,5 @@
 {
-  "evaluator": "trove-questionnaire-scenarios-1",
+  "evaluator": "trove-questionnaire-scenarios-2",
   "description": "Synthetic answers that do not fit the Questionnaire are reported at their response paths and left out of the evaluation and the response.",
   "questionnaire": {
     "resourceType": "Questionnaire",

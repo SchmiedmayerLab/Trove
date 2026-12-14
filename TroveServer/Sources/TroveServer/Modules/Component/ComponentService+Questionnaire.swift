@@ -17,6 +17,7 @@ extension ComponentService {
     struct QuestionnaireComponent: Sendable {
         let component: Component
         let approvals: [QuestionnaireLanguageApproval]
+        var draftRevision: UUID?
     }
 
     private static func questionnaire(id: UUID, studyID: UUID, on transaction: any Database) async throws -> Component {
@@ -71,9 +72,11 @@ extension ComponentService {
     }
 
     func getQuestionnaire(studyID: UUID, id: UUID) async throws -> QuestionnaireComponent {
-        try await studyService.readDraft(id: studyID) { _, transaction in
+        try await studyService.readDraft(id: studyID) { study, transaction in
             let component = try await Self.questionnaire(id: id, studyID: studyID, on: transaction)
-            return try await Self.withApprovals(component, on: transaction)
+            var entry = try await Self.withApprovals(component, on: transaction)
+            entry.draftRevision = study.draftRevision
+            return entry
         }
     }
 
@@ -101,10 +104,21 @@ extension ComponentService {
         expectedRevision: UUID,
         name: String,
         content: QuestionnaireContent,
-        administrationLanguages: [String]? // swiftlint:disable:this discouraged_optional_collection
+        administrationLanguages: [String]?, // swiftlint:disable:this discouraged_optional_collection
+        authoringReview: (jobID: UUID, sha256: String)? = nil
     ) async throws -> QuestionnaireComponent {
         let administration = try QuestionnaireAdministration.resolve(administrationLanguages, questionnaire: content)
-        return try await studyService.editDraft(id: studyID, expectedRevision: expectedRevision) { _, transaction in
+        let candidate = authoringReview.map {
+            ReviewedAuthoringUpdate(
+                jobID: $0.jobID,
+                sha256: $0.sha256,
+                componentID: id,
+                instrument: .init(name: name, data: content, administrationLanguages: administrationLanguages)
+            )
+        }
+        let result = try await studyService.editDraftWithRevision(
+            id: studyID, expectedRevision: expectedRevision, candidate: candidate
+        ) { _, transaction in
             let repository = ComponentRepository(database: transaction)
             let component = try await Self.questionnaire(id: id, studyID: studyID, on: transaction)
             component.name = name
@@ -112,6 +126,9 @@ extension ComponentService {
             component.administration = administration
             return try await Self.withApprovals(try await repository.update(component), on: transaction)
         }
+        var entry = result.value
+        entry.draftRevision = result.revision
+        return entry
     }
 
     /// Records an approval for the stored resource with `sha256`, or returns the one in force.
@@ -122,10 +139,10 @@ extension ComponentService {
               (1...35).contains(language.count), !language.contains(where: \.isWhitespace) else {
             throw ServerError.badRequest("An approval names a lowercase hexadecimal SHA-256 digest and a language code of at most 35 characters")
         }
-        let access = try await studyService.authorizationService.prepareDraftAccess(operation: .publish)
+        let access = try await studyService.authorizationService.delegation.prepare(.apply, operation: .publish)
         return try await studyService.repository.database.transaction { transaction in
             let study = try await self.studyService.repository.lockStudy(id: studyID, on: transaction)
-            let context = try await self.studyService.authorizationService.authorizeDraft(access, study: study, on: transaction)
+            let context = try await self.studyService.authorizationService.delegation.recheck(access, stage: .apply, study: study, on: transaction)
             let component = try await Self.questionnaire(id: componentID, studyID: studyID, on: transaction)
             try Self.requireApprovable(component, componentID: componentID, sha256: sha256, language: language)
             let scope = AuditEvent.Scope.study(studyID: studyID, groupID: study.$group.id)
@@ -156,10 +173,10 @@ extension ComponentService {
     }
 
     func revokeLanguageApproval(studyID: UUID, componentID: UUID, approvalID: UUID) async throws -> QuestionnaireLanguageApproval {
-        let access = try await studyService.authorizationService.prepareDraftAccess(operation: .publish)
+        let access = try await studyService.authorizationService.delegation.prepare(.apply, operation: .publish)
         return try await studyService.repository.database.transaction { transaction in
             let study = try await self.studyService.repository.lockStudy(id: studyID, on: transaction)
-            let context = try await self.studyService.authorizationService.authorizeDraft(access, study: study, on: transaction)
+            let context = try await self.studyService.authorizationService.delegation.recheck(access, stage: .apply, study: study, on: transaction)
             guard let approval = try await QuestionnaireLanguageApproval.find(approvalID, on: transaction),
                   approval.studyID == studyID, approval.componentID == componentID else {
                 throw ServerError.notFound(resource: "Language approval", identifier: approvalID.uuidString)

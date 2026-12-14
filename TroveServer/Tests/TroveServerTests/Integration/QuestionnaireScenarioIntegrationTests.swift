@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import SQLKit
 import Synchronization
 import Testing
 import TroveAPIServer
@@ -71,13 +72,33 @@ struct QuestionnaireScenarioIntegrationTests {
         return StoredFixture(component: component, bytes: bytes, json: json)
     }
 
-    private static func delegatedEvaluation(preset: DelegationPreset, authority: GrantorAuthorityProvider) async throws -> TestingHTTPResponse {
+    private static func delegatedComponent(in study: Study, on app: Application, excessiveDepth: Bool) async throws -> Component {
+        guard excessiveDepth else {
+            return try await ComponentFixtures.createQuestionnaireComponent(on: app.db, studyId: study.requireId())
+        }
+        var item: [[String: Any]] = [["linkId": "q1", "type": "string"]]
+        for level in 0...QuestionnaireStructure.maximumDepth {
+            item = [["linkId": "group-\(level)", "type": "group", "item": item]]
+        }
+        let bytes = try JSONSerialization.data(withJSONObject: ["resourceType": "Questionnaire", "item": item])
+        let component = Component(
+            studyId: try study.requireId(),
+            data: .questionnaire(.init(questionnaire: String(decoding: bytes, as: UTF8.self))),
+            name: "Excessive nesting"
+        )
+        try await component.create(on: app.db)
+        return component
+    }
+
+    private static func delegatedEvaluation(
+        preset: DelegationPreset, authority: GrantorAuthorityProvider, excessiveDepth: Bool = false
+    ) async throws -> TestingHTTPResponse {
         let app = try await TestApp.makeApplication()
         do {
             let keys = try await TestApp.configureTesting(app, grantorAuthority: authority)
             let group = try await GroupFixtures.createGroup(on: app.db)
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
-            let component = try await ComponentFixtures.createQuestionnaireComponent(on: app.db, studyId: try study.requireId())
+            let component = try await Self.delegatedComponent(in: study, on: app, excessiveDepth: excessiveDepth)
             let grant = try await AuthContext.$current.withValue(Self.grantor) {
                 try await app.grove[DelegationService.self].create(
                     studyID: study.requireId(), clientID: "trove-draft-editor", preset: preset, expiresAt: Date().addingTimeInterval(300)
@@ -221,16 +242,24 @@ struct QuestionnaireScenarioIntegrationTests {
         #expect(report.scenarios.first?.response.map(\.linkId) == ["q1"])
     }
 
-    /// The scenarios are evaluated only after the grantor's live authority admits the read.
-    @Test
-    func withholdsScenarioReportWhenTheGrantorHasNoAuthority() async throws {
+    @Test(arguments: [1, 2], [false, true])
+    func withholdsScenarioOutcomeWhenAuthorityIsLostBeforeDisclosure(deniedAt: Int, excessiveDepth: Bool) async throws {
         let checks = Mutex(0)
         let authority = GrantorAuthorityProvider { actor in
-            checks.withLock { $0 += 1 }
-            return .init(issuer: actor.issuer, subject: actor.subject, enabled: false, roles: [TestApp.researcherRole], groups: ["/Test Group/admin"])
+            let enabled = checks.withLock { count in
+                count += 1
+                return count < deniedAt
+            }
+            return .init(
+                issuer: actor.issuer,
+                subject: actor.subject,
+                enabled: enabled,
+                roles: [TestApp.researcherRole],
+                groups: ["/Test Group/admin"]
+            )
         }
-        let response = try await Self.delegatedEvaluation(preset: .inspectStudy, authority: authority)
-        #expect(checks.withLock { $0 } == 1)
+        let response = try await Self.delegatedEvaluation(preset: .inspectStudy, authority: authority, excessiveDepth: excessiveDepth)
+        #expect(checks.withLock { $0 } == deniedAt)
         try #require(response.status == .forbidden)
         let body = try JSONDecoder().decode(ScenarioJSON.self, from: Data(response.body.readableBytesView))
         #expect(body == .object(["title": .string("Forbidden"), "status": .number(403), "detail": .string("Insufficient permissions")]))
@@ -239,6 +268,30 @@ struct QuestionnaireScenarioIntegrationTests {
 
 
 extension QuestionnaireScenarioIntegrationTests {
+    @Test
+    func disclosureAuditRecordsTheCapturedRevisionAfterTheDraftChanges() async throws {
+        try await TestApp.withApp { app, _ in
+            let group = try await GroupFixtures.createGroup(on: app.db)
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
+            let captured = study.draftRevision
+            let studyID = try study.requireId()
+            let repository = app.grove[StudyRepository.self]
+            try await app.db.transaction { transaction in
+                let current = try await repository.lockStudy(id: studyID, on: transaction)
+                try await repository.advanceDraftRevision(current, on: transaction)
+                #expect(current.draftRevision != captured)
+            }
+            try await AuthContext.$current.withValue(Self.grantor) {
+                try await app.grove[StudyService.self].readDraft(id: studyID, operation: .inspect, disclosingRevision: captured) { current, _ in
+                    #expect(current.draftRevision != captured)
+                }
+            }
+            let sql = try #require(app.db as? any SQLDatabase)
+            let row = try #require(try await sql.raw("SELECT target_version FROM audit_events WHERE target_id = \(bind: studyID)").first())
+            #expect(try row.decode(column: "target_version", as: String.self) == captured.uuidString)
+        }
+    }
+
     @Test
     func repeatedAnswerEvidenceReturnsABoundedError() async throws {
         try await TestApp.withApp { app, token in

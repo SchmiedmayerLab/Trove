@@ -94,7 +94,7 @@ export const EditConsentID = ({
               <p
                 id={`${inputId}-error`}
                 role="alert"
-                className="text-destructive text-sm"
+                className="text-text-critical text-sm"
               >
                 {error}
               </p>
@@ -134,7 +134,7 @@ export const DeleteConsentField = ({
         type="button"
         variant="ghost"
         size="sm"
-        className="text-destructive hover:bg-destructive/10 hover:text-destructive gap-2"
+        className="text-text-critical hover:bg-destructive/10 hover:text-text-critical gap-2"
         aria-label={`Delete ${kind.toLowerCase()}`}
         onClick={() => setOpen(true)}
       >

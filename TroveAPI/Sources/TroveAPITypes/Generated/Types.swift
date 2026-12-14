@@ -573,6 +573,206 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /participant/provider-connections/{connectionId}/disconnect`.
     /// - Remark: Generated from `#/paths//participant/provider-connections/{connectionId}/disconnect/post(disconnectParticipantProviderConnection)`.
     func disconnectParticipantProviderConnection(_ input: Operations.DisconnectParticipantProviderConnection.Input) async throws -> Operations.DisconnectParticipantProviderConnection.Output
+    /// Admit a bounded source document at a reviewed study revision
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/post(createAuthoringJob)`.
+    func createAuthoringJob(_ input: Operations.CreateAuthoringJob.Input) async throws -> Operations.CreateAuthoringJob.Output
+    /// Read one authorized authoring job
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/authoring-jobs/{jobId}`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/get(getAuthoringJob)`.
+    func getAuthoringJob(_ input: Operations.GetAuthoringJob.Input) async throws -> Operations.GetAuthoringJob.Output
+    /// Cancel the job and discard its source and extraction
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/cancel`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/cancel/post(cancelAuthoringJob)`.
+    func cancelAuthoringJob(_ input: Operations.CancelAuthoringJob.Input) async throws -> Operations.CancelAuthoringJob.Output
+    /// Extract source passages for review
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/extraction`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/extraction/post(extractAuthoringJob)`.
+    func extractAuthoringJob(_ input: Operations.ExtractAuthoringJob.Input) async throws -> Operations.ExtractAuthoringJob.Output
+    /// Review an immutable proposed questionnaire against extracted passages and synthetic responses
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/candidate`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/candidate/post(createAuthoringCandidate)`.
+    func createAuthoringCandidate(_ input: Operations.CreateAuthoringCandidate.Input) async throws -> Operations.CreateAuthoringCandidate.Output
+    /// List deployment-configured inference routes
+    ///
+    /// Requires an interactive platform administrator with current realm authority. Each route indicates whether its exact configured generation still matches the active registration. The response contains policy metadata only.
+    ///
+    ///
+    /// - Remark: HTTP `GET /platform/inference/routes`.
+    /// - Remark: Generated from `#/paths//platform/inference/routes/get(listPlatformInferenceRoutes)`.
+    func listPlatformInferenceRoutes(_ input: Operations.ListPlatformInferenceRoutes.Input) async throws -> Operations.ListPlatformInferenceRoutes.Output
+    /// Set the platform default to a reviewed active route
+    ///
+    /// Requires current interactive platform administration authority. The selection must match the active registered policy, and the expected revision must match the inventory. This setting grants neither team eligibility nor credential access.
+    ///
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/default-route`.
+    /// - Remark: Generated from `#/paths//platform/inference/default-route/put(setPlatformInferenceDefaultRoute)`.
+    func setPlatformInferenceDefaultRoute(_ input: Operations.SetPlatformInferenceDefaultRoute.Input) async throws -> Operations.SetPlatformInferenceDefaultRoute.Output
+    /// List teams and their eligibility for the selected platform default
+    ///
+    /// Requires current interactive platform administration authority. Lists local teams in ascending group ID order. The default revision must still be selected. An untouched team has sequence zero and is ineligible. Eligibility alone does not authorize inference or grant access to a credential.
+    ///
+    /// - Remark: HTTP `GET /platform/inference/default-route/teams`.
+    /// - Remark: Generated from `#/paths//platform/inference/default-route/teams/get(listPlatformInferenceDefaultTeams)`.
+    func listPlatformInferenceDefaultTeams(_ input: Operations.ListPlatformInferenceDefaultTeams.Input) async throws -> Operations.ListPlatformInferenceDefaultTeams.Output
+    /// Set a team's eligibility for the selected platform default
+    ///
+    /// Requires current interactive platform administration authority. The default revision must still be selected and active, and the expected grant sequence must match the team's current state. A stale revision or sequence returns 409. Granting eligibility does not assign a credential.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/default-route/teams/{groupId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/default-route/teams/{groupId}/put(setPlatformInferenceDefaultEligibility)`.
+    func setPlatformInferenceDefaultEligibility(_ input: Operations.SetPlatformInferenceDefaultEligibility.Input) async throws -> Operations.SetPlatformInferenceDefaultEligibility.Output
+    /// List the active inference routes available to a team
+    ///
+    /// Requires current credential management permission for the team. The selected platform default appears only while a grant is active for that team and default revision.
+    ///
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/inference-routes`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-routes/get(listGroupInferenceRoutes)`.
+    func listGroupInferenceRoutes(_ input: Operations.ListGroupInferenceRoutes.Input) async throws -> Operations.ListGroupInferenceRoutes.Output
+    /// List platform-owned inference credentials
+    ///
+    /// Requires current interactive platform administration authority. Use the last credential ID as the exclusive cursor for the next page.
+    ///
+    /// - Remark: HTTP `GET /platform/inference/credentials`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/get(listPlatformInferenceCredentials)`.
+    func listPlatformInferenceCredentials(_ input: Operations.ListPlatformInferenceCredentials.Input) async throws -> Operations.ListPlatformInferenceCredentials.Output
+    /// Register a platform inference credential
+    ///
+    /// Requires current interactive platform administration authority. The route must match the active reviewed registration.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/put(registerPlatformInferenceCredential)`.
+    func registerPlatformInferenceCredential(_ input: Operations.RegisterPlatformInferenceCredential.Input) async throws -> Operations.RegisterPlatformInferenceCredential.Output
+    /// Activate a new platform credential version
+    ///
+    /// Requires current interactive platform administration authority. A version identifier can reserve at most one vault write. After an uncertain result, inspect inventory before retrial.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/versions/{versionId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/versions/{versionId}/put(rotatePlatformInferenceCredential)`.
+    func rotatePlatformInferenceCredential(_ input: Operations.RotatePlatformInferenceCredential.Input) async throws -> Operations.RotatePlatformInferenceCredential.Output
+    /// Finish activation of a provider-confirmed credential version
+    ///
+    /// Requires current interactive platform administration authority. This operation uses the stored provider receipt without another vault write.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/versions/{versionId}/activation`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/versions/{versionId}/activation/put(activateConfirmedPlatformInferenceCredential)`.
+    func activateConfirmedPlatformInferenceCredential(_ input: Operations.ActivateConfirmedPlatformInferenceCredential.Input) async throws -> Operations.ActivateConfirmedPlatformInferenceCredential.Output
+    /// Revoke a platform inference credential
+    ///
+    /// Requires current interactive platform administration authority. Revocation is available after route retirement.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/revocation`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/revocation/put(revokePlatformInferenceCredential)`.
+    func revokePlatformInferenceCredential(_ input: Operations.RevokePlatformInferenceCredential.Input) async throws -> Operations.RevokePlatformInferenceCredential.Output
+    /// List the teams assigned to a platform inference credential
+    ///
+    /// Requires current interactive platform administration authority. Use the last assignment ID as the exclusive cursor for the next page.
+    ///
+    /// - Remark: HTTP `GET /platform/inference/credentials/{credentialId}/assignments`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/assignments/get(listPlatformInferenceCredentialAssignments)`.
+    func listPlatformInferenceCredentialAssignments(_ input: Operations.ListPlatformInferenceCredentialAssignments.Input) async throws -> Operations.ListPlatformInferenceCredentialAssignments.Output
+    /// Grant or revoke an inference credential assignment
+    ///
+    /// Requires current interactive platform administration authority. Regranting after revocation requires a new assignment identifier.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/assignments/{assignmentId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/assignments/{assignmentId}/put(setPlatformInferenceCredentialAssignment)`.
+    func setPlatformInferenceCredentialAssignment(_ input: Operations.SetPlatformInferenceCredentialAssignment.Input) async throws -> Operations.SetPlatformInferenceCredentialAssignment.Output
+    /// Create a group-owned inference connection with an initial credential
+    ///
+    /// Requires an interactive researcher with current credential management permission for the named group. Draft delegation grants no inference connection authority. A route ID selects a maintainer-registered endpoint and model policy. The requested purpose does not grant approval. A successful create returns an inactive connection after its initial credential version and audit are committed. A failed create leaves no usable connection. Credential values are excluded from logs and error details.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/post(createInferenceConnection)`.
+    func createInferenceConnection(_ input: Operations.CreateInferenceConnection.Input) async throws -> Operations.CreateInferenceConnection.Output
+    /// Get inference connection metadata
+    ///
+    /// Requires an interactive researcher with current metadata read permission for the named group. Draft delegation grants no inference connection authority. The connection must belong to the group. Connections outside the authorized group are concealed as not found.
+    ///
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/inference-connections/{connectionId}`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/get(getInferenceConnection)`.
+    func getInferenceConnection(_ input: Operations.GetInferenceConnection.Input) async throws -> Operations.GetInferenceConnection.Output
+    /// Establish an inactive inference connection without a credential
+    ///
+    /// Requires current interactive team credential-management authority. Choose a new connection UUID and send the current route generation, evidence digest, and any required default grant from the team route list. Use credential selection to pin a granted version or credential rotation to install a team-owned key. An exact retry by the same actor returns the original inactive metadata while authority and route eligibility remain current. Other uses of an existing connection ID are refused.
+    ///
+    ///
+    /// - Remark: HTTP `PUT /groups/{groupId}/inference-connections/{connectionId}`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/put(establishInferenceConnection)`.
+    func establishInferenceConnection(_ input: Operations.EstablishInferenceConnection.Input) async throws -> Operations.EstablishInferenceConnection.Output
+    /// Get credential choices for an existing inference connection
+    ///
+    /// Requires current interactive team credential-management authority and an eligible, active route registration. Choices contain only this team's active assignments for that reviewed route. Use the last choice ID as the exclusive cursor for the next page. The selected assignment retains the exact pinned version across rotation and is omitted after revocation. The selection ID is omitted before the first change.
+    ///
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/inference-connections/{connectionId}/credential-selection`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/credential-selection/get(getInferenceConnectionCredentialSelection)`.
+    func getInferenceConnectionCredentialSelection(_ input: Operations.GetInferenceConnectionCredentialSelection.Input) async throws -> Operations.GetInferenceConnectionCredentialSelection.Output
+    /// Select a team-owned or assigned credential for an existing connection
+    ///
+    /// Requires current interactive team credential-management authority. Supply the selection ID last read from the connection when present. Selecting an assignment pins the specified active version. Selecting team-owned requires a configured team credential store for this route. Install or replace a team-owned key through the credential rotation operation.
+    ///
+    ///
+    /// - Remark: HTTP `PUT /groups/{groupId}/inference-connections/{connectionId}/credential-selection`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/credential-selection/put(selectInferenceConnectionCredential)`.
+    func selectInferenceConnectionCredential(_ input: Operations.SelectInferenceConnectionCredential.Input) async throws -> Operations.SelectInferenceConnectionCredential.Output
+    /// Install a new credential version
+    ///
+    /// Requires an interactive researcher with current credential management permission for the named group. Draft delegation grants no inference connection authority. The connection must belong to the group and be enabled. New admissions use the newly committed credential version and still require a current approval of the registered policy. Replaying a completed command returns its original credential version and leaves the current version in place. A superseded version cannot authorize further dispatch. Credential values are excluded from logs and error details.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/rotate-credential`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/rotate-credential/post(rotateInferenceConnectionCredential)`.
+    func rotateInferenceConnectionCredential(_ input: Operations.RotateInferenceConnectionCredential.Input) async throws -> Operations.RotateInferenceConnectionCredential.Output
+    /// Disable an inference connection
+    ///
+    /// Requires an interactive researcher with current credential management permission for the named group. Draft delegation grants no inference connection authority. Disabling the group's connection blocks new admissions and checks, including dispatch of previously queued work.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/disable`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/disable/post(disableInferenceConnection)`.
+    func disableInferenceConnection(_ input: Operations.DisableInferenceConnection.Input) async throws -> Operations.DisableInferenceConnection.Output
+    /// Approve the reviewed route policy for questionnaire authoring
+    ///
+    /// Requires an interactive researcher with current separate policy approval permission for the named group. Draft delegation grants no inference connection authority. The connection must belong to the group and be enabled. The server binds the exact principals, start time and expiry to the current registered route revision and evidence. If the reviewed revision or digest has changed, or an unexpired, unrevoked approval already exists, returns 409. Expiry, revocation or changes to the registered route revision or evidence end eligibility under the approval.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/policy-approvals`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/policy-approvals/post(approveInferenceConnectionPolicy)`.
+    func approveInferenceConnectionPolicy(_ input: Operations.ApproveInferenceConnectionPolicy.Input) async throws -> Operations.ApproveInferenceConnectionPolicy.Output
+    /// Revoke an inference connection policy approval
+    ///
+    /// Requires an interactive researcher with current policy approval permission for the named group. Draft delegation grants no inference connection authority. The approval must belong to the named connection in that group. Revocation blocks new admissions and queued dispatches under the approval.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke/post(revokeInferenceConnectionPolicyApproval)`.
+    func revokeInferenceConnectionPolicyApproval(_ input: Operations.RevokeInferenceConnectionPolicyApproval.Input) async throws -> Operations.RevokeInferenceConnectionPolicyApproval.Output
+    /// Run a fixed-input inference connection check
+    ///
+    /// Requires an interactive researcher with current separate check permission for the named group. Draft delegation grants no inference connection authority. The server checks that the group's connection is enabled and resolves its current credential version. The operation accepts no request body or configuration. It uses fixed synthetic input and the maintainer-registered endpoint and model under a check-specific deployment policy. Each admitted check is audited and makes at most one provider attempt, subject to time, token, response size and cost limits. Redirects are refused and there is no provider fallback. Returns 429 when a check budget or rate limit is exhausted. The result reports only the outcome. A successful check grants no authoring approval.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/check`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/check/post(checkInferenceConnection)`.
+    func checkInferenceConnection(_ input: Operations.CheckInferenceConnection.Input) async throws -> Operations.CheckInferenceConnection.Output
+    /// Generate and review a proposal using an approved inference connection
+    ///
+    /// Requires an interactive researcher with current study edit permission and an approval that covers that researcher on an inference connection owned by the study's group. Immediately before provider dispatch and before saving a candidate, Trove rechecks the researcher's authority and the claimed job, component, draft revision, source, route approval and credential version. Revocation after dispatch prevents the candidate from being saved. Reusing the same job and request ID makes no additional provider request; read the authorized job for any saved candidate.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate/post(createHostedAuthoringCandidate)`.
+    func createHostedAuthoringCandidate(_ input: Operations.CreateHostedAuthoringCandidate.Input) async throws -> Operations.CreateHostedAuthoringCandidate.Output
 }
 
 /// Convenience overloads for operation inputs.
@@ -1867,6 +2067,456 @@ extension APIProtocol {
         try await disconnectParticipantProviderConnection(Operations.DisconnectParticipantProviderConnection.Input(
             path: path,
             headers: headers
+        ))
+    }
+    /// Admit a bounded source document at a reviewed study revision
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/post(createAuthoringJob)`.
+    public func createAuthoringJob(
+        path: Operations.CreateAuthoringJob.Input.Path,
+        headers: Operations.CreateAuthoringJob.Input.Headers,
+        body: Operations.CreateAuthoringJob.Input.Body
+    ) async throws -> Operations.CreateAuthoringJob.Output {
+        try await createAuthoringJob(Operations.CreateAuthoringJob.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Read one authorized authoring job
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/authoring-jobs/{jobId}`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/get(getAuthoringJob)`.
+    public func getAuthoringJob(
+        path: Operations.GetAuthoringJob.Input.Path,
+        headers: Operations.GetAuthoringJob.Input.Headers = .init()
+    ) async throws -> Operations.GetAuthoringJob.Output {
+        try await getAuthoringJob(Operations.GetAuthoringJob.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Cancel the job and discard its source and extraction
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/cancel`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/cancel/post(cancelAuthoringJob)`.
+    public func cancelAuthoringJob(
+        path: Operations.CancelAuthoringJob.Input.Path,
+        headers: Operations.CancelAuthoringJob.Input.Headers = .init()
+    ) async throws -> Operations.CancelAuthoringJob.Output {
+        try await cancelAuthoringJob(Operations.CancelAuthoringJob.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Extract source passages for review
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/extraction`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/extraction/post(extractAuthoringJob)`.
+    public func extractAuthoringJob(
+        path: Operations.ExtractAuthoringJob.Input.Path,
+        headers: Operations.ExtractAuthoringJob.Input.Headers = .init()
+    ) async throws -> Operations.ExtractAuthoringJob.Output {
+        try await extractAuthoringJob(Operations.ExtractAuthoringJob.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Review an immutable proposed questionnaire against extracted passages and synthetic responses
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/candidate`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/candidate/post(createAuthoringCandidate)`.
+    public func createAuthoringCandidate(
+        path: Operations.CreateAuthoringCandidate.Input.Path,
+        headers: Operations.CreateAuthoringCandidate.Input.Headers = .init(),
+        body: Operations.CreateAuthoringCandidate.Input.Body
+    ) async throws -> Operations.CreateAuthoringCandidate.Output {
+        try await createAuthoringCandidate(Operations.CreateAuthoringCandidate.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// List deployment-configured inference routes
+    ///
+    /// Requires an interactive platform administrator with current realm authority. Each route indicates whether its exact configured generation still matches the active registration. The response contains policy metadata only.
+    ///
+    ///
+    /// - Remark: HTTP `GET /platform/inference/routes`.
+    /// - Remark: Generated from `#/paths//platform/inference/routes/get(listPlatformInferenceRoutes)`.
+    public func listPlatformInferenceRoutes(headers: Operations.ListPlatformInferenceRoutes.Input.Headers = .init()) async throws -> Operations.ListPlatformInferenceRoutes.Output {
+        try await listPlatformInferenceRoutes(Operations.ListPlatformInferenceRoutes.Input(headers: headers))
+    }
+    /// Set the platform default to a reviewed active route
+    ///
+    /// Requires current interactive platform administration authority. The selection must match the active registered policy, and the expected revision must match the inventory. This setting grants neither team eligibility nor credential access.
+    ///
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/default-route`.
+    /// - Remark: Generated from `#/paths//platform/inference/default-route/put(setPlatformInferenceDefaultRoute)`.
+    public func setPlatformInferenceDefaultRoute(
+        headers: Operations.SetPlatformInferenceDefaultRoute.Input.Headers = .init(),
+        body: Operations.SetPlatformInferenceDefaultRoute.Input.Body
+    ) async throws -> Operations.SetPlatformInferenceDefaultRoute.Output {
+        try await setPlatformInferenceDefaultRoute(Operations.SetPlatformInferenceDefaultRoute.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// List teams and their eligibility for the selected platform default
+    ///
+    /// Requires current interactive platform administration authority. Lists local teams in ascending group ID order. The default revision must still be selected. An untouched team has sequence zero and is ineligible. Eligibility alone does not authorize inference or grant access to a credential.
+    ///
+    /// - Remark: HTTP `GET /platform/inference/default-route/teams`.
+    /// - Remark: Generated from `#/paths//platform/inference/default-route/teams/get(listPlatformInferenceDefaultTeams)`.
+    public func listPlatformInferenceDefaultTeams(
+        query: Operations.ListPlatformInferenceDefaultTeams.Input.Query,
+        headers: Operations.ListPlatformInferenceDefaultTeams.Input.Headers = .init()
+    ) async throws -> Operations.ListPlatformInferenceDefaultTeams.Output {
+        try await listPlatformInferenceDefaultTeams(Operations.ListPlatformInferenceDefaultTeams.Input(
+            query: query,
+            headers: headers
+        ))
+    }
+    /// Set a team's eligibility for the selected platform default
+    ///
+    /// Requires current interactive platform administration authority. The default revision must still be selected and active, and the expected grant sequence must match the team's current state. A stale revision or sequence returns 409. Granting eligibility does not assign a credential.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/default-route/teams/{groupId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/default-route/teams/{groupId}/put(setPlatformInferenceDefaultEligibility)`.
+    public func setPlatformInferenceDefaultEligibility(
+        path: Operations.SetPlatformInferenceDefaultEligibility.Input.Path,
+        headers: Operations.SetPlatformInferenceDefaultEligibility.Input.Headers = .init(),
+        body: Operations.SetPlatformInferenceDefaultEligibility.Input.Body
+    ) async throws -> Operations.SetPlatformInferenceDefaultEligibility.Output {
+        try await setPlatformInferenceDefaultEligibility(Operations.SetPlatformInferenceDefaultEligibility.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// List the active inference routes available to a team
+    ///
+    /// Requires current credential management permission for the team. The selected platform default appears only while a grant is active for that team and default revision.
+    ///
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/inference-routes`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-routes/get(listGroupInferenceRoutes)`.
+    public func listGroupInferenceRoutes(
+        path: Operations.ListGroupInferenceRoutes.Input.Path,
+        headers: Operations.ListGroupInferenceRoutes.Input.Headers = .init()
+    ) async throws -> Operations.ListGroupInferenceRoutes.Output {
+        try await listGroupInferenceRoutes(Operations.ListGroupInferenceRoutes.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// List platform-owned inference credentials
+    ///
+    /// Requires current interactive platform administration authority. Use the last credential ID as the exclusive cursor for the next page.
+    ///
+    /// - Remark: HTTP `GET /platform/inference/credentials`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/get(listPlatformInferenceCredentials)`.
+    public func listPlatformInferenceCredentials(
+        query: Operations.ListPlatformInferenceCredentials.Input.Query = .init(),
+        headers: Operations.ListPlatformInferenceCredentials.Input.Headers = .init()
+    ) async throws -> Operations.ListPlatformInferenceCredentials.Output {
+        try await listPlatformInferenceCredentials(Operations.ListPlatformInferenceCredentials.Input(
+            query: query,
+            headers: headers
+        ))
+    }
+    /// Register a platform inference credential
+    ///
+    /// Requires current interactive platform administration authority. The route must match the active reviewed registration.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/put(registerPlatformInferenceCredential)`.
+    public func registerPlatformInferenceCredential(
+        path: Operations.RegisterPlatformInferenceCredential.Input.Path,
+        headers: Operations.RegisterPlatformInferenceCredential.Input.Headers = .init(),
+        body: Operations.RegisterPlatformInferenceCredential.Input.Body
+    ) async throws -> Operations.RegisterPlatformInferenceCredential.Output {
+        try await registerPlatformInferenceCredential(Operations.RegisterPlatformInferenceCredential.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Activate a new platform credential version
+    ///
+    /// Requires current interactive platform administration authority. A version identifier can reserve at most one vault write. After an uncertain result, inspect inventory before retrial.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/versions/{versionId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/versions/{versionId}/put(rotatePlatformInferenceCredential)`.
+    public func rotatePlatformInferenceCredential(
+        path: Operations.RotatePlatformInferenceCredential.Input.Path,
+        headers: Operations.RotatePlatformInferenceCredential.Input.Headers = .init(),
+        body: Operations.RotatePlatformInferenceCredential.Input.Body
+    ) async throws -> Operations.RotatePlatformInferenceCredential.Output {
+        try await rotatePlatformInferenceCredential(Operations.RotatePlatformInferenceCredential.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Finish activation of a provider-confirmed credential version
+    ///
+    /// Requires current interactive platform administration authority. This operation uses the stored provider receipt without another vault write.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/versions/{versionId}/activation`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/versions/{versionId}/activation/put(activateConfirmedPlatformInferenceCredential)`.
+    public func activateConfirmedPlatformInferenceCredential(
+        path: Operations.ActivateConfirmedPlatformInferenceCredential.Input.Path,
+        headers: Operations.ActivateConfirmedPlatformInferenceCredential.Input.Headers = .init(),
+        body: Operations.ActivateConfirmedPlatformInferenceCredential.Input.Body
+    ) async throws -> Operations.ActivateConfirmedPlatformInferenceCredential.Output {
+        try await activateConfirmedPlatformInferenceCredential(Operations.ActivateConfirmedPlatformInferenceCredential.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Revoke a platform inference credential
+    ///
+    /// Requires current interactive platform administration authority. Revocation is available after route retirement.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/revocation`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/revocation/put(revokePlatformInferenceCredential)`.
+    public func revokePlatformInferenceCredential(
+        path: Operations.RevokePlatformInferenceCredential.Input.Path,
+        headers: Operations.RevokePlatformInferenceCredential.Input.Headers = .init(),
+        body: Operations.RevokePlatformInferenceCredential.Input.Body
+    ) async throws -> Operations.RevokePlatformInferenceCredential.Output {
+        try await revokePlatformInferenceCredential(Operations.RevokePlatformInferenceCredential.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// List the teams assigned to a platform inference credential
+    ///
+    /// Requires current interactive platform administration authority. Use the last assignment ID as the exclusive cursor for the next page.
+    ///
+    /// - Remark: HTTP `GET /platform/inference/credentials/{credentialId}/assignments`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/assignments/get(listPlatformInferenceCredentialAssignments)`.
+    public func listPlatformInferenceCredentialAssignments(
+        path: Operations.ListPlatformInferenceCredentialAssignments.Input.Path,
+        query: Operations.ListPlatformInferenceCredentialAssignments.Input.Query = .init(),
+        headers: Operations.ListPlatformInferenceCredentialAssignments.Input.Headers = .init()
+    ) async throws -> Operations.ListPlatformInferenceCredentialAssignments.Output {
+        try await listPlatformInferenceCredentialAssignments(Operations.ListPlatformInferenceCredentialAssignments.Input(
+            path: path,
+            query: query,
+            headers: headers
+        ))
+    }
+    /// Grant or revoke an inference credential assignment
+    ///
+    /// Requires current interactive platform administration authority. Regranting after revocation requires a new assignment identifier.
+    ///
+    /// - Remark: HTTP `PUT /platform/inference/credentials/{credentialId}/assignments/{assignmentId}`.
+    /// - Remark: Generated from `#/paths//platform/inference/credentials/{credentialId}/assignments/{assignmentId}/put(setPlatformInferenceCredentialAssignment)`.
+    public func setPlatformInferenceCredentialAssignment(
+        path: Operations.SetPlatformInferenceCredentialAssignment.Input.Path,
+        headers: Operations.SetPlatformInferenceCredentialAssignment.Input.Headers = .init(),
+        body: Operations.SetPlatformInferenceCredentialAssignment.Input.Body
+    ) async throws -> Operations.SetPlatformInferenceCredentialAssignment.Output {
+        try await setPlatformInferenceCredentialAssignment(Operations.SetPlatformInferenceCredentialAssignment.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Create a group-owned inference connection with an initial credential
+    ///
+    /// Requires an interactive researcher with current credential management permission for the named group. Draft delegation grants no inference connection authority. A route ID selects a maintainer-registered endpoint and model policy. The requested purpose does not grant approval. A successful create returns an inactive connection after its initial credential version and audit are committed. A failed create leaves no usable connection. Credential values are excluded from logs and error details.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/post(createInferenceConnection)`.
+    public func createInferenceConnection(
+        path: Operations.CreateInferenceConnection.Input.Path,
+        headers: Operations.CreateInferenceConnection.Input.Headers,
+        body: Operations.CreateInferenceConnection.Input.Body
+    ) async throws -> Operations.CreateInferenceConnection.Output {
+        try await createInferenceConnection(Operations.CreateInferenceConnection.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Get inference connection metadata
+    ///
+    /// Requires an interactive researcher with current metadata read permission for the named group. Draft delegation grants no inference connection authority. The connection must belong to the group. Connections outside the authorized group are concealed as not found.
+    ///
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/inference-connections/{connectionId}`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/get(getInferenceConnection)`.
+    public func getInferenceConnection(
+        path: Operations.GetInferenceConnection.Input.Path,
+        headers: Operations.GetInferenceConnection.Input.Headers = .init()
+    ) async throws -> Operations.GetInferenceConnection.Output {
+        try await getInferenceConnection(Operations.GetInferenceConnection.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Establish an inactive inference connection without a credential
+    ///
+    /// Requires current interactive team credential-management authority. Choose a new connection UUID and send the current route generation, evidence digest, and any required default grant from the team route list. Use credential selection to pin a granted version or credential rotation to install a team-owned key. An exact retry by the same actor returns the original inactive metadata while authority and route eligibility remain current. Other uses of an existing connection ID are refused.
+    ///
+    ///
+    /// - Remark: HTTP `PUT /groups/{groupId}/inference-connections/{connectionId}`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/put(establishInferenceConnection)`.
+    public func establishInferenceConnection(
+        path: Operations.EstablishInferenceConnection.Input.Path,
+        headers: Operations.EstablishInferenceConnection.Input.Headers = .init(),
+        body: Operations.EstablishInferenceConnection.Input.Body
+    ) async throws -> Operations.EstablishInferenceConnection.Output {
+        try await establishInferenceConnection(Operations.EstablishInferenceConnection.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Get credential choices for an existing inference connection
+    ///
+    /// Requires current interactive team credential-management authority and an eligible, active route registration. Choices contain only this team's active assignments for that reviewed route. Use the last choice ID as the exclusive cursor for the next page. The selected assignment retains the exact pinned version across rotation and is omitted after revocation. The selection ID is omitted before the first change.
+    ///
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/inference-connections/{connectionId}/credential-selection`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/credential-selection/get(getInferenceConnectionCredentialSelection)`.
+    public func getInferenceConnectionCredentialSelection(
+        path: Operations.GetInferenceConnectionCredentialSelection.Input.Path,
+        query: Operations.GetInferenceConnectionCredentialSelection.Input.Query = .init(),
+        headers: Operations.GetInferenceConnectionCredentialSelection.Input.Headers = .init()
+    ) async throws -> Operations.GetInferenceConnectionCredentialSelection.Output {
+        try await getInferenceConnectionCredentialSelection(Operations.GetInferenceConnectionCredentialSelection.Input(
+            path: path,
+            query: query,
+            headers: headers
+        ))
+    }
+    /// Select a team-owned or assigned credential for an existing connection
+    ///
+    /// Requires current interactive team credential-management authority. Supply the selection ID last read from the connection when present. Selecting an assignment pins the specified active version. Selecting team-owned requires a configured team credential store for this route. Install or replace a team-owned key through the credential rotation operation.
+    ///
+    ///
+    /// - Remark: HTTP `PUT /groups/{groupId}/inference-connections/{connectionId}/credential-selection`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/credential-selection/put(selectInferenceConnectionCredential)`.
+    public func selectInferenceConnectionCredential(
+        path: Operations.SelectInferenceConnectionCredential.Input.Path,
+        headers: Operations.SelectInferenceConnectionCredential.Input.Headers = .init(),
+        body: Operations.SelectInferenceConnectionCredential.Input.Body
+    ) async throws -> Operations.SelectInferenceConnectionCredential.Output {
+        try await selectInferenceConnectionCredential(Operations.SelectInferenceConnectionCredential.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Install a new credential version
+    ///
+    /// Requires an interactive researcher with current credential management permission for the named group. Draft delegation grants no inference connection authority. The connection must belong to the group and be enabled. New admissions use the newly committed credential version and still require a current approval of the registered policy. Replaying a completed command returns its original credential version and leaves the current version in place. A superseded version cannot authorize further dispatch. Credential values are excluded from logs and error details.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/rotate-credential`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/rotate-credential/post(rotateInferenceConnectionCredential)`.
+    public func rotateInferenceConnectionCredential(
+        path: Operations.RotateInferenceConnectionCredential.Input.Path,
+        headers: Operations.RotateInferenceConnectionCredential.Input.Headers,
+        body: Operations.RotateInferenceConnectionCredential.Input.Body
+    ) async throws -> Operations.RotateInferenceConnectionCredential.Output {
+        try await rotateInferenceConnectionCredential(Operations.RotateInferenceConnectionCredential.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Disable an inference connection
+    ///
+    /// Requires an interactive researcher with current credential management permission for the named group. Draft delegation grants no inference connection authority. Disabling the group's connection blocks new admissions and checks, including dispatch of previously queued work.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/disable`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/disable/post(disableInferenceConnection)`.
+    public func disableInferenceConnection(
+        path: Operations.DisableInferenceConnection.Input.Path,
+        headers: Operations.DisableInferenceConnection.Input.Headers = .init()
+    ) async throws -> Operations.DisableInferenceConnection.Output {
+        try await disableInferenceConnection(Operations.DisableInferenceConnection.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Approve the reviewed route policy for questionnaire authoring
+    ///
+    /// Requires an interactive researcher with current separate policy approval permission for the named group. Draft delegation grants no inference connection authority. The connection must belong to the group and be enabled. The server binds the exact principals, start time and expiry to the current registered route revision and evidence. If the reviewed revision or digest has changed, or an unexpired, unrevoked approval already exists, returns 409. Expiry, revocation or changes to the registered route revision or evidence end eligibility under the approval.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/policy-approvals`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/policy-approvals/post(approveInferenceConnectionPolicy)`.
+    public func approveInferenceConnectionPolicy(
+        path: Operations.ApproveInferenceConnectionPolicy.Input.Path,
+        headers: Operations.ApproveInferenceConnectionPolicy.Input.Headers = .init(),
+        body: Operations.ApproveInferenceConnectionPolicy.Input.Body
+    ) async throws -> Operations.ApproveInferenceConnectionPolicy.Output {
+        try await approveInferenceConnectionPolicy(Operations.ApproveInferenceConnectionPolicy.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Revoke an inference connection policy approval
+    ///
+    /// Requires an interactive researcher with current policy approval permission for the named group. Draft delegation grants no inference connection authority. The approval must belong to the named connection in that group. Revocation blocks new admissions and queued dispatches under the approval.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke/post(revokeInferenceConnectionPolicyApproval)`.
+    public func revokeInferenceConnectionPolicyApproval(
+        path: Operations.RevokeInferenceConnectionPolicyApproval.Input.Path,
+        headers: Operations.RevokeInferenceConnectionPolicyApproval.Input.Headers = .init()
+    ) async throws -> Operations.RevokeInferenceConnectionPolicyApproval.Output {
+        try await revokeInferenceConnectionPolicyApproval(Operations.RevokeInferenceConnectionPolicyApproval.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Run a fixed-input inference connection check
+    ///
+    /// Requires an interactive researcher with current separate check permission for the named group. Draft delegation grants no inference connection authority. The server checks that the group's connection is enabled and resolves its current credential version. The operation accepts no request body or configuration. It uses fixed synthetic input and the maintainer-registered endpoint and model under a check-specific deployment policy. Each admitted check is audited and makes at most one provider attempt, subject to time, token, response size and cost limits. Redirects are refused and there is no provider fallback. Returns 429 when a check budget or rate limit is exhausted. The result reports only the outcome. A successful check grants no authoring approval.
+    ///
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/check`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/inference-connections/{connectionId}/check/post(checkInferenceConnection)`.
+    public func checkInferenceConnection(
+        path: Operations.CheckInferenceConnection.Input.Path,
+        headers: Operations.CheckInferenceConnection.Input.Headers = .init()
+    ) async throws -> Operations.CheckInferenceConnection.Output {
+        try await checkInferenceConnection(Operations.CheckInferenceConnection.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Generate and review a proposal using an approved inference connection
+    ///
+    /// Requires an interactive researcher with current study edit permission and an approval that covers that researcher on an inference connection owned by the study's group. Immediately before provider dispatch and before saving a candidate, Trove rechecks the researcher's authority and the claimed job, component, draft revision, source, route approval and credential version. Revocation after dispatch prevents the candidate from being saved. Reusing the same job and request ID makes no additional provider request; read the authorized job for any saved candidate.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/hosted-candidate/post(createHostedAuthoringCandidate)`.
+    public func createHostedAuthoringCandidate(
+        path: Operations.CreateHostedAuthoringCandidate.Input.Path,
+        headers: Operations.CreateHostedAuthoringCandidate.Input.Headers,
+        body: Operations.CreateHostedAuthoringCandidate.Input.Body
+    ) async throws -> Operations.CreateHostedAuthoringCandidate.Output {
+        try await createHostedAuthoringCandidate(Operations.CreateHostedAuthoringCandidate.Input(
+            path: path,
+            headers: headers,
+            body: body
         ))
     }
 }

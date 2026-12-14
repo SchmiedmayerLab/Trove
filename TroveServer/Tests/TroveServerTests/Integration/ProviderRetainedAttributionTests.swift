@@ -74,7 +74,7 @@ struct ProviderRetainedAttributionTests {
             case "registration-revoked":
                 try await sql.raw("UPDATE provider_registrations SET approved = \(bind: false) WHERE id = \(bind: connection.registrationID)").run()
             default:
-                try await app.db.schema("audit_events").delete()
+                try await TestDatabase.rejectAuditInserts(on: app.db)
             }
             let service = ProviderRetainedAttribution(database: app.db, worker: worker.worker, provider: .withings)
             if reason == "withdrawn" {

@@ -6,9 +6,9 @@
 // SPDX-License-Identifier: MIT
 //
 
+import Fluent
 import Foundation
 import Grove
-import GroveFoundation
 
 
 final class GroupService: Module, @unchecked Sendable {
@@ -25,13 +25,24 @@ final class GroupService: Module, @unchecked Sendable {
         try await authorizationService.checkResearcherHasGroupAccess(id, role: .researcher)
     }
 
-    /// Creates local groups for any Keycloak top-level groups not yet in the database.
-    /// Groups removed from Keycloak are kept locally to preserve associated studies.
-    func syncGroups(from keycloakGroups: [KeycloakGroup]) async throws {
-        let existingNames = try await repository.listAll().mapIntoSet(\.name)
-
-        for keycloakGroup in keycloakGroups where !existingNames.contains(keycloakGroup.name) {
-            try await repository.create(Group(name: keycloakGroup.name, icon: "tree-pine"))
+    /// Returns upstream team IDs whose requested names are held by another local row.
+    @discardableResult
+    func syncGroups(from keycloakGroups: [KeycloakGroup]) async throws -> [UUID] {
+        var pending = keycloakGroups
+        while !pending.isEmpty {
+            var deferred: [KeycloakGroup] = []
+            for group in pending where try await !repository.syncGroupIfNameAvailable(id: group.id, name: group.name) {
+                deferred.append(group)
+            }
+            // Another team's successful rename may have freed a name in this pass.
+            if deferred.count == pending.count {
+                repository.database.logger.warning(
+                    "Keycloak team names already belong to different local groups", metadata: ["count": "\(deferred.count)"]
+                )
+                return deferred.map(\.id)
+            }
+            pending = deferred
         }
+        return []
     }
 }

@@ -16,6 +16,18 @@ import Vapor
 
 
 struct ProviderRegistrationTests {
+    /// Draft authority requires the verified client that every authenticated request carries.
+    private static let editor = AuthContext(
+        issuer: TestApp.issuer,
+        subject: "test-researcher",
+        email: "test@example.test",
+        roles: [TestApp.researcherRole],
+        groups: ["/Test Group/admin"],
+        researcherRole: TestApp.researcherRole,
+        participantRole: TestApp.participantRole,
+        executingClientID: "trove-cli"
+    )
+
     private static func service(on app: Application, registrationID: UUID) -> ProviderRegistrationService {
         .init(
             database: app.db,
@@ -44,7 +56,7 @@ struct ProviderRegistrationTests {
             }
             #expect(available.map(\.id) == [enabled.id])
             #expect(Set(available.flatMap(\.capabilities).map(\.sourceTypeIdentifier)) == enabled.sourceTokens)
-            let authored = try await AuthContext.$current.withValue(ClinicalEventStoreTests.researcher) {
+            let authored = try await AuthContext.$current.withValue(Self.editor) {
                 try await service.registrations(studyID: study.requireId())
             }
             #expect(authored.map(\.id) == [enabled.id])

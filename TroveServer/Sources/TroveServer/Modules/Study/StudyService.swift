@@ -18,8 +18,16 @@ final class StudyService: Module, @unchecked Sendable {
     @Dependency(RecordingDownloadService.self) var recordingDownloads
     @Dependency(ObjectStorageService.self) var exportStorage
     let exportLimits: StudyExportLimits
+    let authoringValidator: FHIRValidationClient
+    let authoringExtractor: AuthoringExtractor
 
-    init(exportLimits: StudyExportLimits = .standard) {
+    init(
+        authoringExtractor: AuthoringExtractor,
+        authoringValidator: FHIRValidationClient,
+        exportLimits: StudyExportLimits = .standard
+    ) {
+        self.authoringValidator = authoringValidator
+        self.authoringExtractor = authoringExtractor
         self.exportLimits = exportLimits
     }
 

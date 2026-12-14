@@ -59,5 +59,12 @@ extension Components {
         public typealias ConsentId = Swift.String
         /// - Remark: Generated from `#/components/parameters/Revision`.
         public typealias Revision = Swift.Int
+        /// - Remark: Generated from `#/components/parameters/InferenceConnectionId`.
+        public typealias InferenceConnectionId = Swift.String
+        /// UUID scoped to the authenticated actor, operation and target. An exact retry returns the original receipt after current authorization, without writing another credential version. Reusing the key with different content returns 409.
+        ///
+        ///
+        /// - Remark: Generated from `#/components/parameters/InferenceCredentialIdempotencyKey`.
+        public typealias InferenceCredentialIdempotencyKey = Swift.String
     }
 }

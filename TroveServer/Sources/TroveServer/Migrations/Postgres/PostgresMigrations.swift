@@ -16,6 +16,7 @@ func configurePostgresMigrations(for app: Application) {
     app.migrations.add(CreateGroups())
     app.migrations.add(CreateStudy())
     app.migrations.add(CreateStudyDelegations())
+    app.migrations.add(CreateAuthoringJobs())
     app.migrations.add(CreateComponents())
     app.migrations.add(CreateComponentSchedules())
     app.migrations.add(CreateStoredArtifacts())
@@ -31,12 +32,18 @@ func configurePostgresMigrations(for app: Application) {
     app.migrations.add(CreateEnrollmentConsents())
     app.migrations.add(CreateNativeReconciliations())
     app.migrations.add(CreateAuditEvents())
+    app.migrations.add(CreateIntegrationCredentials())
+    app.migrations.add(CreateInferenceConnections())
+    app.migrations.add(CreateInferenceCredentialCommands())
     app.migrations.add(CreateClinicalEvents())
     app.migrations.add(CreateRecordingTransfers())
     app.migrations.add(CreateProviderConnections())
     // Readiness facts, administration languages, publication evidence and language approvals.
     app.migrations.add(AddPublicationReadiness())
     app.migrations.add(CreateQuestionnaireLanguageApprovals())
+    app.migrations.add(CreateInferencePlatformDefault())
+    app.migrations.add(CreateInferenceDefaultEligibility())
+    app.migrations.add(CreateHostedAuthoringAttempts())
     // Task occurrences, their synchronization cursors and the published task plan.
     app.migrations.add(CreateTaskOccurrences())
     // Task sessions, accepted completions, failures and excusals.

@@ -5,8 +5,9 @@
 """Refresh the Wolfi base digest and the validator runtime package pins.
 
 `versions` runs on each architecture and lists the available versions of the pinned
-packages in the given base image. `apply` moves the server and validator runtimes to that
-base and each pinned package to its newest version available on every architecture.
+packages in the given base image. `apply` moves the server, validator and authoring worker
+runtimes to that base and each pinned validator package to its newest version available on
+every architecture.
 """
 
 import argparse
@@ -22,6 +23,8 @@ BASE_PATTERN = re.compile(re.escape(BASE) + r"@sha256:[0-9a-f]{64}")
 SERVER = Path("TroveServer/Dockerfile")
 RUNTIME = Path("TroveInfrastructure/validator/runtime/Dockerfile")
 MANIFEST = Path("TroveInfrastructure/validator/manifest.json")
+AUTHORING = Path("TroveInfrastructure/authoring/Dockerfile")
+IMAGES = (SERVER, RUNTIME, AUTHORING)
 PIN_PATTERN = re.compile(r"^(\s+)([a-z0-9][a-z0-9.+_-]*)=(\S+)( \\)?$", re.MULTILINE)
 
 
@@ -66,7 +69,7 @@ def refresh(root, digest, architectures):
     old_pins = pins(runtime)
     new_pins = {name: newest_common(name, old_pins[name], architectures) for name in old_pins}
     changes = []
-    for path in (SERVER, RUNTIME):
+    for path in IMAGES:
         match = BASE_PATTERN.search((root / path).read_text())
         if match is None:
             raise ValueError(f"{path} has no digest-pinned {BASE}")
@@ -74,7 +77,7 @@ def refresh(root, digest, architectures):
         if old_base != base:
             changes.append((f"wolfi-base in {path}", old_base.split("@")[1], digest))
     changes += [(name, old_pins[name], new_pins[name]) for name in old_pins if old_pins[name] != new_pins[name]]
-    for path in (SERVER, RUNTIME):
+    for path in IMAGES:
         text = BASE_PATTERN.sub(base, (root / path).read_text())
         if path == RUNTIME:
             text = PIN_PATTERN.sub(lambda m: f"{m[1]}{m[2]}={new_pins[m[2]]}{m[4] or ''}", text)

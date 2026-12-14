@@ -30,7 +30,8 @@ jobs:
     # A cold hosted release build takes about 40 minutes before service and browser checks.
     timeout-minutes: 90
     env:
-      COMPOSE_FILE: docker-compose.yml:../validator/compose.yaml
+      COMPOSE_FILE: docker-compose.yml:../validator/compose.yaml:../authoring/compose.yaml
+      AUTHORING_WORKER_IMAGE: trove-authoring-worker:ci
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,14 +81,20 @@ jobs:
             -t trove-fhir-validator:ci "$RUNNER_TEMP/validator-context"
           echo "FHIR_VALIDATOR_IMAGE=$(docker image inspect trove-fhir-validator:ci --format '{{.Id}}')" >> "$GITHUB_ENV"
           echo "FHIR_VALIDATOR_IDENTITY=sha256:$(sha256sum "$manifest" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
+      - name: Build and test the restricted authoring worker
+        run: |
+          bash scripts/check authoring-worker "$AUTHORING_WORKER_IMAGE"
+          image_id="$(docker image inspect "$AUTHORING_WORKER_IMAGE" --format '{{.Id}}')"
+          echo "AUTHORING_WORKER_IMAGE_ID=$image_id" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-trivy
-      - name: Scan the application and validator images used by this stack
+      - name: Scan the application, validator and authoring worker images used by this stack
         run: |
           set -euo pipefail
           result=0
-          for component in server web validator; do
+          for component in server web validator authoring; do
             image="ghcr.io/schmiedmayerlab/trove-$component:main"
             if [ "$component" = validator ]; then image=trove-fhir-validator:ci; fi
+            if [ "$component" = authoring ]; then image="$AUTHORING_WORKER_IMAGE_ID"; fi
             bash scripts/check vulnerabilities image --image "$image" \
               --output "$RUNNER_TEMP/trove-image-scans/$component" --cache "$RUNNER_TEMP/trivy-cache" || result=1
           done
@@ -122,6 +129,14 @@ jobs:
       - name: Verify the stack
         working-directory: TroveInfrastructure/docker
         run: ./smoke-test.sh
+      - name: Verify the running authoring worker identity
+        working-directory: TroveInfrastructure/docker
+        run: |
+          worker="$(docker compose ps -q authoring-worker)"
+          test "$(docker inspect "$worker" --format '{{.Image}}')" = "$AUTHORING_WORKER_IMAGE_ID"
+          fingerprint="$(docker compose exec -T authoring-worker cat /worker/extractor-sha256)"
+          [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]]
+          echo "AUTHORING_EXTRACTOR_SHA256=$fingerprint" >> "$GITHUB_ENV"
       - name: Verify Legacy Upload Retirement
         working-directory: TroveInfrastructure/docker
         run: |

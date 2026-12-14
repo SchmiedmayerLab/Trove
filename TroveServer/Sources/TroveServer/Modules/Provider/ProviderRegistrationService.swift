@@ -99,10 +99,10 @@ final class ProviderRegistrationService: Module, Sendable {
 
     /// Authoring capabilities require edit authority but do not change the draft revision or disclose connected accounts.
     func registrations(studyID: UUID) async throws -> [Available] {
-        let access = try await authorization.prepareDraftAccess(operation: .edit)
+        let access = try await authorization.delegation.prepare(.disclosure, operation: .edit)
         return try await database.transaction { transaction in
             let study = try await self.studies.lockStudy(id: studyID, on: transaction)
-            let context = try await self.authorization.authorizeDraft(access, study: study, on: transaction)
+            let context = try await self.authorization.delegation.recheck(access, stage: .disclosure, study: study, on: transaction)
             let rows = try await ProviderSQL.sql(transaction)
                 .raw("""
                     SELECT id FROM provider_registrations WHERE approved = \(bind: true) ORDER BY id LIMIT 129

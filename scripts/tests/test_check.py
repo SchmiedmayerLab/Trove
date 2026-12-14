@@ -155,6 +155,10 @@ class VerificationInputTests(unittest.TestCase):
         runtime = (ROOT / "TroveInfrastructure/validator/runtime/Dockerfile").read_text()
         manifest = json.loads((ROOT / "TroveInfrastructure/validator/manifest.json").read_text())["runtimeImages"]
         self.assertEqual(re.findall(r"^FROM (\S+)", runtime, re.MULTILINE), [manifest["base"]])
+        # The server and authoring worker runtimes use the same Wolfi base.
+        for path in ("TroveServer/Dockerfile", "TroveInfrastructure/authoring/Dockerfile"):
+            bases = re.findall(r"^FROM (cgr\.dev/chainguard/wolfi-base\S*)", (ROOT / path).read_text(), re.MULTILINE)
+            self.assertEqual(bases, [manifest["base"]], path)
         self.assertRegex(manifest["base"], r"^cgr\.dev/chainguard/wolfi-base:latest@sha256:[0-9a-f]{64}$")
         installed = re.search(r"apk add --no-cache((?:\s+\\\n\s+\S+)+)", runtime).group(1)
         self.assertEqual(sorted(re.findall(r"(\S+=\S+)", installed)), sorted(manifest["packages"]))

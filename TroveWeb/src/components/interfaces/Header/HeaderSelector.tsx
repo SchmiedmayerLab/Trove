@@ -91,12 +91,14 @@ export const HeaderSelector = ({
   selectedItem,
   children,
   triggerRef,
+  testId,
   onMenuUnmount,
   onOpenChange,
 }: {
   selectedItem: { title: ReactNode; icon?: IconName };
   children: ReactNode;
   triggerRef?: Ref<HTMLButtonElement>;
+  testId?: string;
   /** Called when the menu content unmounts. */
   onMenuUnmount?: () => void;
   onOpenChange?: (open: boolean) => void;
@@ -115,6 +117,7 @@ export const HeaderSelector = ({
       <DropdownMenuTrigger asChild>
         <button
           ref={triggerRef}
+          data-testid={testId}
           type="button"
           data-element="header-selector"
           className={cn(

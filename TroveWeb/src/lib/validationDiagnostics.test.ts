@@ -2,60 +2,65 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "vitest";
-import { itemLinkId, linkIdRange } from "./validationDiagnostics";
+import { questionnaireDiagnosticLocations } from "./validationDiagnostics";
 
 const text = JSON.stringify(
   {
     resourceType: "Questionnaire",
+    status: "draft",
     item: [
-      { linkId: "intro", type: "display" },
-      {
-        linkId: "group.1",
-        type: "group",
-        item: [{ linkId: 'say "hi"', type: "string" }],
-      },
+      { linkId: "repeated", text: "First" },
+      { linkId: "group", item: [{ linkId: "repeated", text: 'Say "hi"' }] },
     ],
   },
   null,
   2,
 );
 
-describe("itemLinkId", () => {
-  it("names the innermost item of a FHIRPath", () => {
-    expect(itemLinkId(text, "Questionnaire.item[1]")).toBe("group.1");
-    expect(itemLinkId(text, "Questionnaire.item[1].item[0].text")).toBe(
-      'say "hi"',
+describe("questionnaire diagnostic locations", () => {
+  it("locates root fields and exact occurrences with duplicate linkIds", () => {
+    const locate = questionnaireDiagnosticLocations(text);
+    expect(locate?.("Questionnaire.status")).toEqual([
+      text.indexOf('"draft"'),
+      text.indexOf('"draft"') + 7,
+    ]);
+    const range = locate?.("Questionnaire.item[1].item[0].text");
+    expect(range).toEqual([
+      text.indexOf(JSON.stringify('Say "hi"')),
+      text.indexOf(JSON.stringify('Say "hi"')) + 12,
+    ]);
+    expect(locate?.("Questionnaire.item[0].text")).toEqual([
+      text.indexOf('"First"'),
+      text.indexOf('"First"') + 7,
+    ]);
+  });
+
+  it("returns textarea offsets for CRLF and CR input", () => {
+    const location = questionnaireDiagnosticLocations(
+      text.replaceAll("\n", "\r\n"),
     );
+    const range = location?.("Questionnaire.item[1].item[0].linkId");
+    expect(range).toEqual([
+      text.lastIndexOf('"repeated"'),
+      text.lastIndexOf('"repeated"') + 10,
+    ]);
     expect(
-      itemLinkId(text, "Questionnaire.item[1].item[0].text.extension[0]"),
-    ).toBe('say "hi"');
+      questionnaireDiagnosticLocations(text.replaceAll("\n", "\r"))?.(
+        "Questionnaire.item[1].item[0].linkId",
+      ),
+    ).toEqual(range);
   });
 
-  it("names nothing outside items or for text that is not JSON", () => {
-    expect(itemLinkId(text, "Questionnaire.language")).toBeUndefined();
-    expect(itemLinkId(text, "Questionnaire.item[7]")).toBeUndefined();
-    expect(itemLinkId(text, "QuestionnaireResponse.item[0]")).toBeUndefined();
-    expect(itemLinkId("{", "Questionnaire.item[0]")).toBeUndefined();
-    expect(itemLinkId(text, "")).toBeUndefined();
-  });
-});
-
-describe("linkIdRange", () => {
-  it("selects the exact linkId member, escaping its text", () => {
-    const range = linkIdRange(text, 'say "hi"');
-    expect(range).toBeDefined();
-    const [start, end] = range ?? [0, 0];
-    expect(text.slice(start, end)).toBe('"linkId": "say \\"hi\\""');
-    const dotted = linkIdRange(text, "group.1") ?? [0, 0];
-    expect(text.slice(...dotted)).toBe('"linkId": "group.1"');
-    expect(linkIdRange(text, "groupX1")).toBeUndefined();
-  });
-
-  it("ignores member-like text inside a string value", () => {
-    const tricky =
-      '{"text": "\\"linkId\\": \\"x\\"", "item": [{"linkId": "x"}]}';
-    const [start, end] = linkIdRange(tricky, "x") ?? [0, 0];
-    expect(start).toBe(tricky.indexOf('{"linkId"') + 1);
-    expect(tricky.slice(start, end)).toBe('"linkId": "x"');
+  it("rejects ambiguous, unsupported, absent and malformed paths", () => {
+    const locate = questionnaireDiagnosticLocations(text);
+    expect(locate?.("Questionnaire.item[7]")).toBeUndefined();
+    expect(
+      locate?.("Questionnaire.item.where(linkId='repeated')"),
+    ).toBeUndefined();
+    expect(locate?.("QuestionnaireResponse.item[0]")).toBeUndefined();
+    expect(
+      questionnaireDiagnosticLocations('{"status":"active","status":"draft"}'),
+    ).toBeUndefined();
+    expect(questionnaireDiagnosticLocations("{")).toBeUndefined();
   });
 });

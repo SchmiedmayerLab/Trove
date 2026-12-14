@@ -79,7 +79,7 @@ struct ClinicalRecordRepresentationTests {
                         original, sourceID: fixture.source.id, targets: targets, installation: fixture.installation
                     )
                     #expect(replay == first)
-                case "audit": try await app.db.schema("audit_events").delete()
+                case "audit": try await TestDatabase.rejectAuditInserts(on: app.db)
                 default: break
                 }
                 await #expect(throws: (any Error).self) {

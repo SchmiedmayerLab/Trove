@@ -22,7 +22,7 @@ enum QuestionnaireScenarios {
     }
 
     /// The identity of these evaluation rules. The shared scenario fixtures name the identity they were written for.
-    static let evaluator = "trove-questionnaire-scenarios-1"
+    static let evaluator = "trove-questionnaire-scenarios-2"
     static let maximumInstances = 5_000
 
     static func evaluate(

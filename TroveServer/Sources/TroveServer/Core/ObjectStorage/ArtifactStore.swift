@@ -33,6 +33,20 @@ struct ArtifactStore: Sendable {
         return count
     }
 
+    private static func studyReference(
+        _ body: HTTPBody, digest: String, purpose: ArtifactReference.Purpose, ownerID: UUID, scope: StudyArtifactScope
+    ) throws -> ArtifactReference {
+        guard purpose != .recording else { throw ServerError.badRequest("Recordings require participant source ownership") }
+        return ArtifactReference(
+            id: UUID(),
+            ownerID: ownerID,
+            purpose: purpose,
+            digest: digest,
+            byteCount: try Self.byteCount(of: body, maximumBytes: purpose.maximumBytes),
+            scope: .study(scope)
+        )
+    }
+
     private static func verified(_ bytes: Data, _ reference: ArtifactReference) throws -> Data {
         guard bytes.count == reference.byteCount, digest(bytes) == reference.digest else {
             throw ServerError.internalServerError("Accepted artifact integrity check failed")
@@ -53,16 +67,20 @@ struct ArtifactStore: Sendable {
     func stage(
         _ body: HTTPBody, digest: String, purpose: ArtifactReference.Purpose, ownerID: UUID, scope: StudyArtifactScope, now: Date = Date()
     ) async throws -> ArtifactReference {
-        guard purpose != .recording else { throw ServerError.badRequest("Recordings require participant source ownership") }
-        let reference = ArtifactReference(
-            id: UUID(),
-            ownerID: ownerID,
-            purpose: purpose,
-            digest: digest,
-            byteCount: try Self.byteCount(of: body, maximumBytes: purpose.maximumBytes),
-            scope: .study(scope)
-        )
+        let reference = try Self.studyReference(body, digest: digest, purpose: purpose, ownerID: ownerID, scope: scope)
         return try await stage(body, reference: reference, now: now)
+    }
+
+    /// Use the transaction that authorized this study artifact. Upload after that transaction commits.
+    func reserveStudyArtifact(
+        _ data: Data, purpose: ArtifactReference.Purpose, scope: StudyArtifactScope, now: Date
+    ) async throws -> ArtifactReference {
+        guard database.inTransaction else { throw Failure.transactionRequired }
+        let reference = try Self.studyReference(
+            HTTPBody(data), digest: Self.digest(data), purpose: purpose, ownerID: scope.studyID, scope: scope
+        )
+        try await saveReservation(reference, now: now)
+        return reference
     }
 
     /// Stores transport bytes only. A ready object is not an accepted clinical record or a study disclosure grant.
@@ -85,15 +103,30 @@ struct ArtifactStore: Sendable {
 
     private func stage(_ body: HTTPBody, reference: ArtifactReference, now: Date) async throws -> ArtifactReference {
         guard !database.inTransaction else { throw Failure.operationInsideTransaction }
+        // Commit the recovery locator before any request can reach object storage.
+        try await saveReservation(reference, now: now)
+        return try await uploadReserved(body, reference: reference)
+    }
+
+    private func saveReservation(_ reference: ArtifactReference, now: Date) async throws {
         let digest = reference.digest
         guard digest.utf8.count == 64, digest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
             throw ServerError.badRequest("Artifact requires a lowercase SHA-256 digest")
         }
         try Task.checkCancellation()
         let record = StoredArtifact(reference: reference, expiresAt: now.addingTimeInterval(3600))
-        // Commit the recovery locator before any request can reach object storage.
         try await record.save(on: database)
-        return try await uploadReserved(body, reference: reference)
+    }
+
+    /// Uploads the archive bytes associated with a committed study reservation.
+    func uploadReservedStudyArtifact(_ data: Data, reference: ArtifactReference) async throws {
+        guard !database.inTransaction else { throw Failure.operationInsideTransaction }
+        guard case .study = reference.scope, reference.purpose != .recording,
+              data.count == reference.byteCount, Self.digest(data) == reference.digest,
+              try await hasReservation(for: reference) else {
+            throw ServerError.conflict("Study artifact upload reservation is unavailable")
+        }
+        _ = try await uploadReserved(HTTPBody(data), reference: reference)
     }
 
     /// The recording transfer transaction commits this exact recovery row before streaming begins.
@@ -101,12 +134,19 @@ struct ArtifactStore: Sendable {
         guard !database.inTransaction else { throw Failure.operationInsideTransaction }
         guard reference.purpose == .recording,
               try Self.byteCount(of: body, maximumBytes: reference.byteCount) == reference.byteCount,
-              let record = try await StoredArtifact.find(reference.id, on: database), record.state == .staging,
-              record.expiresAt > Date(), record.ownerID == reference.ownerID, record.digest == reference.digest,
-              record.byteCount == reference.byteCount, try record.reference().scope == reference.scope else {
+              try await hasReservation(for: reference) else {
             throw ServerError.conflict("Recording upload reservation is unavailable")
         }
         _ = try await uploadReserved(body, reference: reference)
+    }
+
+    private func hasReservation(for reference: ArtifactReference) async throws -> Bool {
+        guard let record = try await StoredArtifact.find(reference.id, on: database), record.state == .staging,
+              record.expiresAt > Date(), record.ownerID == reference.ownerID, record.purpose == reference.purpose,
+              record.digest == reference.digest, record.byteCount == reference.byteCount else {
+            return false
+        }
+        return try record.reference().scope == reference.scope
     }
 
     private func uploadReserved(_ body: HTTPBody, reference: ArtifactReference) async throws -> ArtifactReference {

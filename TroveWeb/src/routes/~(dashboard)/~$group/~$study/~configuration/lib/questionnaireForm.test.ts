@@ -10,6 +10,7 @@ import {
   questionnaireInput,
   isStaleValidation,
   shownValidation,
+  validationMatchesQuestionnaire,
 } from "./questionnaireForm";
 
 const fixtures = resolve(
@@ -82,5 +83,42 @@ describe("isStaleValidation", () => {
     expect(isStaleValidation(result, "revision-1", false)).toBe(false);
     expect(isStaleValidation(result, "revision-2", true)).toBe(false);
     expect(isStaleValidation(undefined, "revision-2", false)).toBe(false);
+  });
+});
+
+describe("validationMatchesQuestionnaire", () => {
+  const text =
+    '{"resourceType":"Questionnaire","item":[{"initial":[{"valueDecimal":1.50}]}]}';
+  const component = {
+    id: "questionnaire-1",
+    sha256: "a".repeat(64),
+    data: { questionnaire: text },
+  };
+  const result = { componentId: component.id, sha256: component.sha256 };
+
+  it("requires the matching saved component, digest and exact form text", () => {
+    expect(validationMatchesQuestionnaire(result, component, text)).toBe(true);
+    expect(
+      validationMatchesQuestionnaire(
+        result,
+        component,
+        text.replace("1.50", "1.5"),
+      ),
+    ).toBe(false);
+    expect(
+      validationMatchesQuestionnaire(
+        { ...result, sha256: "b".repeat(64) },
+        component,
+        text,
+      ),
+    ).toBe(false);
+    expect(
+      validationMatchesQuestionnaire(
+        { ...result, componentId: "questionnaire-2" },
+        component,
+        text,
+      ),
+    ).toBe(false);
+    expect(validationMatchesQuestionnaire(result, undefined, text)).toBe(false);
   });
 });
