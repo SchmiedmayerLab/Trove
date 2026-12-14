@@ -6,6 +6,7 @@
 import hashlib
 import json
 import io
+from contextlib import redirect_stderr
 from email.message import Message
 import tempfile
 import socketserver
@@ -284,6 +285,25 @@ class QuestionnaireResponseValidationTests(unittest.TestCase):
             with self.subTest(error=type(error).__name__), patch.object(self.validator, "pair_outcomes", side_effect=error):
                 status, response = self.validator.validate_questionnaire_response(self.raw())
                 self.assertEqual((status, response["status"], response["diagnostics"]), (503, "unavailable", []))
+
+    def test_pair_timeout_and_restore_failure_log_only_fixed_classifications(self):
+        self.configure_pair_engine()
+        self.validator.engine.ready = False
+        self.validator.engine.start.side_effect = OSError("fixture-exception-detail")
+        response = dict(json.loads(self.response), id="fixture-payload-marker")
+        raw = self.raw(response=json.dumps(response).encode())
+        timeout = subprocess.TimeoutExpired(["java", "fixture-command-marker"], worker.TIMEOUT,
+                                            output=b"fixture-java-output", stderr=b"fixture-java-error")
+        logs = io.StringIO()
+        reply = Mock()
+        with patch.object(worker.subprocess, "run", side_effect=timeout), redirect_stderr(logs):
+            self.validator.respond(worker.ROUTES[2], raw, reply)
+        reply.assert_called_once_with(503, self.validator.report(raw, "questionnaire-response", "unavailable")[1])
+        self.validator.engine.start.assert_called_once()
+        pair, restore = logs.getvalue().splitlines()
+        self.assertRegex(pair, r"^Validator pair stage=validate outcome=child-timeout elapsed_ms=\d+ child_ms=\d+$")
+        self.assertRegex(restore, r"^Validator pair stage=restore-engine outcome=failed elapsed_ms=\d+$")
+        self.assertNotIn(hashlib.sha256(raw).hexdigest(), logs.getvalue())
 
     def test_private_pair_uses_the_same_redaction(self):
         secret, findings = private_text_issues("QuestionnaireResponse")

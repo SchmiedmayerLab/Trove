@@ -191,8 +191,9 @@ if ! jq --exit-status --slurpfile proposal "$work/proposal.json" \
     '.candidate.validation == "valid"
      and (.candidate.evidence | length) == ($proposal[0].scenarios | length)
      and all(.candidate.evidence[]; .status == "valid" and .behaviorMatched)' \
-    "$work/reviewed.json" > /dev/null; then
-    jq '.candidate | {validation, diagnostics, evidence}' "$work/reviewed.json" >&2
+    "$work/reviewed.json" > /dev/null 2>&1; then
+    jq --compact-output --slurp --from-file TroveInfrastructure/authoring/candidate-failure.jq \
+        "$work/reviewed.json" >&2 2>/dev/null || echo '{"validation":"unknown","scenarios":[]}' >&2
     echo "FAIL: the candidate did not pass the pinned validator and scenario review" >&2
     exit 1
 fi

@@ -433,6 +433,21 @@ def private_checks_unavailable(outcome, ignored=frozenset()):
     return False
 
 
+def elapsed_ms(started):
+    return max(0, min(3_600_000, int((time.monotonic() - started) * 1000)))
+
+
+def log_pair_stage(stage, outcome, started, child_ms=None):
+    """Write fixed classifications and elapsed time, without request or JVM output."""
+    line = f"Validator pair stage={stage} outcome={outcome} elapsed_ms={elapsed_ms(started)}"
+    if child_ms is not None:
+        line += f" child_ms={child_ms}"
+    try:
+        print(line, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
 class Engine:
     """One loopback-only official engine; no client-selected routes or configuration."""
 
@@ -613,14 +628,14 @@ class Validator:
 
         One validation at a time: the response route stops the shared engine, so no other validation may
         use it until it is started again. The HTTP server is single-threaded as well; this does not rely on it.
-        The result is delivered before the restart, so a client never waits for the engine to start.
+        The current result is delivered before the restart. A later request can wait for restoration.
         """
         with VALIDATION_LOCK:
             try:
                 deliver(*self.route(path)(raw))
             finally:
                 if restore and not self.engine.ready:
-                    self.restart_engine()
+                    self.restart_engine(report_timing=path == ROUTES[2])
 
     def response(self, raw, valid=False, code=None):
         result = {
@@ -861,48 +876,85 @@ class Validator:
         The reusable engine is stopped first so that both Java processes never share the memory limit;
         `respond` starts it again after the result is delivered.
         """
-        self.engine.close()
+        started = time.monotonic()
+        try:
+            self.engine.close()
+        except (OSError, subprocess.SubprocessError):
+            log_pair_stage("stop-engine", "failed", started)
+            raise
         return self.run_pair(documents)
 
-    def restart_engine(self):
+    def restart_engine(self, report_timing=False):
         """Start the reusable engine; on failure the next request starts it, and `/health` reports it unready."""
+        started = time.monotonic()
+        outcome = "failed"
         try:
             self.engine.start()
+            outcome = "ready"
         except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError):
             pass
+        finally:
+            if report_timing:
+                log_pair_stage("restore-engine", outcome, started)
 
     def run_pair(self, documents):
-        if self.terminology is not None:
-            self.terminology.require_ready()
-        with tempfile.TemporaryDirectory(prefix="validator-pair-") as directory:
-            paths = [Path(directory) / "1-questionnaire.json", Path(directory) / "2-response.json"]
-            for path, document in zip(paths, documents):
-                path.write_bytes(document)
-            output = Path(directory) / "outcome.json"
-            command = self.engine.command(tuple(map(str, paths)), output)
-            result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    preexec_fn=bound_child_output, timeout=TIMEOUT, check=False, env=self.engine.child_environment())
-            if result.returncode not in (0, 1) or not output.is_file() or output.is_symlink():
-                raise ValueError("Validator result unavailable")
-            with output.open("rb") as file:
-                value = strict_json(file.read(MAX_OUTCOME + 1), maximum=MAX_OUTCOME)
-            entries = value.get("entry") if isinstance(value, dict) and value.get("resourceType") == "Bundle" else None
-            if not isinstance(entries, list) or len(entries) != 2 or not all(isinstance(entry, dict) for entry in entries):
-                raise ValueError("Validator result unavailable")
-            outcomes = [entry.get("resource") for entry in entries]
-            if not all(
-                isinstance(outcome, dict) and outcome.get("resourceType") == "OperationOutcome" and outcome_has_valid_issues(outcome)
-                and [extension.get("valueString") for extension in outcome.get("extension", [])
-                     if isinstance(extension, dict) and extension.get("url") == FILE_EXTENSION] == [str(path)]
-                for outcome, path in zip(outcomes, paths)
-            ):
-                raise ValueError("Validator result unavailable")
-            errors = any(issue["severity"] in ("fatal", "error") for outcome in outcomes for issue in outcome["issue"])
-            if result.returncode == 1 and not errors:
-                raise ValueError("Validator result unavailable")
+        started = time.monotonic()
+        child_ms = None
+        classification = "preparation-failed"
+        try:
             if self.terminology is not None:
                 self.terminology.require_ready()
+            with tempfile.TemporaryDirectory(prefix="validator-pair-") as directory:
+                paths = [Path(directory) / "1-questionnaire.json", Path(directory) / "2-response.json"]
+                for path, document in zip(paths, documents):
+                    path.write_bytes(document)
+                output = Path(directory) / "outcome.json"
+                command = self.engine.command(tuple(map(str, paths)), output)
+                child_started = time.monotonic()
+                classification = "child-launch-failed"
+                try:
+                    result = subprocess.run(
+                        command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        preexec_fn=bound_child_output, timeout=TIMEOUT, check=False, env=self.engine.child_environment(),
+                    )
+                except subprocess.TimeoutExpired:
+                    classification = "child-timeout"
+                    raise
+                finally:
+                    child_ms = elapsed_ms(child_started)
+                if result.returncode not in (0, 1):
+                    classification = "child-signaled" if result.returncode < 0 else "child-exit-failed"
+                    raise ValueError("Validator result unavailable")
+                classification = "outcome-missing"
+                if not output.is_file() or output.is_symlink():
+                    raise ValueError("Validator result unavailable")
+                classification = "outcome-rejected"
+                with output.open("rb") as file:
+                    value = strict_json(file.read(MAX_OUTCOME + 1), maximum=MAX_OUTCOME)
+                entries = value.get("entry") if isinstance(value, dict) and value.get("resourceType") == "Bundle" else None
+                if not isinstance(entries, list) or len(entries) != 2 or not all(isinstance(entry, dict) for entry in entries):
+                    raise ValueError("Validator result unavailable")
+                outcomes = [entry.get("resource") for entry in entries]
+                if not all(
+                    isinstance(outcome, dict) and outcome.get("resourceType") == "OperationOutcome"
+                    and outcome_has_valid_issues(outcome)
+                    and [extension.get("valueString") for extension in outcome.get("extension", [])
+                         if isinstance(extension, dict) and extension.get("url") == FILE_EXTENSION] == [str(path)]
+                    for outcome, path in zip(outcomes, paths)
+                ):
+                    raise ValueError("Validator result unavailable")
+                errors = any(issue["severity"] in ("fatal", "error") for outcome in outcomes for issue in outcome["issue"])
+                if result.returncode == 1 and not errors:
+                    classification = "outcome-exit-mismatch"
+                    raise ValueError("Validator result unavailable")
+                if self.terminology is not None:
+                    classification = "terminology-unavailable"
+                    self.terminology.require_ready()
+                classification = "temporary-files-cleanup-failed"
+            classification = "outcomes-received"
             return outcomes
+        finally:
+            log_pair_stage("validate", classification, started, child_ms)
 
 
 def pair_documents(raw):
