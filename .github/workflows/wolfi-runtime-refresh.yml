@@ -114,13 +114,16 @@ jobs:
                 { path: "TroveInfrastructure/validator/manifest.json", mode: "100644", type: "blob", sha: $manifest }
               ] }' | gh api "repos/$REPOSITORY/git/trees" --input - --jq .sha)"
           [[ "$tree" =~ ^[0-9a-f]{40}$ ]]
-          number="$(gh pr list --repo "$REPOSITORY" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
-          if current="$(gh api "repos/$REPOSITORY/commits/$BRANCH" --jq '[.commit.tree.sha, (.parents | map(.sha) | join(" "))] | join(" ")' 2>/dev/null)" \
-            && [ "$current" = "$tree $BASE_SHA" ] && [ -n "$number" ]; then
-            echo "The open maintenance pull request already holds this change on the current default branch." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          if [ "${current:-}" != "$tree $BASE_SHA" ]; then
+          number="$(gh api --method GET "repos/$REPOSITORY/pulls" -f state=open -f head="${REPOSITORY%/*}:$BRANCH" \
+            | jq -r --arg repo "$REPOSITORY" --arg branch "$BRANCH" --arg base "$DEFAULT_BRANCH" '
+              map(select(.head.repo.full_name == $repo and .head.ref == $branch))
+              | if length == 0 then empty
+                elif length == 1 and .[0].base.repo.full_name == $repo and .[0].base.ref == $base then .[0].number
+                else error("Unexpected maintenance pull request") end
+            ')"
+          current="$(gh api "repos/$REPOSITORY/commits/$BRANCH" --jq '[.sha, .commit.tree.sha, (.parents | map(.sha) | join(" "))] | join(" ")' 2>/dev/null || true)"
+          read -r commit previous_tree previous_parents <<< "$current"
+          if [ "$previous_tree $previous_parents" != "$tree $BASE_SHA" ]; then
             commit="$(jq -n --arg tree "$tree" --arg parent "$BASE_SHA" --rawfile changes "$RUNNER_TEMP/changes.md" \
               '{ message: ("Update the Wolfi runtime base and validator packages\n\n" + $changes), tree: $tree, parents: [$parent] }' \
               | gh api "repos/$REPOSITORY/git/commits" --input - --jq .sha)"
@@ -135,9 +138,8 @@ jobs:
           {
             echo "### :recycle: Current situation & Problem"
             echo
-            echo "Security fixes in the Wolfi base image and the validator runtime packages reach the images only when their pins move. This pull request moves them to the current builds:"
-            echo
-            cat "$RUNNER_TEMP/changes.md"
+            echo "This pull request updates the Wolfi base and validator runtime package pins to pick up security fixes."
+            echo "The current commit message records the exact version changes."
             echo
             echo "### :gear: Release Notes"
             echo
@@ -155,12 +157,36 @@ jobs:
             echo "By creating and submitting this pull request, you agree to follow our [Code of Conduct](https://github.com/SchmiedmayerLab/.github/blob/main/CODE_OF_CONDUCT.md) and [Contributing Guidelines](https://github.com/SchmiedmayerLab/.github/blob/main/CONTRIBUTING.md):"
             echo "- [x] I agree to follow the [Code of Conduct](https://github.com/SchmiedmayerLab/.github/blob/main/CODE_OF_CONDUCT.md) and [Contributing Guidelines](https://github.com/SchmiedmayerLab/.github/blob/main/CONTRIBUTING.md)."
           } > "$RUNNER_TEMP/body.md"
-          if [ -n "$number" ]; then
-            gh pr edit "$number" --repo "$REPOSITORY" --body-file "$RUNNER_TEMP/body.md"
-          else
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          check_branch() {
+            local head
+            head="$(gh api "repos/$REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)"
+            if [ "$head" != "$commit" ]; then
+              echo "The maintenance branch changed during verification." >&2
+              exit 1
+            fi
+          }
+          check_branch
+          if [ -z "$number" ]; then
             gh pr create --repo "$REPOSITORY" --head "$BRANCH" --base "$DEFAULT_BRANCH" \
               --title "Update the Wolfi runtime base and validator packages" --body-file "$RUNNER_TEMP/body.md"
           fi
           for workflow in build-and-test.yml repository-standards.yml codeql.yml static-analysis.yml; do
-            gh workflow run "$workflow" --repo "$REPOSITORY" --ref "$BRANCH"
+            run="$(gh run list --repo "$REPOSITORY" --workflow "$workflow" --branch "$BRANCH" \
+              --commit "$commit" --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+            if [ -z "$run" ]; then
+              check_branch
+              run="$(gh api --method POST "repos/$REPOSITORY/actions/workflows/$workflow/dispatches" \
+                -H 'X-GitHub-Api-Version: 2026-03-10' -f ref="$BRANCH" --jq .workflow_run_id)"
+              if [[ ! "$run" =~ ^[0-9]+$ ]]; then
+                echo "Dispatch did not return a run ID for $workflow." >&2
+                exit 1
+              fi
+              dispatched="$(gh api "repos/$REPOSITORY/actions/runs/$run" --jq '[.head_sha, .head_branch, .event] | join(" ")')"
+              if [ "$dispatched" != "$commit $BRANCH workflow_dispatch" ]; then
+                echo "Run $run did not start for the expected maintenance commit." >&2
+                exit 1
+              fi
+            fi
           done
+          check_branch
