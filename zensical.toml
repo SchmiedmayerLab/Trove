@@ -22,6 +22,7 @@ nav = [
     { "Data and Architecture" = "Data-and-Platform-Architecture.md" },
     { "Applications and Integrations" = "Applications-and-Integrations.md" },
     { "Provider Collection" = "Provider-Collection.md" },
+    { "Collection Coverage" = "Collection-Coverage.md" },
   ] },
   { "Contribute" = [
     { "Engineering and Verification" = "Engineering-and-Verification.md" },
