@@ -11,6 +11,7 @@ import Foundation
 import Grove
 import GroveAccount
 import GroveKeychainStorage
+import TroveAPIClient
 import UIKit
 
 
@@ -35,6 +36,11 @@ import UIKit
 /// ```
 @MainActor
 public final class KeycloakAccountService: AccountService {
+    private struct StoredSession: Codable {
+        let authState: Data
+        let registrationOwner: String?
+    }
+
     private static let supportedKeys = AccountKeyCollection { \.accountId; \.userId; \.keycloakAccountConsole }
     private static let keychainTag = CredentialsTag.genericPassword(forService: "org.troveplatform.app.keycloak.authState")
     private static let keychainUsername = "authState"
@@ -51,12 +57,17 @@ public final class KeycloakAccountService: AccountService {
     public let keycloakConfiguration: KeycloakConfiguration
 
     private var authState: OIDAuthState?
+    private var registrationOwner: String?
+    private let sessionDeletion = KeycloakSessionDeletion()
     private var authStateObserver: KeycloakAuthStateObserver?
-    private var session: OIDExternalUserAgentSession?
     private let lifecycle = KeycloakSessionLifecycle()
 
     /// Observed through the lifecycle object; refreshes do not change the session identity.
     var sessionSnapshot: KeycloakSessionSnapshot? { lifecycle.snapshot }
+    var retainedSessionRestoration: KeycloakSessionLifecycle.Restoration { lifecycle.restoration }
+    var logoutWarning: KeycloakAccountError? { sessionDeletion.warning }
+
+    var collectionFence: ParticipantCollectionRefresh.SessionFence { lifecycle.collectionFence }
 
     public init(configuration: KeycloakConfiguration) {
         let signInView = KeycloakSignInView()
@@ -95,8 +106,7 @@ public final class KeycloakAccountService: AccountService {
     public func configure() {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--reset-authentication-state") {
-            authState = nil
-            try? clearState()
+            clearFailedSession(generation: lifecycle.generation)
         }
         #endif
 
@@ -108,7 +118,12 @@ public final class KeycloakAccountService: AccountService {
         Task { [weak self] in
             let unlocked = NotificationCenter.default.notifications(named: UIApplication.protectedDataDidBecomeAvailableNotification)
             await self?.restoreSession(generation: generation)
-            for await _ in unlocked { await self?.restoreSession(generation: generation) }
+            for await _ in unlocked {
+                guard let self else {
+                    return
+                }
+                await self.restoreSession(generation: generation)
+            }
         }
     }
 
@@ -117,12 +132,15 @@ public final class KeycloakAccountService: AccountService {
     public func signIn() async throws { try await authorize(register: false) }
     public func signUp() async throws { try await authorize(register: true) }
 
-    public func logout() async throws {
+    public func logout() async {
         // Local-only logout: the sign-in flow uses an ephemeral web session (see `authorize`),
         // so no Keycloak SSO cookie is persisted and there is nothing to clear in the browser.
-        invalidateSession()
-        account.removeUserDetails()
-        try clearState()
+        // The root presents any storage failure after the account sheet disappears.
+        try? discardRetainedSession()
+    }
+
+    func dismissLogoutWarning() {
+        sessionDeletion.dismissWarning()
     }
 
     public func delete() async throws { throw KeycloakAccountError.deletionUnsupported }
@@ -150,14 +168,20 @@ public final class KeycloakAccountService: AccountService {
     }
 
     func validateSession(_ snapshot: KeycloakSessionSnapshot) throws {
+        if CollectionRefreshDeadline.instant != nil { try CollectionRefreshDeadline.check() }
         try lifecycle.validate(snapshot)
         guard let state = authState, identityDetails(state: state, isNew: false)?.accountId == snapshot.subject else {
             throw CancellationError()
         }
         guard state.isAuthorized else {
-            clearFailedSession(generation: snapshot.generation)
-            throw KeycloakAccountError.notSignedIn
+            throw clearFailedSession(generation: snapshot.generation) ?? .notSignedIn
         }
+    }
+
+    /// A protected command received a 401. Only its initiating session can be cleared.
+    func requireReauthentication(for snapshot: KeycloakSessionSnapshot) throws {
+        try lifecycle.validate(snapshot)
+        try discardRetainedSession()
     }
 
     func token(for snapshot: KeycloakSessionSnapshot) async throws -> String {
@@ -199,28 +223,29 @@ public final class KeycloakAccountService: AccountService {
         guard let agent = OIDExternalUserAgentIOS(presenting: presenter, prefersEphemeralSession: true) else {
             throw KeycloakAccountError.couldNotStartSession
         }
-        invalidateSession()
-        account.removeUserDetails()
+        try discardRetainedSession()
         let generation = lifecycle.generation
         do {
-            try clearState()
             let state: OIDAuthState = try await lifecycle.perform(for: generation) {
-                try await withCheckedThrowingContinuation { continuation in
-                    session = OIDAuthState.authState(byPresenting: request, externalUserAgent: agent) { state, error in
+                try lifecycle.requireGeneration(generation)
+                return try await withCheckedThrowingContinuation { continuation in
+                    let browser: OIDExternalUserAgentSession? = OIDAuthState.authState(
+                        byPresenting: request, externalUserAgent: agent
+                    ) { state, error in
                         if let state {
                             continuation.resume(returning: state)
                         } else {
                             continuation.resume(throwing: error ?? KeycloakAccountError.invalidCallback)
                         }
                     }
+                    lifecycle.cancelAuthorization = { browser?.cancel() }
                 }
             }
-            session = nil
             try install(state, generation: generation)
-            try saveState(state)
+            try storeNewState(state)
             try await publishDetails(state: state, isNew: register, generation: generation)
         } catch {
-            clearFailedSession(generation: generation)
+            if let cleanupError = clearFailedSession(generation: generation) { throw cleanupError }
             throw Self.sanitizedAuthorizationError(error)
         }
     }
@@ -236,32 +261,15 @@ public final class KeycloakAccountService: AccountService {
 
     // MARK: - Details
 
-    private func restoreSession(generation: UUID) async {
-        guard lifecycle.generation == generation, sessionSnapshot == nil else {
+    func retryLoadingProfile(for snapshot: KeycloakSessionSnapshot) async {
+        guard sessionSnapshot == snapshot, let state = authState, let details = account.details,
+              details.accountId == snapshot.subject, details.isIncomplete else {
             return
         }
-        let state: OIDAuthState
-        do {
-            guard let retained = try loadState() else {
-                return
-            }
-            state = retained
-        } catch {
-            // A locked or unavailable keychain is not evidence of logout or corrupt credentials.
-            // The protected-data notification retries restoration after the first device unlock.
-            return
-        }
-        do {
-            try install(state, generation: generation)
-            // Restore the known account without requiring a live access token. Profile retrieval
-            // runs independently; requests still refresh and validate tokens before network access.
-            try await publishDetails(state: state, isNew: false, generation: generation)
-        } catch {
-            clearFailedSession(generation: generation)
-        }
+        try? await publishDetails(state: state, isNew: details.isNewUser, generation: snapshot.generation, onlyIfComplete: true)
     }
 
-    private func publishDetails(state: OIDAuthState, isNew: Bool, generation: UUID) async throws {
+    private func publishDetails(state: OIDAuthState, isNew: Bool, generation: UUID, onlyIfComplete: Bool = false) async throws {
         try lifecycle.requireGeneration(generation)
         guard var details = identityDetails(state: state, isNew: isNew) else {
             return
@@ -277,6 +285,10 @@ public final class KeycloakAccountService: AccountService {
         }
         try lifecycle.requireGeneration(generation)
         try Task.checkCancellation()
+        // The provider publishes a fresh update once the pending profile read succeeds.
+        guard !onlyIfComplete || (!extra.isIncomplete && account.details?.isIncomplete == true) else {
+            return
+        }
         details.add(contentsOf: extra)
         account.supplyUserDetails(details)
     }
@@ -306,27 +318,75 @@ public final class KeycloakAccountService: AccountService {
 
 
 extension KeycloakAccountService {
-    private func install(_ state: OIDAuthState, generation: UUID) throws {
+    private func restoreSession(generation: UUID) async {
+        let retained: StoredSession
+        do {
+            guard try sessionDeletion.shouldRestore(lifecycle, generation: generation, delete: deleteState) else {
+                return
+            }
+            guard let stored = try readState() else {
+                lifecycle.finishRestorationWithoutSession(for: generation)
+                return
+            }
+            retained = stored
+        } catch {
+            // Retry when protected data becomes available.
+            return
+        }
+        do {
+            guard let state = try NSKeyedUnarchiver.unarchivedObject(ofClass: OIDAuthState.self, from: retained.authState) else {
+                lifecycle.finishRestorationWithoutSession(for: generation)
+                return
+            }
+            try install(state, generation: generation, restoring: true)
+            registrationOwner = retained.registrationOwner
+            // Restore the known account without requiring a live access token. Profile retrieval
+            // runs independently; requests still refresh and validate tokens before network access.
+            try await publishDetails(state: state, isNew: false, generation: generation)
+        } catch {
+            clearFailedSession(generation: generation)
+        }
+    }
+
+    func retainedRegistrationOwner() throws -> String? {
+        if sessionSnapshot != nil {
+            return registrationOwner
+        }
+        guard lifecycle.restoration == .pending else {
+            return nil
+        }
+        return try sessionDeletion.loadRetained(readState)?.registrationOwner
+    }
+
+    func confirmRegistrationOwner(_ owner: String, for snapshot: KeycloakSessionSnapshot) throws {
+        try validateSession(snapshot)
+        guard registrationOwner != owner else {
+            return
+        }
+        guard let authState else { throw KeycloakAccountError.notSignedIn }
+        try saveState(authState, registrationOwner: owner)
+        registrationOwner = owner
+    }
+
+    private func install(_ state: OIDAuthState, generation: UUID, restoring: Bool = false) throws {
         try lifecycle.requireGeneration(generation)
         try KeycloakAuthStateBinding.validate(state, configuration: keycloakConfiguration)
         guard let identity = identityDetails(state: state, isNew: false) else {
             throw KeycloakAccountError.missingIDToken
         }
+        try lifecycle.install(subject: identity.accountId, issuer: keycloakConfiguration.issuer, for: generation, restoring: restoring)
         authState = state
-        try lifecycle.install(subject: identity.accountId, issuer: keycloakConfiguration.issuer, for: generation)
         let observer = KeycloakAuthStateObserver { [weak self] in self?.persistAuthState(for: generation) }
         authStateObserver = observer
         state.stateChangeDelegate = observer
     }
 
     private func invalidateSession() {
+        registrationOwner = nil
         lifecycle.invalidate()
         authState?.stateChangeDelegate = nil
         authStateObserver = nil
         authState = nil
-        let previous = session
-        session = nil
-        previous?.cancel()
     }
 
     /// AppAuth may finish a refresh after its awaiting task was cancelled. Persist rotation and
@@ -344,30 +404,62 @@ extension KeycloakAccountService {
         try? saveState(state)
     }
 
-    private func clearFailedSession(generation: UUID) {
+    @discardableResult
+    private func clearFailedSession(generation: UUID) -> KeycloakAccountError? {
         guard lifecycle.generation == generation else {
-            return
+            return nil
         }
-        invalidateSession()
-        account.removeUserDetails()
-        try? clearState()
+        do {
+            try discardRetainedSession()
+            return nil
+        } catch {
+            return error
+        }
     }
 
-    private func loadState() throws -> OIDAuthState? {
-        guard let stored = try keychain.retrieveCredentials(withUsername: Self.keychainUsername, for: Self.keychainTag),
-              let data = Data(base64Encoded: stored.password) else { return nil }
-        return try NSKeyedUnarchiver.unarchivedObject(ofClass: OIDAuthState.self, from: data)
+    private func discardRetainedSession() throws(KeycloakAccountError) {
+        try sessionDeletion.discard(invalidate: {
+            invalidateSession()
+            account.removeUserDetails()
+        }, delete: deleteState)
+    }
+
+    private func readState() throws -> StoredSession? {
+        guard let stored = try keychain.retrieveCredentials(withUsername: Self.keychainUsername, for: Self.keychainTag) else {
+            return nil
+        }
+        if let retained = try? JSONDecoder().decode(StoredSession.self, from: Data(stored.password.utf8)) {
+            return retained
+        }
+        // Sessions written before registration confirmation contain a base64-encoded AppAuth archive.
+        return Data(base64Encoded: stored.password).map { StoredSession(authState: $0, registrationOwner: nil) }
     }
 
     private func saveState(_ state: OIDAuthState) throws {
-        let data = try NSKeyedArchiver.archivedData(withRootObject: state, requiringSecureCoding: true)
+        try saveState(state, registrationOwner: registrationOwner)
+    }
+
+    private func saveState(_ state: OIDAuthState, registrationOwner: String?) throws {
+        let value = try encodedState(state, registrationOwner: registrationOwner)
+        try keychain.updatePassword(value, withUsername: Self.keychainUsername, for: Self.keychainTag)
+    }
+
+    private func storeNewState(_ state: OIDAuthState) throws {
+        let value = try encodedState(state, registrationOwner: nil)
         try keychain.store(
-            Credentials(username: Self.keychainUsername, password: data.base64EncodedString()),
-            for: Self.keychainTag
+            Credentials(username: Self.keychainUsername, password: value),
+            for: Self.keychainTag,
+            replaceDuplicates: false
         )
     }
 
-    private func clearState() throws {
+    private func encodedState(_ state: OIDAuthState, registrationOwner: String?) throws -> String {
+        let data = try NSKeyedArchiver.archivedData(withRootObject: state, requiringSecureCoding: true)
+        let retained = try JSONEncoder().encode(StoredSession(authState: data, registrationOwner: registrationOwner))
+        return String(decoding: retained, as: UTF8.self)
+    }
+
+    private func deleteState() throws {
         try keychain.deleteCredentials(withUsername: Self.keychainUsername, for: Self.keychainTag)
     }
 }

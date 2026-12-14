@@ -12,9 +12,10 @@ import GroveSensorKit
 import HealthKit
 import TroveAPIClient
 import TroveHealthKit
+import TroveSensorKit
 
 
-/// One serialized operation with a captured account. The model owns cancellation and journal exclusion.
+/// One native collection operation with a captured account.
 @MainActor
 struct HealthDataSession {
     let api: TroveAPIModule
@@ -22,13 +23,24 @@ struct HealthDataSession {
     let sensorKit: GroveSensorKit.SensorKit
     let session: KeycloakSessionSnapshot
 
+    private var scope: EventDeliveryJournal.Scope {
+        .init(backend: Config.apiBaseURL.absoluteString, issuer: session.issuer.absoluteString, subject: session.subject)
+    }
+
     func run(_ action: HealthDataModel.Action) async throws -> HealthDataStatus {
+        try await api.deliveryJournalGate.withAccess {
+            try await runWithJournal(action)
+        }
+    }
+
+    private func runWithJournal(_ action: HealthDataModel.Action) async throws -> HealthDataStatus {
         try checkSession()
-        let scope = EventDeliveryJournal.Scope(
-            backend: Config.apiBaseURL.absoluteString, issuer: session.issuer.absoluteString, subject: session.subject
-        )
         let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
         guard let journal = try await HealthDataStorage.open(scope: scope, root: root, create: action == .setUp) else {
+            if action == .saveAccountAttributes {
+                let key = try HealthDataStorage.directory(for: scope, root: root).lastPathComponent
+                return try await saveAccountAttributes(installation: AccountAttributeInstallation.resolveWithoutCollection(scope: key), key: key)
+            }
             return .notSetUp
         }
         do {
@@ -44,16 +56,22 @@ struct HealthDataSession {
     }
 
     private func perform(_ action: HealthDataModel.Action, journal: EventDeliveryJournal) async throws -> HealthDataStatus {
-        let refreshed = try await refreshPlansIfNeeded(action, journal: journal)
-        var statuses: [HealthDataStatus] = []
-        if HKHealthStore.isHealthDataAvailable(), let status = try await performHealthKit(action, journal: journal) {
-            statuses.append(status)
+        if action == .saveAccountAttributes {
+            return try await saveAccountAttributes(in: journal)
         }
-        if GroveSensorKit.SensorKit.isAvailable {
-            if let status = try await performSensorKit(action, journal: journal) { statuses.append(status) }
-        } else if try await journal.collectionState().snapshot?.active().permitsSensorKitAcquisition == true {
-            statuses.append(.sensorConfigurationRequired)
-        }
+        let (refreshed, adapterResults) = try await Self.runCollectionAdapters(
+            action,
+            journal: journal,
+            recording: .system,
+            authority: .init(
+                scope: scope,
+                checkSession: { try checkSession() },
+                discover: { try await refreshPlansIfNeeded(action, journal: journal) },
+                makeClient: { try api.requireClient(for: session) }
+            ),
+            adapters: { try await adapterStatuses(action, journal: journal, sensorRevoked: $0) }
+        )
+        var statuses = adapterResults
         try checkSession()
         // Both adapters stage into one journal before its one shared upload/recovery pass.
         if action == .sync {
@@ -67,7 +85,123 @@ struct HealthDataSession {
                 return .blocked
             }
         }
+        if action == .refreshPlans, !refreshed || statuses.contains(.unavailable) {
+            return .unavailable
+        }
         return HealthDataStatus.combining(statuses, pending: !pending.isEmpty, synchronized: action == .sync && refreshed)
+    }
+}
+
+
+extension HealthDataSession {
+    struct CollectionAuthority {
+        let scope: EventDeliveryJournal.Scope
+        let checkSession: @MainActor @Sendable () throws -> Void
+        let discover: () async throws -> Bool
+        let makeClient: () throws -> any APIProtocol
+
+        /// The journal contains the bound install identities. Refresh never registers a replacement.
+        @MainActor
+        func refreshBoundInstallations(in journal: EventDeliveryJournal) async throws -> Bool {
+            try checkSession()
+            guard journal.scope == scope else { throw EventDeliveryJournal.JournalError.wrongScope }
+            let setups = try await journal.sourceSetups()
+            try checkSession()
+            var sensorRevoked = false
+            for kind: Components.Schemas.NativeSourceRepository in [.sensorkit, .healthkit] {
+                for setup in setups where setup.binding?.source.repositoryKind == kind && !setup.isRevoked {
+                    try checkSession()
+                    let refreshed: EventDeliveryJournal.SourceSetup
+                    do {
+                        refreshed = try await SourceRegistration.synchronize(
+                            journal: journal,
+                            scope: scope,
+                            localID: setup.localID,
+                            client: makeClient(),
+                            repositoryKind: kind,
+                            validateSession: { try await checkSession() }
+                        )
+                    } catch {
+                        try checkSession()
+                        if error is CancellationError { throw error }
+                        continue
+                    }
+                    try checkSession()
+                    if kind == .sensorkit, refreshed.isRevoked {
+                        sensorRevoked = true
+                    }
+                }
+            }
+            return sensorRevoked
+        }
+    }
+
+    static func runCollectionAdapters(
+        _ action: HealthDataModel.Action,
+        journal: EventDeliveryJournal,
+        recording: SensorDataConfiguration.Recording,
+        authority: CollectionAuthority,
+        adapters: (_ sensorRevoked: Bool) async throws -> [HealthDataStatus]
+    ) async throws -> (Bool, [HealthDataStatus]) {
+        let checkSession = authority.checkSession
+        try checkSession()
+        guard journal.scope == authority.scope else { throw EventDeliveryJournal.JournalError.wrongScope }
+        let reconcileEveryReader = action == .sync || action == .refreshPlans
+        let known = try await SensorDataSession.recordingRestrictions(
+            in: journal, recording: recording, includeUnpermitted: reconcileEveryReader
+        )
+        let stopFailure = try await recording.attemptStops(known.sensors, checkSession: checkSession)
+        let discovery: Result<Bool, any Error>
+        do {
+            discovery = .success(try await authority.discover())
+        } catch {
+            try checkSession()
+            if error is CancellationError { throw error }
+            discovery = .failure(error)
+        }
+        try checkSession()
+
+        let updated = try await SensorDataSession.recordingRestrictions(
+            in: journal, recording: recording, includeUnpermitted: reconcileEveryReader
+        )
+        let additional = updated.sensors.filter { !known.sensors.contains($0) }
+        let additionalFailure = try await recording.attemptStops(additional, checkSession: checkSession)
+        if let failure = stopFailure ?? additionalFailure {
+            if reconcileEveryReader || action == .setUp, try await authority.refreshBoundInstallations(in: journal) {
+                let attempted = Set(known.sensors + additional)
+                let remaining = recording.configured().filter { !attempted.contains($0) }
+                _ = try await recording.attemptStops(remaining, checkSession: checkSession)
+            }
+            throw failure
+        }
+        let refreshed = try discovery.get()
+        return (refreshed, try await adapters(updated.revoked))
+    }
+
+    private func adapterStatuses(
+        _ action: HealthDataModel.Action, journal: EventDeliveryJournal, sensorRevoked: Bool
+    ) async throws -> [HealthDataStatus] {
+        var statuses: [HealthDataStatus] = []
+        if HKHealthStore.isHealthDataAvailable(), let status = try await healthKitStatus(action, journal: journal) {
+            statuses.append(status)
+        }
+        try checkSession()
+        if sensorRevoked {
+            statuses.append(.revoked)
+        } else if GroveSensorKit.SensorKit.isAvailable {
+            if let status = try await performSensorKit(action, journal: journal) { statuses.append(status) }
+        } else if try await journal.collectionState().snapshot?.active().permitsSensorKitAcquisition == true {
+            statuses.append(.sensorConfigurationRequired)
+        }
+        return statuses
+    }
+
+    private func healthKitStatus(_ action: HealthDataModel.Action, journal: EventDeliveryJournal) async throws -> HealthDataStatus? {
+        do {
+            return try await performHealthKit(action, journal: journal)
+        } catch EventDeliveryJournal.JournalError.sourceRevoked {
+            return .revoked
+        }
     }
 
     private func performSensorKit(_ action: HealthDataModel.Action, journal: EventDeliveryJournal) async throws -> HealthDataStatus? {
@@ -83,14 +217,14 @@ struct HealthDataSession {
     }
 
     private func refreshPlansIfNeeded(_ action: HealthDataModel.Action, journal: EventDeliveryJournal) async throws -> Bool {
-        guard action == .setUp || action == .sync else {
+        guard action == .setUp || action == .sync || action == .refreshPlans else {
             return false
         }
         do {
             try await api.refreshCollectionPlans(journal: journal, for: session)
             try checkSession()
             return true
-        } catch ParticipantCollectionRefresh.RefreshError.unavailable where action == .sync {
+        } catch ParticipantCollectionRefresh.RefreshError.unavailable where action == .sync || action == .refreshPlans {
             try checkSession()
             return false
         }
@@ -98,18 +232,22 @@ struct HealthDataSession {
 
     private func performHealthKit(_ action: HealthDataModel.Action, journal: EventDeliveryJournal) async throws -> HealthDataStatus? {
         let acquisition = try api.makeHealthKitAcquisition(journal: journal, for: session)
-        var sources = try await journal.sourceSetups().filter {
-            $0.binding?.source.repositoryKind == .healthkit || (try? HealthKitQueryDefinition(bytes: $0.queryDefinition)) != nil
-        }
-        if sources.isEmpty, try await requestedStreams(journal).isEmpty {
-            return nil
+        var sources = try await AccountAttributeInstallation.collectionSources(in: journal)
+        if sources.isEmpty {
+            // A setup attempt fetches fresh authority after consent, even if an earlier discovery was empty.
+            if action == .refresh {
+                return .notSetUp
+            }
+            if try await requestedStreams(journal).isEmpty {
+                return nil
+            }
         }
         try checkSession()
         guard sources.count <= 1 else { throw EventDeliveryJournal.JournalError.sourceConflict }
         if action == .setUp, sources.isEmpty {
             let definition = try await acquisition.prepareQueryDefinition()
             try checkSession()
-            sources = [try await journal.createSource(localID: UUID(), queryDefinition: definition)]
+            sources = [try await AccountAttributeInstallation.createCollectionSource(in: journal, definition: definition)]
         }
         guard let source = sources.first else {
             return .notSetUp
@@ -117,23 +255,44 @@ struct HealthDataSession {
         if action == .refresh {
             return try await queueStatus(journal, source: source)
         }
+        try AccountAttributeInstallation.checkCollectionSource(source, in: journal)
+        if action == .refreshPlans {
+            return try await refreshHealthKitPlans(for: source, journal: journal)
+        }
         if action == .setUp {
             let restored = try await api.synchronizeSource(localID: source.localID, journal: journal, for: session)
             return try await queueStatus(journal, source: restored)
         }
         if action == .requestAccess {
-            _ = try await acquisition.prepareQueryDefinition()
-            try checkSession()
-            guard source.binding != nil, source.binding?.isRevoked != true else {
-                return .revoked
-            }
-            let streams = try await requestedStreams(journal)
-            let types = try streams.flatMap { try HealthKitAcquisition.readTypes(for: $0) }
-            try await healthKit.askForAuthorization(for: .init(read: types))
-            try checkSession()
-            return .permissionRequested
+            return try await requestHealthKitAccess(acquisition: acquisition, source: source, journal: journal)
         }
         return try await collect(action, acquisition: acquisition, source: source, journal: journal)
+    }
+
+    private func requestHealthKitAccess(
+        acquisition: HealthKitAcquisition, source: EventDeliveryJournal.SourceSetup, journal: EventDeliveryJournal
+    ) async throws -> HealthDataStatus {
+        _ = try await acquisition.prepareQueryDefinition()
+        try checkSession()
+        guard source.binding != nil else {
+            return .revoked
+        }
+        let streams = try await requestedStreams(journal)
+        let types = try streams.flatMap { try HealthKitAcquisition.readTypes(for: $0) }
+        try await healthKit.askForAuthorization(for: .init(read: types))
+        try checkSession()
+        return .permissionRequested
+    }
+
+    private func refreshHealthKitPlans(
+        for source: EventDeliveryJournal.SourceSetup, journal: EventDeliveryJournal
+    ) async throws -> HealthDataStatus {
+        guard source.binding != nil, !source.isRevoked else {
+            return source.isRevoked ? .revoked : .notSetUp
+        }
+        let refreshed = try await refreshAuthority(journal, localID: source.localID)
+        let current = try await journal.sourceSetup(for: source.localID)
+        return refreshed ? try await queueStatus(journal, source: current) : .unavailable
     }
 
     private func collect(
@@ -150,7 +309,7 @@ struct HealthDataSession {
         var progress = HealthKitAcquisition.Progress.caughtUp
         var collectionStatus: HealthDataStatus?
         do {
-            if currentSource.binding?.isRevoked == true { throw EventDeliveryJournal.JournalError.sourceRevoked }
+            try AccountAttributeInstallation.checkCollectionSource(currentSource, in: journal)
             if try await hasRequestedAccess(journal) {
                 try checkSession()
                 progress = try await acquisition.catchUp(
@@ -245,7 +404,9 @@ struct HealthDataSession {
         finished: Bool = false,
         progress: HealthKitAcquisition.Progress = .caughtUp
     ) async throws -> HealthDataStatus {
-        if source.binding?.isRevoked == true {
+        do {
+            try AccountAttributeInstallation.checkCollectionSource(source, in: journal)
+        } catch EventDeliveryJournal.JournalError.sourceRevoked {
             return .revoked
         }
         let pending = try await journal.pendingDeliveryIDs(limit: 128)
@@ -258,10 +419,5 @@ struct HealthDataSession {
             return .catchUpPending
         }
         return pending.isEmpty ? (finished ? .syncFinished : .ready) : .waiting
-    }
-
-    private func checkSession() throws {
-        try Task.checkCancellation()
-        try api.validateSession(session)
     }
 }

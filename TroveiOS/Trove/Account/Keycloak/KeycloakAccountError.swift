@@ -26,8 +26,15 @@ public enum KeycloakAccountError: LocalizedError {
     /// Authentication failed without a safe provider-supplied message to display.
     case authenticationFailed
 
+    /// Neither the logout marker nor the credential deletion could be persisted.
+    case logoutNotPersisted
+    /// The session is revoked and a later storage cleanup is required.
+    case logoutCleanupPending
+
     public var errorDescription: String? {
         switch self {
+        case .logoutNotPersisted: String(localized: "Sign-out could not be saved. Your previous session may return if you reopen the app.")
+        case .logoutCleanupPending: String(localized: "You are signed out. Local session cleanup is pending.")
         case .notSignedIn: String(localized: "You are not signed in.")
         case .couldNotStartSession: String(localized: "Could not start authentication session.")
         case .invalidCallback: String(localized: "Authentication callback was invalid.")

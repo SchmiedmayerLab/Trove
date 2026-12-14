@@ -17,12 +17,15 @@ struct BearerAuthMiddlewareTests {
     private actor Session {
         var isValid = true
         var requests: [HTTPRequest] = []
+        var unauthorizedCount = 0
 
         func invalidate() { isValid = false }
 
         func validate() throws {
             guard isValid else { throw CancellationError() }
         }
+
+        func observedUnauthorized() { unauthorizedCount += 1 }
 
         func record(_ request: HTTPRequest) { requests.append(request) }
     }
@@ -79,6 +82,29 @@ struct BearerAuthMiddlewareTests {
             }
         }
         #expect(await session.requests.count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func bodylessUnauthorizedOnlyInvalidatesTheInitiatingSession(sessionChanged: Bool) async throws {
+        let session = Session()
+        let middleware = BearerAuthMiddleware(
+            tokenProvider: { "synthetic" },
+            validateSession: { try await session.validate() },
+            onUnauthorized: { await session.observedUnauthorized() }
+        )
+        do {
+            let response = try await middleware.intercept(
+                Self.request, body: nil, baseURL: Self.endpoint, operationID: "consent"
+            ) { _, _, _ in
+                if sessionChanged { await session.invalidate() }
+                return (HTTPResponse(status: .unauthorized), nil)
+            }
+            #expect(!sessionChanged)
+            #expect(response.0.status == .unauthorized)
+        } catch is CancellationError {
+            #expect(sessionChanged)
+        }
+        #expect(await session.unauthorizedCount == (sessionChanged ? 0 : 1))
     }
 
     @Test

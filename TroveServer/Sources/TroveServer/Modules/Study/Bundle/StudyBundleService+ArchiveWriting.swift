@@ -4,7 +4,6 @@
 import Foundation
 @_spi(APISupport) import GroveStudyDefinition
 import TroveAPIServer
-import ZIPFoundation
 
 
 /// Writes the immutable study archive.
@@ -50,54 +49,6 @@ extension StudyBundleService {
             )
         }
 
-        return try zipDirectory(at: bundleURL)
-    }
-
-    private func zipDirectory(at directoryURL: URL) throws -> Data {
-        let archive = try Archive(accessMode: .create)
-
-        let resolvedDirectory = directoryURL.resolvingSymlinksInPath()
-        let baseName = resolvedDirectory.lastPathComponent
-        let basePath = resolvedDirectory.path
-
-        guard let enumerator = FileManager.default.enumerator(
-            at: resolvedDirectory,
-            includingPropertiesForKeys: [.isDirectoryKey]
-        ) else {
-            throw ServerError.internalServerError("Failed to enumerate bundle directory")
-        }
-
-        for case let fileURL as URL in enumerator {
-            let resourceValues = try fileURL.resourceValues(forKeys: [.isDirectoryKey])
-            let resolvedFile = fileURL.resolvingSymlinksInPath()
-            let relativePath = resolvedFile.path.replacingOccurrences(of: basePath + "/", with: "")
-            let entryPath = "\(baseName)/\(relativePath)"
-
-            if resourceValues.isDirectory == true {
-                try archive.addEntry(
-                    with: entryPath + "/",
-                    type: .directory,
-                    uncompressedSize: Int64(0),
-                    provider: { (_: Int64, _: Int) in Data() }
-                )
-            } else {
-                let fileData = try Data(contentsOf: fileURL)
-                try archive.addEntry(
-                    with: entryPath,
-                    type: .file,
-                    uncompressedSize: Int64(fileData.count),
-                    compressionMethod: .deflate,
-                    provider: { (position: Int64, size: Int) in
-                        fileData[Int(position)..<(Int(position) + size)]
-                    }
-                )
-            }
-        }
-
-        guard let data = archive.data else {
-            throw ServerError.internalServerError("Failed to create ZIP archive")
-        }
-
-        return data
+        return try StudyPublicationArchive.write(directory: bundleURL)
     }
 }

@@ -49,6 +49,8 @@ struct ErrorPresentationTests {
         #expect(ErrorPresentation(TroveAccountError.profileFetchFailed(underlying: UntrustedLocalizedError())) == .profileFetchFailed)
         #expect(ErrorPresentation(KeycloakAccountError.notSignedIn) == .notSignedIn)
         #expect(ErrorPresentation(KeycloakAccountError.authenticationFailed) == .authenticationFailed)
+        #expect(ErrorPresentation(KeycloakAccountError.logoutNotPersisted) == .logoutNotPersisted)
+        #expect(ErrorPresentation(KeycloakAccountError.logoutCleanupPending) == .logoutCleanupPending)
         #expect(ErrorPresentation(URLError(.notConnectedToInternet)) == .networkUnavailable)
     }
 

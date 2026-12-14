@@ -8,6 +8,7 @@ path = [
     "TroveServer/tools/bruno/**",
     "TroveAPI/Package.resolved",
     "TroveServer/Package.resolved",
+    "TroveParticipant/Package.resolved",
     "TroveServer/Tests/TroveServerTests/Resources/HealthKitClinicalDocuments/**",
     "TroveServer/Tests/TroveServerTests/Resources/HealthKitComponentEvents/**",
     "docs/images/**/*.png",

@@ -13,30 +13,36 @@ import SwiftUI
 
 struct ConsentReviewView: View {
     struct Request: Identifiable {
+        struct Selection {
+            let revision: Int
+            let locale: String
+            var offer: RevisionOfferModel.Selection?
+        }
+
         let id = UUID()
-        let enrollmentID: String
-        let revision: Int
-        let locale: String
-        var adoptsRevision = false
+        let study: TroveAPIModule.SavedTaskStudy
+        var selection: Selection?
     }
 
     let request: Request
 
     @Environment(ConsentModel.self) private var consent
-    @Environment(EnrollmentModel.self) private var enrollments
     @Environment(\.dismiss) private var dismiss
+    @State private var hasOpened = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    context
-                    if consent.matches(enrollmentID: request.enrollmentID, revision: request.revision, locale: request.locale) {
+                    if let selection {
+                        context(selection)
+                    }
+                    if hasOpened, consent.matches(enrollment: request.study.enrollment) {
                         content
-                    } else if consent.phase == .idle {
+                    } else if !hasOpened || consent.phase == .idle || consent.phase == .loading {
                         ProgressView("Loading Consent…")
                     } else {
-                        Text("Resolve the pending consent review in its study before opening another review.")
+                        Button("Retry Review") { Task { await open() } }
                     }
                 }
                 .padding()
@@ -52,22 +58,13 @@ struct ConsentReviewView: View {
         // The initial supported document subset has no links. Keep this boundary explicit.
         .environment(\.openURL, OpenURLAction { _ in .discarded })
         .task { await open() }
-        .onChange(of: consent.phase) {
-            if consent.phase == .accepted {
-                Task { await enrollments.refresh() }
-            }
-        }
     }
 
-    private var context: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Revision \(request.revision)")
-                .font(.headline)
-            LabeledContent("Document Language", value: request.locale)
-            Text("Consent applies to this revision and language only.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+    private var selection: Request.Selection? {
+        if hasOpened, let context = consent.reviewContext, context.enrollmentID == request.study.enrollment.uuidString {
+            return .init(revision: context.revision, locale: context.locale)
         }
+        return request.selection
     }
 
     @ViewBuilder private var content: some View {
@@ -82,10 +79,12 @@ struct ConsentReviewView: View {
         case .retryRequired:
             message
             Text("The result is not yet confirmed. Retry sends the same signed document without creating a new consent.")
-            Button("Retry Submission") { Task { await consent.retry() } }
+            Button("Retry Submission") { Task { await consent.retry(for: request.study.enrollment) } }
         case .reviewRequired:
             message
-            Button("Review Again") { Task { await open() } }
+            if request.selection != nil, !consent.isForwardReview {
+                Button("Review Again") { Task { await open() } }
+            }
         case .failed:
             message
             Button("Retry Review") { Task { await open() } }
@@ -98,8 +97,8 @@ struct ConsentReviewView: View {
 
     @ViewBuilder private var review: some View {
         if let document = consent.document, let date = consent.reviewDate {
-            if request.adoptsRevision {
-                Text("Submitting this consent will update your enrollment to revision \(request.revision).")
+            if consent.isForwardReview, let selection {
+                Text("Submitting this consent will update your enrollment to revision \(selection.revision).")
             }
             if let title = document.metadata.title, !title.isEmpty {
                 Text(verbatim: title)
@@ -122,10 +121,23 @@ struct ConsentReviewView: View {
         }
     }
 
-    private func open() async {
-        await consent.open(enrollmentID: request.enrollmentID, revision: request.revision, locale: request.locale)
-        if consent.phase == .accepted {
-            await enrollments.refresh()
+    private func context(_ selection: Request.Selection) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Revision \(selection.revision)")
+                .font(.headline)
+            LabeledContent("Document Language", value: selection.locale)
+            Text("Consent applies to this revision and language only.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
+    }
+
+    private func open() async {
+        if let selection = request.selection {
+            await consent.open(study: request.study, revision: selection.revision, locale: selection.locale, offer: selection.offer)
+        } else {
+            await consent.open(study: request.study)
+        }
+        hasOpened = true
     }
 }

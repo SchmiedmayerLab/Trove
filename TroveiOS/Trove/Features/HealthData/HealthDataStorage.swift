@@ -48,13 +48,18 @@ enum HealthDataStorage {
     }
 
     /// A withdrawal is also an explicit participant action: retain it even before source setup.
-    static func stopCollection(for enrollmentID: UUID, scope: EventDeliveryJournal.Scope, root: URL) async throws {
+    @discardableResult
+    static func stopCollection(
+        for enrollmentID: UUID, scope: EventDeliveryJournal.Scope, root: URL, fence: ParticipantCollectionRefresh.SessionFence
+    ) async throws -> ParticipantCollectionSnapshot? {
         guard let journal = try await open(scope: scope, root: root, create: true) else {
             throw EventDeliveryJournal.JournalError.corruptJournal
         }
         do {
-            try await journal.stopCollection(for: enrollmentID)
+            try await fence.stopCollection(for: enrollmentID, in: journal)
+            let snapshot = try await journal.collectionState().snapshot
             await journal.close()
+            return snapshot
         } catch {
             await journal.close()
             throw error
@@ -89,7 +94,13 @@ enum HealthDataStorage {
             url: directory.appending(path: "delivery.sqlite"),
             scope: scope,
             mode: exists ? .openExisting : .createNew,
-            limits: Config.collectionCapacity().journal
+            limits: Config.collectionCapacity().journal,
+            validateSource: { [account = directory.lastPathComponent] source in
+                guard source.binding?.source.repositoryKind == .healthkit else {
+                    return
+                }
+                try AccountAttributeOutbox(account: account, installation: source.registrationID).requireActive(revoked: source.isRevoked)
+            }
         )
     }
 }

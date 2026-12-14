@@ -15,11 +15,22 @@ import TroveSensorKit
 
 enum HealthDataStatus: Equatable {
     case signedOut, notSetUp, ready, syncFinished, waiting, catchUpPending, blocked, revoked, notAuthorized, unavailable
+    case accountAttributesSaved, noAccountAttributes, accountAttributesRetry
+    case accountAttributesRevoked, accountAttributesUnavailable
     case documentReviewCancelled
     case permissionRequested, permissionNeeded, refreshNeeded, storageFull, historyUnavailable, sensorConfigurationRequired
 
     var message: LocalizedStringResource {
         switch self {
+        case .accountAttributesRevoked:
+            """
+            Health access for this installation was revoked. Its pending account readings were cleared. \
+            Saved readings stay in your account subject to its retention settings.
+            """
+        case .accountAttributesUnavailable: "Account characteristics could not be saved. Check your connection and review access again."
+        case .accountAttributesSaved: "Available Health characteristics were saved to your account."
+        case .accountAttributesRetry: "Some observations could not be saved. Check the device time and review access again."
+        case .noAccountAttributes: "No permitted Health characteristics were available."
         case .signedOut: "Sign in to manage health data collection."
         case .notSetUp: "Set up this device to share authorized health data with your enrolled studies."
         case .ready: "This device is set up. You can review data access and sync available data."
@@ -37,6 +48,14 @@ enum HealthDataStatus: Equatable {
         case .documentReviewCancelled: "Document review was canceled. Saved data has been preserved. You can review documents again."
         case .permissionRequested: "The data access request finished. You can review permissions in Health and Settings."
         case .permissionNeeded: "Review data access before syncing data from this device."
+        }
+    }
+
+    init(accountSaveError error: any Error) {
+        if case EventDeliveryJournal.JournalError.sourceRevoked = error {
+            self = .accountAttributesRevoked
+        } else {
+            self = .accountAttributesUnavailable
         }
     }
 

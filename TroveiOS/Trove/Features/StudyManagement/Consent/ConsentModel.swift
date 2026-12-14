@@ -21,17 +21,33 @@ final class ConsentModel: Module, EnvironmentAccessible {
     }
 
     struct Transport {
+        typealias BundleVerifier = @MainActor (
+            RevisionOfferModel.Selection, Components.Schemas.ConsentPresentationResponse, Bool
+        ) async throws -> Void
+
         var session: @MainActor () -> KeycloakSessionSnapshot?
         var receipts: @MainActor (KeycloakSessionSnapshot, String) async throws -> [Components.Schemas.ConsentRecordResponse]
         var presentation: @MainActor (KeycloakSessionSnapshot, String, Int, String) async throws -> Components.Schemas.ConsentPresentationResponse
-        var submit: @MainActor (PendingConsentCommand) async throws -> Components.Schemas.ConsentRecordResponse
+        var submit: @MainActor (PendingConsentCommand, KeycloakSessionSnapshot) async throws -> Components.Schemas.ConsentRecordResponse
+        var loadPending: @MainActor (UUID, KeycloakSessionSnapshot) async throws -> PendingConsentCommand?
+        var stage: @MainActor (PendingConsentCommand, KeycloakSessionSnapshot) async throws -> Void
+        var resolve: @MainActor (PendingConsentCommand, Components.Schemas.ConsentRecordResponse?, KeycloakSessionSnapshot) async throws -> Void
+        var requireReauthentication: @MainActor (KeycloakSessionSnapshot) throws -> Void
         var export: @MainActor (ConsentDocument) throws -> ConsentExport = ConsentExportBridge.export
+        var offer: @MainActor (KeycloakSessionSnapshot, String) async throws -> Components.Schemas.RevisionOffer = { _, _ in
+            throw ConsentFailure.unavailable
+        }
+        var verifyBundle: BundleVerifier = { _, _, _ in
+            throw ConsentFailure.unavailable
+        }
     }
 
     private struct Review: Equatable {
-        let enrollmentID: String
+        let study: TroveAPIModule.SavedTaskStudy
+        var enrollmentID: String { study.enrollment.uuidString }
         let revision: Int
         let locale: String
+        let offer: RevisionOfferModel.Selection?
     }
 
     @ObservationIgnored @Dependency(TroveAPIModule.self) private var api
@@ -44,6 +60,7 @@ final class ConsentModel: Module, EnvironmentAccessible {
     private var storedPresentation: Components.Schemas.ConsentPresentationResponse?
     private var storedDate: Date?
     private var storedReceipt: Components.Schemas.ConsentRecordResponse?
+    private var storedConfirmedSubmission: Components.Schemas.ConsentRecordResponse?
     private var failure: ConsentFailure?
     private var pending: PendingConsentCommand?
 
@@ -52,14 +69,27 @@ final class ConsentModel: Module, EnvironmentAccessible {
     var presentation: Components.Schemas.ConsentPresentationResponse? { isOwned ? storedPresentation : nil }
     var reviewDate: Date? { isOwned ? storedDate : nil }
     var receipt: Components.Schemas.ConsentRecordResponse? { isOwned ? storedReceipt : nil }
+    var confirmedSubmission: Components.Schemas.ConsentRecordResponse? { isOwned ? storedConfirmedSubmission : nil }
+    var isForwardReview: Bool { isOwned && review?.offer != nil }
     var errorMessage: LocalizedStringResource? { isOwned ? failure?.message : nil }
     var isBusy: Bool { phase == .loading || phase == .submitting }
     var pendingReview: PendingConsentReview? {
-        guard isOwned, let pending, pending.session == session,
+        guard isOwned, let pending,
               storedPhase == .submitting || storedPhase == .retryRequired else {
             return nil
         }
-        return .init(enrollmentID: pending.enrollmentID, revision: pending.reviewedRevision, locale: pending.presentation.locale)
+        return .init(
+            enrollmentID: pending.evidence.enrollmentID.uuidString,
+            revision: pending.evidence.reviewedRevision,
+            locale: pending.evidence.presentation.locale
+        )
+    }
+
+    var reviewContext: PendingConsentReview? {
+        guard isOwned, let review, review.revision > 0 else {
+            return nil
+        }
+        return .init(enrollmentID: review.enrollmentID, revision: review.revision, locale: review.locale)
     }
 
     private var session: KeycloakSessionSnapshot? {
@@ -84,21 +114,24 @@ final class ConsentModel: Module, EnvironmentAccessible {
         storedPresentation = nil
         storedDate = nil
         storedReceipt = nil
+        storedConfirmedSubmission = nil
         pending = nil
         failure = nil
     }
 
-    func matches(enrollmentID: String, revision: Int, locale: String) -> Bool {
-        isOwned && review == Review(enrollmentID: enrollmentID, revision: revision, locale: locale)
+    func matches(enrollment: UUID) -> Bool {
+        isOwned && review?.study.enrollment == enrollment
     }
 
-    func open(enrollmentID: String, revision: Int, locale: String) async {
+    func open(
+        study: TroveAPIModule.SavedTaskStudy, revision: Int? = nil, locale: String? = nil, offer: RevisionOfferModel.Selection? = nil
+    ) async {
         synchronizeSession()
         guard let owner else {
             return
         }
-        let requested = Review(enrollmentID: enrollmentID, revision: revision, locale: locale)
-        if isBusy || storedPhase == .retryRequired {
+        let requested = Review(study: study, revision: revision ?? 0, locale: locale ?? "", offer: offer)
+        if isBusy || (storedPhase == .retryRequired && pending?.evidence.enrollmentID == study.enrollment) {
             return
         }
         if review == requested, storedPhase == .reviewing || storedPhase == .accepted {
@@ -109,31 +142,34 @@ final class ConsentModel: Module, EnvironmentAccessible {
         operationID = operation
         storedPhase = .loading
         storedDocument = nil
+        storedPresentation = nil
+        storedDate = nil
         storedReceipt = nil
+        pending = nil
         failure = nil
         do {
-            let records = try await listReceipts(owner, enrollmentID)
+            if let retained = try await loadPending(study.enrollment, for: owner) {
+                guard current(owner, operation) else {
+                    return
+                }
+                pending = retained
+                review = Review(study: study, revision: retained.evidence.reviewedRevision, locale: retained.evidence.presentation.locale, offer: nil)
+                storedPhase = .retryRequired
+            } else if revision != nil, locale != nil {
+                try await loadReview(requested, for: owner, operation: operation)
+            } else {
+                throw ConsentFailure.unavailable
+            }
             guard current(owner, operation) else {
                 return
             }
-            if let record = records.first(where: { $0.revision == revision }) {
-                try reconcile(record, requested: requested)
-                operationID = nil
-                return
-            }
-            let value = try await loadPresentation(owner, enrollmentID, revision, locale)
-            guard current(owner, operation) else {
-                return
-            }
-            try validate(value, requested: requested)
-            try prepareReview(value)
             operationID = nil
         } catch {
             guard current(owner, operation) else {
                 return
             }
             failure = error as? ConsentFailure ?? .unavailable
-            storedPhase = .failed
+            storedPhase = failure == .reviewRequired ? .reviewRequired : .failed
             operationID = nil
         }
     }
@@ -141,7 +177,7 @@ final class ConsentModel: Module, EnvironmentAccessible {
     private func reconcile(_ record: Components.Schemas.ConsentRecordResponse, requested: Review) throws {
         // Receipt reads remain authorized after withdrawal, unlike admission of a new
         // presentation. This restores a historical acknowledgement, never active enrollment.
-        guard record.enrollmentId == requested.enrollmentID, record.revision == requested.revision,
+        guard record.enrollmentId.lowercased() == requested.enrollmentID.lowercased(), record.revision == requested.revision,
               let proof = record.presentation, proof.locale == requested.locale,
               UUID(uuidString: proof.presentationId) != nil,
               proof.digest.count == 64, proof.digest.allSatisfy({ "0123456789abcdef".contains($0) }),
@@ -167,36 +203,66 @@ final class ConsentModel: Module, EnvironmentAccessible {
         synchronizeSession()
         guard storedPhase == .reviewing, let owner, let review, let document = storedDocument,
               let presentation = storedPresentation else { return }
+        let operation = UUID()
+        operationID = operation
+        storedPhase = .submitting
+        failure = nil
         do {
+            if let offer = review.offer {
+                try await verifyBeforeSubmitting(offer, presentation: presentation)
+            }
+            guard current(owner, operation) else {
+                return
+            }
+            try Task.checkCancellation()
             let exported = try transport?.export(document) ?? ConsentExportBridge.export(document)
-            pending = .init(
-                session: owner,
-                enrollmentID: review.enrollmentID,
+            let command = PendingConsentCommand(evidence: .init(
+                enrollmentID: review.study.enrollment,
                 commandID: UUID(),
+                studyID: review.study.study,
+                studyTitle: review.study.title,
                 reviewedRevision: presentation.revision,
+                reviewedBundleSHA256: review.offer?.bundleSHA256,
+                clientCapabilities: review.offer?.clientCapabilities ?? RevisionOfferModel.clientCapabilities,
                 presentation: presentation.presentation,
-                enrollmentETag: presentation.enrollmentETag,
-                expectedEnrollmentVersion: presentation.enrollmentStateVersion,
-                responses: exported.responses,
-                pdf: exported.pdf
-            )
+                enrollmentETag: review.offer?.stateTag ?? presentation.enrollmentETag,
+                expectedEnrollmentVersion: review.offer?.stateVersion ?? presentation.enrollmentStateVersion,
+                responses: exported.responses
+            ), pdf: exported.pdf)
+            try await stage(command, for: owner)
+            guard current(owner, operation) else {
+                return
+            }
+            pending = command
             storedDocument = nil
             await sendPending()
         } catch {
-            failure = error as? ConsentFailure ?? .preparationFailed
+            guard current(owner, operation) else {
+                return
+            }
+            operationID = nil
+            failure = error is CancellationError ? nil : (error as? ConsentFailure ?? .preparationFailed)
+            storedPhase = failure == .reviewRequired ? .reviewRequired : .reviewing
+            if error as? DeliveryJournalError == .receiptConflict {
+                storedPhase = .idle
+                await open(study: review.study, revision: review.revision, locale: review.locale, offer: review.offer)
+            }
         }
     }
 
-    func retry() async {
+    func retry(for enrollment: UUID) async {
         synchronizeSession()
-        guard storedPhase == .retryRequired else {
+        guard storedPhase == .retryRequired, pending?.evidence.enrollmentID == enrollment else {
             return
         }
         await sendPending()
     }
+}
 
+
+extension ConsentModel {
     private func sendPending() async {
-        guard let pending, pending.session == session else {
+        guard let pending, let owner, owner == session else {
             return
         }
         let operation = UUID()
@@ -204,26 +270,127 @@ final class ConsentModel: Module, EnvironmentAccessible {
         storedPhase = .submitting
         failure = nil
         do {
-            let record = try await send(pending)
-            guard current(pending.session, operation) else {
+            let record = try await send(pending, for: owner)
+            guard current(owner, operation) else {
                 return
             }
             guard pending.validates(record) else { throw ConsentFailure.outcomeUnknown }
+            try await resolve(pending, receipt: record, for: owner)
+            guard current(owner, operation) else {
+                return
+            }
             storedReceipt = record
+            storedConfirmedSubmission = record
             self.pending = nil
             storedPhase = .accepted
         } catch {
-            guard current(pending.session, operation) else {
+            guard current(owner, operation) else {
                 return
             }
-            failure = error as? ConsentFailure ?? .outcomeUnknown
-            switch failure {
-            case .reviewRequired, .accessDenied, .signInRequired, .pdfTooLarge, .invalidPresentation:
+            await handleSubmissionFailure(error, command: pending, owner: owner, operation: operation)
+        }
+        if current(owner, operation) { operationID = nil }
+    }
+
+    private func handleSubmissionFailure(
+        _ error: any Error, command: PendingConsentCommand, owner: KeycloakSessionSnapshot, operation: UUID
+    ) async {
+        storedPhase = .retryRequired
+        failure = error as? ConsentFailure ?? .outcomeUnknown
+        if failure == .signInRequired {
+            if let transport {
+                try? transport.requireReauthentication(owner)
+            } else {
+                try? api.requireConsentReauthentication(for: owner)
+            }
+            synchronizeSession()
+        } else if failure == .reviewRequired {
+            // Only the consent POST's 412 proves the enrollment precondition failed after the exact replay check.
+            // Generic conflicts can include a command whose evidence could not be matched, so keep them queued.
+            storedPhase = .submitting
+            do {
+                try await resolve(command, receipt: nil, for: owner)
+                guard current(owner, operation) else {
+                    return
+                }
+                pending = nil
                 storedPhase = .reviewRequired
-            default: storedPhase = .retryRequired
+            } catch {
+                guard current(owner, operation) else {
+                    return
+                }
+                failure = .outcomeUnknown
+                storedPhase = .retryRequired
             }
         }
-        operationID = nil
+    }
+
+    private func loadReview(_ requested: Review, for owner: KeycloakSessionSnapshot, operation: UUID) async throws {
+        if let offer = requested.offer {
+            guard offer.session == owner, UUID(uuidString: offer.enrollmentID) == requested.study.enrollment,
+                  offer.revision == requested.revision else {
+                throw ConsentFailure.reviewRequired
+            }
+        }
+        let records = try await listReceipts(owner, requested.enrollmentID)
+        guard current(owner, operation) else {
+            return
+        }
+        if let record = records.first(where: { $0.revision == requested.revision }) {
+            try reconcile(record, requested: requested)
+            return
+        }
+        let value = try await loadPresentation(owner, requested.enrollmentID, requested.revision, requested.locale)
+        guard current(owner, operation) else {
+            return
+        }
+        try validate(value, requested: requested)
+        if let offer = requested.offer {
+            guard value.enrollmentStateVersion == offer.stateVersion, value.enrollmentETag == offer.stateTag else {
+                throw ConsentFailure.reviewRequired
+            }
+            try await verifyBundle(offer, presentation: value, downloadIfMissing: true)
+        }
+        guard current(owner, operation) else {
+            return
+        }
+        try Task.checkCancellation()
+        try prepareReview(value)
+    }
+
+    private func verifyBeforeSubmitting(
+        _ selection: RevisionOfferModel.Selection, presentation: Components.Schemas.ConsentPresentationResponse
+    ) async throws {
+        let offer: Components.Schemas.RevisionOffer
+        do {
+            if let transport {
+                offer = try await transport.offer(selection.session, selection.enrollmentID)
+            } else {
+                offer = try await api.participantRevisionOffer(enrollmentID: selection.enrollmentID, for: selection.session)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw ConsentFailure.unavailable
+        }
+        guard selection.matches(offer), selection.session == session else { throw ConsentFailure.reviewRequired }
+        do {
+            try await verifyBundle(selection, presentation: presentation, downloadIfMissing: false)
+        } catch ConsentFailure.invalidPresentation {
+            throw ConsentFailure.reviewRequired
+        }
+    }
+
+    private func verifyBundle(
+        _ selection: RevisionOfferModel.Selection,
+        presentation: Components.Schemas.ConsentPresentationResponse,
+        downloadIfMissing: Bool
+    ) async throws {
+        if let transport {
+            try await transport.verifyBundle(selection, presentation, downloadIfMissing)
+        } else {
+            try await api.verifyOfferedConsent(selection, presentation: presentation, downloadIfMissing: downloadIfMissing)
+        }
     }
 
     private func current(_ owner: KeycloakSessionSnapshot, _ operation: UUID) -> Bool {
@@ -261,18 +428,47 @@ final class ConsentModel: Module, EnvironmentAccessible {
         ).ok.body.json
     }
 
-    private func send(_ command: PendingConsentCommand) async throws -> Components.Schemas.ConsentRecordResponse {
+    private func loadPending(_ enrollment: UUID, for session: KeycloakSessionSnapshot) async throws -> PendingConsentCommand? {
         if let transport {
-            return try await transport.submit(command)
+            return try await transport.loadPending(enrollment, session)
         }
-        switch try await api.requireClient(for: command.session).postParticipantEnrollmentsEnrollmentIdConsents(command.input()) {
+        return try await api.pendingConsent(enrollment: enrollment, for: session)
+    }
+
+    private func stage(_ command: PendingConsentCommand, for session: KeycloakSessionSnapshot) async throws {
+        if let transport {
+            try await transport.stage(command, session)
+        } else {
+            try await api.stageConsent(command, for: session)
+        }
+    }
+
+    private func resolve(
+        _ command: PendingConsentCommand, receipt: Components.Schemas.ConsentRecordResponse?, for session: KeycloakSessionSnapshot
+    ) async throws {
+        if let transport {
+            try await transport.resolve(command, receipt, session)
+        } else {
+            try await api.resolveConsent(command, receipt: receipt, for: session)
+        }
+    }
+
+    private func send(
+        _ command: PendingConsentCommand, for session: KeycloakSessionSnapshot
+    ) async throws -> Components.Schemas.ConsentRecordResponse {
+        if let transport {
+            return try await transport.submit(command, session)
+        }
+        let client = try api.requireClient(for: session, reauthenticateOnUnauthorized: true)
+        switch try await client.postParticipantEnrollmentsEnrollmentIdConsents(command.input()) {
         case .created(let response): return try response.body.json
-        case .conflict, .preconditionFailed: throw ConsentFailure.reviewRequired
+        case .preconditionFailed(let response):
+            guard try response.body.applicationProblemJson.status == 412 else { throw ConsentFailure.outcomeUnknown }
+            throw ConsentFailure.reviewRequired
         case .unauthorized: throw ConsentFailure.signInRequired
         case .forbidden, .notFound: throw ConsentFailure.accessDenied
         case .badRequest: throw ConsentFailure.invalidPresentation
-        case .undocumented(let status, _):
-            throw status == 413 ? ConsentFailure.pdfTooLarge : ConsentFailure.outcomeUnknown
+        case .conflict, .undocumented: throw ConsentFailure.outcomeUnknown
         }
     }
 }

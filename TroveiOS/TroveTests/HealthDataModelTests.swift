@@ -309,6 +309,7 @@ extension HealthDataModelTests {
                     },
                     stopCollection: { enrollmentID, _ in
                         self.stops.append(enrollmentID)
+                        return nil
                     }
                 ),
                 waitForCaptureDeadline: waitForDeadline
