@@ -27,7 +27,7 @@ renamed for the Trove manifest. To check its compressed bytes from this director
 run `shasum -a 256 -c SHA256SUMS`. The build outputs and manifest pins were
 checked against the same [archive checksums](SHA256SUMS).
 
-[LICENSE.md](LICENSE.md), [LICENSES/MIT.txt](LICENSES/MIT.txt) and
-[CONTRIBUTORS.md](CONTRIBUTORS.md) are byte-for-byte copies from the signed tree.
-The MIT grant covers Grove-authored material. Each package’s ImplementationGuide
-resource carries its upstream copyright statement and third-party notices.
+The [MIT text](LICENSES/MIT.txt) is copied byte for byte from the signed tree.
+The [source license](LICENSE.md) and [contributor list](CONTRIBUTORS.md) retain the upstream license terms and contributor attributions, with Grove FHIR identified in the Markdown header.
+The MIT grant covers Grove-authored material.
+Each package’s ImplementationGuide resource carries its upstream copyright statement and third-party notices.
