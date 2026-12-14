@@ -243,6 +243,15 @@ struct StudyExportCaptureSchemaTests {
 }
 
 extension StudyExportCaptureSchemaTests {
+    struct GrantLayout: Sendable {
+        let counts: [String?]
+        let sizes: [Int]
+        let seals: Bool
+        var firstPage: String?
+        var pageOwners: [Int] = []
+        var json5 = false
+    }
+
     private static func isCaptureCountError(_ error: any Error) -> Bool {
         let message = "Study export capture members must match the job counts"
         return (error as? PSQLError)?.serverInfo?[.message] == message || String(describing: error).contains(message)
@@ -310,14 +319,94 @@ extension StudyExportCaptureSchemaTests {
         counts: (events: Int64, tasks: Int64),
         on sql: any SQLDatabase,
         watermark: Int64 = 0,
-        outputCount: Int64? = nil
+        outputCount: Int64? = nil,
+        grantPages: Int64 = 0
     ) async throws {
         try await sql.raw("""
-            INSERT INTO study_export_jobs (id, study_id, request_id, membership, event_count, task_count, omission_watermark, output_count)
+            INSERT INTO study_export_jobs
+                (id, study_id, request_id, membership, event_count, task_count, omission_watermark, output_count, grant_page_count)
             VALUES (\(bind: job), \(bind: study), \(bind: request), \(bind: Data([0x31])),
-                \(bind: counts.events), \(bind: counts.tasks), \(bind: watermark), \(bind: outputCount ?? counts.events + counts.tasks))
+                \(bind: counts.events), \(bind: counts.tasks), \(bind: watermark),
+                \(bind: outputCount ?? counts.events + counts.tasks), \(bind: grantPages))
             """)
             .run()
+    }
+
+    private static func insertGrantLayout(
+        _ job: UUID, layout: GrantLayout, on sql: any SQLDatabase
+    ) async throws {
+        try await insertBuild(job, on: sql)
+        let owners = (0..<max(1, layout.counts.count)).map { _ in (participant: UUID(), enrollment: UUID()) }
+        let events = layout.counts.map { count in
+            let field = count.map { ",\"additionalGrantCount\":\($0)" } ?? ""
+            return "{\"outputs\":[{}]\(field)}"
+        }
+        let pages = layout.sizes.enumerated().map { index, count in
+            (index == 0 ? layout.firstPage : nil) ?? ("[" + Array(repeating: "{}", count: count).joined(separator: ",") + "]")
+        }
+        for (kind, members) in [("grant-page", pages), ("event", events)] {
+            for (index, member) in members.enumerated().reversed() {
+                let ownerIndex = layout.pageOwners.isEmpty ? 0 : (kind == "event" ? index : layout.pageOwners[index])
+                let owner = owners[ownerIndex]
+                try await sql.raw("""
+                    INSERT INTO study_export_capture_members (job_id, kind, ordinal, participant_id, enrollment_id, member)
+                    VALUES (\(bind: job), \(bind: kind), \(bind: Int64(index + 1)), \(bind: owner.participant),
+                        \(bind: owner.enrollment), \(bind: Data(member.utf8)))
+                    """)
+                    .run()
+            }
+        }
+    }
+
+    @Test(arguments: [
+        GrantLayout(counts: [nil, "null"], sizes: [], seals: true),
+        .init(counts: ["129", nil, "2", "128"], sizes: [128, 1, 2, 128], seals: true, pageOwners: [0, 0, 2, 3]),
+        .init(counts: ["1", nil, "1"], sizes: [1, 1], seals: true, pageOwners: [0, 2]),
+        .init(counts: ["1", nil, "1"], sizes: [1, 1], seals: false, pageOwners: [2, 0]),
+        .init(counts: ["129", "1"], sizes: [128, 1, 1], seals: false, pageOwners: [1, 0, 1]),
+        .init(counts: [nil], sizes: [1], seals: false),
+        .init(counts: ["0"], sizes: [1], seals: false),
+        .init(counts: ["1"], sizes: [], seals: false),
+        .init(counts: ["129", nil, "2", "128"], sizes: [128, 2, 1, 128], seals: false),
+        .init(counts: [#""1""#], sizes: [1], seals: false),
+        .init(counts: ["1.0"], sizes: [1], seals: false),
+        .init(counts: ["9223372036854775808"], sizes: [], seals: false),
+        .init(counts: [#"1,"\u0061dditionalGrantCount":1"#], sizes: [1], seals: false),
+        .init(counts: ["+1"], sizes: [1], seals: false, json5: true),
+        .init(counts: ["0x1"], sizes: [1], seals: false, json5: true),
+        .init(counts: ["1"], sizes: [1], seals: false, firstPage: "[+1]", json5: true),
+        .init(counts: ["1"], sizes: [1], seals: false, firstPage: "[0x1]", json5: true)
+    ])
+    func grantPagesMustMatchEventDeclarations(layout: GrantLayout) async throws {
+        try await TestApp.withApp { app, _ in
+            let sql = try #require(app.db as? any SQLDatabase)
+            let study = try await Self.createStudy(on: app.db)
+            let job = UUID()
+            let attempt: @Sendable () async throws -> Void = {
+                try await app.db.transaction { database in
+                    let transaction = try #require(database as? any SQLDatabase)
+                    try await Self.insertGrantLayout(job, layout: layout, on: transaction)
+                    try await Self.seal(
+                        job,
+                        study: study,
+                        request: UUID(),
+                        counts: (Int64(layout.counts.count), 0),
+                        on: transaction,
+                        grantPages: Int64(layout.sizes.count)
+                    )
+                }
+            }
+            if layout.seals {
+                try await attempt()
+            } else {
+                await #expect { try await attempt() } throws: { error in
+                    Self.isCaptureCountError(error) || (layout.json5 && (error as? PSQLError)?.serverInfo?[.sqlState] == "22P02")
+                }
+                #expect(try await sql.raw("SELECT job_id FROM study_export_capture_builds WHERE job_id = \(bind: job)").all().isEmpty)
+                #expect(try await sql.raw("SELECT job_id FROM study_export_capture_members WHERE job_id = \(bind: job)").all().isEmpty)
+            }
+            #expect(try await sql.raw("SELECT id FROM study_export_jobs WHERE id = \(bind: job)").all().count == (layout.seals ? 1 : 0))
+        }
     }
 
     @Test(arguments: [
