@@ -64,7 +64,7 @@ extension HealthKitAcquisition {
         return (payload, transfer.declaration)
     }
 
-    private static func recordingSelectionTime(
+    static func recordingSelectionTime(
         graph: ExchangeGraph, document: DocumentReference, stream: HealthKitQueryDefinition.Stream
     ) throws -> (Date, Date) {
         if stream.timeBasis == .measurementTime {
@@ -84,7 +84,7 @@ extension HealthKitAcquisition {
         return (time.start, time.end)
     }
 
-    private static func recordingDocuments(_ graph: ExchangeGraph) -> [(String, DocumentReference)] {
+    static func recordingDocuments(_ graph: ExchangeGraph) -> [(String, DocumentReference)] {
         (graph.bundle.entry ?? []).compactMap { entry in
             guard case .documentReference(let document)? = entry.resource, let url = entry.fullUrl?.value?.url.absoluteString else {
                 return nil

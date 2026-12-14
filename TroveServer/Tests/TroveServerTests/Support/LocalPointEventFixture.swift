@@ -18,7 +18,15 @@ import TroveAPIServer
 /// These keys are not evidence of producer HMAC conformance.
 /// Full-validator tests retain ImmutablePointEventFixture and the independently pinned IG implementation.
 enum LocalPointEventFixture {
-    static func bytes(source: SourceBinding, sequence: UInt64 = 50, recordID: String? = nil, fixtureURL: URL? = nil) throws -> Data {
+    /// A fixture whose documents reference uploaded recordings names its `participant`, which projection alone cannot read.
+    static func bytes(
+        source: SourceBinding,
+        sequence: UInt64 = 50,
+        recordID: String? = nil,
+        fixtureURL: URL? = nil,
+        participant: ValidatedExchangeEvent.Identifier? = nil,
+        nativeSystem: String? = nil
+    ) throws -> Data {
         let url = try #require(fixtureURL ?? Bundle.module.url(forResource: "ImmutablePointEvent", withExtension: "json"))
         let original = try Data(contentsOf: url)
         let previous = try ExchangeGraph(validating: original, kind: .active)
@@ -34,7 +42,11 @@ enum LocalPointEventFixture {
         }
         try rekeyEntries(&entries, sequence: sequence, systems: systems, replacements: &replacements)
         document["entry"] = entries
-        let participant = try #require(FHIRPointProjection.project(validatedBytes: original, validatorIdentity: "fixture-shape").participants.first)
+        let participant = try participant
+            ?? #require(FHIRPointProjection.project(validatedBytes: original, validatorIdentity: "fixture-shape").participants.first)
+        if let nativeSystem {
+            replacements[nativeSystem] = try Components.Schemas.ParticipantSource(source).nativeRecordIdentifierSystem().rawValue
+        }
         replacements[participant.system] = source.participantIdentifierSystem
         replacements[participant.value] = source.participantIdentifierValue
         let timestamp = try TroveDateTranscoder().encode(Date())

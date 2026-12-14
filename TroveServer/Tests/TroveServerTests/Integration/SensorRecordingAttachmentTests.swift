@@ -59,7 +59,7 @@ struct SensorRecordingAttachmentTests {
         let response = try await client.getStudyRecording(.init(path: .init(
             studyId: source.studyIDs[1].uuidString, grantId: grantID.uuidString
         ))).ok
-        #expect(response.headers.xRecordingContentType == .textCsv)
+        #expect(response.headers.xRecordingContentType == "text/csv")
         #expect(try await Data(collecting: response.body.binary, upTo: 4096) == payload.original)
         let forbidden = StudyRecordingLocation.path(studyID: source.studyIDs[0], grantID: grantID, versions: .current)
         try await app.test(.GET, forbidden, beforeRequest: { $0.bearerAuth(reader) }) { #expect($0.status == .notFound) }

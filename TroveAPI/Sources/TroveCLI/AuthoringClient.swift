@@ -314,10 +314,12 @@ struct AuthoringClient: Sendable {
         versions: Components.Schemas.StudyDataVersions
     ) async throws -> HTTPBody {
         try await request(revision: nil) { client in
-            try await client.getStudyRecording(.init(
+            let response = try await client.getStudyRecording(.init(
                 path: .init(studyId: study.uuidString, grantId: grant.uuidString),
                 query: .init(versions: versions)
-            )).ok.body.binary
+            )).ok
+            guard Self.isRecordingMediaType(response.headers.xRecordingContentType) else { throw CLIError.requestFailed }
+            return try response.body.binary
         }
     }
 
@@ -391,5 +393,21 @@ extension AuthoringClient {
 extension Operations.ValidateStudyDraft.Output {
     fileprivate var createdIfPresent: Operations.ValidateStudyDraft.Output.Created? {
         if case .created(let created) = self { created } else { nil }
+    }
+}
+
+
+extension AuthoringClient {
+    /// A media type of a registered recording format, or one a clinical record attachment's source declared, which the
+    /// registry's `source-file` pattern admits.
+    static func isRecordingMediaType(_ value: String) -> Bool {
+        let registered = [
+            "text/csv", "application/json", "application/octet-stream", "application/fhir+json",
+            "application/fhir+json; fhirVersion=1.0", "application/fhir+json; fhirVersion=4.0", "application/hl7-cda+xml"
+        ]
+        let token = "[a-z0-9][a-z0-9!#$&^_.+-]{0,126}"
+        let pattern = "^\(token)/\(token)(; \(token)=([^\\s\";]+|\"[^\"]*\"))*$"
+        return registered.contains(value) || value.utf8.count <= 256 && value.utf8.allSatisfy { (0x20...0x7e).contains($0) }
+            && value.range(of: pattern, options: .regularExpression) != nil
     }
 }

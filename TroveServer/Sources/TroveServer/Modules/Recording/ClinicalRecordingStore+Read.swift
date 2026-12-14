@@ -33,7 +33,7 @@ extension ClinicalRecordingStore {
             ORDER BY nodes.ordinal
             """)
             .all()
-        guard rows.count <= 16 else { throw unavailable }
+        guard rows.count <= 129 else { throw unavailable }
         var attachments: [ClinicalRecordingAttachment] = []
         for row in rows {
             let receipt = try RecordingTransferReceipt(row: row)
