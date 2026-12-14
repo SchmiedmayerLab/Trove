@@ -456,6 +456,7 @@ class Engine:
         self.terminology = terminology
         self.process = None
         self.port = None
+        self.idle_after_pair = False
         if terminology is not None:
             self.settings = home / "terminology-fhir-settings.json"
             self.settings.write_text(json.dumps({
@@ -493,6 +494,7 @@ class Engine:
     def close(self):
         process = self.process
         self.port = None
+        self.idle_after_pair = False
         if process is not None:
             if process.poll() is None:
                 try:
@@ -605,7 +607,7 @@ class Validator:
             raise
 
     def healthy(self):
-        if not self.engine.ready:
+        if not (self.engine.ready or self.engine.idle_after_pair):
             return False
         if self.terminology is not None:
             try:
@@ -623,19 +625,14 @@ class Validator:
         return dict(zip(ROUTES, (self.validate, self.validate_questionnaire, self.validate_questionnaire_response,
                                  self.validate_response_structure, self.validate_task_observation_exchange)))[path]
 
-    def respond(self, path, raw, deliver, restore=True):
-        """Validate, deliver the result, then start a stopped engine before any other request runs.
+    def respond(self, path, raw, deliver):
+        """Validate and deliver one result at a time.
 
-        One validation at a time: the response route stops the shared engine, so no other validation may
-        use it until it is started again. The HTTP server is single-threaded as well; this does not rely on it.
-        The current result is delivered before the restart. A later request can wait for restoration.
+        A request that needs the shared engine starts it within its own validation budget.
+        Starting it after delivery would occupy the only request slot without a caller waiting.
         """
         with VALIDATION_LOCK:
-            try:
-                deliver(*self.route(path)(raw))
-            finally:
-                if restore and not self.engine.ready:
-                    self.restart_engine(report_timing=path == ROUTES[2])
+            deliver(*self.route(path)(raw))
 
     def response(self, raw, valid=False, code=None):
         result = {
@@ -874,7 +871,7 @@ class Validator:
         """One offline validator process over both documents; raises unless its outcomes are trustworthy.
 
         The reusable engine is stopped first so that both Java processes never share the memory limit;
-        `respond` starts it again after the result is delivered.
+        a later single-resource validation starts it only if needed.
         """
         started = time.monotonic()
         try:
@@ -882,20 +879,9 @@ class Validator:
         except (OSError, subprocess.SubprocessError):
             log_pair_stage("stop-engine", "failed", started)
             raise
-        return self.run_pair(documents)
-
-    def restart_engine(self, report_timing=False):
-        """Start the reusable engine; on failure the next request starts it, and `/health` reports it unready."""
-        started = time.monotonic()
-        outcome = "failed"
-        try:
-            self.engine.start()
-            outcome = "ready"
-        except (OSError, ValueError, http.client.HTTPException, subprocess.SubprocessError):
-            pass
-        finally:
-            if report_timing:
-                log_pair_stage("restore-engine", outcome, started)
+        outcomes = self.run_pair(documents)
+        self.engine.idle_after_pair = True
+        return outcomes
 
     def run_pair(self, documents):
         started = time.monotonic()
@@ -1086,7 +1072,7 @@ def main():
             route = ROUTES[3] if arguments.questionnaire_response_structure else ROUTES[2] if arguments.questionnaire_response \
                 else ROUTES[1] if arguments.questionnaire else ROUTES[0]
             replies = []
-            validator.respond(route, sys.stdin.buffer.read(MAX_BODY + 1), lambda *reply: replies.append(reply), restore=False)
+            validator.respond(route, sys.stdin.buffer.read(MAX_BODY + 1), lambda *reply: replies.append(reply))
             status, result = replies[0]
             print(json.dumps(result, separators=(",", ":"), ensure_ascii=False))
             return 0 if status == 200 else 1 if status == 422 else 2
