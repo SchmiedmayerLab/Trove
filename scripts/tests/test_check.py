@@ -288,16 +288,22 @@ class VerificationInputTests(unittest.TestCase):
 
     def test_every_action_is_pinned_to_a_commit_with_its_release(self):
         files = sorted((ROOT / ".github").rglob("*.yml"))
+        pending_standards_release = (
+            ".github/workflows/repository-standards.yml",
+            "SchmiedmayerLab/.github/.github/workflows/repository-standards.yml@1c9259dce4be6de1e7a81252e78b5f4917afab30",
+        )
         references = []
         for path in files:
             for line in path.read_text().splitlines():
                 match = re.match(r"\s*(?:-\s+)?uses:\s+(\S+)(.*)$", line)
                 if match and not match.group(1).startswith("./"):
-                    references.append((path.name, match.group(1), match.group(2)))
+                    references.append((path.relative_to(ROOT).as_posix(), match.group(1), match.group(2)))
         self.assertGreater(len(references), 50)
         for name, reference, comment in references:
             with self.subTest(file=name, reference=reference):
                 self.assertRegex(reference, r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
+                if (name, reference) == pending_standards_release and comment == " # Pending release from SchmiedmayerLab/.github#55":
+                    continue
                 self.assertRegex(comment, r"^ # v\d+\.\d+\.\d+$")
 
     def test_infrastructure_tools_are_pinned_and_checksum_verified(self):
