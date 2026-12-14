@@ -46,7 +46,7 @@ struct StudyPublicationCandidateTests {
             + [.repeated(.init(_type: .repeated, pattern: .daily(.init(_type: .daily, hour: 9)), offset: .init(day: -1)))]
     }
 
-    private static var authority: GrantorAuthorityProvider {
+    static var authority: GrantorAuthorityProvider {
         .init { actor in
             .init(
                 issuer: actor.issuer,
@@ -105,7 +105,7 @@ struct StudyPublicationCandidateTests {
                 try await component.update(on: app.db)
                 try await StudyFixtures.approveAdministrationLanguages(studyID: study.requireId(), on: app.db)
             }
-            let candidate = try await Self.stageBeforeChoiceGuard(study, on: app)
+            let candidate = try await Self.stageCandidate(study, on: app)
             try candidate.requireCurrentEvidence(validatorIdentity: Self.identity, now: Date())
             if !unsupportedPreset {
                 // Keep the fixture revision fixed to exercise the digest fence independently of the revision gate.
@@ -272,8 +272,8 @@ extension StudyPublicationCandidateTests {
         #expect(revision != study.draftRevision)
     }
 
-    /// Writes the same-contract candidate and archive a server without the option check could have staged.
-    private static func stageBeforeChoiceGuard(_ study: Study, on app: Application) async throws -> StudyPublicationCandidate {
+    /// Stages a real archive and inserts the immutable candidate without the validation service's admission checks.
+    static func stageCandidate(_ study: Study, on app: Application, createdAt: Date = Date()) async throws -> StudyPublicationCandidate {
         let studyID = try study.requireId()
         let groupID = study.$group.id
         let draft = try #require(try await StudyRepository(database: app.db).findWithComponentsAndSchedules(id: studyID))
@@ -282,7 +282,6 @@ extension StudyPublicationCandidateTests {
         let store = ArtifactStore(database: app.db, storage: app.grove[ObjectStorageService.self])
         let scope = StudyArtifactScope(studyID: studyID, groupID: groupID)
         let artifact = try await store.stage(publication.bundle, purpose: .publication, ownerID: studyID, scope: scope)
-        let now = Date()
         let candidate = StudyPublicationCandidate(
             studyID: studyID,
             groupID: groupID,
@@ -291,8 +290,8 @@ extension StudyPublicationCandidateTests {
             artifact: artifact,
             validatorIdentity: identity,
             snapshot: snapshot,
-            createdAt: now,
-            expiresAt: now.addingTimeInterval(3600)
+            createdAt: createdAt,
+            expiresAt: createdAt.addingTimeInterval(3600)
         )
         try await candidate.create(on: app.db)
         return candidate
@@ -346,7 +345,7 @@ extension StudyPublicationCandidateTests {
         )
     }
 
-    private static func study(on app: Application) async throws -> Study {
+    static func study(on app: Application) async throws -> Study {
         let group = try await GroupFixtures.createGroup(on: app.db)
         let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
         let componentID = UUID()
@@ -381,7 +380,7 @@ extension StudyPublicationCandidateTests {
         })
     }
 
-    private static func validate(_ study: Study, app: Application, token: String?) async throws -> Components.Schemas.StudyPublicationCandidate {
+    static func validate(_ study: Study, app: Application, token: String?) async throws -> Components.Schemas.StudyPublicationCandidate {
         let response = try await validationResponse(study, app: app, token: token)
         try #require(response.status == .created)
         let report = try response.content.decode(Components.Schemas.StudyDraftValidation.self)
@@ -390,7 +389,7 @@ extension StudyPublicationCandidateTests {
         return try #require(report.candidate)
     }
 
-    private static func publish(
+    static func publish(
         _ study: Study, validationID: String, app: Application, token: String?, revision: UUID? = nil
     ) async throws -> TestingHTTPResponse {
         try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(study.requireId())/publish", beforeRequest: { request in
