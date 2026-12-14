@@ -11,6 +11,7 @@
 
 import Crypto
 import Foundation
+import OpenAPIRuntime
 import Testing
 @testable import TroveCLI
 
@@ -137,24 +138,57 @@ private final class RecordingServer {
         }
     }
 
-    func waitForStagedBytes() async throws {
-        let deadline = ContinuousClock.now + .seconds(15)
-        while true {
-            if let staging = try entries().first(where: { $0.hasPrefix(".trove-recording-") }) {
-                let content = directory.appendingPathComponent(staging).appendingPathComponent("content")
-                if let size = try? content.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 {
-                    try #require(try transferEvents().isEmpty, "Producer closed before cancellation")
-                    return
-                }
-            }
-            try #require(ContinuousClock.now < deadline, "Timed out waiting for bytes in the staging file")
-            try await Task.sleep(for: .milliseconds(25))
-        }
-    }
-
     deinit {
         process.stop()
         try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+
+/// Forwards the network prefix and cancels on the first pull after the full prefix was written.
+private struct CancelAfterStaging: AsyncSequence, Sendable {
+    struct Iterator: AsyncIteratorProtocol {
+        var upstream: HTTPBody.Iterator
+        let directory: URL
+        var delivered = 0
+
+        mutating func next() async throws -> HTTPBody.Element? {
+            if delivered == CancelAfterStaging.prefixByteCount {
+                try verifyStaging()
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+            let next = try await upstream.next()
+            try Task.checkCancellation()
+            let chunk = try #require(next, "Producer ended before the full prefix was staged")
+            try #require(chunk.count <= CancelAfterStaging.prefixByteCount - delivered, "Producer exceeded the fixture prefix")
+            delivered += chunk.count
+            return chunk
+        }
+
+        private func verifyStaging() throws {
+            let folders = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+                .filter { $0.hasPrefix(".trove-recording-") }
+            try #require(folders.count == 1)
+            let folder = try #require(folders.first)
+            let content = directory.appendingPathComponent(folder).appendingPathComponent("content")
+            // The next pull can only follow the write of the bytes returned by the previous pull.
+            let size = try content.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            try #require(size == CancelAfterStaging.prefixByteCount, "Staging size differs from the fixture prefix")
+            let row = "1,2\n"
+            let expected = Data(String(repeating: row, count: CancelAfterStaging.prefixByteCount / row.utf8.count).utf8)
+            try #require(try Data(contentsOf: content) == expected, "Staged bytes differ from the fixture prefix")
+            let transfer = directory.appendingPathComponent("transfer.jsonl")
+            try #require(try Data(contentsOf: transfer).isEmpty, "Producer closed before cancellation")
+        }
+    }
+
+    static let prefixByteCount = 64 * 1024
+
+    let body: HTTPBody
+    let directory: URL
+
+    func makeAsyncIterator() -> Iterator {
+        Iterator(upstream: body.makeAsyncIterator(), directory: directory)
     }
 }
 
@@ -302,22 +336,17 @@ struct RecordingDownloadIntegrationTests {
             try await options.withStreamingClient { client in
                 let output = try RecordingOutput(path: destination.path)
                 let body = try await client.getStudyRecording(UUID(), grant: UUID(), versions: .current)
-                try await output.save(body, maximumByteCount: 16 * 1024 * 1024)
+                let sequence = CancelAfterStaging(body: body, directory: destination.deletingLastPathComponent())
+                let observed = HTTPBody(sequence, length: body.length, iterationBehavior: .single)
+                try await output.save(observed, maximumByteCount: 16 * 1024 * 1024)
             }
         }
-        do {
-            try await server.waitForStagedBytes()
-        } catch {
-            task.cancel()
-            _ = await task.result
-            throw error
-        }
-        task.cancel()
         await #expect(throws: CancellationError.self) {
             try await task.value
         }
+        try #require(task.isCancelled, "Download ended before the staging checkpoint cancelled it")
         let terminal = try await server.terminalTransfer(.peerClosed)
-        #expect(terminal.sent == 64 * 1024)
+        #expect(terminal.sent == CancelAfterStaging.prefixByteCount)
         #expect(try !server.entries().contains("output.csv"))
         #expect(try !server.entries().contains(where: { $0.hasPrefix(".trove-recording-") }))
     }
