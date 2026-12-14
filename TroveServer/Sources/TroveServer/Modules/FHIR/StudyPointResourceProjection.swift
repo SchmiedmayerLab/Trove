@@ -29,6 +29,7 @@ struct StudyPointResourceProjection {
     let outputs: Set<String>
     let recordingURLs: [String: String]
     let receivesDeviceUnitIdentifiers: Bool
+    var filtersClinicalOutputs = false
 
     func resource(at address: String) throws -> StudyProjectionJSON {
         guard let original = resources[address], var resource = original.object,
@@ -82,7 +83,10 @@ struct StudyPointResourceProjection {
             let companions = try (context["related"]?.array ?? []).compactMap { reference -> StudyProjectionJSON? in
                 guard let address = reference["reference"]?.string,
                       let type = resources[address]?["resourceType"]?.string,
-                      ["Observation", "DocumentReference"].contains(type) else { return nil }
+                      ["Observation", "DocumentReference"].contains(type),
+                      !filtersClinicalOutputs || outputs.contains(address) else {
+                          return nil
+                      }
                 return try outputReference(address, type: type)
             }
             context["related"] = companions.isEmpty ? nil : .array(companions)
@@ -95,15 +99,32 @@ struct StudyPointResourceProjection {
         if let performers = resource["performer"]?.array {
             resource["performer"] = try .array(performers.map { _ in try participant() })
         }
+        if filtersClinicalOutputs, let members = resource["hasMember"]?.array {
+            let retained = members.filter { member in
+                if let address = member["reference"]?.string {
+                    return outputs.contains(address)
+                }
+                // Independent nutrients and ECG symptoms carry logical identities without in-event targets.
+                // The anonymous ECG data-absent marker has no identity.
+                return member["identifier"] == nil && member["display"] == nil
+                    && member["extension"]?.array?.first?["url"]?.string == FHIRHealthKitECGBoundary.dataAbsentReasonURL
+            }
+            resource["hasMember"] = retained.isEmpty ? nil : .array(retained)
+        }
         if let dependencies = resource["derivedFrom"]?.array {
-            resource["derivedFrom"] = try .array(dependencies.map { reference in
+            let retained = try dependencies.compactMap { reference -> StudyProjectionJSON? in
                 if let address = reference["reference"]?.string,
                    let type = resources[address]?["resourceType"]?.string,
                    ["Observation", "DocumentReference"].contains(type) {
+                    guard !filtersClinicalOutputs || outputs.contains(address) else {
+                        return nil
+                    }
                     return try outputReference(address, type: type)
                 }
-                return try questionnaireReference(reference)
-            })
+                // Clinical derivation references do not prove that the exact response is in the frozen task membership.
+                return filtersClinicalOutputs ? nil : try questionnaireReference(reference)
+            }
+            resource["derivedFrom"] = retained.isEmpty && filtersClinicalOutputs ? nil : .array(retained)
         }
     }
 

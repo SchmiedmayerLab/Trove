@@ -178,7 +178,7 @@ extension DeviceUnitDisclosureTests {
     }
 
     /// Grove's sync identifier golden with a serial number and device metadata, rekeyed to the registered source.
-    private static func record(source: SourceBinding, deviceAssigned: Bool = false) throws -> Data {
+    static func record(source: SourceBinding, deviceAssigned: Bool = false) throws -> Data {
         let golden = try SyncIdentifierFixture.changing(SyncIdentifierFixture.bytes(), resourceType: "Device") { device in
             device["serialNumber"] = "SERIAL-0042"
         }
@@ -227,7 +227,7 @@ extension DeviceUnitDisclosureTests {
     }
 
     /// The exact unit fact values the admitted record states.
-    private static func unitFacts(_ bytes: Data) throws -> [String] {
+    static func unitFacts(_ bytes: Data) throws -> [String] {
         let document = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
         let resources = try #require(document["entry"] as? [[String: Any]]).compactMap { $0["resource"] as? [String: Any] }
         var facts: [String] = []

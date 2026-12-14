@@ -14,12 +14,13 @@ import GroveFHIRContract
 /// Its canonical bytes contain no inter-token whitespace. Bound recursion independently.
 private struct StudyProjectionJSONReader {
     let bytes: [UInt8]
+    let maximumDepth: Int
     var offset = 0
 
     private var current: UInt8? { offset < bytes.count ? bytes[offset] : nil }
 
     mutating func read(depth: Int) throws -> StudyProjectionJSON {
-        guard depth <= ValidatedQuantityLexemes.maximumDepth, let byte = current else { throw FHIRValidationClient.invalid }
+        guard depth <= maximumDepth, let byte = current else { throw FHIRValidationClient.invalid }
         switch byte {
         case UInt8(ascii: "{"): return try object(depth: depth + 1)
         case UInt8(ascii: "["): return try array(depth: depth + 1)
@@ -130,8 +131,10 @@ indirect enum StudyProjectionJSON: Sendable {
     }
 
     /// The retained FHIR result is validated before projection. Preserve the lexical form of every numeric answer.
-    static func readResult(_ bytes: Data) throws -> Self {
-        guard bytes.count <= FHIRValidationClient.maximumBytes, (try JSONSerialization.jsonObject(with: bytes)) is [String: Any] else {
+    static func readResult(
+        _ bytes: Data, maximumBytes: Int = FHIRValidationClient.maximumBytes, enclosingLevels: Int = 0
+    ) throws -> Self {
+        guard bytes.count <= maximumBytes, (try JSONSerialization.jsonObject(with: bytes)) is [String: Any] else {
             throw FHIRValidationClient.invalid
         }
         var compact = [UInt8]()
@@ -142,11 +145,16 @@ indirect enum StudyProjectionJSON: Sendable {
             compact.append(byte)
             if escaped { escaped = false } else if quoted && byte == 92 { escaped = true } else if byte == 34 { quoted.toggle() }
         }
-        return try readCompact(compact)
+        return try readCompact(compact, enclosingLevels: enclosingLevels)
     }
 
-    private static func readCompact(_ bytes: [UInt8]) throws -> Self {
-        var reader = StudyProjectionJSONReader(bytes: bytes)
+    /// Reads bytes this server encoded itself, which contain no inter-token whitespace.
+    static func readCanonical(_ bytes: Data, enclosingLevels: Int = 0) throws -> Self {
+        try readCompact(Array(bytes), enclosingLevels: enclosingLevels)
+    }
+
+    private static func readCompact(_ bytes: [UInt8], enclosingLevels: Int = 0) throws -> Self {
+        var reader = StudyProjectionJSONReader(bytes: bytes, maximumDepth: ValidatedQuantityLexemes.maximumDepth + enclosingLevels)
         let result = try reader.read(depth: 0)
         guard reader.offset == reader.bytes.count else { throw FHIRValidationClient.invalid }
         return result

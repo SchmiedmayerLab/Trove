@@ -59,8 +59,11 @@ enum TestApp {
         recordingDownloadByteLimit: String? = nil,
         collectionCapacity: CollectionCapacityConfiguration = .standard,
         taskAssignmentSettings: TaskAssignmentSettings? = nil,
+        browserDownloads: StudyExportBrowserDownloads.Configuration = .init(),
         clientPolicy: KeycloakClientPolicy = .production,
         logger: Logger? = nil,
+        repeatableReadDefault: Bool = false,
+        postgresConnectionsPerEventLoop: Int = 2,
         providerRuntime: (@Sendable (Application, AuthorizationService, StudyRepository) -> ProviderRuntime)? = nil,
         scheduleRefresh: @escaping RefreshNotificationService.Schedule = RefreshNotificationService.inBackground,
         refreshNotifications: (any RefreshNotificationTransport)? = nil,
@@ -82,7 +85,10 @@ enum TestApp {
                 recordingDownloadByteLimit: recordingDownloadByteLimit,
                 collectionCapacity: collectionCapacity,
                 taskAssignmentSettings: taskAssignmentSettings,
+                browserDownloads: browserDownloads,
                 clientPolicy: clientPolicy,
+                repeatableReadDefault: repeatableReadDefault,
+                postgresConnectionsPerEventLoop: postgresConnectionsPerEventLoop,
                 providerRuntime: providerRuntime,
                 scheduleRefresh: scheduleRefresh,
                 refreshNotifications: refreshNotifications,
@@ -147,13 +153,18 @@ enum TestApp {
         recordingDownloadByteLimit: String? = nil,
         collectionCapacity: CollectionCapacityConfiguration = .standard,
         taskAssignmentSettings: TaskAssignmentSettings? = nil,
+        browserDownloads: StudyExportBrowserDownloads.Configuration = .init(),
         clientPolicy: KeycloakClientPolicy = .production,
+        repeatableReadDefault: Bool = false,
+        postgresConnectionsPerEventLoop: Int = 2,
         providerRuntime: (@Sendable (Application, AuthorizationService, StudyRepository) -> ProviderRuntime)? = nil,
         scheduleRefresh: @escaping RefreshNotificationService.Schedule = RefreshNotificationService.inBackground,
         refreshNotifications: (any RefreshNotificationTransport)? = nil,
         inferenceConnections: (@Sendable (Application) async throws -> InferenceConnectionHTTPRuntime)? = nil
     ) async throws -> JWTKeyCollection {
-        try await TestDatabase.configure(for: app)
+        try await TestDatabase.configure(
+            for: app, repeatableReadDefault: repeatableReadDefault, postgresConnectionsPerEventLoop: postgresConnectionsPerEventLoop
+        )
         configureMigrations(for: app)
         try await app.autoMigrate()
         let runtime: (@Sendable (AuthorizationService, StudyRepository) -> ProviderRuntime)? = providerRuntime.map { make in
@@ -177,11 +188,14 @@ enum TestApp {
 
         let inferenceRuntime = try await inferenceConnections?(app)
         try await inferenceRuntime?.service.validateRouteRegistrations()
-        return try await configureTransport(for: app, clientPolicy: clientPolicy, inferenceConnections: inferenceRuntime)
+        return try await configureTransport(
+            for: app, browserDownloads: browserDownloads, clientPolicy: clientPolicy, inferenceConnections: inferenceRuntime
+        )
     }
 
     static func configureTransport(
         for app: Application,
+        browserDownloads: StudyExportBrowserDownloads.Configuration = .init(),
         clientPolicy: KeycloakClientPolicy = .production,
         inferenceConnections: InferenceConnectionHTTPRuntime? = nil
     ) async throws -> JWTKeyCollection {
@@ -202,7 +216,16 @@ enum TestApp {
             )
         ]
 
-        try configureRoutes(for: app, middlewares: middlewares, inferenceConnections: inferenceConnections)
+        try configureRoutes(for: app, middlewares: middlewares, browserDownloads: browserDownloads, inferenceConnections: inferenceConnections)
+        if browserDownloads.identity != nil {
+            try configureRoutes(
+                for: app,
+                middlewares: middlewares,
+                browserDownloads: browserDownloads,
+                inferenceConnections: inferenceConnections,
+                routePrefix: "replica-b"
+            )
+        }
 
         return keys
     }

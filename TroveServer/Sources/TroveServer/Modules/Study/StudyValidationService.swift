@@ -285,7 +285,7 @@ extension StudyValidationService {
     static func nextPublicationRevision(studyID: UUID, on transaction: any Database) async throws -> Int {
         guard transaction.inTransaction else { throw AuditError.transactionRequired }
         let maximum = try await PublishedStudy.query(on: transaction).filter(\.$study.$id == studyID).max(\.$revision) ?? 0
-        guard maximum < Int.max else { throw ServerError.conflict("The study publication revision cannot advance") }
+        guard maximum < PublishedStudy.maximumRevision else { throw ServerError.conflict("The study publication revision cannot advance") }
         return maximum + 1
     }
 

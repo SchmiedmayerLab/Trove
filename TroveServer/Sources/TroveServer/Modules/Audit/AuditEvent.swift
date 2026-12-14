@@ -90,12 +90,14 @@ struct AuditEvent: Sendable {
         case clinicalRetractionReversed = "clinical.retraction.reversed"
         case clinicalEventReceiptDisclosure = "clinical.event.receipt.disclosure"
         case exportCreated = "study.export.created"
+        case exportPreparationRequested = "study.export.preparation.requested"
         case exportExecuted = "study.export.executed"
         case exportDisclosure = "study.export.disclosure"
         case studyDataGranted = "study.data.granted"
         case studyAuditDisclosure = "study.audit.disclosure"
         case studyDataDisclosure = "study.data.disclosure"
         case studyRecordingDisclosure = "study.recording.disclosure"
+        case studyOmissionsDisclosure = "study.omissions.disclosure"
         case collectionOmissionAccepted = "collection.omission.accepted"
         case inferenceConnectionCheckIntent = "inference.connection.check.intent"
         case inferenceConnectionCreated = "inference.connection.created"
@@ -156,8 +158,8 @@ struct AuditEvent: Sendable {
                  .consentRecorded, .consentPDFDisclosure, .consentRecordsDisclosure, .collectionPlanDisclosure, .enrollmentWithdrawn,
                  .collectionReconciliationIssued, .collectionReconciliationCompleted,
                  .studyPublished, .studyPublicationDisclosure, .studyDraftDeleted, .studyBundleDisclosure, .artifactDiscardScheduled,
-                 .exportCreated, .exportExecuted, .exportDisclosure,
-                 .studyDataGranted, .studyAuditDisclosure, .studyDataDisclosure, .studyRecordingDisclosure,
+                 .exportCreated, .exportPreparationRequested, .exportExecuted, .exportDisclosure,
+                 .studyDataGranted, .studyAuditDisclosure, .studyDataDisclosure, .studyRecordingDisclosure, .studyOmissionsDisclosure,
                  .studyDraftCreated, .studyDraftEdited, .studyDraftValidated,
                  .studyDraftDisclosure, .delegationCreated, .delegationRevoked, .delegationDisclosure,
                  .studyLanguageApproved, .studyLanguageApprovalRevoked, .accountAttributeDisclosed: .study
@@ -184,7 +186,7 @@ struct AuditEvent: Sendable {
                  .collectionPlanDisclosure, .studyBundleDisclosure,
                  .exportDisclosure, .clinicalEventReceiptDisclosure, .studyAuditDisclosure, .studyDataDisclosure, .studyRecordingDisclosure,
                  .studyDraftDisclosure,
-                 .accountAttributeDisclosed,
+                 .studyOmissionsDisclosure, .accountAttributeDisclosed,
                  .delegationDisclosure, .studyPublicationDisclosure, .sourceIdentityDisclosure: true
             case .tasksAssigned, .tasksInvalidated, .taskSessionStarted, .taskCompletionAccepted, .taskExcused, .taskFailed,
                  .studyLifecycleChanged, .studyDataRefused,
@@ -193,7 +195,7 @@ struct AuditEvent: Sendable {
                  .recordingTransferDeclared, .recordingTransferStored, .recordingArtifactDiscardScheduled,
                  .sourceRegistered, .sourceRevoked, .sourceInstallationRegistered, .sourceInstallationRevoked,
                  .clinicalEventAccepted, .clinicalEventAttributed, .clinicalRetractionReversed,
-                 .exportCreated, .exportExecuted, .studyDataGranted,
+                 .exportCreated, .exportPreparationRequested, .exportExecuted, .studyDataGranted,
                  .collectionOmissionAccepted, .studyDraftCreated, .studyDraftEdited, .studyDraftValidated, .delegationCreated, .delegationRevoked,
                  .studyLanguageApproved, .studyLanguageApprovalRevoked, .accountAttributeObserved: false
             }

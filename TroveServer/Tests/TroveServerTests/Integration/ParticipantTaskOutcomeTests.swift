@@ -287,6 +287,61 @@ extension ParticipantTaskOutcomeTests {
     }
 
     @Test
+    func failureWhoseEnrollmentEndsDuringAllocationIsRefused() async throws {
+        try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
+            let assignment = try await Fixture.assign(app: app, researcher: researcher, finite: true)
+            let task = assignment.task
+            let end = try #require(task.cutoffAt)
+            let before = end.addingTimeInterval(-60).flooredToSecond
+            let service = app.grove[ConsentService.self]
+            try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                let session = try await TaskClock.$now.withValue({ before }) { try await Fixture.start(task, on: app) }
+                let sessionID = try session.id.requireId()
+                let command = UUID()
+                // The enrollment and device-time checks see an open enrollment. The post-watermark check sees the end.
+                let clock = AdvancingTaskClock(before: before, after: end, earlierReads: 2)
+                await TaskClock.$now.withValue({ clock.read() }) {
+                    await #expect {
+                        try await service.failTask(task: task.id, session: sessionID, command: command, failedAt: before)
+                    } throws: { ($0 as? TroveServer.ServerError)?.detail == "The enrollment is closed" }
+                }
+                #expect(try await Fixture.count("task_failures", on: app) == 0)
+                #expect(try await Fixture.stored(task.id, on: app).version == task.version)
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func excusalUsesThePostAllocationTime(crossesEnd: Bool) async throws {
+        try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
+            let assignment = try await Fixture.assign(app: app, researcher: researcher, finite: true)
+            let task = assignment.task
+            let end = try #require(task.cutoffAt)
+            let after = crossesEnd ? end : end.addingTimeInterval(-1)
+            let clock = AdvancingTaskClock(before: end.addingTimeInterval(-60), after: after, earlierReads: 1)
+            let service = app.grove[ConsentService.self]
+            let outcome = await AuthContext.$current.withValue(Self.dataReader) {
+                await TaskClock.$now.withValue({ clock.read() }) {
+                    await Fixture.attempt { try await service.excuseTask(studyID: assignment.study, task: task.id, tag: "\"\(task.version)\"") }
+                }
+            }
+            if crossesEnd {
+                #expect(throws: TroveServer.ServerError.self) { try outcome.get() }
+                if case .failure(let error) = outcome {
+                    #expect((error as? TroveServer.ServerError)?.detail == "The enrollment is closed")
+                }
+                #expect(try await Fixture.count("task_excusals", on: app) == 0)
+                #expect(try await Fixture.stored(task.id, on: app).version == task.version)
+            } else {
+                #expect(try outcome.get().statusReason == .excused)
+                let sql = try #require(app.db as? any SQLDatabase)
+                let row = try #require(try await sql.raw("SELECT excused_at FROM task_excusals WHERE task_id = \(bind: task.id)").first())
+                #expect(try row.decode(column: "excused_at", as: Date.self) == after)
+            }
+        }
+    }
+
+    @Test
     func excusedOccurrenceStaysInTheStreamAndCannotBeCompleted() async throws {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
             let assignment = try await Fixture.assign(app: app, researcher: researcher)

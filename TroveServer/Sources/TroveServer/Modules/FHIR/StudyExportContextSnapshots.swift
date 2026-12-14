@@ -14,26 +14,36 @@ import GroveFHIRContract
 /// with receiver-derived addresses rather than producer-keyed immutable snapshot claims.
 struct StudyExportContextSnapshots {
     let studies: [StudyEnrollment: String]
-    let entries: [StudyProjectionJSON]
+    let addresses: [String]
+    let entry: @Sendable (Int) throws -> StudyProjectionJSON
 
-    static func build(grants: [StudyPointExport.Grant], context: StudyPointExport.Context) throws -> Self {
-        let enrollments = Set(grants.map(\.enrollment)).sorted {
+    static func build(enrollments: Set<StudyEnrollment>, context: StudyPointExport.Context) throws -> Self {
+        let enrollments = enrollments.sorted {
             let left = $0.protocolURL.value?.url.absoluteString ?? ""
             let right = $1.protocolURL.value?.url.absoluteString ?? ""
             return left == right ? $0.protocolVersion < $1.protocolVersion : left < right
         }
-        guard enrollments.count <= StudyPointExport.maximumEntries / 3 else { throw StudyProjectionJSON.Failure.outputTooLarge }
         var studies: [StudyEnrollment: String] = [:]
-        var entries: [StudyProjectionJSON] = []
-        for enrollment in enrollments {
-            let planID = UUID().uuidString.lowercased(), studyID = UUID().uuidString.lowercased(), subjectID = UUID().uuidString.lowercased()
+        var addresses: [String] = []
+        for (index, enrollment) in enrollments.enumerated() {
+            let key = "context/\(index)/"
+            let planID = StudyProjectionIdentity.projected(context.projectionIdentity, name: key + "plan").uuidString.lowercased()
+            let studyID = StudyProjectionIdentity.projected(context.projectionIdentity, name: key + "study").uuidString.lowercased()
+            let subjectID = StudyProjectionIdentity.projected(context.projectionIdentity, name: key + "subject").uuidString.lowercased()
             let planURL = "urn:uuid:" + planID, studyURL = "urn:uuid:" + studyID
-            entries.append(try entry(id: planID, resource: plan(enrollment)))
-            entries.append(try entry(id: studyID, resource: study(enrollment, protocolReference: planURL)))
-            entries.append(try entry(id: subjectID, resource: researchSubject(enrollment, studyReference: studyURL, context: context)))
+            addresses.append(contentsOf: [planURL, studyURL, "urn:uuid:" + subjectID])
             studies[enrollment] = studyURL
         }
-        return .init(studies: studies, entries: entries)
+        return .init(studies: studies, addresses: addresses) { [addresses] index in
+            let enrollment = enrollments[index / 3]
+            let resource: StudyProjectionJSON
+            switch index % 3 {
+            case 0: resource = try plan(enrollment)
+            case 1: resource = try study(enrollment, protocolReference: addresses[index - 1])
+            default: resource = try researchSubject(enrollment, studyReference: addresses[index - 1], context: context)
+            }
+            return try entry(id: String(addresses[index].dropFirst("urn:uuid:".count)), resource: resource)
+        }
     }
 
     private static func entry(id: String, resource: StudyProjectionJSON) throws -> StudyProjectionJSON {

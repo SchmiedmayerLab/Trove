@@ -106,7 +106,7 @@ public protocol APIProtocol: Sendable {
     func revokeStudyDelegation(_ input: Operations.RevokeStudyDelegation.Input) async throws -> Operations.RevokeStudyDelegation.Output
     /// Capture the membership of a frozen study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A repeated requestId returns the same export; the same requestId with other versions receives 409.
+    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A repeated requestId with the same versions and normalized scope returns the same export. Reusing the ID with different versions or scope returns 409.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports`.
@@ -120,9 +120,9 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/get(getStudyExport)`.
     func getStudyExport(_ input: Operations.GetStudyExport.Input) async throws -> Operations.GetStudyExport.Output
-    /// Write the NDJSON file of a captured study export once
+    /// Prepare the archive of a captured study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. Executing a ready export returns its manifest without writing again.
+    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. Executing a ready export returns its manifest without writing again. With background preparation the server commits the request and returns before archive creation. Read the export manifest for preparation status. The worker rechecks the requester's current authority on each attempt and before making the archive available.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/execution`.
@@ -136,14 +136,53 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}/records`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/records/get(getStudyExportPage)`.
     func getStudyExportPage(_ input: Operations.GetStudyExportPage.Input) async throws -> Operations.GetStudyExportPage.Output
-    /// Download the NDJSON file of a ready study export
+    /// Download the tar archive of a ready study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409. The bytes are the stored file after its SHA-256 check.
+    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409. The download streams a stored tar archive with typed NDJSON, study definitions, a codebook, and a manifest of file checksums. Each stored segment is verified before it is streamed.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}/download`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/download/get(downloadStudyExport)`.
     func downloadStudyExport(_ input: Operations.DownloadStudyExport.Input) async throws -> Operations.DownloadStudyExport.Output
+    /// Close browser archive downloads for the current session
+    ///
+    /// Requires the current interactive Keycloak account, client, issuer and session. Closes the session to new browser archive grants and cancels unreleased transfers before acknowledging the operation. An already accepted release may finish. Repeating this operation is safe. The operation grants no study access.
+    ///
+    ///
+    /// - Remark: HTTP `POST /exports/browser-downloads/close-session`.
+    /// - Remark: Generated from `#/paths//exports/browser-downloads/close-session/post(closeStudyExportBrowserDownloadSession)`.
+    func closeStudyExportBrowserDownloadSession(_ input: Operations.CloseStudyExportBrowserDownloadSession.Input) async throws -> Operations.CloseStudyExportBrowserDownloadSession.Output
+    /// Create a one-use browser archive grant
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/post(createStudyExportBrowserDownload)`.
+    func createStudyExportBrowserDownload(_ input: Operations.CreateStudyExportBrowserDownload.Input) async throws -> Operations.CreateStudyExportBrowserDownload.Output
+    /// Redeem the grant as a native browser attachment
+    ///
+    /// Uses the short-lived capability from the authenticated browser grant. Submit it only in the form body.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads/attachment`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/attachment/post(redeemStudyExportBrowserDownload)`.
+    func redeemStudyExportBrowserDownload(_ input: Operations.RedeemStudyExportBrowserDownload.Input) async throws -> Operations.RedeemStudyExportBrowserDownload.Output
+    /// Cancel an unreleased browser attachment
+    ///
+    /// Uses the short-lived capability from the authenticated browser grant. Submit it only in the form body.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads/cancel`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/cancel/post(cancelStudyExportBrowserDownload)`.
+    func cancelStudyExportBrowserDownload(_ input: Operations.CancelStudyExportBrowserDownload.Input) async throws -> Operations.CancelStudyExportBrowserDownload.Output
+    /// Read progress for the initiating session
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/get(getStudyExportBrowserDownload)`.
+    func getStudyExportBrowserDownload(_ input: Operations.GetStudyExportBrowserDownload.Input) async throws -> Operations.GetStudyExportBrowserDownload.Output
+    /// Authorize the final archive bytes for the initiating session
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/release`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/release/post(releaseStudyExportBrowserDownload)`.
+    func releaseStudyExportBrowserDownload(_ input: Operations.ReleaseStudyExportBrowserDownload.Input) async throws -> Operations.ReleaseStudyExportBrowserDownload.Output
     /// Read an authorized page of derived study data
     ///
     /// Requires interactive researcher identity, researcher or admin membership, and explicit data-reader membership in the study's group. Admin and audit-reader membership alone do not authorize clinical data access. Selects each granted point output once, with current versions by default. History includes superseded versions with isCurrent false; neither mode includes withdrawn or retracted data. Enrollment end alone preserves history. Each record is a derived FHIR collection Bundle with exact clinical numeric tokens, study-specific subject/context and derivation Provenance. It is not the original custody Bundle. Original profile names describe source lineage, not conformance claims for derived resources. Records are Base64 encoded to prevent JSON clients from rounding FHIR numeric values. The server holds the current-authority fence through committed disclosure intent. A page contains up to 100 records and 1024 outputs, without splitting a record. The configured response budget defaults to 24 MiB and cannot exceed 96 MiB of encoded response data; a byte-capacity failure returns no partial page. Request fewer records to reduce page size. before is an opaque cursor scoped to this study and version view, not an authorization token. Changed eligibility can require restarting from the first page. Newly attributed historical data also requires a fresh first page. This is a live view, not a frozen dataset snapshot. Device unit identifiers are withheld from a record unless every grant of this study for the record comes from a publication that receives them; the derivation Provenance then names the withholding policy.
@@ -160,6 +199,14 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /studies/{studyId}/data/recordings/{grantId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/data/recordings/{grantId}/get(getStudyRecording)`.
     func getStudyRecording(_ input: Operations.GetStudyRecording.Input) async throws -> Operations.GetStudyRecording.Output
+    /// Read the source records omitted from a study's data
+    ///
+    /// Requires the same interactive researcher membership and explicit data-reader capability as study data pages. An omission states that collection refused a source record it could not convert, or kept a record while a converter could not carry some of its fields. It names the source record, its stream, its measured interval and the registered reasons, never the record's clinical content. The summary counts every omission of the study by stream, kind and reason; the page lists up to 100 entries, newest first. Omissions of a withdrawn enrollment are excluded, like its data. Withdrawals, retractions and capacity refusals are not omissions and do not appear here. The server commits disclosure intent before returning the page. before is an opaque cursor scoped to this study.
+    ///
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/data/omissions`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/data/omissions/get(getStudyOmissions)`.
+    func getStudyOmissions(_ input: Operations.GetStudyOmissions.Input) async throws -> Operations.GetStudyOmissions.Output
     /// Read a bounded page of study audit history
     ///
     /// Requires researcher identity plus both admin and audit-reader membership in the study's group. Administration alone does not grant audit access. Includes only that study's group-scoped history, never participant/source history. Ordered by occurredAt and id descending. A cursor is an existing event ID in the same scope, not an authorization token. Each page requires committed disclosure intent before release; identifiers remain governed study data. New records require a fresh first page; this is not a frozen export snapshot.
@@ -1024,7 +1071,7 @@ extension APIProtocol {
     }
     /// Capture the membership of a frozen study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A repeated requestId returns the same export; the same requestId with other versions receives 409.
+    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A repeated requestId with the same versions and normalized scope returns the same export. Reusing the ID with different versions or scope returns 409.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports`.
@@ -1056,19 +1103,21 @@ extension APIProtocol {
             headers: headers
         ))
     }
-    /// Write the NDJSON file of a captured study export once
+    /// Prepare the archive of a captured study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. Executing a ready export returns its manifest without writing again.
+    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. Executing a ready export returns its manifest without writing again. With background preparation the server commits the request and returns before archive creation. Read the export manifest for preparation status. The worker rechecks the requester's current authority on each attempt and before making the archive available.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/execution`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/execution/post(executeStudyExport)`.
     public func executeStudyExport(
         path: Operations.ExecuteStudyExport.Input.Path,
+        query: Operations.ExecuteStudyExport.Input.Query = .init(),
         headers: Operations.ExecuteStudyExport.Input.Headers = .init()
     ) async throws -> Operations.ExecuteStudyExport.Output {
         try await executeStudyExport(Operations.ExecuteStudyExport.Input(
             path: path,
+            query: query,
             headers: headers
         ))
     }
@@ -1090,9 +1139,9 @@ extension APIProtocol {
             headers: headers
         ))
     }
-    /// Download the NDJSON file of a ready study export
+    /// Download the tar archive of a ready study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409. The bytes are the stored file after its SHA-256 check.
+    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409. The download streams a stored tar archive with typed NDJSON, study definitions, a codebook, and a manifest of file checksums. Each stored segment is verified before it is streamed.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}/download`.
@@ -1102,6 +1151,93 @@ extension APIProtocol {
         headers: Operations.DownloadStudyExport.Input.Headers = .init()
     ) async throws -> Operations.DownloadStudyExport.Output {
         try await downloadStudyExport(Operations.DownloadStudyExport.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Close browser archive downloads for the current session
+    ///
+    /// Requires the current interactive Keycloak account, client, issuer and session. Closes the session to new browser archive grants and cancels unreleased transfers before acknowledging the operation. An already accepted release may finish. Repeating this operation is safe. The operation grants no study access.
+    ///
+    ///
+    /// - Remark: HTTP `POST /exports/browser-downloads/close-session`.
+    /// - Remark: Generated from `#/paths//exports/browser-downloads/close-session/post(closeStudyExportBrowserDownloadSession)`.
+    public func closeStudyExportBrowserDownloadSession(headers: Operations.CloseStudyExportBrowserDownloadSession.Input.Headers = .init()) async throws -> Operations.CloseStudyExportBrowserDownloadSession.Output {
+        try await closeStudyExportBrowserDownloadSession(Operations.CloseStudyExportBrowserDownloadSession.Input(headers: headers))
+    }
+    /// Create a one-use browser archive grant
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/post(createStudyExportBrowserDownload)`.
+    public func createStudyExportBrowserDownload(
+        path: Operations.CreateStudyExportBrowserDownload.Input.Path,
+        headers: Operations.CreateStudyExportBrowserDownload.Input.Headers = .init(),
+        body: Operations.CreateStudyExportBrowserDownload.Input.Body
+    ) async throws -> Operations.CreateStudyExportBrowserDownload.Output {
+        try await createStudyExportBrowserDownload(Operations.CreateStudyExportBrowserDownload.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Redeem the grant as a native browser attachment
+    ///
+    /// Uses the short-lived capability from the authenticated browser grant. Submit it only in the form body.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads/attachment`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/attachment/post(redeemStudyExportBrowserDownload)`.
+    public func redeemStudyExportBrowserDownload(
+        path: Operations.RedeemStudyExportBrowserDownload.Input.Path,
+        headers: Operations.RedeemStudyExportBrowserDownload.Input.Headers = .init(),
+        body: Operations.RedeemStudyExportBrowserDownload.Input.Body
+    ) async throws -> Operations.RedeemStudyExportBrowserDownload.Output {
+        try await redeemStudyExportBrowserDownload(Operations.RedeemStudyExportBrowserDownload.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Cancel an unreleased browser attachment
+    ///
+    /// Uses the short-lived capability from the authenticated browser grant. Submit it only in the form body.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads/cancel`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/cancel/post(cancelStudyExportBrowserDownload)`.
+    public func cancelStudyExportBrowserDownload(
+        path: Operations.CancelStudyExportBrowserDownload.Input.Path,
+        headers: Operations.CancelStudyExportBrowserDownload.Input.Headers = .init(),
+        body: Operations.CancelStudyExportBrowserDownload.Input.Body
+    ) async throws -> Operations.CancelStudyExportBrowserDownload.Output {
+        try await cancelStudyExportBrowserDownload(Operations.CancelStudyExportBrowserDownload.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Read progress for the initiating session
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/get(getStudyExportBrowserDownload)`.
+    public func getStudyExportBrowserDownload(
+        path: Operations.GetStudyExportBrowserDownload.Input.Path,
+        headers: Operations.GetStudyExportBrowserDownload.Input.Headers = .init()
+    ) async throws -> Operations.GetStudyExportBrowserDownload.Output {
+        try await getStudyExportBrowserDownload(Operations.GetStudyExportBrowserDownload.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Authorize the final archive bytes for the initiating session
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/release`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/release/post(releaseStudyExportBrowserDownload)`.
+    public func releaseStudyExportBrowserDownload(
+        path: Operations.ReleaseStudyExportBrowserDownload.Input.Path,
+        headers: Operations.ReleaseStudyExportBrowserDownload.Input.Headers = .init()
+    ) async throws -> Operations.ReleaseStudyExportBrowserDownload.Output {
+        try await releaseStudyExportBrowserDownload(Operations.ReleaseStudyExportBrowserDownload.Input(
             path: path,
             headers: headers
         ))
@@ -1137,6 +1273,24 @@ extension APIProtocol {
         headers: Operations.GetStudyRecording.Input.Headers = .init()
     ) async throws -> Operations.GetStudyRecording.Output {
         try await getStudyRecording(Operations.GetStudyRecording.Input(
+            path: path,
+            query: query,
+            headers: headers
+        ))
+    }
+    /// Read the source records omitted from a study's data
+    ///
+    /// Requires the same interactive researcher membership and explicit data-reader capability as study data pages. An omission states that collection refused a source record it could not convert, or kept a record while a converter could not carry some of its fields. It names the source record, its stream, its measured interval and the registered reasons, never the record's clinical content. The summary counts every omission of the study by stream, kind and reason; the page lists up to 100 entries, newest first. Omissions of a withdrawn enrollment are excluded, like its data. Withdrawals, retractions and capacity refusals are not omissions and do not appear here. The server commits disclosure intent before returning the page. before is an opaque cursor scoped to this study.
+    ///
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/data/omissions`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/data/omissions/get(getStudyOmissions)`.
+    public func getStudyOmissions(
+        path: Operations.GetStudyOmissions.Input.Path,
+        query: Operations.GetStudyOmissions.Input.Query = .init(),
+        headers: Operations.GetStudyOmissions.Input.Headers = .init()
+    ) async throws -> Operations.GetStudyOmissions.Output {
+        try await getStudyOmissions(Operations.GetStudyOmissions.Input(
             path: path,
             query: query,
             headers: headers

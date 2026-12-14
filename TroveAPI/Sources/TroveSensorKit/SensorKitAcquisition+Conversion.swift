@@ -72,6 +72,7 @@ extension SensorKitAcquisition {
             sourceDevicesSuppliedEverySample: facts.sourceDevicesSuppliedEverySample,
             at: facts.conversionInstant
         ) { result in
+            // `SensorKitSourceDefinition.refusalPolicy` is `block`: a refused sample stops the batch, staging none of it.
             guard case .record(let record) = result.outcome, let native = permissions[result.source.uuid] else {
                 throw AcquisitionError.conversionRefused
             }

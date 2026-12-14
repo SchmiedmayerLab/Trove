@@ -378,7 +378,7 @@ paths:
       tags: [Studies]
       summary: Capture the membership of a frozen study export
       description: >
-        Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A repeated requestId returns the same export; the same requestId with other versions receives 409.
+        Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A repeated requestId with the same versions and normalized scope returns the same export. Reusing the ID with different versions or scope returns 409.
       parameters:
         - $ref: '#/components/parameters/StudyId'
       requestBody:
@@ -429,15 +429,24 @@ paths:
     post:
       operationId: executeStudyExport
       tags: [Studies]
-      summary: Write the NDJSON file of a captured study export once
+      summary: Prepare the archive of a captured study export
       description: >
-        Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. Executing a ready export returns its manifest without writing again.
+        Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group.
+        Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record,
+        a changed accepted result or a revoked role denies the whole export. Executing a ready export returns its manifest without
+        writing again. With background preparation the server commits the request and returns before archive creation. Read the
+        export manifest for preparation status. The worker rechecks the requester's current authority on each attempt and before
+        making the archive available.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - name: exportId
           in: path
           required: true
           schema: {type: string, format: uuid}
+        - name: background
+          in: query
+          schema: {type: boolean, default: true}
+          description: Return the current manifest and let a worker prepare the archive. Set false to wait for synchronous preparation.
       responses:
         '200':
           description: Authorized study export
@@ -487,9 +496,9 @@ paths:
     get:
       operationId: downloadStudyExport
       tags: [Studies]
-      summary: Download the NDJSON file of a ready study export
+      summary: Download the tar archive of a ready study export
       description: >
-        Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409. The bytes are the stored file after its SHA-256 check.
+        Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409. The download streams a stored tar archive with typed NDJSON, study definitions, a codebook, and a manifest of file checksums. Each stored segment is verified before it is streamed.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - name: exportId
@@ -506,6 +515,154 @@ paths:
           content:
             application/octet-stream:
               schema: {type: string, format: binary}
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /exports/browser-downloads/close-session:
+    post:
+      operationId: closeStudyExportBrowserDownloadSession
+      tags: [Studies]
+      summary: Close browser archive downloads for the current session
+      description: >
+        Requires the current interactive Keycloak account, client, issuer and session.
+        Closes the session to new browser archive grants and cancels unreleased transfers
+        before acknowledging the operation. An already accepted release may finish.
+        Repeating this operation is safe. The operation grants no study access.
+      responses:
+        '204':
+          description: The session is closed to further browser archive releases
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /studies/{studyId}/exports/{exportId}/browser-downloads:
+    parameters:
+      - $ref: '#/components/parameters/StudyId'
+      - name: exportId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      operationId: createStudyExportBrowserDownload
+      tags: [Studies]
+      summary: Create a one-use browser archive grant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StudyExportBrowserArchive'}
+      responses:
+        '200':
+          description: Browser archive transfer state
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StudyExportBrowserGrant'}
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /studies/{studyId}/exports/{exportId}/browser-downloads/attachment:
+    parameters:
+      - $ref: '#/components/parameters/StudyId'
+      - name: exportId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      operationId: redeemStudyExportBrowserDownload
+      tags: [Studies]
+      summary: Redeem the grant as a native browser attachment
+      security: []
+      description: >
+        Uses the short-lived capability from the authenticated browser grant.
+        Submit it only in the form body.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: {$ref: '#/components/schemas/StudyExportBrowserCapability'}
+      responses:
+        '200':
+          description: Browser-managed tar attachment
+          headers:
+            Cache-Control:
+              required: true
+              schema: {type: string, enum: [no-store]}
+            Content-Disposition:
+              required: true
+              schema: {type: string}
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /studies/{studyId}/exports/{exportId}/browser-downloads/cancel:
+    parameters:
+      - $ref: '#/components/parameters/StudyId'
+      - name: exportId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      operationId: cancelStudyExportBrowserDownload
+      tags: [Studies]
+      summary: Cancel an unreleased browser attachment
+      security: []
+      description: >
+        Uses the short-lived capability from the authenticated browser grant.
+        Submit it only in the form body.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: {$ref: '#/components/schemas/StudyExportBrowserCapability'}
+      responses:
+        '204':
+          description: Transfer control accepted
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}:
+    parameters:
+      - $ref: '#/components/parameters/StudyId'
+      - name: exportId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: downloadId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    get:
+      operationId: getStudyExportBrowserDownload
+      tags: [Studies]
+      summary: Read progress for the initiating session
+      responses:
+        '200':
+          description: Browser archive transfer state
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StudyExportBrowserProgress'}
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /studies/{studyId}/exports/{exportId}/browser-downloads/{downloadId}/release:
+    parameters:
+      - $ref: '#/components/parameters/StudyId'
+      - name: exportId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: downloadId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+    post:
+      operationId: releaseStudyExportBrowserDownload
+      tags: [Studies]
+      summary: Authorize the final archive bytes for the initiating session
+      responses:
+        '204':
+          description: Transfer control accepted
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -633,6 +790,52 @@ paths:
               schema:
                 type: string
                 format: binary
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /studies/{studyId}/data/omissions:
+    get:
+      operationId: getStudyOmissions
+      tags: [Studies]
+      summary: Read the source records omitted from a study's data
+      description: >
+        Requires the same interactive researcher membership and explicit data-reader
+        capability as study data pages. An omission states that collection refused a
+        source record it could not convert, or kept a record while a converter could not
+        carry some of its fields. It names the source record, its stream, its measured
+        interval and the registered reasons, never the record's clinical content.
+        The summary counts every omission of the study by stream, kind and reason; the
+        page lists up to 100 entries, newest first. Omissions of a withdrawn enrollment
+        are excluded, like its data. Withdrawals, retractions and capacity refusals are
+        not omissions and do not appear here. The server commits disclosure intent before
+        returning the page. before is an opaque cursor scoped to this study.
+      parameters:
+        - $ref: '#/components/parameters/StudyId'
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: before
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Omission counts and one page of entries after committed disclosure intent
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StudyOmissionPage'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -4781,6 +4984,42 @@ components:
           items:
             $ref: '#/components/schemas/StudyDataOutput'
 
+    StudyExportBrowserArchive:
+      type: object
+      required: [byteCount, sha256]
+      properties:
+        byteCount:
+          type: string
+          pattern: '^[1-9][0-9]{0,18}$'
+        sha256:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+    StudyExportBrowserCapability:
+      type: object
+      required: [capability]
+      properties:
+        capability:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+    StudyExportBrowserGrant:
+      type: object
+      required: [downloadId, capability]
+      properties:
+        downloadId: {type: string, format: uuid}
+        capability:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+    StudyExportBrowserProgress:
+      type: object
+      required: [state, bytesSent]
+      properties:
+        state:
+          type: string
+          enum: [awaiting, streaming, ready, released, failed]
+        bytesSent:
+          type: string
+          pattern: '^[0-9]{1,19}$'
+
     FrozenExportRequest:
       type: object
       additionalProperties: false
@@ -4788,6 +5027,60 @@ components:
       properties:
         requestId: {type: string, format: uuid}
         versions: {$ref: '#/components/schemas/StudyDataVersions'}
+        scope:
+          $ref: '#/components/schemas/FrozenExportScope'
+          description: Omit to capture all eligible categories, participants and times. Null is invalid.
+    FrozenExportScope:
+      type: object
+      additionalProperties: false
+      required: [tasksAndQuestionnaires, allMeasurements, clinicalDocuments]
+      properties:
+        tasksAndQuestionnaires:
+          type: boolean
+          description: Include eligible opened task occurrences and their accepted questionnaire responses and definitions. Time selection uses the occurrence opening time.
+        allMeasurements:
+          type: boolean
+          description: Include every eligible measurement type. Use false to select individual types or omit measurements.
+        measurementTypes:
+          type: array
+          description: >
+            Exact profile and optional source token pairs, used when allMeasurements is false.
+            Omission or an empty list then selects no measurements. Duplicate selectors are ignored.
+            Clinical documents are selected separately.
+          maxItems: 256
+          items: {$ref: '#/components/schemas/FrozenExportMeasurementType'}
+        clinicalDocuments:
+          type: boolean
+          description: Include eligible clinical documents using their retained collection time basis.
+        start:
+          type: string
+          format: date-time
+          description: >
+            Inclusive start. Points must lie in the range. Measurement and document periods are included whole when they overlap the range.
+            A capture fails if a matching recording batch contains a row outside the selection or if a matching measurement recording
+            or waveform without row evidence is only partially covered.
+        end:
+          type: string
+          format: date-time
+          description: Exclusive end. Must follow start when both are supplied.
+        subjectIds:
+          type: array
+          description: >
+            Study-scoped subject IDs from this study's export member subjectId field.
+            Omit for all eligible participants. An empty list selects none. Null and IDs that do not identify eligible enrollments in this study are invalid.
+          maxItems: 1000
+          items: {type: string, format: uuid}
+    FrozenExportMeasurementType:
+      type: object
+      additionalProperties: false
+      required: [profile]
+      properties:
+        profile: {type: string, format: uri, maxLength: 512}
+        sourceTypeIdentifier:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Exact collection catalog source token. Omit to match every source of the given profile. Null is invalid.
     FrozenExport:
       type: object
       additionalProperties: false
@@ -4797,7 +5090,13 @@ components:
         studyId: {type: string, format: uuid}
         versions: {$ref: '#/components/schemas/StudyDataVersions'}
         capturedAt: {type: string, format: date-time}
+        scope:
+          $ref: '#/components/schemas/FrozenExportScope'
+          description: Normalized scope fixed at capture. Earlier manifests can omit this field and used the default scope.
         status: {type: string, enum: [queued, ready]}
+        preparation:
+          $ref: '#/components/schemas/FrozenExportPreparation'
+          description: Preparation state when the archive is still pending. A ready archive omits this field.
         outputCount: {type: integer}
         projection: {type: string}
         sha256: {type: string}
@@ -4805,10 +5104,17 @@ components:
         recordCount: {type: integer}
         codebook: {type: array, items: {type: string}}
         exclusions: {type: array, items: {type: string}}
+    FrozenExportPreparation:
+      type: string
+      enum: [awaiting, queued, preparing, blocked]
+      description: >
+        Awaiting means preparation has not been requested. Queued includes a delayed retry.
+        Preparing means a worker holds the active attempt. Blocked means authority or member eligibility
+        no longer permits preparation. The original requester can retry when authorization permits.
     FrozenExportMember:
       type: object
       additionalProperties: false
-      description: One NDJSON line of a ready export. Record and task lines name their study-scoped subject.
+      description: One logical record of a ready export. Clinical records and tasks name their study-scoped subject. The embedded archive manifest describes the downloadable files.
       required: [line, kind, bundleId, versions, outputs, sha256, byteCount, publicationRevisions]
       properties:
         line: {type: integer}
@@ -4901,10 +5207,12 @@ components:
         - study.audit.disclosure
         - account.attribute.disclosed
         - study.export.created
+        - study.export.preparation.requested
         - study.export.executed
         - study.export.disclosure
         - study.data.disclosure
         - study.recording.disclosure
+        - study.omissions.disclosure
         - authoring.job.created
         - authoring.job.extraction
         - authoring.job.candidate
@@ -6139,6 +6447,77 @@ components:
       oneOf:
         - $ref: '#/components/schemas/CollectionOmissionReceipt'
         - $ref: '#/components/schemas/ProblemDetails'
+
+    StudyOmissionCount:
+      type: object
+      additionalProperties: false
+      required: [profile, sourceTypeIdentifier, kind, code, count]
+      properties:
+        profile:
+          type: string
+        sourceTypeIdentifier:
+          type: string
+        kind:
+          $ref: '#/components/schemas/CollectionOmissionKind'
+        code:
+          type: string
+        count:
+          type: integer
+          minimum: 1
+          description: Number of omitted source records with this reason. A record with several reasons counts once for each.
+
+    StudyOmission:
+      type: object
+      additionalProperties: false
+      required: [omissionId, subject, origin, record, receivedAt]
+      properties:
+        omissionId:
+          type: string
+          format: uuid
+        subject:
+          type: string
+          format: uuid
+          description: Enrollment UUID, the same stable study subject the study data pages use.
+        origin:
+          type: string
+          enum: [participant-app, provider-connection]
+          description: Where collection omitted the record.
+        record:
+          $ref: '#/components/schemas/CollectionOmissionRecord'
+        receivedAt:
+          type: string
+          format: date-time
+
+    StudyOmissionPage:
+      type: object
+      additionalProperties: false
+      required: [id, studyId, total, counts, omissions]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Page identity recorded in the committed disclosure-intent audit.
+        studyId:
+          type: string
+          format: uuid
+        total:
+          type: integer
+          minimum: 0
+          description: Number of omitted source records in this study.
+        counts:
+          type: array
+          maxItems: 4096
+          items:
+            $ref: '#/components/schemas/StudyOmissionCount'
+        omissions:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/StudyOmission'
+        nextBefore:
+          type: string
+          format: uuid
+          description: Opaque continuation cursor. Omitted when no older entry exists.
 
     NotificationDeviceRegistration:
       type: object

@@ -67,7 +67,8 @@ struct AuthContext: Sendable {
         clientAccess: KeycloakClientPolicy.Access = .interactive,
         delegationID: UUID? = nil,
         tokenExpiresAt: Date? = nil,
-        sessionID: String? = nil
+        sessionID: String? = nil,
+        correlationID: UUID = UUID()
     ) {
         self.issuer = issuer
         self.subject = subject
@@ -85,6 +86,7 @@ struct AuthContext: Sendable {
             actor: .init(issuer: issuer, subject: subject),
             executingClientID: executingClientID,
             delegationID: delegationID,
+            correlationID: correlationID,
             applicationRevision: auditConfiguration?.applicationRevision
         )
 

@@ -32,11 +32,69 @@ extension StudyDataQuery {
 
 
 extension StudyDataQuery {
+    /// Facts that decide whether a grant's consent window selects a batch's rows, loaded once per authorization pass.
+    /// Each kind keeps at most `capacity` entries so a pass over a large study stays bounded.
+    final class RowSelectionAuthorities {
+        private struct Timeline {
+            let study: UUID
+            let windows: [ConsentCollectionTimeline.Window]
+        }
+
+        /// A timeline holds at most 1,024 acceptances, so 128 timelines keep the cache small.
+        private static let capacity = 128
+
+        private var timelines: [UUID: Timeline?] = [:]
+        private var publications: [UUID: PublishedStudy?] = [:]
+        private var sources: [UUID: SourceBinding?] = [:]
+
+        private static func cached<Value>(
+            _ id: UUID, in cache: inout [UUID: Value?], load: () async throws -> Value?
+        ) async throws -> Value? {
+            if let value = cache[id] {
+                return value
+            }
+            if cache.count >= capacity { cache.removeAll(keepingCapacity: true) }
+            let value = try await load()
+            cache[id] = value
+            return value
+        }
+
+        fileprivate func window(for grant: StudyDataFence.Grant, studyID: UUID, on database: any Database) async throws
+            -> ConsentCollectionTimeline.Window? {
+            let timeline = try await Self.cached(grant.enrollmentID, in: &timelines) {
+                guard let enrollment = try await Enrollment.find(grant.enrollmentID, on: database), enrollment.$study.id == studyID else {
+                    return nil
+                }
+                let windows = try await ConsentCollectionTimeline.load(enrollment: enrollment, on: database, asOf: Date())
+                return Timeline(study: enrollment.$study.id, windows: windows)
+            }
+            guard let timeline, timeline.study == studyID else {
+                return nil
+            }
+            return timeline.windows.first { $0.acceptance.consentID == grant.consentID }
+        }
+
+        fileprivate func publication(_ id: UUID, on database: any Database) async throws -> PublishedStudy? {
+            try await Self.cached(id, in: &publications) { try await PublishedStudy.find(id, on: database) }
+        }
+
+        fileprivate func source(_ id: UUID, on sql: any SQLDatabase) async throws -> SourceBinding? {
+            try await Self.cached(id, in: &sources) {
+                try await sql.raw("SELECT * FROM source_bindings WHERE id = \(bind: id)").first().map(SourceBinding.init(row:))
+            }
+        }
+    }
+
     /// Proves again, before a study view or any recording byte is prepared, that the grant's exact consent
     /// window selects every row of a query-created batch. This covers the recording and the summary derived
     /// from it. A grant without this proof discloses nothing; page export and recording download share this rule.
     func requireEveryRowSelected(
-        _ event: ValidatedExchangeEvent, output: Output, grant: StudyDataFence.Grant, studyID: UUID, otherwise unavailable: ServerError
+        _ event: ValidatedExchangeEvent,
+        output: Output,
+        grant: StudyDataFence.Grant,
+        studyID: UUID,
+        otherwise unavailable: ServerError,
+        authorities: RowSelectionAuthorities = .init()
     ) async throws {
         guard database.inTransaction else { throw AuditError.transactionRequired }
         guard let facts = event.collectionOutputs.first(where: { $0.fullURL == output.fullURL }), !facts.lacksRowEvidence else {
@@ -45,32 +103,26 @@ extension StudyDataQuery {
         guard facts.rowExtent != nil else {
             return
         }
-        guard let profile = facts.collectionProfile,
-              let enrollment = try await Enrollment.find(grant.enrollmentID, on: database), enrollment.$study.id == studyID,
-              let publication = try await PublishedStudy.find(grant.publicationID, on: database),
+        guard let profile = facts.collectionProfile, let sql = database as? any SQLDatabase,
+              let publication = try await authorities.publication(grant.publicationID, on: database),
               publication.$study.id == studyID, publication.revision == grant.revision,
-              let interval = try await ConsentCollectionTimeline.load(enrollment: enrollment, on: database, asOf: Date())
-                  .first(where: { $0.acceptance.consentID == grant.consentID }),
-              let sql = database as? any SQLDatabase,
-              let row = try await sql.raw("SELECT * FROM source_bindings WHERE id = \(bind: output.sourceID)").first() else {
-            throw unavailable
-        }
-        let source = try SourceBinding(row: row)
-        guard publication.collectionPolicy.permits(
-            studyID: studyID,
-            revision: grant.revision,
-            profile: profile,
-            sourceKind: source.kind,
-            effectiveAt: facts.effectiveAt,
-            consentAcceptedAt: interval.acceptance.acceptedAt,
-            effectiveEnd: facts.effectiveEnd,
-            preciseBounds: facts.measurementBounds,
-            scope: interval.acceptance.collectionScope,
-            adoptionEnd: interval.end,
-            providerRegistrationID: source.providerRegistrationID,
-            sourceTypeIdentifier: facts.sourceTypeIdentifier,
-            timeBasis: facts.timeBasis,
-            rowExtent: facts.rowExtent
-        ) else { throw unavailable }
+              let interval = try await authorities.window(for: grant, studyID: studyID, on: database),
+              let source = try await authorities.source(output.sourceID, on: sql),
+              publication.collectionPolicy.permits(
+                  studyID: studyID,
+                  revision: grant.revision,
+                  profile: profile,
+                  sourceKind: source.kind,
+                  effectiveAt: facts.effectiveAt,
+                  consentAcceptedAt: interval.acceptance.acceptedAt,
+                  effectiveEnd: facts.effectiveEnd,
+                  preciseBounds: facts.measurementBounds,
+                  scope: interval.acceptance.collectionScope,
+                  adoptionEnd: interval.end,
+                  providerRegistrationID: source.providerRegistrationID,
+                  sourceTypeIdentifier: facts.sourceTypeIdentifier,
+                  timeBasis: facts.timeBasis,
+                  rowExtent: facts.rowExtent
+              ) else { throw unavailable }
     }
 }

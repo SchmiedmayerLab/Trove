@@ -128,6 +128,30 @@ final class S3ObjectStorageProvider: ObjectStorageProvider, Sendable {
         _ = try await s3.deleteObject(.init(bucket: bucket, key: key))
     }
 
+    /// Drain one page at a time. A later sweep handles PUTs that complete after this one.
+    func deletePrefix(_ prefix: String) async throws {
+        try await requireNeverVersionedBucket()
+        while true {
+            try Task.checkCancellation()
+            let page = try await s3.listObjectsV2(.init(bucket: bucket, maxKeys: 1000, prefix: prefix))
+            let objects = page.contents ?? []
+            if objects.isEmpty && page.isTruncated != true {
+                return
+            }
+            guard !objects.isEmpty else { throw ServerError.internalServerError("Object listing ended early") }
+            for object in objects {
+                try Task.checkCancellation()
+                guard let key = object.key, key.hasPrefix(prefix) else {
+                    throw ServerError.internalServerError("Object listing returned an invalid key")
+                }
+                _ = try await s3.deleteObject(.init(bucket: bucket, key: key))
+            }
+            if page.isTruncated != true {
+                return
+            }
+        }
+    }
+
     private func requireNeverVersionedBucket() async throws {
         let versioning = try await s3.getBucketVersioning(.init(bucket: bucket))
         guard versioning.status == nil else {

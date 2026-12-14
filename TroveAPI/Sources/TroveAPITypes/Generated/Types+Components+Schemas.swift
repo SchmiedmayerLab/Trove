@@ -829,27 +829,127 @@ extension Components {
                 ])
             }
         }
+        /// - Remark: Generated from `#/components/schemas/StudyExportBrowserArchive`.
+        public struct StudyExportBrowserArchive: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyExportBrowserArchive/byteCount`.
+            public var byteCount: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyExportBrowserArchive/sha256`.
+            public var sha256: Swift.String
+            /// Creates a new `StudyExportBrowserArchive`.
+            ///
+            /// - Parameters:
+            ///   - byteCount:
+            ///   - sha256:
+            public init(
+                byteCount: Swift.String,
+                sha256: Swift.String
+            ) {
+                self.byteCount = byteCount
+                self.sha256 = sha256
+            }
+            public enum CodingKeys: String, CodingKey {
+                case byteCount
+                case sha256
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StudyExportBrowserCapability`.
+        public struct StudyExportBrowserCapability: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyExportBrowserCapability/capability`.
+            public var capability: Swift.String
+            /// Creates a new `StudyExportBrowserCapability`.
+            ///
+            /// - Parameters:
+            ///   - capability:
+            public init(capability: Swift.String) {
+                self.capability = capability
+            }
+            public enum CodingKeys: String, CodingKey {
+                case capability
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StudyExportBrowserGrant`.
+        public struct StudyExportBrowserGrant: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyExportBrowserGrant/downloadId`.
+            public var downloadId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyExportBrowserGrant/capability`.
+            public var capability: Swift.String
+            /// Creates a new `StudyExportBrowserGrant`.
+            ///
+            /// - Parameters:
+            ///   - downloadId:
+            ///   - capability:
+            public init(
+                downloadId: Swift.String,
+                capability: Swift.String
+            ) {
+                self.downloadId = downloadId
+                self.capability = capability
+            }
+            public enum CodingKeys: String, CodingKey {
+                case downloadId
+                case capability
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StudyExportBrowserProgress`.
+        public struct StudyExportBrowserProgress: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyExportBrowserProgress/state`.
+            @frozen public enum StatePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case awaiting = "awaiting"
+                case streaming = "streaming"
+                case ready = "ready"
+                case released = "released"
+                case failed = "failed"
+            }
+            /// - Remark: Generated from `#/components/schemas/StudyExportBrowserProgress/state`.
+            public var state: Components.Schemas.StudyExportBrowserProgress.StatePayload
+            /// - Remark: Generated from `#/components/schemas/StudyExportBrowserProgress/bytesSent`.
+            public var bytesSent: Swift.String
+            /// Creates a new `StudyExportBrowserProgress`.
+            ///
+            /// - Parameters:
+            ///   - state:
+            ///   - bytesSent:
+            public init(
+                state: Components.Schemas.StudyExportBrowserProgress.StatePayload,
+                bytesSent: Swift.String
+            ) {
+                self.state = state
+                self.bytesSent = bytesSent
+            }
+            public enum CodingKeys: String, CodingKey {
+                case state
+                case bytesSent
+            }
+        }
         /// - Remark: Generated from `#/components/schemas/FrozenExportRequest`.
         public struct FrozenExportRequest: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/FrozenExportRequest/requestId`.
             public var requestId: Swift.String
             /// - Remark: Generated from `#/components/schemas/FrozenExportRequest/versions`.
             public var versions: Components.Schemas.StudyDataVersions
+            /// Omit to capture all eligible categories, participants and times. Null is invalid.
+            ///
+            /// - Remark: Generated from `#/components/schemas/FrozenExportRequest/scope`.
+            public var scope: Components.Schemas.FrozenExportScope?
             /// Creates a new `FrozenExportRequest`.
             ///
             /// - Parameters:
             ///   - requestId:
             ///   - versions:
+            ///   - scope: Omit to capture all eligible categories, participants and times. Null is invalid.
             public init(
                 requestId: Swift.String,
-                versions: Components.Schemas.StudyDataVersions
+                versions: Components.Schemas.StudyDataVersions,
+                scope: Components.Schemas.FrozenExportScope? = nil
             ) {
                 self.requestId = requestId
                 self.versions = versions
+                self.scope = scope
             }
             public enum CodingKeys: String, CodingKey {
                 case requestId
                 case versions
+                case scope
             }
             public init(from decoder: any Swift.Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -861,9 +961,164 @@ extension Components {
                     Components.Schemas.StudyDataVersions.self,
                     forKey: .versions
                 )
+                self.scope = try container.decodeIfPresent(
+                    Components.Schemas.FrozenExportScope.self,
+                    forKey: .scope
+                )
                 try decoder.ensureNoAdditionalProperties(knownKeys: [
                     "requestId",
-                    "versions"
+                    "versions",
+                    "scope"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/FrozenExportScope`.
+        public struct FrozenExportScope: Codable, Hashable, Sendable {
+            /// Include eligible opened task occurrences and their accepted questionnaire responses and definitions. Time selection uses the occurrence opening time.
+            ///
+            /// - Remark: Generated from `#/components/schemas/FrozenExportScope/tasksAndQuestionnaires`.
+            public var tasksAndQuestionnaires: Swift.Bool
+            /// Include every eligible measurement type. Use false to select individual types or omit measurements.
+            ///
+            /// - Remark: Generated from `#/components/schemas/FrozenExportScope/allMeasurements`.
+            public var allMeasurements: Swift.Bool
+            /// Exact profile and optional source token pairs, used when allMeasurements is false. Omission or an empty list then selects no measurements. Duplicate selectors are ignored. Clinical documents are selected separately.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/FrozenExportScope/measurementTypes`.
+            public var measurementTypes: [Components.Schemas.FrozenExportMeasurementType]?
+            /// Include eligible clinical documents using their retained collection time basis.
+            ///
+            /// - Remark: Generated from `#/components/schemas/FrozenExportScope/clinicalDocuments`.
+            public var clinicalDocuments: Swift.Bool
+            /// Inclusive start. Points must lie in the range. Measurement and document periods are included whole when they overlap the range. A capture fails if a matching recording batch contains a row outside the selection or if a matching measurement recording or waveform without row evidence is only partially covered.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/FrozenExportScope/start`.
+            public var start: Foundation.Date?
+            /// Exclusive end. Must follow start when both are supplied.
+            ///
+            /// - Remark: Generated from `#/components/schemas/FrozenExportScope/end`.
+            public var end: Foundation.Date?
+            /// Study-scoped subject IDs from this study's export member subjectId field. Omit for all eligible participants. An empty list selects none. Null and IDs that do not identify eligible enrollments in this study are invalid.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/FrozenExportScope/subjectIds`.
+            public var subjectIds: [Swift.String]?
+            /// Creates a new `FrozenExportScope`.
+            ///
+            /// - Parameters:
+            ///   - tasksAndQuestionnaires: Include eligible opened task occurrences and their accepted questionnaire responses and definitions. Time selection uses the occurrence opening time.
+            ///   - allMeasurements: Include every eligible measurement type. Use false to select individual types or omit measurements.
+            ///   - measurementTypes: Exact profile and optional source token pairs, used when allMeasurements is false. Omission or an empty list then selects no measurements. Duplicate selectors are ignored. Clinical documents are selected separately.
+            ///   - clinicalDocuments: Include eligible clinical documents using their retained collection time basis.
+            ///   - start: Inclusive start. Points must lie in the range. Measurement and document periods are included whole when they overlap the range. A capture fails if a matching recording batch contains a row outside the selection or if a matching measurement recording or waveform without row evidence is only partially covered.
+            ///   - end: Exclusive end. Must follow start when both are supplied.
+            ///   - subjectIds: Study-scoped subject IDs from this study's export member subjectId field. Omit for all eligible participants. An empty list selects none. Null and IDs that do not identify eligible enrollments in this study are invalid.
+            public init(
+                tasksAndQuestionnaires: Swift.Bool,
+                allMeasurements: Swift.Bool,
+                measurementTypes: [Components.Schemas.FrozenExportMeasurementType]? = nil,
+                clinicalDocuments: Swift.Bool,
+                start: Foundation.Date? = nil,
+                end: Foundation.Date? = nil,
+                subjectIds: [Swift.String]? = nil
+            ) {
+                self.tasksAndQuestionnaires = tasksAndQuestionnaires
+                self.allMeasurements = allMeasurements
+                self.measurementTypes = measurementTypes
+                self.clinicalDocuments = clinicalDocuments
+                self.start = start
+                self.end = end
+                self.subjectIds = subjectIds
+            }
+            public enum CodingKeys: String, CodingKey {
+                case tasksAndQuestionnaires
+                case allMeasurements
+                case measurementTypes
+                case clinicalDocuments
+                case start
+                case end
+                case subjectIds
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.tasksAndQuestionnaires = try container.decode(
+                    Swift.Bool.self,
+                    forKey: .tasksAndQuestionnaires
+                )
+                self.allMeasurements = try container.decode(
+                    Swift.Bool.self,
+                    forKey: .allMeasurements
+                )
+                self.measurementTypes = try container.decodeIfPresent(
+                    [Components.Schemas.FrozenExportMeasurementType].self,
+                    forKey: .measurementTypes
+                )
+                self.clinicalDocuments = try container.decode(
+                    Swift.Bool.self,
+                    forKey: .clinicalDocuments
+                )
+                self.start = try container.decodeIfPresent(
+                    Foundation.Date.self,
+                    forKey: .start
+                )
+                self.end = try container.decodeIfPresent(
+                    Foundation.Date.self,
+                    forKey: .end
+                )
+                self.subjectIds = try container.decodeIfPresent(
+                    [Swift.String].self,
+                    forKey: .subjectIds
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "tasksAndQuestionnaires",
+                    "allMeasurements",
+                    "measurementTypes",
+                    "clinicalDocuments",
+                    "start",
+                    "end",
+                    "subjectIds"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/FrozenExportMeasurementType`.
+        public struct FrozenExportMeasurementType: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/FrozenExportMeasurementType/profile`.
+            public var profile: Swift.String
+            /// Exact collection catalog source token. Omit to match every source of the given profile. Null is invalid.
+            ///
+            /// - Remark: Generated from `#/components/schemas/FrozenExportMeasurementType/sourceTypeIdentifier`.
+            public var sourceTypeIdentifier: Swift.String?
+            /// Creates a new `FrozenExportMeasurementType`.
+            ///
+            /// - Parameters:
+            ///   - profile:
+            ///   - sourceTypeIdentifier: Exact collection catalog source token. Omit to match every source of the given profile. Null is invalid.
+            public init(
+                profile: Swift.String,
+                sourceTypeIdentifier: Swift.String? = nil
+            ) {
+                self.profile = profile
+                self.sourceTypeIdentifier = sourceTypeIdentifier
+            }
+            public enum CodingKeys: String, CodingKey {
+                case profile
+                case sourceTypeIdentifier
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.profile = try container.decode(
+                    Swift.String.self,
+                    forKey: .profile
+                )
+                self.sourceTypeIdentifier = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .sourceTypeIdentifier
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "profile",
+                    "sourceTypeIdentifier"
                 ])
             }
         }
@@ -877,6 +1132,10 @@ extension Components {
             public var versions: Components.Schemas.StudyDataVersions
             /// - Remark: Generated from `#/components/schemas/FrozenExport/capturedAt`.
             public var capturedAt: Foundation.Date
+            /// Normalized scope fixed at capture. Earlier manifests can omit this field and used the default scope.
+            ///
+            /// - Remark: Generated from `#/components/schemas/FrozenExport/scope`.
+            public var scope: Components.Schemas.FrozenExportScope?
             /// - Remark: Generated from `#/components/schemas/FrozenExport/status`.
             @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
                 case queued = "queued"
@@ -884,6 +1143,10 @@ extension Components {
             }
             /// - Remark: Generated from `#/components/schemas/FrozenExport/status`.
             public var status: Components.Schemas.FrozenExport.StatusPayload
+            /// Preparation state when the archive is still pending. A ready archive omits this field.
+            ///
+            /// - Remark: Generated from `#/components/schemas/FrozenExport/preparation`.
+            public var preparation: Components.Schemas.FrozenExportPreparation?
             /// - Remark: Generated from `#/components/schemas/FrozenExport/outputCount`.
             public var outputCount: Swift.Int
             /// - Remark: Generated from `#/components/schemas/FrozenExport/projection`.
@@ -905,7 +1168,9 @@ extension Components {
             ///   - studyId:
             ///   - versions:
             ///   - capturedAt:
+            ///   - scope: Normalized scope fixed at capture. Earlier manifests can omit this field and used the default scope.
             ///   - status:
+            ///   - preparation: Preparation state when the archive is still pending. A ready archive omits this field.
             ///   - outputCount:
             ///   - projection:
             ///   - sha256:
@@ -918,7 +1183,9 @@ extension Components {
                 studyId: Swift.String,
                 versions: Components.Schemas.StudyDataVersions,
                 capturedAt: Foundation.Date,
+                scope: Components.Schemas.FrozenExportScope? = nil,
                 status: Components.Schemas.FrozenExport.StatusPayload,
+                preparation: Components.Schemas.FrozenExportPreparation? = nil,
                 outputCount: Swift.Int,
                 projection: Swift.String? = nil,
                 sha256: Swift.String? = nil,
@@ -931,7 +1198,9 @@ extension Components {
                 self.studyId = studyId
                 self.versions = versions
                 self.capturedAt = capturedAt
+                self.scope = scope
                 self.status = status
+                self.preparation = preparation
                 self.outputCount = outputCount
                 self.projection = projection
                 self.sha256 = sha256
@@ -945,7 +1214,9 @@ extension Components {
                 case studyId
                 case versions
                 case capturedAt
+                case scope
                 case status
+                case preparation
                 case outputCount
                 case projection
                 case sha256
@@ -972,9 +1243,17 @@ extension Components {
                     Foundation.Date.self,
                     forKey: .capturedAt
                 )
+                self.scope = try container.decodeIfPresent(
+                    Components.Schemas.FrozenExportScope.self,
+                    forKey: .scope
+                )
                 self.status = try container.decode(
                     Components.Schemas.FrozenExport.StatusPayload.self,
                     forKey: .status
+                )
+                self.preparation = try container.decodeIfPresent(
+                    Components.Schemas.FrozenExportPreparation.self,
+                    forKey: .preparation
                 )
                 self.outputCount = try container.decode(
                     Swift.Int.self,
@@ -1009,7 +1288,9 @@ extension Components {
                     "studyId",
                     "versions",
                     "capturedAt",
+                    "scope",
                     "status",
+                    "preparation",
                     "outputCount",
                     "projection",
                     "sha256",
@@ -1020,7 +1301,17 @@ extension Components {
                 ])
             }
         }
-        /// One NDJSON line of a ready export. Record and task lines name their study-scoped subject.
+        /// Awaiting means preparation has not been requested. Queued includes a delayed retry. Preparing means a worker holds the active attempt. Blocked means authority or member eligibility no longer permits preparation. The original requester can retry when authorization permits.
+        ///
+        ///
+        /// - Remark: Generated from `#/components/schemas/FrozenExportPreparation`.
+        @frozen public enum FrozenExportPreparation: String, Codable, Hashable, Sendable, CaseIterable {
+            case awaiting = "awaiting"
+            case queued = "queued"
+            case preparing = "preparing"
+            case blocked = "blocked"
+        }
+        /// One logical record of a ready export. Clinical records and tasks name their study-scoped subject. The embedded archive manifest describes the downloadable files.
         ///
         /// - Remark: Generated from `#/components/schemas/FrozenExportMember`.
         public struct FrozenExportMember: Codable, Hashable, Sendable {
@@ -1368,10 +1659,12 @@ extension Components {
             case study_audit_disclosure = "study.audit.disclosure"
             case account_attribute_disclosed = "account.attribute.disclosed"
             case study_export_created = "study.export.created"
+            case study_export_preparation_requested = "study.export.preparation.requested"
             case study_export_executed = "study.export.executed"
             case study_export_disclosure = "study.export.disclosure"
             case study_data_disclosure = "study.data.disclosure"
             case study_recording_disclosure = "study.recording.disclosure"
+            case study_omissions_disclosure = "study.omissions.disclosure"
             case authoring_job_created = "authoring.job.created"
             case authoring_job_extraction = "authoring.job.extraction"
             case authoring_job_candidate = "authoring.job.candidate"
@@ -4965,6 +5258,249 @@ extension Components {
         ///
         /// - Remark: Generated from `#/components/schemas/CollectionOmissionResult`.
         public typealias CollectionOmissionResult = TroveAPITypes.CollectionOmissionOutcome
+        /// - Remark: Generated from `#/components/schemas/StudyOmissionCount`.
+        public struct StudyOmissionCount: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyOmissionCount/profile`.
+            public var profile: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyOmissionCount/sourceTypeIdentifier`.
+            public var sourceTypeIdentifier: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyOmissionCount/kind`.
+            public var kind: Components.Schemas.CollectionOmissionKind
+            /// - Remark: Generated from `#/components/schemas/StudyOmissionCount/code`.
+            public var code: Swift.String
+            /// Number of omitted source records with this reason. A record with several reasons counts once for each.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyOmissionCount/count`.
+            public var count: Swift.Int
+            /// Creates a new `StudyOmissionCount`.
+            ///
+            /// - Parameters:
+            ///   - profile:
+            ///   - sourceTypeIdentifier:
+            ///   - kind:
+            ///   - code:
+            ///   - count: Number of omitted source records with this reason. A record with several reasons counts once for each.
+            public init(
+                profile: Swift.String,
+                sourceTypeIdentifier: Swift.String,
+                kind: Components.Schemas.CollectionOmissionKind,
+                code: Swift.String,
+                count: Swift.Int
+            ) {
+                self.profile = profile
+                self.sourceTypeIdentifier = sourceTypeIdentifier
+                self.kind = kind
+                self.code = code
+                self.count = count
+            }
+            public enum CodingKeys: String, CodingKey {
+                case profile
+                case sourceTypeIdentifier
+                case kind
+                case code
+                case count
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.profile = try container.decode(
+                    Swift.String.self,
+                    forKey: .profile
+                )
+                self.sourceTypeIdentifier = try container.decode(
+                    Swift.String.self,
+                    forKey: .sourceTypeIdentifier
+                )
+                self.kind = try container.decode(
+                    Components.Schemas.CollectionOmissionKind.self,
+                    forKey: .kind
+                )
+                self.code = try container.decode(
+                    Swift.String.self,
+                    forKey: .code
+                )
+                self.count = try container.decode(
+                    Swift.Int.self,
+                    forKey: .count
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "profile",
+                    "sourceTypeIdentifier",
+                    "kind",
+                    "code",
+                    "count"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StudyOmission`.
+        public struct StudyOmission: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyOmission/omissionId`.
+            public var omissionId: Swift.String
+            /// Enrollment UUID, the same stable study subject the study data pages use.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyOmission/subject`.
+            public var subject: Swift.String
+            /// Where collection omitted the record.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyOmission/origin`.
+            @frozen public enum OriginPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case participantApp = "participant-app"
+                case providerConnection = "provider-connection"
+            }
+            /// Where collection omitted the record.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyOmission/origin`.
+            public var origin: Components.Schemas.StudyOmission.OriginPayload
+            /// - Remark: Generated from `#/components/schemas/StudyOmission/record`.
+            public var record: Components.Schemas.CollectionOmissionRecord
+            /// - Remark: Generated from `#/components/schemas/StudyOmission/receivedAt`.
+            public var receivedAt: Foundation.Date
+            /// Creates a new `StudyOmission`.
+            ///
+            /// - Parameters:
+            ///   - omissionId:
+            ///   - subject: Enrollment UUID, the same stable study subject the study data pages use.
+            ///   - origin: Where collection omitted the record.
+            ///   - record:
+            ///   - receivedAt:
+            public init(
+                omissionId: Swift.String,
+                subject: Swift.String,
+                origin: Components.Schemas.StudyOmission.OriginPayload,
+                record: Components.Schemas.CollectionOmissionRecord,
+                receivedAt: Foundation.Date
+            ) {
+                self.omissionId = omissionId
+                self.subject = subject
+                self.origin = origin
+                self.record = record
+                self.receivedAt = receivedAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case omissionId
+                case subject
+                case origin
+                case record
+                case receivedAt
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.omissionId = try container.decode(
+                    Swift.String.self,
+                    forKey: .omissionId
+                )
+                self.subject = try container.decode(
+                    Swift.String.self,
+                    forKey: .subject
+                )
+                self.origin = try container.decode(
+                    Components.Schemas.StudyOmission.OriginPayload.self,
+                    forKey: .origin
+                )
+                self.record = try container.decode(
+                    Components.Schemas.CollectionOmissionRecord.self,
+                    forKey: .record
+                )
+                self.receivedAt = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .receivedAt
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "omissionId",
+                    "subject",
+                    "origin",
+                    "record",
+                    "receivedAt"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StudyOmissionPage`.
+        public struct StudyOmissionPage: Codable, Hashable, Sendable {
+            /// Page identity recorded in the committed disclosure-intent audit.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyOmissionPage/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyOmissionPage/studyId`.
+            public var studyId: Swift.String
+            /// Number of omitted source records in this study.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyOmissionPage/total`.
+            public var total: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/StudyOmissionPage/counts`.
+            public var counts: [Components.Schemas.StudyOmissionCount]
+            /// - Remark: Generated from `#/components/schemas/StudyOmissionPage/omissions`.
+            public var omissions: [Components.Schemas.StudyOmission]
+            /// Opaque continuation cursor. Omitted when no older entry exists.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyOmissionPage/nextBefore`.
+            public var nextBefore: Swift.String?
+            /// Creates a new `StudyOmissionPage`.
+            ///
+            /// - Parameters:
+            ///   - id: Page identity recorded in the committed disclosure-intent audit.
+            ///   - studyId:
+            ///   - total: Number of omitted source records in this study.
+            ///   - counts:
+            ///   - omissions:
+            ///   - nextBefore: Opaque continuation cursor. Omitted when no older entry exists.
+            public init(
+                id: Swift.String,
+                studyId: Swift.String,
+                total: Swift.Int,
+                counts: [Components.Schemas.StudyOmissionCount],
+                omissions: [Components.Schemas.StudyOmission],
+                nextBefore: Swift.String? = nil
+            ) {
+                self.id = id
+                self.studyId = studyId
+                self.total = total
+                self.counts = counts
+                self.omissions = omissions
+                self.nextBefore = nextBefore
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case studyId
+                case total
+                case counts
+                case omissions
+                case nextBefore
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.id = try container.decode(
+                    Swift.String.self,
+                    forKey: .id
+                )
+                self.studyId = try container.decode(
+                    Swift.String.self,
+                    forKey: .studyId
+                )
+                self.total = try container.decode(
+                    Swift.Int.self,
+                    forKey: .total
+                )
+                self.counts = try container.decode(
+                    [Components.Schemas.StudyOmissionCount].self,
+                    forKey: .counts
+                )
+                self.omissions = try container.decode(
+                    [Components.Schemas.StudyOmission].self,
+                    forKey: .omissions
+                )
+                self.nextBefore = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .nextBefore
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "id",
+                    "studyId",
+                    "total",
+                    "counts",
+                    "omissions",
+                    "nextBefore"
+                ])
+            }
+        }
         /// - Remark: Generated from `#/components/schemas/NotificationDeviceRegistration`.
         public struct NotificationDeviceRegistration: Codable, Hashable, Sendable {
             /// Lowercase hexadecimal Apple Push Notification service device token.

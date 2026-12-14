@@ -177,6 +177,69 @@ struct CollectionOmissionTests {
     }
 
     @Test
+    func withdrawnEnrollmentRefusesNewOmissionsAndHidesRetainedOnes() async throws {
+        try await TestApp.withApp(token: StudyDataFixture.reader) { app, bearer in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            _ = try await Self.submit([Self.omission(source: fixture.source, consents: [fixture.consentIDs[0]])], fixture: fixture, on: app)
+            try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                _ = try await app.grove[ParticipantEnrollmentService.self].withdraw(enrollmentId: fixture.enrollmentIDs[0])
+            }
+            let refused = try await Self.submit([Self.omission(source: fixture.source, consents: [fixture.consentIDs[0]])], fixture: fixture, on: app)
+            #expect(refused.first?.status == 403)
+            let page = try await Self.page(fixture.studyIDs[0], bearer: bearer, on: app)
+            #expect(page.total == 0 && page.counts.isEmpty && page.omissions.isEmpty)
+        }
+    }
+
+    @Test
+    func studyPageCountsReasonsPerStudyAndPagesNewestFirst() async throws {
+        try await TestApp.withApp(token: StudyDataFixture.reader) { app, bearer in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            let both = Self.omission(
+                source: fixture.source,
+                consents: fixture.consentIDs,
+                reasons: [
+                    .init(code: "mobile-omission.source-offset", location: "Observation.effectiveDateTime"),
+                    .init(code: "mobile-omission.unmodeled-metadata", location: "HKSample.metadata")
+                ],
+                kind: .fieldsOmitted
+            )
+            let onlyFirst = Self.omission(source: fixture.source, consents: [fixture.consentIDs[0]])
+            _ = try await Self.submit([both], fixture: fixture, on: app)
+            _ = try await Self.submit([onlyFirst], fixture: fixture, on: app)
+            let first = try await Self.page(fixture.studyIDs[0], bearer: bearer, on: app, query: "?limit=1")
+            #expect(first.total == 2 && first.omissions.count == 1)
+            #expect(Set(first.counts.map(\.code)) == [
+                "mobile-omission.source-offset", "mobile-omission.unmodeled-metadata", "mobile-input.value-outside-domain"
+            ])
+            #expect(first.counts.allSatisfy { $0.count == 1 })
+            #expect(first.omissions.first?.subject == fixture.enrollmentIDs[0].uuidString.lowercased())
+            #expect(first.omissions.first?.origin == .participantApp)
+            let next = try #require(first.nextBefore)
+            let second = try await Self.page(fixture.studyIDs[0], bearer: bearer, on: app, query: "?limit=1&before=\(next)")
+            #expect(second.omissions.count == 1 && second.nextBefore == nil)
+            #expect(Set((first.omissions + second.omissions).map(\.record.kind)) == [.recordRefused, .fieldsOmitted])
+            let other = try await Self.page(fixture.studyIDs[1], bearer: bearer, on: app)
+            #expect(other.total == 1 && other.omissions.first?.record.kind == .fieldsOmitted)
+            #expect(other.omissions.first?.subject == fixture.enrollmentIDs[1].uuidString.lowercased())
+            #expect(try await Self.auditCount("study.omissions.disclosure", on: app) == 3)
+        }
+    }
+
+    @Test
+    func omissionReadRequiresTheStudyDataCapability() async throws {
+        try await TestApp.withApp(token: .researcher(groups: ["/Test Group/researcher"])) { app, bearer in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            _ = try await Self.submit([Self.omission(source: fixture.source, consents: fixture.consentIDs)], fixture: fixture, on: app)
+            try await app.test(.GET, "\(apiBasePath)/studies/\(fixture.studyIDs[0])/data/omissions", beforeRequest: { $0.bearerAuth(bearer) }) {
+                #expect($0.status == .forbidden)
+                #expect(!$0.body.string.contains("mobile-input"))
+            }
+            #expect(try await Self.auditCount("study.omissions.disclosure", on: app) == 0)
+        }
+    }
+
+    @Test
     func participantRouteRequiresTheInstallationAndReturnsOrderedOutcomes() async throws {
         try await TestApp.withApp(token: .participant(subject: "test-participant")) { app, token in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
@@ -307,6 +370,19 @@ extension CollectionOmissionTests {
             try await app.grove[ClinicalEventService.self].acceptOmissions(omissions, sourceID: fixture.source.id, installation: fixture.installation)
         }
     }
+
+    static func page(
+        _ studyID: UUID, bearer: String?, on app: Application, query: String = ""
+    ) async throws -> Components.Schemas.StudyOmissionPage {
+        var page: Components.Schemas.StudyOmissionPage?
+        try await app.test(.GET, "\(apiBasePath)/studies/\(studyID)/data/omissions\(query)", beforeRequest: { $0.bearerAuth(bearer) }) {
+            #expect($0.status == .ok)
+            #expect($0.headers.first(name: .cacheControl) == "no-store")
+            page = try $0.content.decode(Components.Schemas.StudyOmissionPage.self)
+        }
+        return try #require(page)
+    }
+
     static func count(_ table: String, on app: Application) async throws -> Int {
         let sql = try #require(app.db as? any SQLDatabase)
         let row = try #require(try await sql.raw("SELECT COUNT(*) AS count FROM \(unsafeRaw: table)").first())

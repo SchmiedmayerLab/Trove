@@ -215,6 +215,20 @@ extension StudyDataQueryTests {
     static func addHistoricalGrant(
         fixture: ClinicalEventStoreTests.Fixture, receipt: ClinicalEventReceipt, on app: Application, outputs: [String] = ["urn:uuid:point"]
     ) async throws {
+        let consent = try await adoptLookBackRevision(fixture: fixture, on: app)
+        try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+            _ = try await ClinicalAttributionStore(database: app.db).attribute(
+                eventID: receipt.eventID,
+                sourceID: fixture.source.id,
+                commandID: UUID(),
+                targets: [.init(consentID: consent, outputFullURLs: outputs)],
+                installation: fixture.installation
+            )
+        }
+    }
+
+    /// Publishes a second revision of the first study that collects six months back and returns the participant's consent to it.
+    static func adoptLookBackRevision(fixture: ClinicalEventStoreTests.Fixture, on app: Application) async throws -> UUID {
         let study = try #require(try await Study.find(fixture.studyIDs[0], on: app.db))
         study.collectionRequirements = [
             .init(
@@ -225,15 +239,8 @@ extension StudyDataQueryTests {
         ]
         try await study.save(on: app.db)
         try await PublishedStudyFixtures.createNextClinicalRevision(on: app.db, studyId: fixture.studyIDs[0])
-        try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-            let consent = try await ClinicalEventStoreTests.acceptConsent(enrollmentID: fixture.enrollmentIDs[0], on: app, revision: 2)
-            _ = try await ClinicalAttributionStore(database: app.db).attribute(
-                eventID: receipt.eventID,
-                sourceID: fixture.source.id,
-                commandID: UUID(),
-                targets: [.init(consentID: try consent.requireID(), outputFullURLs: outputs)],
-                installation: fixture.installation
-            )
+        return try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+            try await ClinicalEventStoreTests.acceptConsent(enrollmentID: fixture.enrollmentIDs[0], on: app, revision: 2).requireID()
         }
     }
 

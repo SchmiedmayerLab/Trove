@@ -23,7 +23,12 @@ enum StudyDataFixture {
 
     @discardableResult
     static func accept(
-        _ fixture: ClinicalEventStoreTests.Fixture, on app: Application, sequence: UInt64 = 50, recordID: String? = nil, noteBytes: Int = 0
+        _ fixture: ClinicalEventStoreTests.Fixture,
+        on app: Application,
+        sequence: UInt64 = 50,
+        recordID: String? = nil,
+        noteBytes: Int = 0,
+        studies: [Int] = [0, 1]
     ) async throws -> ValidatedExchangeEvent {
         let raw = try LocalPointEventFixture.bytes(
             source: fixture.source, sequence: sequence, recordID: recordID, fixtureURL: NativeIdentifierFixture.healthKitURL()
@@ -35,7 +40,7 @@ enum StudyDataFixture {
         let event = try FHIRPointProjection.project(validatedBytes: bytes, validatorIdentity: "test-only")
         try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
             _ = try await ClinicalEventStore(database: app.db).accept(
-                event, sourceID: fixture.source.id, targets: fixture.targets(for: event), installation: fixture.installation
+                event, sourceID: fixture.source.id, targets: fixture.targets(for: event, studies: studies), installation: fixture.installation
             )
         }
         return event
@@ -52,8 +57,10 @@ enum StudyDataFixture {
         return try JSONSerialization.data(withJSONObject: document, options: [.sortedKeys, .withoutEscapingSlashes])
     }
 
-    static func retract(_ event: ValidatedExchangeEvent, fixture: ClinicalEventStoreTests.Fixture, on app: Application) async throws {
-        let raw = try RetractionEventFixture.bytes(activeBytes: event.rawBytes)
+    static func retract(
+        _ event: ValidatedExchangeEvent, fixture: ClinicalEventStoreTests.Fixture, on app: Application, sequence: UInt64 = 43
+    ) async throws {
+        let raw = try RetractionEventFixture.bytes(activeBytes: event.rawBytes, sequence: sequence)
         let retraction = try FHIRPointProjection.project(validatedBytes: raw, validatorIdentity: "test-only")
         try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
             _ = try await ClinicalEventStore(database: app.db).accept(
