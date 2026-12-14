@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: MIT
 //
 
+import { toast } from "@schmiedmayerlab/grove-design-system";
 import {
   type ReactNode,
   createContext,
@@ -16,6 +17,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { apiSessionSignal } from "../api/client";
 import { queryClient } from "../queryClient";
 import { getKeycloak, initKeycloak } from "./keycloak";
 import { bindKeycloakSession, type AuthUser } from "./keycloakSession";
@@ -34,7 +36,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 type AuthState =
-  | { status: "loading" | "ended" | "failed" }
+  | { status: "loading" | "ended" | "expired" | "failed" }
   | { status: "ready"; user: AuthUser | null };
 
 const signInURL = () =>
@@ -42,6 +44,9 @@ const signInURL = () =>
 
 export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const [state, setState] = useState<AuthState>({ status: "loading" });
+  const [closeFailure, setCloseFailure] = useState<"failed" | "timeout">();
+  const [closing, setClosing] = useState(false);
+  const closePendingRef = useRef(false);
   const sessionRef = useRef<ReturnType<typeof bindKeycloakSession> | null>(
     null,
   );
@@ -50,13 +55,19 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     let mounted = true;
     let initialized = false;
     let ended = false;
+    let expired = false;
     let user: AuthUser | null = null;
     const lifecycle = bindKeycloakSession(getKeycloak(), {
       clearCache: () => queryClient.clear(),
       onUser: (current) => {
         user = current;
-        if (mounted && initialized && !ended)
+        if (current) expired = false;
+        if (mounted && initialized && !ended && !expired)
           setState({ status: "ready", user });
+      },
+      onExpired: () => {
+        expired = true;
+        if (mounted) setState({ status: "expired" });
       },
       onEnded: () => {
         ended = true;
@@ -70,7 +81,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         if (!mounted) return;
         lifecycle.synchronize();
         initialized = true;
-        if (!ended) setState({ status: "ready", user });
+        if (!ended && !expired) setState({ status: "ready", user });
       } catch {
         if (!mounted) return;
         lifecycle.end();
@@ -90,17 +101,39 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   }, []);
 
   const logout = useCallback(async () => {
+    const lifecycle = sessionRef.current;
+    if (!lifecycle || closePendingRef.current) return;
+    closePendingRef.current = true;
+    setClosing(true);
+    setCloseFailure(undefined);
+    const signal = apiSessionSignal();
+    const attempt = { redirectStarted: false };
     try {
-      // Let Keycloak capture the ID-token hint before local credentials are cleared.
-      const pending = getKeycloak().logout({
-        redirectUri: signInURL(),
-        logoutMethod: "POST",
+      await lifecycle.closeAndLogout(() => {
+        attempt.redirectStarted = true;
+        return getKeycloak().logout({
+          redirectUri: signInURL(),
+          logoutMethod: "POST",
+        });
       });
-      sessionRef.current?.end();
-      await pending;
-    } catch {
-      sessionRef.current?.end();
-      setState({ status: "failed" });
+    } catch (error) {
+      if (sessionRef.current !== lifecycle) return;
+      if (attempt.redirectStarted) setState({ status: "failed" });
+      else {
+        setCloseFailure(
+          error instanceof DOMException && error.name === "TimeoutError" ?
+            "timeout"
+          : "failed",
+        );
+        if (!signal.aborted)
+          toast.error(
+            "Unable to close your session. Please try signing out again.",
+          );
+      }
+    } finally {
+      closePendingRef.current = false;
+      // A rebound effect retains both the pending ref and the button state.
+      setClosing(false);
     }
   }, []);
 
@@ -112,6 +145,29 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     () => ({ isAuthenticated, isInitialized, user, login, logout }),
     [isAuthenticated, isInitialized, user, login, logout],
   );
+
+  if (state.status === "expired") {
+    return (
+      <div className="flex-center size-full flex-col gap-4">
+        <p>Your session expired.</p>
+        {closeFailure && (
+          <p role="alert">
+            {closeFailure === "timeout" ?
+              "Sign-out timed out. Retry sign-out or reload to reconnect."
+            : "Unable to close your session. Please try again."}
+          </p>
+        )}
+        <button type="button" onClick={logout} disabled={closing}>
+          Retry sign out
+        </button>
+        {closeFailure === "timeout" && (
+          <button type="button" onClick={() => window.location.reload()}>
+            Reload to reconnect
+          </button>
+        )}
+      </div>
+    );
+  }
 
   if (state.status === "failed" || state.status === "ended") {
     return (

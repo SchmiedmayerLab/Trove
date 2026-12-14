@@ -2,8 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import type Keycloak from "keycloak-js";
-import { setAccessTokenProvider } from "../api/client";
+import { apiSessionSignal, setAccessTokenProvider } from "../api/client";
+import { closeStudyExportBrowserDownloadSession } from "../api/generated/sdk.gen";
 import { parseGroupMemberships, type GroupRole } from "./groupMemberships";
+
+const signOutTimeoutMs = 10_000;
+const renewalTimeoutMs = 10_000;
 
 export interface AuthUser {
   name: string;
@@ -14,8 +18,10 @@ export interface AuthUser {
 export type SessionKeycloak = Pick<
   Keycloak,
   | "authenticated"
+  | "clientId"
   | "token"
   | "tokenParsed"
+  | "isTokenExpired"
   | "updateToken"
   | "clearToken"
   | "onAuthSuccess"
@@ -44,7 +50,12 @@ const snapshot = (keycloak: SessionKeycloak) => {
     typeof token.iss !== "string" ||
     !token.iss ||
     typeof token.sub !== "string" ||
-    !token.sub
+    !token.sub ||
+    !keycloak.clientId ||
+    token.azp !== keycloak.clientId ||
+    typeof token.sid !== "string" ||
+    !token.sid ||
+    new TextEncoder().encode(token.sid).length > 255
   )
     return null;
   const groups = strings(token.groups);
@@ -58,7 +69,9 @@ const snapshot = (keycloak: SessionKeycloak) => {
     realmRoles = realm.roles;
   }
   const roles = strings(realmRoles);
-  if (!groups || !audience?.length || !roles) return null;
+  // The API authorizes with the top-level roles claim. Older sessions can omit it.
+  const apiRoles = token.roles === undefined ? undefined : strings(token.roles);
+  if (!groups || !audience?.length || !roles || apiRoles === null) return null;
   const fullName = [token.given_name, token.family_name]
     .filter(
       (part: unknown): part is string =>
@@ -75,47 +88,72 @@ const snapshot = (keycloak: SessionKeycloak) => {
     groupMemberships: parseGroupMemberships(groups),
   };
   return {
-    authority: JSON.stringify([token.iss, token.sub, audience, roles, groups]),
+    accessToken: keycloak.token,
+    sessionID: token.sid,
+    authority: JSON.stringify([
+      token.iss,
+      token.sub,
+      token.azp,
+      token.sid,
+      audience,
+      roles,
+      apiRoles,
+      groups,
+    ]),
     user,
   };
 };
 
-/** Owns one dashboard lifetime; an authority change requires a fresh page. */
-export const bindKeycloakSession = (
-  keycloak: SessionKeycloak,
-  callbacks: {
-    clearCache: () => void;
-    onUser: (user: AuthUser | null) => void;
-    onEnded: () => void;
-  },
-) => {
+interface SessionCallbacks {
+  clearCache: () => void;
+  onUser: (user: AuthUser | null) => void;
+  onEnded: () => void;
+  onExpired: () => void;
+}
+
+// Keycloak's expiry timer captures its handler. Its refresh completion calls
+// the installed handlers after mutating the instance's credentials.
+const createLifetime = (keycloak: SessionKeycloak) => {
+  let callbacks: SessionCallbacks | undefined;
   let accepted: string | undefined;
+  let acceptedSessionID: string | undefined;
   let ended = false;
-  let disposed = false;
-  setAccessTokenProvider(undefined);
-  callbacks.clearCache();
+  let expired = false;
+  let allowAutomaticRecovery = true;
+  let renewal: Promise<string | undefined> | undefined;
+  let renewalDeadline: ReturnType<typeof setTimeout> | undefined;
+  let sessionSignal = apiSessionSignal();
 
   const end = () => {
-    if (disposed) return;
+    if (sessionSignal.aborted) return;
+    const currentSessionID: unknown = keycloak.tokenParsed?.sid;
+    const replacement =
+      acceptedSessionID !== undefined &&
+      typeof currentSessionID === "string" &&
+      currentSessionID.length > 0 &&
+      currentSessionID !== acceptedSessionID;
     if (ended) {
       // Keycloak can complete an old refresh after clearToken(). Access is
       // already detached, so a failed clear leaves nothing to handle here.
-      if (keycloak.token) keycloak.clearToken().catch(() => undefined);
+      if (!replacement && keycloak.token)
+        keycloak.clearToken().catch(() => undefined);
       return;
     }
     ended = true;
     accepted = undefined;
-    setAccessTokenProvider(undefined);
+    clearTimeout(renewalDeadline);
+    renewalDeadline = undefined;
+    sessionSignal = setAccessTokenProvider(undefined);
     // Keycloak clears its token asynchronously; requests already lost access,
     // so a failed clear must not surface as an unhandled rejection.
-    keycloak.clearToken().catch(() => undefined);
-    callbacks.onUser(null);
-    callbacks.onEnded();
-    callbacks.clearCache();
+    if (!replacement) keycloak.clearToken().catch(() => undefined);
+    callbacks?.onUser(null);
+    callbacks?.onEnded();
+    callbacks?.clearCache();
   };
 
   const synchronize = (allowStart = true) => {
-    if (disposed) return;
+    if (sessionSignal.aborted) return;
     if (ended) {
       end();
       return;
@@ -123,7 +161,7 @@ export const bindKeycloakSession = (
     const current = snapshot(keycloak);
     if (!current) {
       if (accepted || keycloak.authenticated) end();
-      else callbacks.onUser(null);
+      else callbacks?.onUser(null);
       return;
     }
     if (accepted && accepted !== current.authority) {
@@ -131,29 +169,163 @@ export const bindKeycloakSession = (
       return;
     }
     if (!accepted) {
-      if (!allowStart) return;
+      if (!allowStart || !callbacks) return;
       accepted = current.authority;
-      setAccessTokenProvider(refresh);
+      acceptedSessionID = current.sessionID;
+      sessionSignal = setAccessTokenProvider(refresh, closeAccessToken);
     }
-    callbacks.onUser(current.user);
+    if (!expired) callbacks?.onUser(current.user);
   };
 
   const requireActive = () => {
-    if (disposed || ended || !accepted)
+    if (ended || !accepted || sessionSignal.aborted)
       throw new DOMException("The session has ended.", "AbortError");
+    return sessionSignal;
   };
 
-  const refresh = async () => {
+  const requireCurrent = () => {
     requireActive();
+    const current = snapshot(keycloak);
+    if (!current || current.authority !== accepted) {
+      end();
+      throw new DOMException(
+        "The authentication session changed.",
+        "AbortError",
+      );
+    }
+    return current;
+  };
+
+  const restrictExpiredSession = () => {
+    if (expired || ended || sessionSignal.aborted) return;
+    expired = true;
+    // Abort protected requests and retain only the same session's close endpoint.
+    if (callbacks)
+      sessionSignal = setAccessTokenProvider(undefined, closeAccessToken);
+    callbacks?.onExpired();
+    callbacks?.onUser(null);
+    callbacks?.clearCache();
+  };
+
+  const closeAccessToken = () => {
+    const current = requireCurrent();
+    return keycloak.isTokenExpired(1) ? undefined : current.accessToken;
+  };
+
+  const closeAndLogout = async (
+    startLogout: () => Promise<void>,
+    view: AbortSignal,
+  ) => {
+    view.throwIfAborted();
+    const needsRenewal = !closeAccessToken();
+    // Sign-out with an expired token hides protected data before it renews.
+    if (needsRenewal) restrictExpiredSession();
+    allowAutomaticRecovery = false;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => {
+      controller.abort(new DOMException("Sign-out timed out.", "TimeoutError"));
+    }, signOutTimeoutMs);
+    const signal = AbortSignal.any([controller.signal, view, sessionSignal]);
+    let stopWaiting: (() => void) | undefined;
     try {
-      await keycloak.updateToken(30);
+      if (needsRenewal) {
+        // Keycloak queues its callers behind any refresh already in progress.
+        // Bound this wait without clearing or reusing that request's authority.
+        const timedOut = new Promise<never>((_, reject) => {
+          stopWaiting = () =>
+            reject(
+              signal.reason instanceof Error ?
+                signal.reason
+              : new Error("Sign-out timed out."),
+            );
+          signal.addEventListener("abort", stopWaiting, { once: true });
+        });
+        await Promise.race([refresh(), timedOut]);
+      }
+      signal.throwIfAborted();
+      const { response } = await closeStudyExportBrowserDownloadSession({
+        signal,
+        cache: "no-store",
+        throwOnError: true,
+      });
+      signal.throwIfAborted();
+      requireCurrent();
+      if (response.status !== 204)
+        throw new Error(
+          "The server did not confirm cancellation of pending downloads.",
+        );
+    } catch (error) {
+      signal.throwIfAborted();
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+      if (stopWaiting) signal.removeEventListener("abort", stopWaiting);
+    }
+
+    try {
+      // Keycloak needs the current token for its logout request.
+      const pending = startLogout();
+      end();
+      await pending;
     } catch (error) {
       end();
       throw error;
     }
+  };
+
+  const renewAccessToken = async () => {
+    requireCurrent();
+    try {
+      await keycloak.updateToken(30);
+    } catch (error) {
+      // Keycloak treats a token endpoint 400 as revocation and clears its
+      // credentials asynchronously. Detach before that clear completes.
+      if (
+        error instanceof Error &&
+        "response" in error &&
+        error.response instanceof Response &&
+        error.response.status === 400
+      )
+        end();
+      else {
+        requireCurrent();
+        if (keycloak.isTokenExpired(1)) {
+          allowAutomaticRecovery = false;
+          restrictExpiredSession();
+        }
+      }
+      throw error;
+    }
+    const current = requireCurrent();
+    if (keycloak.isTokenExpired(1)) {
+      restrictExpiredSession();
+      return undefined;
+    }
+    if (expired && allowAutomaticRecovery) {
+      expired = false;
+      if (callbacks)
+        sessionSignal = setAccessTokenProvider(refresh, closeAccessToken);
+    }
     synchronize(false);
-    requireActive();
-    return keycloak.token;
+    return current.accessToken;
+  };
+
+  const refresh = async () => {
+    requireCurrent();
+    renewal ??= Promise.resolve()
+      .then(renewAccessToken)
+      .finally(() => {
+        clearTimeout(renewalDeadline);
+        renewalDeadline = undefined;
+        renewal = undefined;
+      });
+    // Requests wait for the renewal. An expired token keeps the dashboard
+    // visible only until the renewal fails or exceeds this bound.
+    if (!expired && keycloak.isTokenExpired(1))
+      renewalDeadline ??= setTimeout(() => {
+        if (keycloak.isTokenExpired(1)) restrictExpiredSession();
+      }, renewalTimeoutMs);
+    return renewal;
   };
 
   const handlers = {
@@ -166,36 +338,70 @@ export const bindKeycloakSession = (
     },
     onAuthRefreshSuccess: () => synchronize(false),
     onAuthRefreshError: () => {
-      if (accepted || ended) end();
+      if (accepted || ended) synchronize(false);
     },
     onTokenExpired: () => {
-      if (accepted) void refresh().catch(end);
+      if (!accepted || ended || sessionSignal.aborted) return;
+      synchronize(false);
+      if (callbacks) void refresh().catch(() => undefined);
     },
   };
-  const names = [
-    "onAuthSuccess",
-    "onAuthError",
-    "onAuthLogout",
-    "onAuthRefreshSuccess",
-    "onAuthRefreshError",
-    "onTokenExpired",
-  ] as const;
-  for (const name of names) keycloak[name] = handlers[name];
+  Object.assign(keycloak, handlers);
 
-  return {
-    synchronize,
-    end,
-    dispose: () => {
-      if (disposed) return;
-      disposed = true;
-      const ownsHandlers = keycloak.onAuthSuccess === handlers.onAuthSuccess;
-      for (const name of names) {
-        if (keycloak[name] === handlers[name]) keycloak[name] = undefined;
-      }
-      if (ownsHandlers) {
-        setAccessTokenProvider(undefined);
-        callbacks.clearCache();
-      }
-    },
+  let view: AbortController | undefined;
+  return (next: SessionCallbacks) => {
+    sessionSignal.throwIfAborted();
+    view?.abort();
+    const currentView = new AbortController();
+    view = currentView;
+    callbacks = next;
+    sessionSignal = setAccessTokenProvider(
+      accepted && !expired ? refresh : undefined,
+      accepted ? closeAccessToken : undefined,
+    );
+    next.clearCache();
+    if (ended) next.onEnded();
+    else if (accepted) {
+      if (expired) next.onExpired();
+      synchronize(false);
+      if (expired ? allowAutomaticRecovery : keycloak.isTokenExpired(1))
+        void refresh().catch(() => undefined);
+    }
+    return {
+      synchronize: () => {
+        if (!currentView.signal.aborted) synchronize();
+      },
+      end: () => {
+        if (!currentView.signal.aborted) end();
+      },
+      closeAndLogout: (startLogout: () => Promise<void>) =>
+        closeAndLogout(startLogout, currentView.signal),
+      dispose: () => {
+        if (currentView.signal.aborted) return;
+        currentView.abort();
+        callbacks = undefined;
+        if (!sessionSignal.aborted) {
+          sessionSignal = setAccessTokenProvider(undefined);
+          next.clearCache();
+        }
+      },
+    };
   };
+};
+
+const lifetimes = new WeakMap<
+  SessionKeycloak,
+  ReturnType<typeof createLifetime>
+>();
+
+export const bindKeycloakSession = (
+  keycloak: SessionKeycloak,
+  callbacks: SessionCallbacks,
+) => {
+  let attach = lifetimes.get(keycloak);
+  if (!attach) {
+    attach = createLifetime(keycloak);
+    lifetimes.set(keycloak, attach);
+  }
+  return attach(callbacks);
 };
