@@ -142,8 +142,7 @@ private final class RecordingServer {
         while true {
             if let staging = try entries().first(where: { $0.hasPrefix(".trove-recording-") }) {
                 let content = directory.appendingPathComponent(staging).appendingPathComponent("content")
-                let attributes = try? FileManager.default.attributesOfItem(atPath: content.path)
-                if let size = attributes?[.size] as? NSNumber, size.int64Value > 0 {
+                if let size = try? content.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 {
                     try #require(try transferEvents().isEmpty, "Producer closed before cancellation")
                     return
                 }
@@ -192,12 +191,12 @@ struct RecordingDownloadIntegrationTests {
     func pausedConsumerDoesNotBufferCompleteNetworkResponse() async throws {
         let server = try RecordingServer()
         let options = try server.options(mode: "large")
+        var resumeBounds: [ClosedRange<Int>] = []
         try await options.withStreamingClient { client in
             let body = try await client.getStudyRecording(UUID(), grant: UUID(), versions: .current)
             var iterator = body.makeAsyncIterator()
             var digest = SHA256()
             var received = 0
-            var resumeBounds: [ClosedRange<Int>] = []
             // Each checkpoint is beyond the preceding pause's byte ceiling.
             let checkpoints = [1, Self.secondPauseCheckpoint, 88 * Self.mebibyte]
             for (index, checkpoint) in checkpoints.enumerated() {
@@ -224,17 +223,17 @@ struct RecordingDownloadIntegrationTests {
                 received += chunk.count
                 digest.update(data: chunk)
             }
-            let terminal = try await server.terminalTransfer(.completed)
-            try #require(terminal.resumeOffsets.count == resumeBounds.count)
-            for (offset, bounds) in zip(terminal.resumeOffsets, resumeBounds) {
-                #expect(bounds.contains(offset), "Producer reached \(offset) bytes before observing resumed demand")
-            }
-            #expect(terminal.sent == Self.largeBodySize)
             #expect(received == Self.largeBodySize)
             // SHA-256 of the fixture's four CSV bytes repeated through the entire 128 MiB.
             let checksum = digest.finalize().map { String(format: "%02x", $0) }.joined()
             #expect(checksum == "9a1a7d7a9dcc4e1126f3e40550678e621bbb310c7d7cbb238092d66c92f6aad4")
         }
+        let terminal = try await server.terminalTransfer(.completed)
+        try #require(terminal.resumeOffsets.count == resumeBounds.count)
+        for (offset, bounds) in zip(terminal.resumeOffsets, resumeBounds) {
+            #expect(bounds.contains(offset), "Producer reached \(offset) bytes before observing resumed demand")
+        }
+        #expect(terminal.sent == Self.largeBodySize)
     }
 
     @Test(.timeLimit(.minutes(2)))
