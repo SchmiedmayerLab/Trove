@@ -31,7 +31,7 @@ struct GetStudyData: AsyncParsableCommand {
     }
 
     mutating func run() async throws {
-        let client = try connection.client()
+        let client = try await connection.client()
         let page = try await client.getStudyData(study, versions: history ? .history : .current, limit: limit, before: before)
         try CLIInput.write(page)
     }

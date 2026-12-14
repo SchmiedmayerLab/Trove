@@ -33,6 +33,59 @@ struct StudyDataClientTests {
         return AuthoringClient(serverURL: url, token: "synthetic-test-credential", transport: transport)
     }
 
+    @Test
+    func auditPagePreservesScopeAndCursor() async throws {
+        let page = Components.Schemas.StudyAuditPage(studyId: study.uuidString, records: [], nextBefore: nil)
+        let transport = try AuthoringTransport(response: page, headers: [.contentType: "application/json", .cacheControl: "no-store"])
+        let result = try await client(transport).getStudyAudit(study, limit: 3, before: cursor)
+        #expect(result == page)
+        let records = await transport.records
+        let sent = try #require(records.first)
+        let path = try #require(sent.request.path)
+        let components = try #require(URLComponents(string: path))
+        #expect(components.path == "/studies/\(study.uuidString)/audit-events")
+        let query = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        #expect(query == ["before": cursor.uuidString, "limit": "3"])
+        await #expect(throws: CLIError.requestFailed) {
+            try await client(transport).getStudyAudit(UUID(), limit: 3, before: nil)
+        }
+    }
+
+    @Test
+    func auditOutputPreservesExactTimeAndDelegationEvidence() async throws {
+        let date = try TroveDateTranscoder().decode("2026-12-01T12:30:00.123456Z")
+        let actor = Components.Schemas.AuditActor(issuer: "https://identity.example.test", subject: "researcher")
+        let delegation = UUID().uuidString
+        let record = Components.Schemas.StudyAuditRecord(
+            id: UUID().uuidString,
+            occurredAt: date,
+            actor: actor,
+            initiator: .init(issuer: actor.issuer, subject: "synthetic-researcher"),
+            executingClientId: "draft-editor",
+            delegationId: delegation,
+            action: .study_draft_edited,
+            targetId: study.uuidString,
+            outcome: .succeeded,
+            correlationId: UUID().uuidString
+        )
+        let page = Components.Schemas.StudyAuditPage(studyId: study.uuidString, records: [record], nextBefore: record.id)
+        let transport = AuthoringTransport(
+            responseBytes: try CLIInput.encode(page), headers: [.contentType: "application/json", .cacheControl: "no-store"]
+        )
+        let result = try await client(transport).getStudyAudit(study, limit: 1, before: cursor)
+        let body = try CLIInput.encode(result)
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let records = try #require(json["records"] as? [[String: Any]])
+        let value = try #require(records.first)
+        #expect(value["occurredAt"] as? String == "2026-12-01T12:30:00.123456Z")
+        #expect(value["delegationId"] as? String == delegation)
+        #expect(value["executingClientId"] as? String == "draft-editor")
+        #expect(value["actor"] as? [String: String] == ["issuer": actor.issuer, "subject": actor.subject])
+        #expect(value["initiator"] as? [String: String] == ["issuer": actor.issuer, "subject": "synthetic-researcher"])
+        #expect(value["correlationId"] as? String == record.correlationId)
+        #expect(json["nextBefore"] as? String == record.id)
+    }
+
     @Test(arguments: [Components.Schemas.StudyDataVersions.current, .history])
     func loadsOnlyRequestedPageWithInteractiveHeaders(versions: Components.Schemas.StudyDataVersions) async throws {
         let expected = page(versions: versions)

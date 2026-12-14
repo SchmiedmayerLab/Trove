@@ -40,8 +40,18 @@ final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
 
 
 struct ConnectionOptions: ParsableArguments {
+    enum RequestBudget {
+        case standard
+        case candidateReview
+        case hostedCandidateReview
+    }
+
+    private static var tokenFileHelp: ArgumentHelp {
+        "Owner-only regular file containing the bearer token. Without a token option, the stored `trove login` sign-in is used."
+    }
+
     @Option(help: "API base URL, including its version path, for example https://research.example/api/v0.") var server: String
-    @Option(help: "Owner-only regular file containing the bearer token. Tokens are never accepted as argument values.") var tokenFile: String?
+    @Option(help: ConnectionOptions.tokenFileHelp) var tokenFile: String?
     @Flag(help: "Read the bearer token from piped standard input; interactive terminals are refused.") var tokenStdin = false
     @Flag(help: "Allow HTTP only for a numeric loopback address during local development.") var allowInsecureLoopback = false
 
@@ -61,10 +71,49 @@ struct ConnectionOptions: ParsableArguments {
         return url
     }
 
+    static func sessionConfiguration(for budget: RequestBudget = .standard) -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 60
+        if budget != .standard {
+            // One questionnaire and up to eight sequential pair validations at 130 seconds each,
+            // plus 30 seconds for scenario evaluation, database work and transport.
+            // A registered hosted route can spend at most another 120 seconds on the proposal.
+            let hostedTimeout: TimeInterval = budget == .hostedCandidateReview ? 120 : 0
+            let reviewTimeout: TimeInterval = (1 + 8) * 130 + 30 + hostedTimeout
+            configuration.timeoutIntervalForRequest = reviewTimeout
+            configuration.timeoutIntervalForResource = reviewTimeout
+        }
+        return configuration
+    }
+
+    /// An explicit token option wins. Otherwise the stored sign-in of the client the command needs is used:
+    /// the draft-editor client with `--delegation`, the interactive client without it.
+    func bearerToken(endpoint: URL, delegated: Bool) async throws -> String {
+        try await tokenProvider(endpoint: endpoint, delegated: delegated)()
+    }
+
+    private func tokenProvider(endpoint: URL, delegated: Bool) throws -> @Sendable () async throws -> String {
+        if tokenFile != nil || tokenStdin {
+            let token = try CredentialInput.read(file: tokenFile, standardInput: tokenStdin)
+            return { token }
+        }
+        guard let store = PlatformCredentialStore.current else {
+            throw CLIError.invalidCredential
+        }
+        let key = SessionKey(server: endpoint, client: delegated ? .draftEditor : .interactive)
+        let credentials = SessionCredentials(store: store, http: URLSessionIdentityHTTP())
+        return { try await credentials.accessToken(for: key) }
+    }
+
     /// Keep the streaming transport alive until the complete response has been consumed.
-    func withRecordingClient(_ operation: (AuthoringClient) async throws -> Void) async throws {
+    func withStreamingClient(_ operation: (AuthoringClient) async throws -> Void) async throws {
         let endpoint = try Self.endpoint(server, allowInsecureLoopback: allowInsecureLoopback)
-        let token = try CredentialInput.read(file: tokenFile, standardInput: tokenStdin)
+        // Piped credentials are read once. Stored access tokens can refresh between polls.
+        let credentials = try tokenProvider(endpoint: endpoint, delegated: false)
         let http = HTTPClient(configuration: .init(
             redirectConfiguration: .disallow,
             timeout: .init(connect: .seconds(30), read: .seconds(60))
@@ -72,27 +121,22 @@ struct ConnectionOptions: ParsableArguments {
         do {
             let client = AuthoringClient(
                 serverURL: endpoint,
-                token: token,
+                tokenProvider: credentials,
                 transport: AsyncHTTPClientTransport(configuration: .init(client: http, timeout: .minutes(10)))
             )
             try await operation(client)
         } catch {
             try? await http.shutdown()
-            throw CLIError.sanitized(error)
+            throw CLIError.preservingCancellation(error)
         }
         // The output is already complete; a shutdown failure must not suggest downloading again.
         try? await http.shutdown()
     }
 
-    func client() throws -> AuthoringClient {
+    func client(delegated: Bool = false, budget: RequestBudget = .standard) async throws -> AuthoringClient {
         let endpoint = try Self.endpoint(server, allowInsecureLoopback: allowInsecureLoopback)
-        let token = try CredentialInput.read(file: tokenFile, standardInput: tokenStdin)
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpShouldSetCookies = false
-        configuration.httpCookieAcceptPolicy = .never
-        configuration.urlCache = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.timeoutIntervalForRequest = 60
+        let token = try await bearerToken(endpoint: endpoint, delegated: delegated)
+        let configuration = Self.sessionConfiguration(for: budget)
         let session = URLSession(configuration: configuration, delegate: RefuseRedirects(), delegateQueue: nil)
         return AuthoringClient(
             serverURL: endpoint,

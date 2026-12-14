@@ -23,7 +23,7 @@ struct RevokeLanguageApproval: AsyncParsableCommand {
     @Option(help: "The approval ID.", transform: CLIInput.uuid) var approval: UUID
 
     mutating func run() async throws {
-        let client = try connection.client()
+        let client = try await connection.client()
         try CLIInput.write(try await client.revokeLanguageApproval(study, component: component, approval: approval))
     }
 }
@@ -50,7 +50,7 @@ struct ApproveLanguage: AsyncParsableCommand {
               (1...35).contains(language.count), !language.contains(where: \.isWhitespace) else {
             throw CLIError.invalidInput
         }
-        let client = try connection.client()
+        let client = try await connection.client()
         try CLIInput.write(try await client.approveLanguage(study, component: component, sha256: sha256, language: language))
     }
 }

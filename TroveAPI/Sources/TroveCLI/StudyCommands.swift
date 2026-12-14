@@ -19,7 +19,7 @@ struct CreateStudy: AsyncParsableCommand {
 
     mutating func run() async throws {
         let input = try CLIInput.decode(Components.Schemas.StudyCreateInput.self, file: file)
-        let client = try connection.client()
+        let client = try await connection.client()
         try CLIInput.write(try await client.createStudy(group: group, input: input))
     }
 }
@@ -32,7 +32,7 @@ struct GetStudy: AsyncParsableCommand {
     @Argument(transform: CLIInput.uuid) var study: UUID
 
     mutating func run() async throws {
-        let client = try connection.client()
+        let client = try await connection.client(delegated: draft.delegation != nil)
         try CLIInput.write(try await client.getStudy(study, delegation: draft.delegation))
     }
 }
@@ -48,7 +48,7 @@ struct EditStudy: AsyncParsableCommand {
 
     mutating func run() async throws {
         let input = try CLIInput.decode(Components.Schemas.StudyPatchInput.self, file: file)
-        let client = try connection.client()
+        let client = try await connection.client(delegated: draft.delegation != nil)
         try CLIInput.write(try await client.editStudy(study, revision: revision, delegation: draft.delegation, input: input))
     }
 }
@@ -66,7 +66,7 @@ struct ValidateStudy: AsyncParsableCommand {
     @Option(help: "The draft revision to validate.", transform: CLIInput.uuid) var revision: UUID
 
     mutating func run() async throws {
-        let client = try connection.client()
+        let client = try await connection.client(delegated: draft.delegation != nil)
         let report = try await client.validateStudy(study, revision: revision, delegation: draft.delegation)
         try CLIInput.write(report)
         try ValidationExit.require(report.status)
@@ -86,28 +86,8 @@ struct PublishStudy: AsyncParsableCommand {
     @Option(help: "The immutable validation candidate ID you reviewed.", transform: CLIInput.uuid) var validation: UUID
 
     mutating func run() async throws {
-        let client = try connection.client()
+        let client = try await connection.client()
         try CLIInput.write(try await client.publishStudy(study, revision: revision, validation: validation))
-    }
-}
-
-
-struct ImportQuestionnaire: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(
-        commandName: "import",
-        abstract: "Import a multilingual FHIR Questionnaire JSON file into a reviewed draft without rewriting the resource."
-    )
-    @OptionGroup var connection: ConnectionOptions
-    @OptionGroup var draft: DraftAccessOptions
-    @Option(transform: CLIInput.uuid) var study: UUID
-    @Option(help: "The draft revision captured before this import.", transform: CLIInput.uuid) var revision: UUID
-    @Option(help: "Component display name; independent of the FHIR resource id.") var name: String
-    @Option(help: "Path to an unmodified UTF-8 FHIR Questionnaire JSON file holding every language.") var file: String
-
-    mutating func run() async throws {
-        let input = try CLIInput.questionnaire(file: file, name: name)
-        let client = try connection.client()
-        try CLIInput.write(try await client.importQuestionnaire(study, revision: revision, delegation: draft.delegation, input: input))
     }
 }
 
@@ -124,7 +104,7 @@ struct ValidateQuestionnaire: AsyncParsableCommand {
     @Option(help: "The questionnaire component ID.", transform: CLIInput.uuid) var component: UUID
 
     mutating func run() async throws {
-        let client = try connection.client()
+        let client = try await connection.client(delegated: draft.delegation != nil)
         let result = try await client.validateQuestionnaire(study, component: component, delegation: draft.delegation)
         try CLIInput.write(result)
         try ValidationExit.require(result.status)
@@ -136,7 +116,7 @@ struct ValidateQuestionnaire: AsyncParsableCommand {
 enum ValidationExit {
     static let discussion = """
         Exit codes: 0 valid, 2 invalid, 3 incomplete (a check could not be evaluated), 4 unavailable (the validator \
-        could not be reached). Other failures exit 1 without a result.
+        could not be reached). Request and argument failures write an error JSON document to standard error.
         """
 
     static func code(for status: Components.Schemas.ValidationStatus) -> Int32 {
@@ -180,6 +160,7 @@ struct ExportQuestionnaire: AsyncParsableCommand {
     }
 
     mutating func run() async throws {
-        try await Self.export(client: connection.client(), study: study, component: component, delegation: draft.delegation)
+        let client = try await connection.client(delegated: draft.delegation != nil)
+        try await Self.export(client: client, study: study, component: component, delegation: draft.delegation)
     }
 }

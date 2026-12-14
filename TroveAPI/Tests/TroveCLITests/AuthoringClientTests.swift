@@ -125,6 +125,39 @@ struct AuthoringClientTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func replacementUsesExistingLanguagesUnlessExplicitlyChanged(explicitLanguages: Bool) async throws {
+        let component = UUID()
+        let existing = Components.Schemas.QuestionnaireComponentResponse(
+            id: component.uuidString,
+            name: "Original",
+            data: .init(questionnaire: "{}"),
+            language: "en-US",
+            translationLanguages: ["de"],
+            sha256: String(repeating: "0", count: 64),
+            administrationLanguages: ["en-US", "de"],
+            languageApprovals: []
+        )
+        let transport = try AuthoringTransport(response: existing)
+        let input = Components.Schemas.QuestionnaireComponentInput(
+            name: "Edited",
+            data: .init(questionnaire: #"{"title":"Edited"}"#),
+            administrationLanguages: explicitLanguages ? ["en-US"] : nil
+        )
+        _ = try await client(transport).importQuestionnaire(
+            study, revision: revision, delegation: delegation, input: input, component: component
+        )
+        let requests = await transport.records
+        #expect(requests.map(\.request.method) == (explicitLanguages ? [.put] : [.get, .put]))
+        let path = "/studies/\(study.uuidString)/components/questionnaire/\(component.uuidString)"
+        #expect(requests.allSatisfy { $0.request.path == path })
+        let updated = try #require(requests.last)
+        #expect(updated.request.headerFields[.ifMatch] == CLIInput.revisionHeader(revision))
+        let body = try JSONDecoder().decode(Components.Schemas.QuestionnaireComponentInput.self, from: updated.body)
+        #expect(body.name == input.name && body.data == input.data)
+        #expect(body.administrationLanguages == (explicitLanguages ? ["en-US"] : existing.administrationLanguages))
+    }
+
     @Test
     func exportWritesTheStoredResourceExactly() async throws {
         for fixture in try MultilingualQuestionnaireFixture.all() {
@@ -175,21 +208,21 @@ struct AuthoringClientTests {
 
     @Test
     func publicationUsesOnlySelectedCandidateAndRevision() async throws {
+        let validation = UUID()
         let response = Components.Schemas.PublishedStudyResponse(
-            id: UUID().uuidString,
+            id: validation.uuidString,
             studyId: study.uuidString,
             revision: 1,
             visibility: .unlisted,
             publishedAt: Date(timeIntervalSince1970: 0),
             definitionSchemaVersion: "0.14.0",
-            contractVersion: "0.8.2",
+            contractVersion: "0.9.0",
             contractRevision: "synthetic-contract",
             validatorIdentity: "synthetic-validator",
             executionCapability: "synthetic-capability",
             instruments: [],
             unavailableCollectionRequirements: []
         )
-        let validation = UUID()
         let transport = try AuthoringTransport(response: response, status: 201)
         #expect(try await client(transport).publishStudy(study, revision: revision, validation: validation) == response)
         let records = await transport.records
@@ -199,6 +232,30 @@ struct AuthoringClientTests {
         #expect(record.request.headerFields[.ifMatch] == CLIInput.revisionHeader(revision))
         #expect(record.request.headerFields[try #require(HTTPField.Name("Trove-Delegation-ID"))] == nil)
         #expect(try JSONDecoder().decode(Components.Schemas.StudyPublicationInput.self, from: record.body).validationId == validation.uuidString)
+    }
+
+    @Test(arguments: [true, false])
+    func publicationRejectsDifferentCandidateOrStudy(wrongStudy: Bool) async throws {
+        let validation = UUID()
+        let response = Components.Schemas.PublishedStudyResponse(
+            id: (wrongStudy ? validation : UUID()).uuidString,
+            studyId: (wrongStudy ? UUID() : study).uuidString,
+            revision: 1,
+            visibility: .unlisted,
+            publishedAt: Date(timeIntervalSince1970: 0),
+            definitionSchemaVersion: "0.14.0",
+            contractVersion: "0.9.0",
+            contractRevision: "synthetic-contract",
+            validatorIdentity: "synthetic-validator",
+            executionCapability: "synthetic-capability",
+            instruments: [],
+            unavailableCollectionRequirements: []
+        )
+        let transport = try AuthoringTransport(response: response, status: 201)
+        await #expect(throws: CLIError.requestFailed) {
+            try await client(transport).publishStudy(study, revision: revision, validation: validation)
+        }
+        #expect(await transport.records.count == 1)
     }
 
     @Test(arguments: [302, 401, 403, 409, 412, 422, 503])

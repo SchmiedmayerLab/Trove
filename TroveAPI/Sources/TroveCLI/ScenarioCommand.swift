@@ -19,7 +19,8 @@ struct EvaluateQuestionnaireScenarios: AsyncParsableCommand {
             The file holds `{"scenarios": [{"name": ..., "item": [...]}]}`, with answers in the shape of \
             `QuestionnaireResponse.item`. The result is not stored and creates no participant records. \
             Exit codes: 0 when the graph and every scenario are fully evaluated, 3 when a condition, expression, \
-            cycle, answer or a warning in the graph leaves the analysis incomplete. A failed request exits 1 without a result.
+            cycle, answer or a warning in the graph leaves the analysis incomplete. Request failures print a machine error \
+            to standard error and use the exit codes documented in the CLI guide.
             """
     )
     @OptionGroup var connection: ConnectionOptions
@@ -34,7 +35,7 @@ struct EvaluateQuestionnaireScenarios: AsyncParsableCommand {
 
     mutating func run() async throws {
         let input = try CLIInput.decode(Components.Schemas.QuestionnaireScenarioInput.self, file: file)
-        let client = try connection.client()
+        let client = try await connection.client(delegated: draft.delegation != nil)
         let report = try await client.evaluateScenarios(study, component: component, delegation: draft.delegation, input: input)
         try CLIInput.write(report)
         let code = Self.exitCode(for: report)

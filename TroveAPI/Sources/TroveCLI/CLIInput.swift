@@ -9,32 +9,58 @@
 import Foundation
 import OpenAPIRuntime
 import TroveAPIClient
+import TroveAPITypes
 
 
 enum CLIError: Error, CustomStringConvertible, Equatable {
+    case unsupportedOperation
     case invalidIdentifier
     case invalidEndpoint
     case invalidCredential
     case invalidInput
     case outputFailed
+    case exportPreparationBlocked(UUID)
+    case exportOutputFailed
+    case exportPublicationFailed
     case recordingOutputFailed
     case recordingOutputExists
     case recordingTooLarge
     case requestFailed
     case httpStatus(Int)
+    case loginRequired
+    case loginUnsupported
+    case interactiveTerminalRequired
+    case invalidIssuer
+    case identityProviderFailed
+    case callbackUnavailable
+    case loginTimedOut
+    case loginDenied
+    case loginFailed
+    case credentialStoreFailed
+    case revocationFailed
 
     var description: String {
         switch self {
+        case .unsupportedOperation:
+            "This API version does not support the operation."
         case .invalidIdentifier:
             "Expected a UUID."
         case .invalidEndpoint:
             "Use an HTTPS API base URL without credentials, query or fragment. HTTP requires an explicitly allowed loopback address."
         case .invalidCredential:
-            "Provide one credential source: an owner-only regular file or piped standard input. The bearer token must be nonempty and bounded."
+            "Provide one credential source: an owner-only regular file, piped standard input or, on macOS, a `trove login` sign-in. "
+                + "The bearer token must be nonempty and bounded."
         case .invalidInput:
             "Cannot read the JSON input, or it does not match the operation's API schema."
         case .outputFailed:
             "Cannot write the JSON result. The operation may have succeeded; verify its state before trying again."
+        case .exportPreparationBlocked(let export):
+            "Export \(export.uuidString) is blocked. Ask a study administrator to check requester access and member eligibility. "
+                + "The original requester can retry with trove export execute after the issue is resolved."
+        case .exportOutputFailed:
+            "Cannot stage the export archive."
+        case .exportPublicationFailed:
+            "Cannot finish writing the verified export archive. Standard output may contain a partial archive."
         case .recordingOutputFailed:
             "Cannot save the recording. No partial output was published."
         case .recordingOutputExists:
@@ -47,7 +73,43 @@ enum CLIError: Error, CustomStringConvertible, Equatable {
             "The draft changed. Read and review the current draft before submitting a new revision. Your changes were not applied."
         case .httpStatus(let status):
             "The server rejected the request (HTTP \(status)). No automatic retry was attempted."
+        case .loginRequired:
+            "No usable sign-in for this server and client. Run `trove login` (with `--draft-editor` for commands that use "
+                + "`--delegation`), or supply --token-file or --token-stdin."
+        case .loginUnsupported:
+            "Sign-in and stored credentials are available on macOS only. Supply tokens with --token-file or --token-stdin."
+        case .interactiveTerminalRequired:
+            "Sign-in needs an interactive terminal and a browser. For automation, supply tokens with --token-file or --token-stdin."
+        case .invalidIssuer:
+            "Use an HTTPS issuer URL without credentials, query or fragment. HTTP requires an explicitly allowed loopback address."
+        case .identityProviderFailed:
+            "The identity provider request failed or its reply was not acceptable. Nothing was stored."
+        case .callbackUnavailable:
+            "Cannot listen on 127.0.0.1:\(LoopbackCallback.port) for the sign-in callback. Close the program using it and try again."
+        case .loginTimedOut:
+            "Sign-in was not completed within five minutes. Nothing was stored."
+        case .loginDenied:
+            "The identity provider ended the sign-in with an error. Nothing was stored."
+        case .loginFailed:
+            "The sign-in callback did not belong to this sign-in or had no authorization code. Nothing was stored."
+        case .credentialStoreFailed:
+            "Cannot read or update the stored sign-in in the Keychain. Run `trove login` again."
+        case .revocationFailed:
+            "The local sign-in was removed, but the identity provider did not confirm the revocation. "
+                + "Its refresh token stays valid until it expires."
         }
+    }
+
+    /// Like `sanitized`, but a cancellation stays a cancellation. A partial archive on standard output stays reported as such.
+    static func preservingCancellation(_ error: any Error) -> any Error {
+        let failure = sanitized(error)
+        if failure == .exportPublicationFailed {
+            return failure
+        }
+        if ((error as? ClientError)?.underlyingError ?? error) is CancellationError || Task.isCancelled {
+            return CancellationError()
+        }
+        return failure
     }
 
     static func sanitized(_ error: any Error) -> CLIError {
@@ -113,14 +175,21 @@ enum CLIInput {
         return data
     }
 
+    static func encode<Value: Encodable>(_ value: Value) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            var container = encoder.singleValueContainer()
+            try container.encode(TroveDateTranscoder().encode(date))
+        }
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        var data = try encoder.encode(value)
+        data.append(0x0A)
+        return data
+    }
+
     static func write<Value: Encodable>(_ value: Value) throws {
         do {
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            var data = try encoder.encode(value)
-            data.append(0x0A)
-            try FileHandle.standardOutput.write(contentsOf: data)
+            try FileHandle.standardOutput.write(contentsOf: encode(value))
         } catch {
             throw CLIError.outputFailed
         }
