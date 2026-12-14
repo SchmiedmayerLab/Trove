@@ -7,6 +7,8 @@
 //
 
 import Fluent
+import FluentPostgresDriver
+import FluentSQLiteDriver
 import Foundation
 import Grove
 import SQLKit
@@ -59,6 +61,24 @@ final class ConsentRepository: Module, Sendable {
             """)
             .all()
         guard rows.count == 1, let enrollment = try await Enrollment.find(id, on: transaction) else {
+            throw ServerError.notFound("Enrollment not found")
+        }
+        return enrollment
+    }
+
+    /// Fence receipt disclosure against withdrawal without writing the enrollment. In SQLite the
+    /// audit insert can only commit if the read snapshot can still upgrade to a write transaction.
+    func enrollmentForDisclosure(id: UUID, on transaction: any Database) async throws -> Enrollment {
+        guard transaction.inTransaction, let sql = transaction as? any SQLDatabase else { throw AuditError.transactionRequired }
+        if transaction is any PostgresDatabase {
+            let locked = try await sql.raw("SELECT id FROM enrollments WHERE id = \(bind: id) FOR SHARE").first()
+            guard locked != nil else {
+                throw ServerError.notFound("Enrollment not found")
+            }
+        } else if !(transaction is any SQLiteDatabase) {
+            throw AuditError.unsupportedDatabase
+        }
+        guard let enrollment = try await Enrollment.find(id, on: transaction) else {
             throw ServerError.notFound("Enrollment not found")
         }
         return enrollment

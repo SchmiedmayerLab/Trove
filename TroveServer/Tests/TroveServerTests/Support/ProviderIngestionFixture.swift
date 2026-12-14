@@ -68,7 +68,8 @@ enum ProviderIngestionFixture {
         authorization: ProviderFixture.Authorization,
         profile: CollectionObservationProfile = .bodyWeight,
         sourceToken: String = "getmeas:1",
-        registration: ProviderRegistration? = nil
+        registration: ProviderRegistration? = nil,
+        measurementStarts: [Date] = []
     ) async throws -> Prepared {
         try await ParticipantFixtures.createParticipant(on: app.db)
         let group = try await GroupFixtures.createGroup(on: app.db)
@@ -76,9 +77,10 @@ enum ProviderIngestionFixture {
         try await ProviderRegistrationStore(database: app.db).configure(
             registration, approved: true, audit: ClinicalEventStoreTests.researcher.auditContext
         )
+        let starts = measurementStarts.isEmpty ? Array(repeating: Date().addingTimeInterval(-3600), count: 2) : measurementStarts
         let studyIDs = try await AuthContext.$current.withValue(ClinicalEventStoreTests.researcher) {
             var ids: [UUID] = []
-            for _ in 0..<2 {
+            for start in starts {
                 let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
                 study.consent[.enUS] = ConsentContent(title: "Consent", content: "<toggle id=\"agree\" expected-value=\"true\">I agree.</toggle>")
                 study.collectionRequirements = [
@@ -86,7 +88,7 @@ enum ProviderIngestionFixture {
                         profile: profile.rawValue,
                         sourceKind: .serverWorker,
                         measurementWindow: .init(
-                            calendar: .gregorian, timeZone: "UTC", start: .absolute(.init(_type: .absolute, date: Date().addingTimeInterval(-3600)))
+                            calendar: .gregorian, timeZone: "UTC", start: .absolute(.init(_type: .absolute, date: start))
                         ),
                         providerRegistrationID: registration.id,
                         sourceTypeIdentifier: sourceToken

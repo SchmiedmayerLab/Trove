@@ -501,6 +501,37 @@ storage shutdown releases its credentials without shutting down another service'
 HTTP connections. Ingress must verify the backend's certificate and hostname.
 Network isolation and certificate issuance are deployment responsibilities.
 
+## Refresh Notifications
+
+The server asks a participant's devices to refresh their collection plans after a
+withdrawal, a source or installation revocation, a new enrollment (which resolves
+its end) or a consent that adopts a revision. Each notification is an APNs
+background notification with the payload `{"aps":{"content-available":1}}`, push
+type `background`, priority 5 and immediate delivery only. It contains no study,
+participant or clinical content. Sending starts after the change has committed and
+cannot fail or delay the command; failures are logged without device tokens. A
+token that APNs reports as unregistered or invalid is removed if its registration
+is still current. Each account keeps
+its 16 most recently registered tokens, and registering a token moves it from any
+other account.
+
+Notifications are sent only when a deployment sets both `APNS_CONFIGURATION_FILE`
+and `APNS_KEY_FILE` to absolute paths. Without them, registration still succeeds and
+no notification is sent; only one of them fails startup. The configuration file is
+a regular file that is not writable by group or others:
+
+```json
+{"version": 1, "keyID": "ABC123DEFG", "teamID": "TEAM123456", "topic": "org.troveplatform.app", "environment": "production"}
+```
+
+`keyID` and `teamID` are the 10-character APNs authentication key and team
+identifiers, `topic` is the app's bundle identifier, and `environment` is `sandbox`
+for development builds or `production`. `APNS_KEY_FILE` names the APNs
+authentication key in PEM (`.p8`) form; it must not be readable by others or
+writable by group. The server signs ES256 provider tokens with it and sends over
+HTTP/2 to the environment's APNs host, which must satisfy the outbound transport
+policy above.
+
 ## Participant Data Sources
 
 Participant identity is the verified token's exact issuer and subject pair. Each
@@ -661,6 +692,10 @@ inventory rejects the envelope; individual record failures return ordered proble
 alongside accepted siblings' receipts. Transport grouping does not enter custody
 identity, and rejected siblings are not retained as accepted bytes. See the
 [Bundle wire limits and retry rules](../TroveAPI/README.md#record-bundle-delivery).
+
+After the refusal audits commit, a single submission or batch member carries closure evidence only when all of its exact consent/output targets belong to studies that have closed collection.
+That evidence binds the original record bytes, target intent, source and submitting installation.
+If open targets provide incomplete coverage, the server refuses admission and sends no closure evidence.
 
 Only an actual byte-limit overflow returns HTTP 413. Interrupted reads and inconsistent
 declared lengths return a sanitized HTTP 503; cancellation stops processing. Incomplete
@@ -902,6 +937,12 @@ operations pass an explicit transaction to their repositories and audit writes.
 
 There is no generic FHIR resource upload route, legacy-data import or compatibility schema.
 
+
+## Task assignment configuration
+
+`TASK_ASSIGNMENT_HORIZON_DAYS` sets how many civil days of task occurrences the server assigns, starting today in the enrollment time zone.
+The default is 60, and valid values range from 1 to 366.
+An invalid value prevents startup.
 
 ## Collection capacity configuration
 

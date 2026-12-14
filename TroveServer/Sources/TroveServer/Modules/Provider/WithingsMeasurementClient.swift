@@ -22,11 +22,47 @@ private struct WithingsConversionFingerprint: Encodable {
 }
 
 
+/// One Grove conversion result of a measure group, reduced to what acquisition retains.
+struct WithingsConversion: Sendable {
+    enum OmissionCode: String {
+        case notYetImplemented = "provider-omission.not-yet-implemented"
+        case notAdmitted = "provider-omission.not-admitted"
+        case missingRequiredEvidence = "provider-omission.missing-required-evidence"
+    }
+
+    let sourceToken: String
+    let record: Data?
+    let omissions: [CollectionOmissionEntry.Reason]
+
+    init(sourceToken: String, record: Data?, omissions: [CollectionOmissionEntry.Reason]) {
+        self.sourceToken = sourceToken
+        self.record = record
+        self.omissions = omissions
+    }
+
+    init(_ result: ProviderConversionResult) {
+        self.init(sourceToken: result.sourceToken, record: result.record?.json, omissions: result.omissions.map { omission in
+            let code: OmissionCode = switch omission.reason {
+            case .notYetImplemented: .notYetImplemented
+            case .notAdmitted: .notAdmitted
+            case .missingRequiredEvidence: .missingRequiredEvidence
+            }
+            return .init(code: code.rawValue, location: String(omission.element.prefix(256)))
+        })
+    }
+}
+
+
 /// Numeric measure groups retain the upstream group ID, date, exact integer scaling and stated device facts.
+/// The stream's refusal policy is to omit: a consented group the converter refuses, or carries only in part, is kept
+/// as an omission with Grove's reasons while the page continues.
 struct WithingsMeasurementClient: ProviderAcquisitionClient {
+    typealias Converter = @Sendable (WithingsMeasureGroup, ProviderConversionContext) throws -> [WithingsConversion]
+
     let provider = ConnectedProvider.withings
     let transport: ProviderHTTPTransport
     let limits: EventSubmissionLimits.Configuration
+    var convert: Converter = { group, context in try ProviderFHIRConverter.convert(group, context: context).map(WithingsConversion.init) }
 
     var qualifiedSourceTokens: Set<String> {
         let sources = ProviderCapabilities.sources(for: .withings).filter {
@@ -84,15 +120,18 @@ struct WithingsMeasurementClient: ProviderAcquisitionClient {
         guard response.status == 0, let body = response.body, let zone = TimeZone(identifier: body.timezone),
               body.measuregrps.count <= 256, [0, 1].contains(body.more) else { throw ProviderFailure.invalidPayload }
         var records: [Data] = []
+        var omissions: [ProviderOmission] = []
         var excluded = 0
         var totalBytes = 0
         var seen: Set<Int64> = []
         for group in body.measuregrps {
             guard seen.insert(group.grpid).inserted else { throw ProviderFailure.invalidPayload }
-            guard let record = try await record(group, zoneName: body.timezone, zone: zone, request: request, types: types) else {
+            guard let converted = try await record(group, zoneName: body.timezone, zone: zone, request: request, types: types) else {
                 excluded += 1
                 continue
             }
+            omissions += converted.omissions
+            guard let record = converted.record else { continue }
             guard record.count <= limits.recordBytes, record.count <= limits.bundleBytes - totalBytes else {
                 throw ProviderFailure.capacityExceeded
             }
@@ -104,13 +143,14 @@ struct WithingsMeasurementClient: ProviderAcquisitionClient {
             guard let offset = body.offset, offset >= 0, String(offset) != request.cursor else { throw ProviderFailure.invalidPayload }
             next = String(offset)
         } else { next = nil }
-        return .init(records: records, nextCursor: next, complete: body.more == 0, excludedRows: excluded)
+        return .init(records: records, nextCursor: next, complete: body.more == 0, excludedRows: excluded, omissions: omissions)
     }
 
     /// Converts one measure group. Returns nil for a group outside the consented demand; a malformed group fails the page.
+    /// A consented group yields its record, its converter omissions, or both.
     private func record(
         _ group: WithingsMeasureResponse.Group, zoneName: String, zone: TimeZone, request: ProviderAcquisitionRequest, types: Set<Int>
-    ) async throws -> Data? {
+    ) async throws -> (record: Data?, omissions: [ProviderOmission])? {
         guard group.grpid > 0, group.measures.count <= 256,
               Set(group.measures.map(\.type)).count == group.measures.count else { throw ProviderFailure.invalidPayload }
         let date = Date(timeIntervalSince1970: TimeInterval(group.date))
@@ -132,19 +172,32 @@ struct WithingsMeasurementClient: ProviderAcquisitionClient {
             measures: measures.sorted { $0.type < $1.type }
         ))
         let instant = try await request.conversionInstant(String(group.grpid), fingerprintBytes)
-        let results = try ProviderFHIRConverter.convert(WithingsMeasureGroup(
-            id: String(group.grpid),
-            date: date,
-            measures: measures.map { .init(type: $0.type, value: $0.value, unit: $0.unit) }
-        ), context: ProviderConversionContext(
+        let context = ProviderConversionContext(
             producer: request.producer,
             scope: request.scope,
             instant: instant,
             sourceTimeZone: zone,
             recordingDevice: group.model != nil || device.stableUnitToken != nil ? device : nil
-        ))
+        )
+        let results = try convert(.init(
+            id: String(group.grpid),
+            date: date,
+            measures: measures.map { .init(type: $0.type, value: $0.value, unit: $0.unit) }
+        ), context)
         guard results.count == 1, let result = results.first, result.sourceToken == request.sourceToken,
-              result.omissions.isEmpty, let record = result.record else { throw ProviderFailure.invalidPayload }
-        return record.json
+              result.record != nil || !result.omissions.isEmpty, result.omissions.count <= 32 else { throw ProviderFailure.invalidPayload }
+        guard !result.omissions.isEmpty else {
+            return (result.record, [])
+        }
+        let identity = try context.sourceIdentity(provider: .withings, sourceType: request.sourceToken, nativeRecordID: String(group.grpid))
+        let omission = ProviderOmission(
+            kind: result.record == nil ? .recordRefused : .fieldsOmitted,
+            sourceToken: request.sourceToken,
+            recordSystem: identity.identifier.identifier.system.rawValue,
+            recordValue: identity.identifier.identifier.value,
+            effectiveAt: date,
+            reasons: Array(Set(result.omissions)).sorted { ($0.code, $0.location) < ($1.code, $1.location) }
+        )
+        return (result.record, [omission])
     }
 }

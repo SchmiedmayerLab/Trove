@@ -7,14 +7,16 @@
 //
 
 extension DeliveryJournal.Limits {
-    func validate() throws {
+    func validate(creating: Bool = false) throws {
+        let minimumDatabaseBytes = creating
+            ? DeliveryJournalSchema.minimumDatabaseBytes : DeliveryJournalSchema.legacyMinimumDatabaseBytes
         guard (1...512 * 1024 * 1024).contains(maximumBytes),
               (1...DeliveryJournalSchema.maximumPayloadBytes).contains(maximumPayloadBytes),
               (1...65_536).contains(maximumEvents), (1...65_536).contains(maximumQueries),
-              (DeliveryJournalSchema.minimumDatabaseBytes...1024 * 1024 * 1024).contains(maximumDatabaseBytes),
+              (minimumDatabaseBytes...1024 * 1024 * 1024).contains(maximumDatabaseBytes),
               (1...Int(Int32.max)).contains(maximumRecordingBytes),
               (1...64 * 1024 * 1024 * 1024).contains(maximumPendingRecordingBytes),
-              (1...65_536).contains(maximumRecordingFiles) else {
+              (1...65_536).contains(maximumRecordingFiles), (1...65_536).contains(maximumOmissions) else {
             throw DeliveryJournalError.invalidConfiguration
         }
     }

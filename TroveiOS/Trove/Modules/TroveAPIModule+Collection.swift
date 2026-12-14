@@ -29,6 +29,7 @@ extension TroveAPIModule {
             journal: journal,
             scope: .init(backend: Config.apiBaseURL.absoluteString, issuer: session.issuer.absoluteString, subject: session.subject),
             client: client,
+            fence: .init(),
             validateSession: { try await self.validateSession(session) }
         )
     }

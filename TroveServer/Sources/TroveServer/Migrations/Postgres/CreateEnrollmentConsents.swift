@@ -28,6 +28,7 @@ struct CreateEnrollmentConsents: AsyncMigration {
                 .field("user_responses", .json, .required)
                 .field("evidence_key", .string, .required, .sql(unsafeRaw: "CHECK (length(evidence_key) BETWEEN 1 AND 1024)"))
                 .field("evidence_digest", .string, .required, .sql(unsafeRaw: digestConstraint))
+                .field("reviewed_bundle_digest", .string)
                 .field("presentation_proof", .json, .required)
                 .field("collection_scope", .json)
                 .field("command_id", .uuid, .required)

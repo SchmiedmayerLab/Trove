@@ -45,7 +45,9 @@ struct ClinicalEventStore: Sendable {
     ) async throws -> ClinicalEventReceipt {
         let context = try AuthContext.checkIsParticipant()
         do {
-            return try await database.transaction { transaction in
+            return try await CollectionClosedRefusal.committing(on: database, eventClosure: {
+                try CollectionClosedRefusal.binding(event, sourceID: sourceID, installation: installation, targets: targets)
+            }) { transaction in
                 let source = try await self.lockSourceOwner(sourceID: sourceID, context: context, on: transaction)
                 _ = try await installation.validate(source: source, on: transaction)
                 return try await self.acceptAuthorized(
@@ -82,14 +84,16 @@ struct ClinicalEventStore: Sendable {
             )
             return try ClinicalEventReceipt(row: retained)
         }
-        return try await acceptAuthorized(
-            event,
-            source: authorization.source,
-            targets: targets,
-            auditContext: authorization.audit,
-            on: transaction,
-            providerRegistrationID: authorization.registrationID
-        )
+        return try await CollectionClosedRefusal.endingProviderScope {
+            try await acceptAuthorized(
+                event,
+                source: authorization.source,
+                targets: targets,
+                auditContext: authorization.audit,
+                on: transaction,
+                providerRegistrationID: authorization.registrationID
+            )
+        }
     }
 
     private func acceptAuthorized(
@@ -208,9 +212,7 @@ struct ClinicalEventStore: Sendable {
         guard event.eventIdentifierSystem == lifecycleSystem.rawValue,
               event.deploymentIdentifiers.matches(namespaces, provider: source.kind == .serverWorker),
               nativeIdentifiersMatch,
-              event.outputs.allSatisfy({ output in
-                  output.sourceRepositoryKind.map { $0 == source.repositoryKind } ?? (source.kind == .participantApp)
-              }),
+              event.outputs.allSatisfy({ source.matchesOutputRepository($0.sourceRepositoryKind) }),
               event.retraction == nil ? event.participants == [participant] : event.participants.isEmpty else {
             throw ServerError.forbidden("Event identity does not match the registered participant source")
         }

@@ -25,6 +25,7 @@ struct CreateSourceInstallations: AsyncMigration {
                 .field("created_at", .datetime, .required)
                 .field("revoked_at", .datetime, .sql(unsafeRaw: "CHECK (revoked_at IS NULL OR revoked_at >= created_at)"))
                 .compositeIdentifier(over: "participant_id", "registration_id")
+                .unique(on: "participant_id", "source_id", "registration_id")
                 .foreignKey(
                     ["source_id", "participant_id"],
                     references: "source_bindings",

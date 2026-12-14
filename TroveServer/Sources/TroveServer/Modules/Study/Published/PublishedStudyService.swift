@@ -49,6 +49,8 @@ final class PublishedStudyService: Module, @unchecked Sendable {
             }
 
             try study.requireDraftRevision(expectedRevision)
+            // A new revision would offer adoption and work to a study that no longer collects data.
+            try await StudyLifecycle.current(studyID: studyId, on: transaction).requireDataCollection()
             try candidate.requireCurrentEvidence(validatorIdentity: self.validationService.validator.expectedIdentity, now: Date())
             try await StudyValidationService.requireApprovals(candidate.snapshot.instruments, on: transaction)
             guard try await StudyValidationService.nextPublicationRevision(studyID: studyId, on: transaction) == candidate.publicationRevision else {
@@ -87,6 +89,7 @@ final class PublishedStudyService: Module, @unchecked Sendable {
         try snapshot.taskPlan.validate(timeZone: snapshot.collectionPolicy.enrollmentPeriod.timeZone)
         try await artifacts.retain(candidate.artifact, on: transaction)
         try await publication.create(on: transaction)
+        try await StudyLifecycle.ensure(studyID: candidate.studyID, on: transaction)
         try await AuditRepository.recordMutation(AuditEvent(
             context: context,
             action: .studyPublished,

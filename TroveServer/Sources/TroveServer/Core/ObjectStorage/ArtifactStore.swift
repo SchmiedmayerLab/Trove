@@ -180,19 +180,22 @@ struct ArtifactStore: Sendable {
     }
 
     /// Release the bytes only after domain authorization and the corresponding disclosure audit gate.
-    func download(id: UUID, ownerID: UUID, purpose: ArtifactReference.Purpose, expected: (key: String, digest: String)) async throws -> Data {
-        let reference = try await retainedReference(id: id, ownerID: ownerID, purpose: purpose, expected: expected)
+    func download(
+        id: UUID, ownerID: UUID, purpose: ArtifactReference.Purpose, expected: (key: String, digest: String), scope: ArtifactScope? = nil
+    ) async throws -> Data {
+        let reference = try await retainedReference(id: id, ownerID: ownerID, purpose: purpose, expected: expected, scope: scope)
+        try Task.checkCancellation()
         return try Self.verified(try await storage.download(key: reference.key, maximumBytes: reference.byteCount), reference)
     }
 
     /// Checks bytes downloaded earlier against the current retained record, without another storage read.
     func check(_ bytes: Data, id: UUID, ownerID: UUID, purpose: ArtifactReference.Purpose, expected: (key: String, digest: String)) async throws
         -> Data {
-        try Self.verified(bytes, try await retainedReference(id: id, ownerID: ownerID, purpose: purpose, expected: expected))
+        try Self.verified(bytes, try await retainedReference(id: id, ownerID: ownerID, purpose: purpose, expected: expected, scope: nil))
     }
 
     private func retainedReference(
-        id: UUID, ownerID: UUID, purpose: ArtifactReference.Purpose, expected: (key: String, digest: String)
+        id: UUID, ownerID: UUID, purpose: ArtifactReference.Purpose, expected: (key: String, digest: String), scope: ArtifactScope?
     ) async throws -> ArtifactReference {
         guard purpose != .recording else { throw ServerError.badRequest("Recording artifacts require authorized file transfer") }
         guard let record = try await StoredArtifact.find(id, on: database), record.state == .retained,
@@ -201,6 +204,7 @@ struct ArtifactStore: Sendable {
             throw ServerError.internalServerError("Accepted artifact metadata is unavailable")
         }
         let reference = try record.reference()
+        if let scope, reference.scope != scope { throw ServerError.forbidden }
         guard reference.key == expected.key else { throw ServerError.internalServerError("Accepted artifact locator does not match") }
         return reference
     }

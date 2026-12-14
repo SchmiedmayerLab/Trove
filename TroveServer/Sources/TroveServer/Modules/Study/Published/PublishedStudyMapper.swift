@@ -55,13 +55,14 @@ extension Components.Schemas.StudyRouteValidation {
 }
 
 extension Components.Schemas.PublishedStudyListItem {
-    init(_ model: PublishedStudy) throws {
+    init(_ model: PublishedStudy, lifecycle: StudyLifecycle?) throws {
         self.init(
             studyId: model.$study.id.uuidString,
             revision: model.revision,
             bundleSha256: model.bundleDigest,
             metadata: model.metadata,
-            enrollmentConditions: model.enrollmentCondition
+            enrollmentConditions: model.enrollmentCondition,
+            recruiting: lifecycle?.recruits ?? true
         )
     }
 }

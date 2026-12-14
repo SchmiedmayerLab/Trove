@@ -20,6 +20,7 @@ extension HealthKitAcquisition {
     struct PreparedPage {
         let payloads: [EventDeliveryJournal.Payload]
         let recordingDeclarations: [[Components.Schemas.RecordingTransferDeclaration]]
+        var omissions: [OmissionDraft] = []
     }
 
     struct InputRecords {
@@ -121,6 +122,8 @@ extension HealthKitAcquisition {
         }
         var payloads: [EventDeliveryJournal.Payload] = []
         var declarations: [[Components.Schemas.RecordingTransferDeclaration]] = []
+        var omissions: [OmissionDraft] = []
+        let samplesByID = Dictionary(samples.map { ($0.uuid, $0) }) { first, _ in first }
         let groups = try Dictionary(grouping: samples) { sample in
             guard let instant = timing.records[sample.uuid] else { throw AcquisitionError.unsupportedDelta }
             return instant
@@ -131,14 +134,20 @@ extension HealthKitAcquisition {
                 guard !input.companions.contains(result.source.uuid) else {
                     return
                 }
-                guard case .record(let record) = result.outcome,
-                      let consents = nativeConsents[result.source.uuid] else { throw AcquisitionError.unsupportedDelta }
-                if let prepared = try Self.payload(
-                    for: record, stream: stream, snapshot: snapshot, nativeConsents: consents, recording: input.recordings[result.source.uuid]
-                ) {
-                    payloads.append(prepared.payload)
-                    declarations.append(prepared.declarations)
+                guard let consents = nativeConsents[result.source.uuid], let sample = samplesByID[result.source.uuid] else {
+                    throw AcquisitionError.unsupportedDelta
                 }
+                let outcome = try Self.preparedOutcome(
+                    result,
+                    sample: sample,
+                    stream: stream,
+                    snapshot: snapshot,
+                    consents: consents,
+                    recording: input.recordings[result.source.uuid]
+                )
+                payloads += outcome.payloads
+                declarations += outcome.recordingDeclarations
+                omissions += outcome.omissions
             }
         }
         let deletions = try retractions(delta, timing: timing, stream: stream)
@@ -147,7 +156,38 @@ extension HealthKitAcquisition {
             payloads.append(.init(bytes: record.json, targets: []))
             declarations.append([])
         }
-        return PreparedPage(payloads: payloads, recordingDeclarations: declarations)
+        guard omissions.count <= maximumPageOutputs else { throw EventDeliveryJournal.JournalError.capacityExceeded }
+        return PreparedPage(payloads: payloads, recordingDeclarations: declarations, omissions: omissions)
+    }
+
+    /// The page contribution of one export: a refusal becomes an omission where the stream allows one,
+    /// and a collected record becomes a payload with an omission for the fields the converter left out.
+    static func preparedOutcome(
+        _ result: HealthKitFHIRExporter.Export,
+        sample: HKSample,
+        stream: HealthKitQueryDefinition.Stream,
+        snapshot: ParticipantCollectionSnapshot,
+        consents: Set<UUID>,
+        recording: HealthKitRecordingFile? = nil
+    ) throws -> PreparedPage {
+        switch result.outcome {
+        case .refused(let error):
+            guard let omission = try refusalOmission(error, sample: sample, stream: stream, consents: consents) else {
+                throw AcquisitionError.unsupportedDelta
+            }
+            return PreparedPage(payloads: [], recordingDeclarations: [], omissions: [omission])
+        case .record(let record):
+            guard let prepared = try payload(for: record, stream: stream, snapshot: snapshot, nativeConsents: consents, recording: recording) else {
+                return PreparedPage(payloads: [], recordingDeclarations: [])
+            }
+            let targeted = Set(prepared.payload.targets.map(\.consentID))
+            let omission = try fieldOmission(result.warnings, sample: sample, stream: stream, consents: targeted)
+            return PreparedPage(
+                payloads: [prepared.payload],
+                recordingDeclarations: [prepared.declarations],
+                omissions: omission.map { [$0] } ?? []
+            )
+        }
     }
 
     /// The exporter records of consented samples, their recording files, and the independent companions an ECG names:

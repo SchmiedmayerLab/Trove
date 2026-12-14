@@ -11,9 +11,26 @@ import Foundation
 
 
 extension DeliveryJournal {
+    /// A snapshot for exactly one registered query. Only the journal constructs checkpoints.
+    public struct Checkpoint: Sendable, Equatable {
+        public let sourceID: UUID
+        public let queryID: UUID
+        public let epoch: UUID
+        public let queryDefinition: Data
+        public let cursor: Data?
+        public let lastServedSequence: Int64
+        public let queryExhausted: Bool
+        let scope: Scope
+        let revision: UUID
+        let collectionRevision: UUID?
+        var acquisitionDeadline: Date?
+    }
+
     private static var querySelection: String { """
         SELECT acquisition_query.id, acquisition_query.local_id, definition, cursor, checkpoint_revision,
-            (SELECT revision FROM collection_state WHERE id = 1), last_served, query_exhausted
+            (SELECT \(DeliveryJournalSchema.collectionRevisionSQL)
+                FROM collection_stop LEFT JOIN collection_state ON collection_state.id = collection_stop.id
+                WHERE collection_stop.id = 1), last_served, query_exhausted
         FROM acquisition_query JOIN source_state ON acquisition_query.local_id = source_state.local_id
         """ }
 

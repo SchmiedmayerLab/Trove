@@ -41,11 +41,16 @@ struct ServerError: Error, Sendable {
     /// Findings in the form draft validation reports them; empty for most problems.
     let diagnostics: [ValidationDiagnostic]
 
-    init(status: HTTPResponse.Status, title: String, detail: String, diagnostics: [ValidationDiagnostic] = []) {
+    let eventClosure: String?
+
+    init(
+        status: HTTPResponse.Status, title: String, detail: String, diagnostics: [ValidationDiagnostic] = [], eventClosure: String? = nil
+    ) {
         self.status = status
         self.title = title
         self.detail = detail
         self.diagnostics = diagnostics
+        self.eventClosure = eventClosure
     }
 
     static func badRequest(_ detail: String) -> Self {
@@ -88,11 +93,12 @@ struct ServerError: Error, Sendable {
 extension ServerError {
     var httpResponse: (HTTPResponse, HTTPBody?) {
         let problemDetails = Components.Schemas.ProblemDetails(
-            title: title, status: status.code, detail: detail, diagnostics: diagnostics.isEmpty ? nil : diagnostics
+            title: title, status: status.code, detail: detail, diagnostics: diagnostics.isEmpty ? nil : diagnostics, eventClosure: eventClosure
         )
 
         var headerFields = HTTPFields()
         headerFields[.contentType] = "application/problem+json; charset=utf-8"
+        headerFields[.cacheControl] = "no-store"
 
         let body: HTTPBody?
         if let data = try? JSONEncoder().encode(problemDetails) {

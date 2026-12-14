@@ -14,6 +14,24 @@ struct TaskAdmission: Codable, Equatable, Sendable {
         let item: TaskOccurrenceStore.Item
         let publication: PublishedStudy
         let instrument: PublishedStudyService.TaskInstrument
+
+        func window(enrollmentEnd: Date?) throws -> Components.Schemas.TaskPerformanceWindow {
+            try TaskAdmission.performanceWindow(opens: item.opensAt, deadline: item.cutoffAt, enrollmentEnd: enrollmentEnd)
+        }
+
+        func approval(for language: LanguageTag) throws -> UUID {
+            guard item.administrationLanguages.contains(language.rawValue) else {
+                throw ServerError.conflict("The administration language has no publication approval")
+            }
+            return try TaskLanguageEvidence.approval(
+                publication: publication, component: instrument.componentID, digest: instrument.sha256, language: language
+            )
+        }
+
+        func subject(enrollmentID: UUID) throws -> Components.Schemas.TaskSubjectIdentifier {
+            let subject = try StudyDataIdentifiers(studyID: instrument.studyID).subject(enrollmentID: enrollmentID)
+            return .init(system: subject.system.rawValue, value: subject.value)
+        }
     }
 
     let instrument: PublishedStudyService.TaskInstrument
@@ -39,13 +57,15 @@ struct TaskAdmission: Codable, Equatable, Sendable {
         }
     }
 
-    /// Completed, failed, cancelled and removed occurrences are not open.
-    static func assignment(task: String, store: TaskOccurrenceStore) async throws -> Assignment {
+    private static func assignment(task: String, store: TaskOccurrenceStore) async throws -> Assignment {
         guard
             let row = try await store.sql.raw(
                 """
-                SELECT publication_id, assigned_version, projection FROM task_occurrences
-                WHERE id = \(bind: task) AND enrollment_id = \(bind: store.enrollmentID) AND invalidated_version IS NULL AND invalidated_at IS NULL
+                SELECT t.publication_id, t.assigned_version, t.projection FROM task_occurrences t
+                \(TaskOutcomeProjection.joins)
+                WHERE t.id = \(bind: task) AND t.enrollment_id = \(bind: store.enrollmentID)
+                  AND (t.invalidated_version IS NOT NULL OR t.invalidated_at IS NULL)
+                  AND \(TaskOutcomeProjection.version) IS NULL
                 """
             )
                 .first()
@@ -60,7 +80,7 @@ struct TaskAdmission: Codable, Equatable, Sendable {
             let component = UUID(uuidString: item.componentId), let schedule = UUID(uuidString: item.scheduleId),
             let publication = try await PublishedStudy.find(publicationID, on: store.database),
             publication.$study.id == store.enrollment.$study.id, publication.revision == item.revision,
-            UUID(uuidString: item.artifactId) == publication.artifactID,
+            UUID(uuidString: item.artifactId) == publication.artifactID, item.bundleSha256 == publication.bundleDigest,
             TaskOccurrenceID.make(enrollment: store.enrollmentID, publication: publicationID, schedule: schedule, due: item.dueAt) == task,
             publication.taskPlan.schedules.contains(where: {
                 $0.schedule.id == schedule && $0.schedule.componentId == component && $0.questionnaireSHA256 == item.sha256
@@ -82,40 +102,88 @@ struct TaskAdmission: Codable, Equatable, Sendable {
     /// The request carrying it may arrive after the window ended.
     static func checkDeviceTime(_ instant: Date, window: Components.Schemas.TaskPerformanceWindow, now: Date) throws {
         try checkWindow(opens: window.start, cutoff: window.end, now: instant)
-        guard instant <= now.addingTimeInterval(TaskResultEvidence.clockTolerance) else {
-            throw ServerError.conflict("The device time lies too far after server time")
-        }
+        try TaskResultEvidence.requireWithinCeiling(
+            TroveDateTranscoder().encode(instant), at: now, refusal: TaskResultEvidence.deviceTimeBeyondCeiling
+        )
     }
 
-    /// Loads the evidence of a session the device started at `startedAt`; `now` is the server time of the confirmation.
-    static func load(task: String, store: TaskOccurrenceStore, language: LanguageTag, startedAt: Date, now: Date) async throws -> Self {
-        let assignment = try await assignment(task: task, store: store)
-        let (item, publication, instrument) = (assignment.item, assignment.publication, assignment.instrument)
-        let window = try performanceWindow(opens: item.opensAt, deadline: item.cutoffAt, enrollmentEnd: store.enrollment.endsAt)
-        try checkDeviceTime(startedAt, window: window, now: now)
+    private static func consentAtStart(_ startedAt: Date, store: TaskOccurrenceStore, now: Date) async throws
+        -> ConsentCollectionTimeline.Acceptance? {
         let history = try await ConsentCollectionTimeline.load(enrollment: store.enrollment, on: store.database, asOf: now)
-        guard let consent = history.last?.acceptance, consent.publicationID == instrument.publicationID,
-            consent.revision == item.revision
-        else { throw ServerError.conflict("The adopted task revision changed") }
-        guard item.administrationLanguages.contains(language.rawValue) else {
-            throw ServerError.conflict("The administration language has no publication approval")
-        }
-        let approval = try TaskLanguageEvidence.approval(
-            publication: publication,
-            component: instrument.componentID,
-            digest: item.sha256,
-            language: language
+        return history.last { $0.acceptance.acceptedAt <= startedAt && ($0.end.map { startedAt < $0 } ?? true) }?.acceptance
+    }
+
+    private static func pausesAllowingStart(_ startedAt: Date, dueAt: Date, store: TaskOccurrenceStore) async throws -> [Range<Date>] {
+        let pauses = try await StudyLifecycle.completedPauses(studyID: store.enrollment.$study.id, on: store.database)
+        try TaskResultEvidence.requireOutsidePauses(
+            TroveDateTranscoder().encode(startedAt),
+            pauses: pauses,
+            refusal: ServerError.conflict("The task session started while the study was paused")
         )
-        let subject = try StudyDataIdentifiers(studyID: instrument.studyID).subject(enrollmentID: store.enrollmentID)
-        return .init(
+        // Due work is cancelled by the pause even before the enrollment's task feed reconciles.
+        // A start recorded before the pause can still be confirmed after resume.
+        for pause in pauses {
+            let pauseStart = try TaskOccurrenceStore.microseconds(pause.lowerBound)
+            let resume = try TaskOccurrenceStore.microseconds(pause.upperBound)
+            if pauseStart <= dueAt, dueAt < resume, resume <= startedAt {
+                throw ServerError.conflict("The task is no longer assigned")
+            }
+        }
+        return pauses
+    }
+
+    /// An offline start uses the consent in force at the recorded start.
+    static func firstConfirmation(
+        task: String, store: TaskOccurrenceStore, language: LanguageTag, startedAt: Date, now: Date
+    ) async throws -> Self {
+        let assignment = try await assignment(task: task, store: store)
+        let instrument = assignment.instrument
+        let window = try assignment.window(enrollmentEnd: store.enrollment.endsAt)
+        try checkDeviceTime(startedAt, window: window, now: now)
+        _ = try await pausesAllowingStart(startedAt, dueAt: assignment.item.dueAt, store: store)
+        guard let consent = try await consentAtStart(startedAt, store: store, now: now),
+            consent.publicationID == instrument.publicationID,
+            consent.revision == instrument.revision
+        else { throw ServerError.conflict("The adopted task revision changed") }
+        return try .init(
             instrument: instrument,
-            subjectIdentifier: .init(system: subject.system.rawValue, value: subject.value),
+            subjectIdentifier: assignment.subject(enrollmentID: store.enrollmentID),
             window: window,
-            assignmentVersion: item.version,
+            assignmentVersion: assignment.item.version,
             consentID: consent.consentID,
             language: language,
-            approvalID: approval,
+            approvalID: assignment.approval(for: language),
             startedAt: startedAt
         )
+    }
+
+    func requireRecordedStart(at now: Date) throws {
+        // Consent at a future recorded start cannot yet be confirmed.
+        try TaskResultEvidence.requireReached(
+            TroveDateTranscoder().encode(startedAt),
+            at: now,
+            refusal: ServerError.conflict("Retry when the recorded session start has passed")
+        )
+    }
+
+    /// A new outcome requires active task work and the consent in force at the recorded start.
+    func checkPendingOutcome(task: String, store: TaskOccurrenceStore, now: Date) async throws -> [Range<Date>] {
+        let studyID = store.enrollment.$study.id
+        let lifecycle = try await StudyLifecycle.current(studyID: studyID, on: store.database, requireStored: true)
+        try lifecycle.requireTaskWork()
+        try requireRecordedStart(at: now)
+        let assignment = try await Self.assignment(task: task, store: store)
+        guard assignment.item.version == assignmentVersion, assignment.instrument == instrument,
+            try assignment.subject(enrollmentID: store.enrollmentID) == subjectIdentifier,
+            try assignment.window(enrollmentEnd: store.enrollment.endsAt) == window,
+            try assignment.approval(for: language) == approvalID
+        else {
+            throw ServerError.conflict("The session evidence changed")
+        }
+        try Self.checkWindow(opens: window.start, cutoff: window.end, now: startedAt)
+        guard let consent = try await Self.consentAtStart(startedAt, store: store, now: now),
+            consent.consentID == consentID, consent.publicationID == instrument.publicationID, consent.revision == instrument.revision
+        else { throw ServerError.conflict("The session consent was not in force at its start") }
+        return try await Self.pausesAllowingStart(startedAt, dueAt: assignment.item.dueAt, store: store)
     }
 }

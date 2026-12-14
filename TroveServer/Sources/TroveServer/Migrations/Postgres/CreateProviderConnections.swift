@@ -27,7 +27,7 @@ struct CreateProviderConnections: AsyncMigration {
     }
 
     private func connections(on database: any Database) async throws {
-        try await database.schema("provider_connections")
+        let schema = database.schema("provider_connections")
             .id()
             .field("participant_id", .uuid, .required, .references("participants", "id", onDelete: .restrict))
             .field("registration_id", .uuid, .required, .references("provider_registrations", "id", onDelete: .restrict))
@@ -49,11 +49,71 @@ struct CreateProviderConnections: AsyncMigration {
             .field("last_attempt", .datetime)
             .field("last_successful_fetch", .datetime)
             .field("next_attempt", .datetime, .required)
-            .create()
+            .unique(on: "id", "source_id", "participant_id", name: "provider_connection_source_owner")
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        if sql.dialect.name == "sqlite" {
+            // Keep SQLite's implicit pre-insert rowid sentinel outside the stored key space.
+            schema.constraint(.sql(unsafeRaw: "CHECK (rowid > 0)"))
+        }
+        try await schema.create()
         try await sql.raw("""
             CREATE UNIQUE INDEX provider_connections_one_current
             ON provider_connections (participant_id, registration_id) WHERE status <> 'disconnected'
+            """)
+            .run()
+        if database is any PostgresDatabase {
+            try await protectPostgresAccountPseudonym(on: sql)
+        } else {
+            try await protectSQLiteAccountPseudonym(on: sql)
+        }
+    }
+
+    private func protectPostgresAccountPseudonym(on sql: any SQLDatabase) async throws {
+        try await sql.raw("""
+            CREATE FUNCTION public.trove_reject_provider_account_pseudonym_change() RETURNS trigger
+            LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+            BEGIN
+                RAISE EXCEPTION 'Provider connection identity is immutable' USING ERRCODE = '23514';
+            END;
+            $$
+            """)
+            .run()
+        try await sql.raw("REVOKE ALL ON FUNCTION public.trove_reject_provider_account_pseudonym_change() FROM PUBLIC").run()
+        try await sql.raw("""
+            CREATE TRIGGER provider_connection_account_pseudonym_update AFTER UPDATE ON public.provider_connections
+            FOR EACH ROW WHEN (
+                (OLD.id, OLD.participant_id, OLD.registration_id, OLD.source_id, OLD.account_pseudonym)
+                IS DISTINCT FROM
+                (NEW.id, NEW.participant_id, NEW.registration_id, NEW.source_id, NEW.account_pseudonym)
+            )
+            EXECUTE FUNCTION public.trove_reject_provider_account_pseudonym_change()
+            """)
+            .run()
+    }
+
+    private func protectSQLiteAccountPseudonym(on sql: any SQLDatabase) async throws {
+        // REPLACE can delete a conflicting row without firing its delete triggers.
+        let currentConflict: SQLQueryString = """
+            status <> 'disconnected' AND NEW.status <> 'disconnected'
+            AND participant_id = NEW.participant_id AND registration_id = NEW.registration_id
+            """
+        try await sql.raw("""
+            CREATE TRIGGER provider_connection_account_pseudonym_update BEFORE UPDATE ON provider_connections
+            WHEN OLD.id IS NOT NEW.id OR OLD.rowid IS NOT NEW.rowid OR OLD.account_pseudonym IS NOT NEW.account_pseudonym
+                OR OLD.participant_id IS NOT NEW.participant_id OR OLD.registration_id IS NOT NEW.registration_id
+                OR OLD.source_id IS NOT NEW.source_id
+                OR EXISTS (SELECT 1 FROM provider_connections WHERE rowid <> OLD.rowid AND \(currentConflict))
+            BEGIN SELECT RAISE(ABORT, 'Provider connection identity is immutable'); END
+            """)
+            .run()
+        try await sql.raw("""
+            CREATE TRIGGER provider_connection_account_pseudonym_insert BEFORE INSERT ON provider_connections
+            WHEN EXISTS (SELECT 1 FROM provider_connections
+                WHERE (id = NEW.id OR rowid = NEW.rowid OR (\(currentConflict)))
+                    AND (id IS NOT NEW.id OR account_pseudonym IS NOT NEW.account_pseudonym
+                        OR participant_id IS NOT NEW.participant_id OR registration_id IS NOT NEW.registration_id
+                        OR source_id IS NOT NEW.source_id))
+            BEGIN SELECT RAISE(ABORT, 'Provider connection identity is immutable'); END
             """)
             .run()
     }
@@ -175,6 +235,9 @@ struct CreateProviderConnections: AsyncMigration {
             try await sql.raw("DROP INDEX provider_retained_outputs").run()
             for table in tables { try await transaction.schema(table).delete() }
             try await transaction.schema("provider_dispatch_budgets").delete()
+            if transaction is any PostgresDatabase {
+                try await sql.raw("DROP FUNCTION public.trove_reject_provider_account_pseudonym_change()").run()
+            }
         }
     }
 }

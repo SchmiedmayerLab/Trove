@@ -21,7 +21,10 @@ extension Controller {
     func revokeParticipantSourceInstallation(
         _ input: Operations.RevokeParticipantSourceInstallation.Input
     ) async throws -> Operations.RevokeParticipantSourceInstallation.Output {
-        let registration = try await sourceInstallationService.revoke(registrationID: input.path.registrationId.requireId())
+        let (registration, changed) = try await sourceInstallationService.revoke(registrationID: input.path.registrationId.requireId())
+        if changed {
+            refreshNotificationService.participantChanged(registration.source.participantID)
+        }
         return try .ok(.init(body: .json(.init(registration))))
     }
 

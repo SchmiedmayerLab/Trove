@@ -78,11 +78,14 @@ struct SourceBindingTests {
             try await Self.withOwner(on: app) { service, _ in
                 let nonce = UUID()
                 let binding = try await service.registerSource(registrationID: nonce)
-                let revoked = try await service.revoke(id: binding.id)
+                let (revoked, changed) = try await service.revoke(id: binding.id)
+                #expect(changed)
                 let revokedAt = try #require(revoked.revokedAt)
                 #expect(revokedAt >= revoked.createdAt)
                 #expect(revoked.identifierRoot == binding.identifierRoot)
-                #expect(try await service.revoke(id: binding.id) == revoked)
+                let replay = try await service.revoke(id: binding.id)
+                #expect(replay.binding == revoked)
+                #expect(!replay.changed)
                 #expect(try await service.registerSource(registrationID: nonce) == revoked)
                 #expect(try await service.find(id: binding.id) == revoked)
                 try await Self.expectCount(1, table: "source_bindings", on: app.db)
@@ -189,7 +192,8 @@ struct SourceBindingTests {
                 await #expect {
                     try await sql.raw("UPDATE source_bindings SET revoked_at = \(bind: binding.createdAt.addingTimeInterval(-60))").run()
                 } throws: { ($0 as? any DatabaseError)?.isConstraintFailure == true }
-                let revoked = try await service.revoke(id: binding.id)
+                let (revoked, changed) = try await service.revoke(id: binding.id)
+                #expect(changed)
                 await #expect {
                     try await sql.raw("UPDATE source_bindings SET revoked_at = NULL").run()
                 } throws: { ($0 as? any DatabaseError)?.isConstraintFailure == true }
@@ -204,7 +208,8 @@ struct SourceBindingTests {
             try await Self.withOwner(on: app) { service, _ in
                 let nonce = UUID()
                 let binding = try await service.registerSource(registrationID: nonce)
-                let revoked = try await service.revoke(id: binding.id)
+                let (revoked, changed) = try await service.revoke(id: binding.id)
+                #expect(changed)
                 let sql = try #require(app.db as? any SQLDatabase)
                 await #expect {
                     try await sql.raw("DELETE FROM source_bindings").run()

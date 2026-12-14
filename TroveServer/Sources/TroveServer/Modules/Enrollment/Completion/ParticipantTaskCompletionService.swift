@@ -9,6 +9,12 @@ import TroveAPIServer
 
 
 extension ConsentService {
+    enum TaskAccess: Sendable {
+        case session
+        case outcome
+        case disclosure
+    }
+
     struct TaskOwner: Sendable {
         let task: String
         let enrollment: UUID
@@ -51,23 +57,37 @@ extension ConsentService {
 
     func withTask<Result: Sendable>(
         _ owner: TaskOwner,
+        access: TaskAccess = .session,
         perform: @escaping @Sendable (TaskOccurrenceStore) async throws -> Result
     ) async throws -> Result {
         guard !repository.database.inTransaction else { throw AuditError.disclosureInsideTransaction }
         return try await TaskClock.transaction(on: repository.database) { transaction in
-            let enrollment = try await self.repository.lockEnrollment(id: owner.enrollment, on: transaction)
+            let enrollment = if access == .disclosure {
+                try await self.repository.enrollmentForDisclosure(id: owner.enrollment, on: transaction)
+            } else {
+                try await self.repository.lockEnrollment(id: owner.enrollment, on: transaction)
+            }
             guard enrollment.$participant.id == owner.participant, enrollment.$study.id == owner.scope.studyID else {
                 throw ServerError.notFound("Task not found")
             }
-            guard enrollment.taskClosureBase == nil, enrollment.withdrawnAt == nil, enrollment.endsAt.map({ TaskClock.now() < $0 }) ?? true else {
+            guard enrollment.withdrawnAt == nil, enrollment.endsAt.map({ TaskClock.now() < $0 }) ?? true else {
                 throw ServerError.conflict("The enrollment is closed")
+            }
+            if access == .disclosure || enrollment.taskClosureBase != nil {
+                // Study closure can seal the task stream while accepted receipts remain accessible.
+                guard access != .session else { throw ServerError.conflict("The enrollment is closed") }
+                let lifecycle = try await StudyLifecycle.current(studyID: owner.scope.studyID, on: transaction, requireStored: true)
+                guard enrollment.taskClosureBase == nil || !lifecycle.collectsData else {
+                    throw ServerError.conflict("The enrollment is closed")
+                }
             }
             return try await perform(
                 TaskOccurrenceStore(
                     on: transaction,
                     enrollment: enrollment,
                     context: owner.audit,
-                    scope: .study(studyID: owner.scope.studyID, groupID: owner.scope.groupID)
+                    scope: .study(studyID: owner.scope.studyID, groupID: owner.scope.groupID),
+                    horizonDays: self.taskAssignment.horizonDays
                 )
             )
         }
@@ -80,17 +100,22 @@ extension ConsentService {
         let owner = try await owner(of: task)
         let startedAt = try TaskOccurrenceStore.microseconds(startedAt)
         return try await withTask(owner) { store in
+            try await StudyLifecycle.current(studyID: owner.scope.studyID, on: store.database, requireStored: true).requireTaskWork()
             let confirmed = try await TaskReceiptTransaction.session(for: task, store: store)
-            if let confirmed, confirmed.id != session {
-                throw ServerError.taskSessionSuperseded
-            }
-            let evidence = try await TaskAdmission.load(
-                task: task, store: store, language: language, startedAt: startedAt, now: TaskClock.now()
-            )
-            guard tag == "\"\(evidence.assignmentVersion)\"" else { throw ServerError.preconditionFailed("The assignment version changed") }
-            if let existing = confirmed {
-                guard evidence == existing.evidence else { throw ServerError.conflict("The session language, start or assignment changed") }
+            let evidence: TaskAdmission
+            if let confirmed {
+                guard confirmed.id == session else { throw ServerError.taskSessionSuperseded }
+                evidence = confirmed.evidence
             } else {
+                evidence = try await TaskAdmission.firstConfirmation(
+                    task: task, store: store, language: language, startedAt: startedAt, now: TaskClock.now()
+                )
+            }
+            guard tag == "\"\(evidence.assignmentVersion)\"" else { throw ServerError.preconditionFailed("The assignment version changed") }
+            guard evidence.language == language, evidence.startedAt == startedAt else {
+                throw ServerError.conflict("The session language or start changed")
+            }
+            if confirmed == nil {
                 try await TaskReceiptTransaction.confirm(session: session, task: task, evidence: evidence, store: store)
             }
             try await TaskReceiptTransaction.disclose(session, store: store, action: .taskSessionDisclosure)
@@ -117,21 +142,11 @@ extension ConsentService {
         let response = try await Self.responseBytes(body)
         let digest = FHIRValidationClient.digest(response)
         let command = TaskReceiptTransaction(task: task, sessionID: session, commandID: command, digest: digest)
-        let initial = try await withTask(owner) { try await command.prepare(store: $0) }
+        let initial = try await withTask(owner, access: .outcome) { try await command.prepare(store: $0, response: response) }
         switch initial {
         case .replay(let receipt):
             return receipt
-        case .pending(let evidence):
-            // The local subject and authored checks run before the archive read and the validator round trip.
-            // An authored time may carry only whole seconds, so it must not precede the second of the session start.
-            let authored = try TaskResultEvidence.check(
-                response,
-                opens: max(evidence.window.start, evidence.startedAt.flooredToSecond),
-                cutoff: evidence.window.end,
-                subjectSystem: evidence.subjectIdentifier.system,
-                subjectValue: evidence.subjectIdentifier.value,
-                now: TaskClock.now()
-            )
+        case let .pending(evidence, authored):
             let check = try await publications.checkTaskResponse(
                 instrument: evidence.instrument,
                 sessionLanguage: evidence.language,
@@ -148,10 +163,10 @@ extension ConsentService {
             let artifact = try await artifacts.stage(
                 response, purpose: .taskResponse, ownerID: owner.enrollment, scope: owner.scope, now: TaskClock.now()
             )
-            return try await withTask(owner) { store in
-                switch try await command.prepare(store: store) {
+            return try await withTask(owner, access: .outcome) { store in
+                switch try await command.prepare(store: store, response: response, checkedAuthored: authored) {
                 case .replay(let receipt): return receipt
-                case .pending(let current):
+                case let .pending(current, _):
                     guard current == evidence, artifact.digest == digest else {
                         throw ServerError.conflict("The task changed during validation")
                     }

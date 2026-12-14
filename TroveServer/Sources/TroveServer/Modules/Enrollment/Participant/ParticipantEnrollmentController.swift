@@ -23,14 +23,19 @@ extension Controller {
             invitationCode = nil
         }
         let enrollment = try await participantEnrollmentService.enroll(studyId: studyId, invitationCode: invitationCode)
-        return .created(.init(body: .json(try .init(enrollment))))
+        // The enrollment end is resolved once, at creation.
+        refreshNotificationService.participantChanged(enrollment.$participant.id)
+        return .created(.init(body: .json(try await .list([enrollment], on: participantEnrollmentService.enrollmentRepository.database)[0])))
     }
 
     func getParticipantEnrollments(
         _ input: Operations.GetParticipantEnrollments.Input
     ) async throws -> Operations.GetParticipantEnrollments.Output {
         let enrollments = try await participantEnrollmentService.listParticipantEnrollments()
-        return .ok(.init(body: .json(try enrollments.map { try .init($0) })))
+        let responses = try await Components.Schemas.EnrollmentResponse.list(
+            enrollments, on: participantEnrollmentService.enrollmentRepository.database
+        )
+        return .ok(.init(body: .json(responses)))
     }
 
     func postParticipantEnrollmentsEnrollmentIdWithdraw(
@@ -38,7 +43,8 @@ extension Controller {
     ) async throws -> Operations.PostParticipantEnrollmentsEnrollmentIdWithdraw.Output {
         let enrollmentId = try input.path.enrollmentId.requireId()
         let enrollment = try await participantEnrollmentService.withdraw(enrollmentId: enrollmentId)
-        return .ok(.init(body: .json(try .init(enrollment))))
+        refreshNotificationService.participantChanged(enrollment.$participant.id)
+        return .ok(.init(body: .json(try await .list([enrollment], on: participantEnrollmentService.enrollmentRepository.database)[0])))
     }
 
     func getParticipantStudiesStudyIdRevisionBundle(

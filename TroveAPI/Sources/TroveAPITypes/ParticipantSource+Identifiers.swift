@@ -42,3 +42,11 @@ extension Components.Schemas.ParticipantSourceRegistration {
     /// Either revocation permanently disables this installation.
     public var isRevoked: Bool { source.revokedAt != nil || installation.revokedAt != nil }
 }
+
+
+extension Components.Schemas.ProblemDetails {
+    /// A terminal server refusal for a write authenticated by this source installation.
+    public var reportsInactiveInstallation: Bool {
+        status == 409 && ["Source installation is not active", "Logical source is not active", "Source binding is not active"].contains(detail)
+    }
+}

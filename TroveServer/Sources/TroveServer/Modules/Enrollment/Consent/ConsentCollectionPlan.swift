@@ -28,7 +28,8 @@ extension ConsentService {
                 guard enrollment.$participant.id == participantID else { throw ServerError.notFound("Enrollment not found") }
                 let asOf = Date()
                 var windows: [Components.Schemas.ConsentCollectionWindow] = []
-                if enrollment.withdrawnAt == nil {
+                let lifecycle = try await StudyLifecycle.current(studyID: enrollment.$study.id, on: transaction)
+                if enrollment.withdrawnAt == nil, lifecycle.collectsData {
                     let timeline = try await ConsentCollectionTimeline.load(enrollment: enrollment, on: transaction, asOf: asOf)
                     windows = try await Self.collectionWindows(timeline, studyID: enrollment.$study.id, on: transaction)
                 }
@@ -40,7 +41,8 @@ extension ConsentService {
                     endsAt: enrollment.endsAt,
                     stateVersion: enrollment.stateVersion,
                     asOf: asOf,
-                    windows: windows
+                    windows: windows,
+                    studyExecution: Components.Schemas.StudyExecution(lifecycle)
                 )
             }
         }

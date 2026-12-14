@@ -11,6 +11,12 @@ import TroveAPIClient
 
 
 extension HealthKitAcquisition {
+    private struct FoodScope {
+        let sample: HKSample
+        let stream: HealthKitQueryDefinition.Stream
+        let consents: Set<UUID>
+    }
+
     static func queryFood(
         _ healthKit: GroveHealthKit.HealthKit, anchor: inout QueryAnchor, predicate: NSPredicate
     ) async throws -> Delta {
@@ -57,24 +63,26 @@ extension HealthKitAcquisition {
         stream: HealthKitQueryDefinition.Stream
     ) async throws -> PreparedPage {
         var payloads: [EventDeliveryJournal.Payload] = []
+        var omissions: [OmissionDraft] = []
         for sample in delta.added {
             let parentConsents = try Set(consentIDs(for: sample, stream: stream, snapshot: snapshot))
             guard !parentConsents.isEmpty else { continue }
             guard let instant = timing.records[sample.uuid] else { throw AcquisitionError.unsupportedDelta }
             let members = try authorizedFoodMembers(sample, snapshot: snapshot)
-            var scopes: [UUID: (HealthKitQueryDefinition.Stream, Set<UUID>)] = [sample.uuid: (stream, parentConsents)]
+            var scopes = [sample.uuid: FoodScope(sample: sample, stream: stream, consents: parentConsents)]
             for (member, memberStream) in members {
                 guard timing.records[member.uuid] != nil else { throw AcquisitionError.unsupportedDelta }
-                scopes[member.uuid] = (memberStream, try Set(consentIDs(for: member, stream: memberStream, snapshot: snapshot)))
+                scopes[member.uuid] = FoodScope(
+                    sample: member, stream: memberStream, consents: try Set(consentIDs(for: member, stream: memberStream, snapshot: snapshot))
+                )
             }
             try await exporter.export(records: [.sample(sample)], at: instant, conversionInstants: timing.records) { result in
-                guard let (outputStream, consents) = scopes[result.source.uuid] else {
+                guard let scope = scopes[result.source.uuid] else {
                     return
                 }
-                guard case .record(let record) = result.outcome else { throw AcquisitionError.unsupportedDelta }
-                if let prepared = try payload(for: record, stream: outputStream, snapshot: snapshot, nativeConsents: consents, recording: nil) {
-                    payloads.append(prepared.payload)
-                }
+                let outcome = try preparedOutcome(result, sample: scope.sample, stream: scope.stream, snapshot: snapshot, consents: scope.consents)
+                payloads += outcome.payloads
+                omissions += outcome.omissions
             }
         }
         // Deleting a grouping never asserts that the independent nutrient source samples were deleted.
@@ -83,8 +91,10 @@ extension HealthKitAcquisition {
             guard case .record(let record) = result.outcome else { throw AcquisitionError.unsupportedDelta }
             payloads.append(.init(bytes: record.json, targets: []))
         }
-        guard payloads.count <= maximumPageOutputs else { throw EventDeliveryJournal.JournalError.capacityExceeded }
-        return PreparedPage(payloads: payloads, recordingDeclarations: payloads.map { _ in [] })
+        guard payloads.count <= maximumPageOutputs, omissions.count <= maximumPageOutputs else {
+            throw EventDeliveryJournal.JournalError.capacityExceeded
+        }
+        return PreparedPage(payloads: payloads, recordingDeclarations: payloads.map { _ in [] }, omissions: omissions)
     }
 }
 

@@ -64,6 +64,9 @@ func configureDevelopmentCORS(for app: Application, enabled: Bool = Environment.
 private func configureObjectStorage(
     for app: Application, ephemeral: Bool, keycloak: KeycloakClient, sourceKeyring: SourceIdentityKeyring
 ) async throws {
+    let refreshNotifications = try RefreshNotificationConfiguration.load(environment: ProcessInfo.processInfo.environment).map {
+        try APNsRefreshTransport(application: app, configuration: $0)
+    }
     let collectionCapacity = try CollectionCapacityConfiguration(environment: ProcessInfo.processInfo.environment)
     let providerConfiguration = try ProviderRuntimeConfiguration.load(environment: ProcessInfo.processInfo.environment)
     let recordingLimits = try RecordingTransferService.Limits(
@@ -82,7 +85,8 @@ private func configureObjectStorage(
             recordingDownloadByteLimit: Environment.get("RECORDING_MAX_DOWNLOAD_BYTES"),
             collectionCapacity: collectionCapacity,
             providerConfiguration: providerConfiguration,
-            nativeReconciliationSettings: try .init(seconds: Environment.get("NATIVE_RECONCILIATION_LEASE_SECONDS"))
+            nativeReconciliationSettings: try .init(seconds: Environment.get("NATIVE_RECONCILIATION_LEASE_SECONDS")),
+            refreshNotifications: refreshNotifications
         )
     }
     if ephemeral {
@@ -151,6 +155,7 @@ public func configure(_ app: Application) async throws {
         throw ServerError.internalServerError("Token verification is not configured")
     }
 
+    try await AccountAttributeRetentionLifecycle.configure(for: app)
     configureDevelopmentCORS(for: app)
     try await configureObjectStorage(for: app, ephemeral: usesEphemeralServices, keycloak: keycloak, sourceKeyring: sourceKeyring)
 
@@ -186,10 +191,15 @@ func configureServices(
     studyCanonicalBase: String? = Environment.get("TROVE_STUDY_CANONICAL_BASE"),
     authoringExtractor: AuthoringExtractor? = nil,
     nativeReconciliationSettings: NativeReconciliationSettings? = nil,
-    providerRuntime: (@Sendable (AuthorizationService, StudyRepository) -> ProviderRuntime)? = nil
+    taskAssignmentSettings: TaskAssignmentSettings? = nil,
+    providerRuntime: (@Sendable (AuthorizationService, StudyRepository) -> ProviderRuntime)? = nil,
+    refreshNotifications: (any RefreshNotificationTransport)? = nil,
+    scheduleRefresh: @escaping RefreshNotificationService.Schedule = RefreshNotificationService.inBackground
 ) async throws {
     let bundles = try StudyBundleService(canonicalBase: studyCanonicalBase)
     let reconciliation = try nativeReconciliationSettings ?? NativeReconciliationSettings()
+    let accountAttributes = try AccountAttributeSettings.configured()
+    let taskAssignment = try taskAssignmentSettings ?? TaskAssignmentSettings(days: Environment.get("TASK_ASSIGNMENT_HORIZON_DAYS"))
     let storage = ObjectStorageService(provider: storageProvider)
     let recordings = RecordingTransferService(database: app.db(.psql), storage: storage, limits: recordingLimits)
     let downloads = try RecordingDownloadService(storage: storage, maximumByteCount: recordingDownloadByteLimit)
@@ -211,6 +221,8 @@ func configureServices(
     ) }
     await app.grove.configure {
         reconciliation
+        accountAttributes
+        taskAssignment
         providers
         storage
         recordings
@@ -233,6 +245,7 @@ func configureServices(
         EnrollmentService()
         ParticipantEnrollmentService()
         ConsentService()
+        RefreshNotificationService(database: app.db(.psql), transport: refreshNotifications, logger: app.logger, schedule: scheduleRefresh)
 
         repositories(for: app, studies: studies)
     }

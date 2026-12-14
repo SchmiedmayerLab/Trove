@@ -224,7 +224,9 @@ struct CollectionBacklogWorkloadTests {
         _ journal: EventDeliveryJournal, transport: BacklogDeliveryTransport, at instant: Date
     ) throws -> EventDeliveryDrainer {
         let client = Client(serverURL: try #require(URL(string: DeliveryFixture.scope.backend)), configuration: .trove, transport: transport)
-        return try EventDeliveryDrainer(journal: journal, scope: DeliveryFixture.scope, client: client, validateSession: {}, now: { instant })
+        return try EventDeliveryDrainer(
+            journal: journal, scope: DeliveryFixture.scope, client: client, fence: .init(), validateSession: {}, now: { instant }
+        )
     }
 
     private static func journalFileBytes(_ database: URL) throws -> Int {
