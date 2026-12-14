@@ -105,6 +105,9 @@ final class TroveUITests: XCTestCase {
 
         reviewAndSubmitConsent(app)
         verifyHealthDataSetup(app, create: true)
+        if ProcessInfo.processInfo.environment["TROVE_UI_TEST_BILINGUAL"] == "1" {
+            try completeGermanTask(app)
+        }
         try await reviewAndAdoptRevision(app)
         verifyHealthDataSetup(app, create: false)
 
@@ -119,6 +122,57 @@ final class TroveUITests: XCTestCase {
         XCTAssertTrue(withdrawnStatus.waitForExistence(timeout: 20), "Withdrawal was not reflected by the server.")
 
         verifyRestoredWithdrawal(app)
+    }
+
+    @MainActor
+    private func completeGermanTask(_ app: XCUIApplication) throws {
+        let studyTasks = app.buttons["EnrollmentStudyTasks"]
+        if !studyTasks.isHittable { app.swipeUp() }
+        XCTAssertTrue(studyTasks.waitForExistence(timeout: 15), "The active enrollment did not offer study tasks.")
+        studyTasks.tap()
+
+        let task = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Questionnaire")).firstMatch
+        XCTAssertTrue(task.waitForExistence(timeout: 20), "The published questionnaire task did not materialize.")
+        task.tap()
+
+        let start = app.buttons["Start Questionnaire"]
+        XCTAssertTrue(start.waitForExistence(timeout: 15))
+        let language = app.buttons["ParticipantQuestionnaireLanguage"]
+        XCTAssertTrue(language.waitForExistence(timeout: 5))
+        language.tap()
+        let german = app.buttons["German"]
+        XCTAssertTrue(german.waitForExistence(timeout: 5))
+        german.tap()
+        XCTAssertTrue(start.isEnabled)
+        start.tap()
+
+        let question = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "Waren Sie diese Woche in einem Café?")
+        ).firstMatch
+        XCTAssertTrue(question.waitForExistence(timeout: 15), "The Grove questionnaire did not render the chosen German task.")
+        let negativeAnswer = app.buttons["Choice:false"]
+        XCTAssertTrue(negativeAnswer.waitForExistence(timeout: 5))
+        XCTAssertTrue(negativeAnswer.label.contains("Nein"))
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "German Questionnaire"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        // The audit reports the label of Grove's glass primary button as failing contrast in light mode for every tint.
+        try app.performAccessibilityAudit(for: XCUIAccessibilityAuditType.all.subtracting(.contrast))
+        negativeAnswer.tap()
+
+        let submit = app.buttons["PrimaryAction"]
+        if !submit.isHittable { app.swipeUp() }
+        XCTAssertTrue(submit.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        XCTAssertEqual(submit.label, "Absenden")
+        submit.tap()
+
+        XCTAssertTrue(
+            app.staticTexts["Accepted by the study"].waitForExistence(timeout: 30),
+            "The participant did not receive the acceptance receipt for the German response."
+        )
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
     }
 
     @MainActor

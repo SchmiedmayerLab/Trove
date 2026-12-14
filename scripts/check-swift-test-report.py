@@ -26,9 +26,13 @@ FULL_VALIDATOR_TESTS = {
     ("TroveServerTests.ClinicalRetractionHTTPTests", "fullValidationRetractionInBothArrivalOrdersAndReceiptRecovery(retractionFirst:)"),
     ("TroveServerTests.FHIRClinicalDerivationTests", "pinnedPendingAndTargetKeepTheirReferenceSemantics()"),
     ("TroveServerTests.ReceiverRevisionCorpusTests", "completeRevisionSequenceAndRestart(index:)"),
+    ("TroveServerTests.AuthoringJobTests", "bilingualCandidatePassesThePinnedValidatorAndApplies()"),
     ("TroveServerTests.MultilingualQuestionnaireValidationTests", "fullValidatorAcceptsBilingualQuestionnairesAndRejectsConflictingTranslations()"),
     ("TroveServerTests.QuestionnaireResponseValidationTests", "fullValidatorChecksResponsesAgainstTheirExactQuestionnaire()"),
     ("TroveServerTests.QuestionnaireResponseValidationTests", "fullValidatorChecksTaskResponseStructure()"),
+    ("TroveServerTests.ProviderFixtureAdmissionTests", "officiallyValidatedStructuredProviderFixturesPassReceiverAdmission()"),
+    ("TroveServerTests.SyntheticStudyScenarioTests", "bilingualStudyCollectsAndReplaysItsFrozenExport()"),
+    ("TroveServerTests.HostedCandidateAdministrationTests", "reviewedHostedCandidateIsPublishedAndAdministered()"),
 }
 
 

@@ -137,6 +137,24 @@ jobs:
           fingerprint="$(docker compose exec -T authoring-worker cat /worker/extractor-sha256)"
           [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]]
           echo "AUTHORING_EXTRACTOR_SHA256=$fingerprint" >> "$GITHUB_ENV"
+      - name: Exercise the Linux CLI against the Compose stack
+        env:
+          TARGET_ARCHITECTURE: ${{ matrix.architecture }}
+        run: |
+          docker run --rm --network host -v "$PWD:/source:ro" -w /source \
+            -e AUTHORING_EXTRACTOR_SHA256 -e TARGET_ARCHITECTURE \
+            -v "$RUNNER_TEMP/validator-context/assets:/validator-assets:ro" \
+            swift:6.4.2-noble@sha256:23d9b28ad97fb1cf1999edc3a0cb265ee915ed42299a9344e7173d5a6d2b05f4 \
+            bash -euc '
+              apt-get update && apt-get install --yes --no-install-recommends curl jq uuid-runtime python3 pkg-config libsqlite3-dev
+              cp -R TroveAPI /tmp/TroveAPI
+              swift build --package-path /tmp/TroveAPI --build-system native --force-resolved-versions --product trove
+              trove="$(swift build --package-path /tmp/TroveAPI --build-system native --show-bin-path)/trove"
+              bash TroveInfrastructure/authoring/verify-stack.sh "$trove"
+              if [[ "$TARGET_ARCHITECTURE" == amd64 ]]; then
+                python3 scripts/check-cli.py "$trove" --stack --validator-assets /validator-assets
+              fi
+            '
       - name: Verify Legacy Upload Retirement
         working-directory: TroveInfrastructure/docker
         run: |
