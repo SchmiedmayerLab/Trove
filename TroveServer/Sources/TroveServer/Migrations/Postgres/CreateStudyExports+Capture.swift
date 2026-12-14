@@ -12,6 +12,7 @@ extension CreateStudyExports {
         // PostgreSQL JSON preserves duplicate keys. JSONB would collapse them before this guard can reject them.
         let member: SQLQueryString = sqlite ? "CAST(member AS TEXT)" : "convert_from(member, 'UTF8')::json"
         let jsonType: SQLQueryString = sqlite ? "json_type" : "json_typeof"
+        let validJSON: SQLQueryString = sqlite ? "json_valid(\(member))" : "TRUE"
         return """
             SELECT count(*) FILTER (WHERE kind = 'event') = NEW.event_count
                 AND coalesce(max(ordinal) FILTER (WHERE kind = 'event'), 0) = NEW.event_count
@@ -22,11 +23,11 @@ extension CreateStudyExports {
                 AND count(*) FILTER (WHERE kind = 'omission-evidence') = NEW.omission_evidence_rows
                 AND coalesce(max(ordinal) FILTER (WHERE kind = 'omission-evidence'), 0) = NEW.omission_evidence_rows
                 AND count(*) = count(outputs) AND coalesce(sum(outputs), 0) = NEW.output_count
+                AND (\(grantPagesMatch(schema: schema, sqlite: sqlite)))
             FROM (
                 SELECT kind, ordinal, CASE
-                    WHEN kind = 'omission-evidence' THEN 0
-                    WHEN kind = 'grant-page' THEN CASE WHEN \(jsonType)(\(member)) = 'array'
-                        AND json_array_length(\(member)) BETWEEN 1 AND \(literal: StudyExportCaptureStore.grantsPerPage) THEN 0 END
+                    WHEN kind IN ('omission-evidence', 'grant-page') THEN 0
+                    WHEN kind = 'event' AND NOT \(validJSON) THEN NULL
                     WHEN \(jsonType)(\(member)) <> 'object' THEN NULL
                     WHEN kind = 'event' AND
                         (SELECT count(*) FROM json_each(\(member)) WHERE key = 'outputs') = 1 AND
@@ -42,6 +43,79 @@ extension CreateStudyExports {
                     END AS outputs
                 FROM \(ident: schema).study_export_capture_members WHERE job_id = NEW.id
             ) counted
+            """
+    }
+
+    private static func grantDeclarations(schema: String, sqlite: Bool) -> SQLQueryString {
+        let member: SQLQueryString = sqlite ? "CAST(member AS TEXT)" : "convert_from(member, 'UTF8')::json"
+        let jsonType: SQLQueryString = sqlite ? "json_type" : "json_typeof"
+        let valueType: SQLQueryString = sqlite ? "type" : "json_typeof(value)"
+        // SQLite's extractors also accept JSON5. The default json_valid mode requires strict JSON.
+        let validJSON: SQLQueryString = sqlite ? "json_valid(\(member))" : "TRUE"
+        // A missing or null count means inline-only. Check the numeric representation before casting.
+        let positiveInteger: SQLQueryString = sqlite
+            ? "CASE WHEN type = 'integer' AND typeof(value) = 'integer' AND value > 0 THEN value END"
+            : """
+            CASE WHEN json_typeof(value) = 'number' AND value::text ~ '^[0-9]{1,19}$' THEN
+                CASE WHEN value::text::numeric BETWEEN 1 AND \(literal: Int64.max) THEN value::text::bigint END
+            END
+            """
+        return """
+            SELECT ordinal, participant_id, enrollment_id, CASE
+                WHEN NOT \(validJSON) THEN NULL
+                WHEN \(jsonType)(\(member)) = 'object' THEN (
+                    SELECT CASE count(*) WHEN 0 THEN 0 WHEN 1 THEN max(
+                        CASE WHEN \(valueType) = 'null' THEN 0 ELSE \(positiveInteger) END
+                    ) END
+                    FROM json_each(\(member)) WHERE key = 'additionalGrantCount'
+                )
+            END AS grants
+            FROM \(ident: schema).study_export_capture_members WHERE job_id = NEW.id AND kind = 'event'
+            """
+    }
+
+    private static func grantPagesMatch(schema: String, sqlite: Bool) -> SQLQueryString {
+        let member: SQLQueryString = sqlite ? "CAST(member AS TEXT)" : "convert_from(member, 'UTF8')::json"
+        let jsonType: SQLQueryString = sqlite ? "json_type" : "json_typeof"
+        let validJSON: SQLQueryString = sqlite ? "json_valid(\(member))" : "TRUE"
+        let pageSize = StudyExportCaptureStore.grantsPerPage
+        // Walk pages backwards, with each event's tail marker first on ties.
+        // Each page inherits the size and owner of its run's marker without a range join.
+        return """
+            WITH declarations AS (
+                \(grantDeclarations(schema: schema, sqlite: sqlite))
+            ), tails AS (
+                SELECT sum(1 + (grants - 1) / \(literal: pageSize)) OVER (ORDER BY ordinal ROWS UNBOUNDED PRECEDING) AS last_ordinal,
+                    1 + (grants - 1) % \(literal: pageSize) AS last_size, participant_id, enrollment_id
+                FROM declarations WHERE grants > 0
+            ), stream AS (
+                SELECT last_ordinal AS ordinal, FALSE AS is_page, last_size AS size, participant_id, enrollment_id FROM tails
+                UNION ALL
+                SELECT ordinal, TRUE, CASE
+                    WHEN NOT \(validJSON) THEN NULL
+                    WHEN \(jsonType)(\(member)) = 'array' THEN json_array_length(\(member))
+                END, participant_id, enrollment_id
+                FROM \(ident: schema).study_export_capture_members WHERE job_id = NEW.id AND kind = 'grant-page'
+            ), numbered AS (
+                SELECT *, count(*) FILTER (WHERE NOT is_page) OVER
+                    (ORDER BY ordinal DESC, is_page ROWS UNBOUNDED PRECEDING) AS event_run
+                FROM stream
+            ), expected AS (
+                SELECT *, first_value(ordinal) OVER event_pages AS last_ordinal,
+                    first_value(size) OVER event_pages AS last_size,
+                    first_value(participant_id) OVER event_pages AS expected_participant,
+                    first_value(enrollment_id) OVER event_pages AS expected_enrollment
+                FROM numbered
+                WINDOW event_pages AS (PARTITION BY event_run ORDER BY ordinal DESC, is_page ROWS UNBOUNDED PRECEDING)
+            )
+            SELECT NOT EXISTS (SELECT 1 FROM declarations WHERE grants IS NULL)
+                AND coalesce((SELECT max(last_ordinal) FROM tails), 0) = NEW.grant_page_count
+                AND NOT EXISTS (
+                    SELECT 1 FROM expected WHERE is_page AND (
+                        event_run = 0 OR size IS NULL OR participant_id <> expected_participant OR enrollment_id <> expected_enrollment
+                        OR size <> CASE WHEN ordinal = last_ordinal THEN last_size ELSE \(literal: pageSize) END
+                    )
+                )
             """
     }
 
