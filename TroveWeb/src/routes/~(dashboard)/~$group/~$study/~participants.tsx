@@ -6,10 +6,12 @@
 // SPDX-License-Identifier: MIT
 //
 
-import { DataTable } from "@schmiedmayerlab/grove-design-system";
+import { Button, DataTable } from "@schmiedmayerlab/grove-design-system";
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { createColumnHelper } from "@tanstack/react-table";
+import { useState } from "react";
+import { ParticipantStatusPanel } from "@/components/interfaces/StudyData/ParticipantStatusPanel";
 import { Card } from "@/components/ui/Card";
 import { RouteHeader } from "@/components/ui/RouteHeader";
 import type { EnrollmentResponse } from "@/lib/api/generated/types.gen";
@@ -75,9 +77,11 @@ const columns = [
 
 const ParticipantsRoute = () => {
   const params = Route.useParams();
-  const { data: enrollments, isLoading } = useQuery(
-    enrollmentListQueryOptions({ studyId: params.study }),
-  );
+  const [showStatus, setShowStatus] = useState(false);
+  const { data: enrollments, isLoading } = useQuery({
+    ...enrollmentListQueryOptions({ studyId: params.study }),
+    enabled: !showStatus,
+  });
 
   return (
     <div>
@@ -86,20 +90,47 @@ const ParticipantsRoute = () => {
         description="Everyone enrolled in this study, including past withdrawals."
       />
       <div className="flex max-w-7xl flex-col gap-6 p-6 pb-12">
-        <Card className="overflow-hidden">
-          <DataTable
-            loading={isLoading}
-            entityName="enrollments"
-            columns={columns}
-            data={enrollments ?? []}
-            bordered={false}
-            className={cn(
-              "!bg-layer",
-              "[&_th]:bg-fill-secondary",
-              "[&_th:last-of-type_button]:!hidden",
-            )}
-          />
-        </Card>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            size="xs"
+            variant="outlineBg"
+            aria-pressed={!showStatus}
+            onClick={() => {
+              setShowStatus(false);
+            }}
+          >
+            Enrollments
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant="outlineBg"
+            aria-pressed={showStatus}
+            onClick={() => {
+              setShowStatus(true);
+            }}
+          >
+            Participant status
+          </Button>
+        </div>
+        {showStatus ?
+          <ParticipantStatusPanel key={params.study} studyId={params.study} />
+        : <Card className="overflow-hidden">
+            <DataTable
+              loading={isLoading}
+              entityName="enrollments"
+              columns={columns}
+              data={enrollments ?? []}
+              bordered={false}
+              className={cn(
+                "!bg-layer",
+                "[&_th]:bg-fill-secondary",
+                "[&_th:last-of-type_button]:!hidden",
+              )}
+            />
+          </Card>
+        }
       </div>
     </div>
   );
