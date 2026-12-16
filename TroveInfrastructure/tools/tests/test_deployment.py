@@ -962,19 +962,17 @@ class DeploymentContractTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("TROVE_TEST_CHART_RENDERS"),
                          "set TROVE_TEST_CHART_RENDERS to the output of tools/render_charts.py argocd-apps/aws")
-    def test_aws_argocd_bounds_each_sync_and_calico_runs_by_digest(self):
+    def test_aws_argocd_waits_for_each_sync_and_calico_runs_by_digest(self):
         documents = [item for item in yaml.safe_load_all(
             (Path(os.environ["TROVE_TEST_CHART_RENDERS"]) / "argocd.yaml").read_text()) if item]
+        # A first sync waits for the zone delegation and the certificate as long as they take;
+        # set_aws_revision.py ends operations of an older source.
         parameters = named(documents, "ConfigMap", "argocd-cmd-params-cm")["data"]
-        self.assertGreater(int(parameters["controller.sync.timeout.seconds"]), 0)
-        controller = named(documents, "StatefulSet", "argocd-application-controller")["spec"]["template"]["spec"]
+        self.assertEqual(parameters.get("controller.sync.timeout.seconds", "0"), "0")
         operator = [item for item in yaml.safe_load_all(
             (Path(os.environ["TROVE_TEST_CHART_RENDERS"]) / "calico.yaml").read_text()) if item]
         image = named(operator, "Deployment", "tigera-operator")["spec"]["template"]["spec"]["containers"][0]["image"]
         self.assertRegex(image, r"^quay\.io/tigera/operator:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$")
-        environment = {entry["name"]: entry for entry in controller["containers"][0]["env"]}
-        self.assertEqual(environment["ARGOCD_APPLICATION_CONTROLLER_SYNC_TIMEOUT"]["valueFrom"]["configMapKeyRef"],
-                         {"name": "argocd-cmd-params-cm", "key": "controller.sync.timeout.seconds", "optional": True})
 
     def test_source_keyring_is_restricted_to_serving_and_never_seeded_in_production(self):
         for environment in ("dev", "prod"):

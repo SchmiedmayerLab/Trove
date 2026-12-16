@@ -73,18 +73,11 @@ jobs:
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Require the requested commit on a branch of this repository
-        # Checkout fetches any commit in the fork network by SHA. Fetching only this repository's
-        # branches, never the SHA itself, makes the commit available only if a branch contains it.
+        # Checkout fetches any commit of the fork network by SHA; admit only commits on a branch here.
         if: steps.source.outputs.candidate == 'true'
         env:
           REQUESTED_REVISION: ${{ steps.source.outputs.revision }}
-        run: |
-          set -euo pipefail
-          git fetch --no-tags --unshallow origin '+refs/heads/*:refs/remotes/origin/*'
-          if [[ -z "$(git branch --remotes --contains "$REQUESTED_REVISION" 2>/dev/null)" ]]; then
-            echo "The requested commit is not on a branch of this repository." >&2
-            exit 1
-          fi
+        run: python3 -B scripts/check-requested-revision.py
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
