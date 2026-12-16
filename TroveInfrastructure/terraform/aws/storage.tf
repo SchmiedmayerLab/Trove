@@ -34,10 +34,10 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "artifacts" {
   }
 }
 
-# Only the deployment role may change versioning, and every request uses TLS.
+# Only the provisioning role may change versioning, and every request uses TLS.
 data "aws_iam_policy_document" "artifacts" {
   statement {
-    sid       = "VersioningByDeployerOnly"
+    sid       = "VersioningByProvisioningRoleOnly"
     effect    = "Deny"
     actions   = ["s3:PutBucketVersioning"]
     resources = [aws_s3_bucket.artifacts.arn]
@@ -50,7 +50,7 @@ data "aws_iam_policy_document" "artifacts" {
     condition {
       test     = "ArnNotEquals"
       variable = "aws:PrincipalArn"
-      values   = [local.deployer_role_arn]
+      values   = [local.provisioning_role_arn]
     }
   }
 

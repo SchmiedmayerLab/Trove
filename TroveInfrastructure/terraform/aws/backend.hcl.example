@@ -8,9 +8,10 @@
 
 # Copy to backend.hcl, which Git ignores, and initialize with
 # tofu init -backend-config=backend.hcl
-# The bucket name starts with trove-<environment>-; tools/create-aws-state-bucket.sh creates it.
+# The account setup creates the versioned state bucket
+# trove-<environment>-tofu-state-<account id>.
 
-bucket       = "trove-dev-tofu-state-example"
+bucket       = "trove-dev-tofu-state-111122223333"
 key          = "aws/terraform.tfstate"
 region       = "us-west-2"
 encrypt      = true

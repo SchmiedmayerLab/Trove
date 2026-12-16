@@ -37,7 +37,6 @@ jobs:
           shellcheck TroveInfrastructure/docker/verify-fhir-ingestion.sh TroveInfrastructure/docker/verify-timescale.sh
           shellcheck TroveInfrastructure/database-operator/grant-runtime.sh TroveInfrastructure/authoring/verify-stack.sh
           shellcheck TroveInfrastructure/aws/account/*.sh
-          shellcheck TroveInfrastructure/tools/create-aws-state-bucket.sh
           python3 -m venv "$RUNNER_TEMP/trove-tooling"
           "$RUNNER_TEMP/trove-tooling/bin/python" -m pip install --require-hashes --requirement TroveInfrastructure/tools/requirements.txt
           export PATH="$RUNNER_TEMP/trove-tooling/bin:$PATH"

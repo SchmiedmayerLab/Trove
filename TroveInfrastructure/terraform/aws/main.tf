@@ -43,8 +43,8 @@ locals {
   account_id = data.aws_caller_identity.current.account_id
   partition  = data.aws_partition.current.partition
 
-  # The account setup requires this boundary on every role the deployment role creates.
+  # The account setup requires this boundary on every role the provisioning role creates.
   permissions_boundary = "arn:${local.partition}:iam::${local.account_id}:policy/${local.name}-boundary"
-  # Operators and the deployment function assume this role; it receives cluster administration.
-  deployer_role_arn = "arn:${local.partition}:iam::${local.account_id}:role/${local.name}-deployer"
+  # Operators assume the provisioning role to apply this configuration; it receives cluster administration.
+  provisioning_role_arn = "arn:${local.partition}:iam::${local.account_id}:role/${local.name}-deployer"
 }

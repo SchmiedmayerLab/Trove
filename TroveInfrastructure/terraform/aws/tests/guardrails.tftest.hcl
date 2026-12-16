@@ -95,9 +95,9 @@ run "development" {
     condition = (
       aws_eks_cluster.this.access_config[0].authentication_mode == "API" &&
       !aws_eks_cluster.this.access_config[0].bootstrap_cluster_creator_admin_permissions &&
-      aws_eks_access_entry.deployer.principal_arn == "arn:aws:iam::111122223333:role/trove-dev-deployer"
+      aws_eks_access_entry.provisioning.principal_arn == "arn:aws:iam::111122223333:role/trove-dev-deployer"
     )
-    error_message = "Cluster access uses access entries, with one for the deployment role."
+    error_message = "Cluster access uses access entries, with one for the provisioning role."
   }
 
   assert {
@@ -218,7 +218,7 @@ run "development" {
       data.aws_iam_policy_document.artifacts.statement[0].effect == "Deny" &&
       one(data.aws_iam_policy_document.artifacts.statement[0].condition).values == tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"])
     )
-    error_message = "Only the deployment role may change bucket versioning."
+    error_message = "Only the provisioning role may change bucket versioning."
   }
 
   assert {
@@ -297,8 +297,8 @@ run "production" {
   }
 
   assert {
-    condition     = aws_eks_access_entry.deployer.principal_arn == "arn:aws:iam::111122223333:role/trove-dev-deployer"
-    error_message = "The deployment role keeps its access entry."
+    condition     = aws_eks_access_entry.provisioning.principal_arn == "arn:aws:iam::111122223333:role/trove-dev-deployer"
+    error_message = "The provisioning role keeps its access entry."
   }
 
   assert {

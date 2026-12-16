@@ -88,14 +88,14 @@ resource "aws_iam_openid_connect_provider" "cluster" {
   client_id_list = ["sts.amazonaws.com"]
 }
 
-resource "aws_eks_access_entry" "deployer" {
+resource "aws_eks_access_entry" "provisioning" {
   cluster_name  = aws_eks_cluster.this.name
-  principal_arn = local.deployer_role_arn
+  principal_arn = local.provisioning_role_arn
 }
 
-resource "aws_eks_access_policy_association" "deployer" {
+resource "aws_eks_access_policy_association" "provisioning" {
   cluster_name  = aws_eks_cluster.this.name
-  principal_arn = aws_eks_access_entry.deployer.principal_arn
+  principal_arn = aws_eks_access_entry.provisioning.principal_arn
   policy_arn    = "arn:${local.partition}:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
 
   access_scope {
