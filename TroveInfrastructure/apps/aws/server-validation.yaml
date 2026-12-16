@@ -93,8 +93,9 @@ spec:
               mountPath: /run/trove-authoring
             - name: extractor-tmp
               mountPath: /tmp
-          # No probe: an extractor outage leaves a retryable extraction lease
-          # and must not take the server out of service.
+          # No probe: a hung extractor leaves a retryable extraction lease and
+          # the server stays in service. An extractor that exits repeatedly
+          # makes the pod not ready and removes the server from its Service.
       volumes:
         - name: internal-ca
           secret:

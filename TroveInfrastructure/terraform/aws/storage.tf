@@ -80,10 +80,10 @@ resource "aws_s3_bucket_policy" "artifacts" {
   depends_on = [aws_s3_bucket_public_access_block.artifacts]
 }
 
-# Backup bucket for the database base backups and WAL archives and the copies
-# of the artifacts. It is separate from the artifact bucket: the server role
-# has no access to it, and only the backup roles and the provisioning role may
-# write or delete objects in it.
+# Backup bucket for the database base backups and WAL archives, the copies of
+# the artifacts and the keyring version records. It is separate from the
+# artifact bucket: the server role has no access to it, and only the backup
+# roles and the provisioning role may write or delete objects in it.
 resource "aws_s3_bucket" "backups" {
   bucket_prefix       = "${local.name}-backups-"
   object_lock_enabled = false
@@ -109,20 +109,48 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "backups" {
   }
 }
 
-# Parts of an interrupted multipart upload are billed until they are removed.
+# Versioned, unlike the artifact bucket, whose versioning the server refuses:
+# an object that a backup role overwrites or deletes stays recoverable as a
+# noncurrent version for seven days. The roles cannot delete versions.
+resource "aws_s3_bucket_versioning" "backups" {
+  bucket = aws_s3_bucket.backups.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
 resource "aws_s3_bucket_lifecycle_configuration" "backups" {
   bucket = aws_s3_bucket.backups.id
 
   rule {
-    id     = "abort-incomplete-uploads"
+    id     = "expire-noncurrent-versions"
     status = "Enabled"
 
     filter {}
 
+    noncurrent_version_expiration {
+      noncurrent_days = 7
+    }
+
+    # Parts of an interrupted multipart upload are billed until they are removed.
     abort_incomplete_multipart_upload {
       days_after_initiation = 7
     }
   }
+
+  rule {
+    id     = "remove-expired-delete-markers"
+    status = "Enabled"
+
+    filter {}
+
+    expiration {
+      expired_object_delete_marker = true
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.backups]
 }
 
 data "aws_iam_policy_document" "backups" {

@@ -290,6 +290,8 @@ certificate authority or fall back to plaintext when trust is unavailable:
   Sharing this certificate avoids a second PKI, but gives ingress, Keycloak, API and dashboard access to its private key; restrict Secret access accordingly.
   The database operator never receives the serving key.
   The dashboard's ClusterIP Service still uses port 80; its connection to the container is HTTPS on port 8080, not plaintext HTTP.
+- On AWS, a private CA in the `trove` namespace signs the FHIR validator's certificate, and an init container joins its certificate with `trove-db-ca`'s `ca.crt` into the server's trust file at pod start.
+  The file changes only when the pod is recreated; see [AWS.md](AWS.md#fhir-validator-and-document-extractor).
 - The server and realm importer use the site's HTTPS `/auth` URL with certificate verification enabled.
   Their identity egress is restricted to the configured load-balancer addresses on port 443.
   Update those addresses together with the Traefik service configuration.

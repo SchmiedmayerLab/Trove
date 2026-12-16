@@ -62,7 +62,17 @@ output "kubernetes_api_private_ips" {
 
 output "storage_endpoint_ips" {
   description = "Private addresses of the S3 and STS interface endpoints."
-  value       = sort([for interface in data.aws_network_interface.storage_endpoint : interface.private_ip])
+  value       = sort([for key, interface in data.aws_network_interface.storage_endpoint : interface.private_ip if !startswith(key, "secretsmanager-")])
+}
+
+output "secrets_manager_endpoint_ips" {
+  description = "Private addresses of the Secrets Manager interface endpoint."
+  value       = sort([for key, interface in data.aws_network_interface.storage_endpoint : interface.private_ip if startswith(key, "secretsmanager-")])
+}
+
+output "source_identity_keyring_secret" {
+  description = "Name of the secret with the source identity keyring, whose version the artifact copy records."
+  value       = aws_secretsmanager_secret.deployment["source-identity-keyring"].name
 }
 
 output "load_balancer_subnet_ids" {

@@ -16,6 +16,7 @@ locals {
       api              = concat([local.infrastructure.kubernetes_service_ip], local.infrastructure.kubernetes_api_private_ips)
       load_balancer    = local.infrastructure.load_balancer_addresses
       storage_endpoint = local.infrastructure.storage_endpoint_ips
+      secrets_manager  = local.infrastructure.secrets_manager_endpoint_ips
     } : name => jsonencode([for address in addresses : { ipBlock = { cidr = "${address}/32" } }])
   }
 
@@ -41,6 +42,8 @@ locals {
     api_peers                         = local.peers.api
     load_balancer_peers               = local.peers.load_balancer
     storage_endpoint_peers            = local.peers.storage_endpoint
+    secrets_manager_peers             = local.peers.secrets_manager
+    keyring_secret                    = local.infrastructure.source_identity_keyring_secret
   }
 
   # Rendered from the checked values, so the preconditions below run before
@@ -66,6 +69,7 @@ resource "terraform_data" "site_values" {
       condition = (
         length(local.infrastructure.kubernetes_api_private_ips) > 0 &&
         length(local.infrastructure.storage_endpoint_ips) > 0 &&
+        length(local.infrastructure.secrets_manager_endpoint_ips) > 0 &&
         length(local.infrastructure.load_balancer_addresses) == length(local.infrastructure.load_balancer_subnet_ids)
       )
       error_message = "The ../aws outputs lack the API or endpoint addresses; run tofu apply -refresh-only there first."

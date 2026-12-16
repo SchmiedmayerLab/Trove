@@ -6,7 +6,8 @@
 # certificate of this CA, and the server trusts the CA's certificate in
 # addition to the database CA. The CA certificate stays valid for ten years,
 # so the server, which reads its trust at startup, keeps trusting renewed
-# validator certificates.
+# validator certificates. A renewal of the CA certificate itself needs the
+# server pods restarted.
 apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:

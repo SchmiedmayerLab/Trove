@@ -304,7 +304,7 @@ run "development" {
         { Effect = "Allow", Action = "s3:ListBucket", Resource = "arn:aws:s3:::trove-dev-backups-example" },
         {
           Effect   = "Allow", Action = ["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
-          Resource = "arn:aws:s3:::trove-dev-backups-example/databases/${cluster}/*"
+          Resource = "arn:aws:s3:::trove-dev-backups-example/databases/${cluster}*"
         },
       ]
     ])
@@ -315,9 +315,13 @@ run "development" {
     condition = jsondecode(aws_iam_role_policy.workload["artifact-backup"].policy).Statement == [
       { Effect = "Allow", Action = "s3:ListBucket", Resource = ["arn:aws:s3:::trove-dev-artifacts-example", "arn:aws:s3:::trove-dev-backups-example"] },
       { Effect = "Allow", Action = "s3:GetObject", Resource = "arn:aws:s3:::trove-dev-artifacts-example/*" },
-      { Effect = "Allow", Action = ["s3:PutObject", "s3:AbortMultipartUpload"], Resource = "arn:aws:s3:::trove-dev-backups-example/artifacts/*" },
+      {
+        Effect   = "Allow", Action = ["s3:PutObject", "s3:AbortMultipartUpload"],
+        Resource = ["arn:aws:s3:::trove-dev-backups-example/artifacts/*", "arn:aws:s3:::trove-dev-backups-example/keyring-versions/*"]
+      },
+      { Effect = "Allow", Action = "secretsmanager:DescribeSecret", Resource = "arn:aws:secretsmanager:us-west-2:111122223333:secret:example" },
     ]
-    error_message = "The artifact copy role only reads the artifact bucket and only adds copies under artifacts/ in the backup bucket."
+    error_message = "The artifact copy role only reads the artifact bucket, adds copies and keyring version records to the backup bucket and reads the keyring's metadata."
   }
 
   assert {
@@ -337,9 +341,11 @@ run "development" {
       aws_s3_bucket_public_access_block.backups.block_public_policy &&
       aws_s3_bucket_public_access_block.backups.ignore_public_acls &&
       aws_s3_bucket_public_access_block.backups.restrict_public_buckets &&
-      one(one(aws_s3_bucket_server_side_encryption_configuration.backups.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256"
+      one(one(aws_s3_bucket_server_side_encryption_configuration.backups.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256" &&
+      one(aws_s3_bucket_versioning.backups.versioning_configuration).status == "Enabled" &&
+      [for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : one(rule.noncurrent_version_expiration).noncurrent_days if length(rule.noncurrent_version_expiration) > 0] == [7]
     )
-    error_message = "The backup bucket has no Object Lock, blocks public access and uses SSE-S3."
+    error_message = "The backup bucket has no Object Lock, blocks public access, uses SSE-S3 and keeps overwritten or deleted objects for seven days."
   }
 
   assert {
@@ -347,11 +353,29 @@ run "development" {
       data.aws_iam_policy_document.backups.statement[0].effect == "Deny" &&
       data.aws_iam_policy_document.backups.statement[0].actions == toset(["s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]) &&
       one(data.aws_iam_policy_document.backups.statement[0].condition).test == "ArnNotEquals" &&
-      contains(one(data.aws_iam_policy_document.backups.statement[0].condition).values, "arn:aws:iam::111122223333:role/trove-dev-deployer") &&
-      length(one(data.aws_iam_policy_document.backups.statement[0].condition).values) == 4 &&
+      toset(local.backup_workloads) == toset(["trove-db-backup", "keycloak-db-backup", "artifact-backup"]) &&
+      one(data.aws_iam_policy_document.backups.statement[0].condition).values == tolist(concat(
+        ["arn:aws:iam::111122223333:role/trove-dev-deployer"],
+        [for name in ["trove-db-backup", "keycloak-db-backup", "artifact-backup"] : aws_iam_role.workload[name].arn]
+      )) &&
       one(data.aws_iam_policy_document.backups.statement[1].condition).variable == "aws:SecureTransport"
     )
     error_message = "Only the backup roles and the provisioning role may write the backup bucket, and every request uses TLS."
+  }
+
+  assert {
+    condition = (
+      aws_vpc_endpoint.interface["s3"].policy == data.aws_iam_policy_document.s3_endpoint.json &&
+      [for statement in data.aws_iam_policy_document.s3_endpoint.statement : statement.resources] == [
+        toset([
+          "arn:aws:s3:::trove-dev-artifacts-example", "arn:aws:s3:::trove-dev-artifacts-example/*",
+          "arn:aws:s3:::trove-dev-backups-example", "arn:aws:s3:::trove-dev-backups-example/*",
+        ]),
+        toset(["arn:aws:s3:::prod-us-west-2-starport-layer-bucket/*"]),
+      ] &&
+      data.aws_iam_policy_document.s3_endpoint.statement[1].actions == toset(["s3:GetObject"])
+    )
+    error_message = "The S3 endpoint admits only the deployment's buckets and the ECR image layers."
   }
 
   assert {
@@ -396,6 +420,7 @@ run "development" {
       output.trove_db_backup_role_arn != null,
       output.keycloak_db_backup_role_arn != null,
       output.artifact_backup_role_arn != null,
+      output.source_identity_keyring_secret == "source-identity-keyring",
     ])
     error_message = "The shared and site outputs are set."
   }

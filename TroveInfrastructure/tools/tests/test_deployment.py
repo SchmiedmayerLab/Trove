@@ -104,6 +104,8 @@ SITE_VALUES = {
     "api_peers": json.dumps([{"ipBlock": {"cidr": f"{address}/32"}} for address in ("172.20.0.1", "10.20.32.10")]),
     "load_balancer_peers": json.dumps([{"ipBlock": {"cidr": f"{address}/32"}} for address in ("16.0.0.10", "16.0.0.11")]),
     "storage_endpoint_peers": json.dumps([{"ipBlock": {"cidr": f"10.20.32.{host}/32"}} for host in (20, 21, 22, 23)]),
+    "secrets_manager_peers": json.dumps([{"ipBlock": {"cidr": f"10.20.{subnet}.30/32"}} for subnet in (32, 64)]),
+    "keyring_secret": "source-identity-keyring",
 }
 # Committed placeholders of the AWS overlays; none may survive the site values and a deployment.
 PLACEHOLDERS = ("trove.example.org", "000000000000", "-REPLACE", "REPLACE_", "replace-me", "us-west-2", "192.0.2.", "198.51.100.",
@@ -607,8 +609,20 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertIs(account["automountServiceAccountToken"], False)
         self.assertEqual({key: pod["metadata"]["labels"][key] for key in backup_label}, backup_label)
         copy, = pod["spec"]["containers"]
-        self.assertEqual(copy["args"][:4], ["s3", "sync", "s3://$(ARTIFACT_BUCKET)", "s3://$(BACKUP_BUCKET)/artifacts"])
-        self.assertNotIn("--delete", copy["args"])
+        self.assertTrue(copy["image"].startswith("public.ecr.aws/aws-cli/aws-cli:"))
+        script = copy["command"][2]
+        self.assertEqual(copy["command"][:2], ["/bin/sh", "-c"])
+        self.assertTrue(script.startswith("set -eu\n"))
+        self.assertIn('aws s3 sync "s3://$ARTIFACT_BUCKET" "s3://$BACKUP_BUCKET/artifacts"', script)
+        self.assertNotIn("--delete", script)
+        # The keyring's version IDs and staging labels are recorded, never its value.
+        self.assertIn('aws secretsmanager describe-secret --secret-id "$KEYRING_SECRET"', script)
+        self.assertNotIn("get-secret-value", script)
+        self.assertIn('"s3://$BACKUP_BUCKET/keyring-versions/', script)
+        secrets = named(infrastructure, "NetworkPolicy", "allow-artifact-backup-to-secrets-manager")["spec"]
+        self.assertEqual(secrets["podSelector"], {"matchLabels": {"app": pod["metadata"]["labels"]["app"]}})
+        identities_policy = identities[identities.index("artifact-backup = jsonencode"):]
+        self.assertIn('aws_secretsmanager_secret.deployment["source-identity-keyring"].arn', identities_policy)
         self.assertIs(copy["securityContext"]["readOnlyRootFilesystem"], True)
         self.assertEqual(copy["securityContext"]["capabilities"], {"drop": ["ALL"]})
         # Only backup pods carry the label.
@@ -863,6 +877,8 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(peers["allow-server-to-aws-storage"], json.loads(SITE_VALUES["storage_endpoint_peers"]))
         self.assertEqual(named(infrastructure, "NetworkPolicy", "allow-backup-to-aws-storage")["spec"]["egress"][0]["to"],
                          json.loads(SITE_VALUES["storage_endpoint_peers"]))
+        self.assertEqual(named(infrastructure, "NetworkPolicy", "allow-artifact-backup-to-secrets-manager")["spec"][
+            "egress"][0]["to"], json.loads(SITE_VALUES["secrets_manager_peers"]))
         self.assertEqual(named(infrastructure, "ObjectStore", "trove-backup")["spec"]["configuration"]["destinationPath"],
                          f"s3://{SITE_VALUES['backup_bucket']}/databases")
         for cluster in ("trove-db", "keycloak-db"):
@@ -873,8 +889,9 @@ class DeploymentContractTests(unittest.TestCase):
             "eks.amazonaws.com/role-arn"], SITE_VALUES["artifact_backup_role_arn"])
         copy, = named(infrastructure, "CronJob", "trove-artifact-backup")["spec"]["jobTemplate"]["spec"]["template"][
             "spec"]["containers"]
-        self.assertEqual({entry["name"]: entry["value"] for entry in copy["env"] if entry["name"].endswith("_BUCKET")},
-                         {"ARTIFACT_BUCKET": SITE_VALUES["artifact_bucket"], "BACKUP_BUCKET": SITE_VALUES["backup_bucket"]})
+        self.assertEqual({entry["name"]: entry["value"] for entry in copy["env"] if entry["name"] != "HOME"},
+                         {"ARTIFACT_BUCKET": SITE_VALUES["artifact_bucket"], "BACKUP_BUCKET": SITE_VALUES["backup_bucket"],
+                          "KEYRING_SECRET": SITE_VALUES["keyring_secret"]})
         annotations = values["service"]["annotations"]
         self.assertEqual(annotations["service.beta.kubernetes.io/aws-load-balancer-subnets"],
                          SITE_VALUES["load_balancer_subnets"])

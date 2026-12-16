@@ -45,6 +45,8 @@ override_data {
       kubernetes_service_ip             = "172.20.0.1"
       kubernetes_api_private_ips        = ["10.20.32.10", "10.20.64.10"]
       storage_endpoint_ips              = ["10.20.32.20", "10.20.32.21", "10.20.64.20", "10.20.64.21"]
+      secrets_manager_endpoint_ips      = ["10.20.32.30", "10.20.64.30"]
+      source_identity_keyring_secret    = "source-identity-keyring"
       tags                              = { Project = "Trove", Environment = "test" }
     }
   }
@@ -104,6 +106,7 @@ run "creates_the_root_with_the_site_values" {
         "{\"Environment\":\"test\",\"Project\":\"Trove\"}",
         "s3://trove-test-backups-20260101/databases", "role/trove-test-trove-db-backup",
         "role/trove-test-keycloak-db-backup", "role/trove-test-artifact-backup",
+        "{\"ipBlock\":{\"cidr\":\"10.20.64.30/32\"}}", "value: \"source-identity-keyring\"",
       ] : strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), value)
     ])
     error_message = "The root patches carry every site value."
