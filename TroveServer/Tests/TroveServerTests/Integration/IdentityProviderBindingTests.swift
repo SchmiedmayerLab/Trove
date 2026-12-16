@@ -7,8 +7,10 @@
 //
 
 import Foundation
+import HTTPTypes
 import JWTKit
 import Testing
+import TroveAPIServer
 @testable import TroveServer
 
 
@@ -34,10 +36,16 @@ struct IdentityProviderBindingTests {
     }
 
     /// The authority that the middleware grants to a token of a session with the given identity provider.
-    private func context(configured: String?, session: String?) async throws -> AuthContext {
+    private func context(
+        configured: String?, session: String?, client: String = "trove-web", delegation: UUID? = nil, operationID: String = "protected"
+    ) async throws -> AuthContext {
         let keys = JWTKeyCollection()
         await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256, kid: "test-key")
-        let token = try await keys.sign(Claims(identityProvider: session), kid: "test-key")
+        let token = try await keys.sign(Claims(azp: client, identityProvider: session), kid: "test-key")
+        var headers: HTTPFields = [.authorization: "Bearer \(token)"]
+        if let delegation, let name = HTTPField.Name("Trove-Delegation-ID") {
+            headers[name] = delegation.uuidString
+        }
         let middleware = AuthMiddleware(
             keyProvider: FixedTokenKeys(collection: keys, identifiers: ["test-key"]),
             tokenPolicy: try .init(issuer: TestApp.issuer, apiAudience: TestApp.apiAudience, algorithm: "HS256"),
@@ -54,11 +62,11 @@ struct IdentityProviderBindingTests {
                 scheme: "https",
                 authority: "api.example.test",
                 path: "/protected",
-                headerFields: [.authorization: "Bearer \(token)"]
+                headerFields: headers
             ),
             body: nil,
             metadata: .init(),
-            operationID: "protected"
+            operationID: operationID
         ) { _, _, _ in
             captured = AuthContext.current
             return (.init(status: .noContent), nil)
@@ -89,6 +97,38 @@ struct IdentityProviderBindingTests {
         let context = try await context(configured: nil, session: session)
         #expect(Set(context.roles) == [TestApp.researcherRole, TestApp.participantRole, "trove-platform-admin"])
         #expect(context.groupMemberships == ["Test Group": .admin])
+    }
+
+    @Test(arguments: [nil, "institution"])
+    func delegatedDraftEditorFollowsTheBinding(session: String?) async throws {
+        let delegation = UUID()
+        let context = try await context(
+            configured: "institution",
+            session: session,
+            client: "trove-draft-editor",
+            delegation: delegation,
+            operationID: Operations.GetStudiesStudyId.id
+        )
+        #expect(context.clientAccess == .delegatedDraft)
+        #expect(context.delegationID == delegation)
+        if session == nil {
+            #expect(context.roles == [TestApp.participantRole])
+            #expect(context.groupMemberships.isEmpty)
+        } else {
+            #expect(context.roles.contains(TestApp.researcherRole))
+            #expect(context.groupMemberships == ["Test Group": .admin])
+        }
+    }
+
+    @Test
+    func theEnvironmentConfiguresTheBinding() {
+        let bound = KeycloakClientPolicy.configured(environment: ["KEYCLOAK_IDENTITY_PROVIDER": "institution"], development: false)
+        #expect(bound.identityProvider == "institution")
+        #expect(bound.isBound(sessionIdentityProvider: "institution"))
+        #expect(!bound.isBound(sessionIdentityProvider: nil))
+        let unbound = KeycloakClientPolicy.configured(environment: [:], development: false)
+        #expect(unbound.identityProvider == nil)
+        #expect(unbound.isBound(sessionIdentityProvider: nil))
     }
 
     @Test

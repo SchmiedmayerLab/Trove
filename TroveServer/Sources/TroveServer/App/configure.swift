@@ -324,6 +324,11 @@ private func configureAuthenticatedRoutes(
     // A malformed revision file prevents startup before any route serves.
     let sourceRevision = try SourceRevision.load(directory: app.directory.workingDirectory)
     let inferenceConnections = try await InferenceServingConfiguration.configured(application: app)
+    if let identityProvider = keycloak.config.clientPolicy.identityProvider {
+        app.logger.notice("Researcher and administrator authority requires a session of the identity provider \(identityProvider)")
+    } else {
+        app.logger.notice("Researcher and administrator authority is not bound to an identity provider")
+    }
     let auth = AuthMiddleware(
         keyProvider: signingKeys,
         tokenPolicy: tokenPolicy,

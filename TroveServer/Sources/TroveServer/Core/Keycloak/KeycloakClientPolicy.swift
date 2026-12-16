@@ -25,6 +25,15 @@ struct KeycloakClientPolicy: Sendable {
     /// and administrator authority. Other sessions keep the participant role alone.
     let identityProvider: String?
 
+    /// The registration that the process environment configures.
+    static func configured(environment: [String: String], development: Bool) -> Self {
+        configured(
+            dashboardClientID: environment["VITE_KEYCLOAK_CLIENT_ID"] ?? defaultDashboardClientID,
+            development: development,
+            identityProvider: environment["KEYCLOAK_IDENTITY_PROVIDER"]
+        )
+    }
+
     static func configured(
         dashboardClientID: String = defaultDashboardClientID, development: Bool = false, identityProvider: String? = nil
     ) -> Self {
