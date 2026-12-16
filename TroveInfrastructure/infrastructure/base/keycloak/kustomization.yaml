@@ -16,6 +16,8 @@ resources:
   - service-account.yaml
   - keycloak-config-cli-job.yaml
 configMapGenerator:
+  # The realm is JSON after keycloak-config-cli substitutes its variables. The
+  # identity provider lists are variables without quotes, which default to [].
   - name: keycloak-realm-config
     namespace: trove
     files:

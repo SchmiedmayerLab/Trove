@@ -37,6 +37,11 @@
         "clientRole": false
       },
       {
+        "name": "trove-platform-admin",
+        "description": "Platform administrators of the deployment",
+        "clientRole": false
+      },
+      {
         "name": "ArgoCDAdmins",
         "description": "ArgoCD Administrators",
         "clientRole": false
@@ -146,6 +151,7 @@
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
       "attributes": { "pkce.code.challenge.method": "S256", "access.token.lifespan": "300" },
+      "authenticationFlowBindingOverrides": { "browser": "$(env:RESEARCHER_SIGN_IN_FLOW:-)" },
       "redirectUris": ["http://127.0.0.1:8765/oauth/callback"],
       "webOrigins": [],
       "defaultClientScopes": ["profile", "email", "groups", "trove-api"],
@@ -161,6 +167,7 @@
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
       "attributes": { "pkce.code.challenge.method": "S256", "access.token.lifespan": "300" },
+      "authenticationFlowBindingOverrides": { "browser": "$(env:RESEARCHER_SIGN_IN_FLOW:-)" },
       "redirectUris": ["http://127.0.0.1:8765/oauth/callback"],
       "webOrigins": [],
       "defaultClientScopes": ["profile", "email", "groups", "trove-api"],
@@ -189,6 +196,7 @@
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
       "attributes": { "pkce.code.challenge.method": "S256" },
+      "authenticationFlowBindingOverrides": { "browser": "$(env:RESEARCHER_SIGN_IN_FLOW:-)" },
       "redirectUris": ["$(env:WEB_URL)/*"],
       "webOrigins": ["$(env:WEB_URL)"],
       "protocol": "openid-connect",
@@ -239,6 +247,10 @@
       "optionalClientScopes": ["address", "microprofile-jwt", "offline_access", "phone"]
     }
   ],
+  "authenticationFlows": $(env:AUTHENTICATION_FLOWS:-[]),
+  "authenticatorConfig": $(env:AUTHENTICATOR_CONFIG:-[]),
+  "identityProviders": $(env:IDENTITY_PROVIDERS:-[]),
+  "identityProviderMappers": $(env:IDENTITY_PROVIDER_MAPPERS:-[]),
   "components": {
     "org.keycloak.userprofile.UserProfileProvider": [
       {
