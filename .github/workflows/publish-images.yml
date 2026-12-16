@@ -39,8 +39,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/environments/image-publication" > "$RUNNER_TEMP/publication-environment.json"
-          python3 -B scripts/release-artifact.py approval --environment "$RUNNER_TEMP/publication-environment.json"
+          environment="$RUNNER_TEMP/publication-environment.json"
+          gh api "repos/$GITHUB_REPOSITORY/environments/image-publication" > "$environment"
+          policies=()
+          if jq -e '.deployment_branch_policy.custom_branch_policies == true' "$environment" > /dev/null; then
+            gh api --paginate "repos/$GITHUB_REPOSITORY/environments/image-publication/deployment-branch-policies" \
+              --jq '.branch_policies[]' | jq -s . > "$RUNNER_TEMP/publication-branch-policies.json"
+            policies=(--branch-policies "$RUNNER_TEMP/publication-branch-policies.json")
+          fi
+          python3 -B scripts/release-artifact.py approval --environment "$environment" "${policies[@]}"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: Trove-Candidates-amd64

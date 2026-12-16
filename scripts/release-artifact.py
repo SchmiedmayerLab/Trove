@@ -221,7 +221,7 @@ def identified_reviewer(entry: object) -> bool:
     return (isinstance(identity, int) and not isinstance(identity, bool)) or (isinstance(name, str) and name.strip() != "")
 
 
-def approval_environment(path: Path) -> None:
+def approval_environment(path: Path, branch_policies: Path | None = None) -> None:
     environment = object_file(path)
     if environment.get("name") != ENVIRONMENT:
         raise ValueError("Unexpected publication environment")
@@ -234,10 +234,20 @@ def approval_environment(path: Path) -> None:
     ):
         raise ValueError("Environment review must be configured")
     policy = environment.get("deployment_branch_policy")
-    if not isinstance(policy, dict) or not (
-        policy.get("protected_branches") is True or policy.get("custom_branch_policies") is True
-    ):
+    if isinstance(policy, dict) and policy.get("protected_branches") is True:
+        return
+    if not isinstance(policy, dict) or policy.get("custom_branch_policies") is not True or branch_policies is None:
         raise ValueError("Publication must be restricted to protected or selected branches")
+    if not branch_policies.is_file() or branch_policies.is_symlink() or branch_policies.resolve() != branch_policies.absolute():
+        raise ValueError("Expected a regular branch policy file")
+    patterns = json.loads(branch_policies.read_text())
+    # A pattern of only wildcards and separators admits every branch.
+    if not isinstance(patterns, list) or not patterns or any(
+        not isinstance(entry, dict) or entry.get("type") not in ("branch", "tag")
+        or not isinstance(entry.get("name"), str) or re.fullmatch(r"[*/]*", entry["name"]) is not None
+        for entry in patterns
+    ):
+        raise ValueError("Selected branch policies must name specific branches")
 
 
 def registry_result(plan: Path, directory: Path) -> dict[str, object]:
@@ -312,6 +322,7 @@ def main() -> int:
     check.add_argument("--output", type=Path, required=True)
     approval = subcommands.add_parser("approval")
     approval.add_argument("--environment", type=Path, required=True)
+    approval.add_argument("--branch-policies", type=Path)
     registry = subcommands.add_parser("registry")
     registry.add_argument("--plan", type=Path, required=True)
     registry.add_argument("--directory", type=Path, required=True)
@@ -322,7 +333,8 @@ def main() -> int:
             package(args.source.resolve(), args.revision, args.component, args.architecture, args.image,
                     args.scans.resolve(), args.output.resolve())
         elif args.mode == "approval":
-            approval_environment(args.environment.resolve())
+            approval_environment(args.environment.resolve(),
+                                 args.branch_policies.resolve() if args.branch_policies else None)
         else:
             result = (verify_set(args.artifacts.resolve(), args.revision, args.run, args.attempt)
                       if args.mode == "verify" else registry_result(args.plan.resolve(), args.directory.resolve()))
