@@ -116,7 +116,8 @@ class DeployCandidateTests(unittest.TestCase):
     def plan(self, revision, served):
         with instance() as server:
             server.revisions = [served] if served else []
-            return deploy_candidate.plan(candidate(self.directory.name, revision), revision, server.url)
+            return deploy_candidate.plan(candidate(self.directory.name, revision), revision, server.url,
+                                         attempts=2, interval=0.01)
 
     def test_deploys_a_descendant_or_a_diverged_commit_without_a_schema_change(self):
         action, request = self.plan(self.later, self.main)
@@ -160,13 +161,25 @@ class DeployCandidateTests(unittest.TestCase):
         with instance() as server:
             server.revisions = ["main"]
             with self.assertRaisesRegex(deploy_candidate.Stop, "does not report its revision"):
-                deploy_candidate.plan(candidate(self.directory.name, self.later), self.later, server.url)
+                deploy_candidate.plan(candidate(self.directory.name, self.later), self.later, server.url,
+                                      attempts=1, interval=0)
+
+    def test_asks_again_before_deciding_that_the_instance_does_not_answer(self):
+        with instance() as server:
+            server.missing = {deploy_candidate.REVISION_PATH}
+            threading.Timer(0.1, lambda: server.missing.clear()).start()
+            server.revisions = [self.main]
+            action, _ = deploy_candidate.plan(candidate(self.directory.name, self.later), self.later, server.url,
+                                              attempts=50, interval=0.01)
+            self.assertEqual(action, "deploy")
+            self.assertGreater(server.requests.count(deploy_candidate.REVISION_PATH), 1)
 
     def test_stops_on_another_candidate_or_an_unknown_deployed_commit(self):
         with instance() as server:
             server.revisions = [self.main]
             with self.assertRaisesRegex(deploy_candidate.Stop, "is not"):
-                deploy_candidate.plan(candidate(self.directory.name, self.main), self.later, server.url)
+                deploy_candidate.plan(candidate(self.directory.name, self.main), self.later, server.url,
+                                      attempts=1, interval=0)
         with self.assertRaisesRegex(deploy_candidate.Stop, "cannot be fetched"):
             self.plan(self.later, "f" * 40)
 

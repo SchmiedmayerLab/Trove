@@ -564,7 +564,7 @@ It accepts exactly the commit, the four images and the validator identity of a c
 It refuses other fields, other repositories, malformed values and the all-zero placeholder digest and identity.
 The validator identity is not part of the image, so it is checked only for its format; the publication approval covers it.
 For each digest it reads the image index from GitHub Container Registry anonymously, checks the digest of every document it reads, requires a `linux/amd64` image, and requires the `org.opencontainers.image.revision` label of every platform image to name the commit.
-It then performs the calls of the operator command under [Revision and Image Digests](#revision-and-image-digests), ending a running operation of another source and waiting up to 300 seconds for the new sync to start, and returns the previous and the new revision.
+It then performs the calls of the operator command under [Revision and Image Digests](#revision-and-image-digests), ending a running operation of another source and waiting up to 150 seconds for the new sync to start, and returns the previous and the new revision.
 It does not check that a commit is on `main`.
 
 The function runs in the private subnets with a security group that allows outbound HTTPS only.
@@ -586,7 +586,7 @@ The first stage of the [budget controls](#budget-controls) sets the function's r
 A deployment runs these steps:
 
 1. Read `candidate.json` from the run's `Trove-Published-Candidate` artifact and require its commit to be the run's commit.
-2. Request the revision endpoint `https://HOSTNAME/api/v0/revision`, which answers without authentication with `{"revision": "COMMIT"}`. If it does not answer, stop and use the operator command under [Revision and Image Digests](#revision-and-image-digests); this is also how the first commit of an instance is deployed.
+2. Request the revision endpoint `https://HOSTNAME/api/v0/revision`, which answers without authentication with `{"revision": "COMMIT"}`. If it does not answer within about a minute, stop and use the operator command under [Revision and Image Digests](#revision-and-image-digests); this is also how the first commit of an instance is deployed.
 3. If the instance serves the commit, skip to the smoke check. Stop if the commit is an ancestor of the deployed commit; returning to an earlier commit is the operator command. Stop if `TroveServer/Sources/TroveServer/Migrations` or `TroveInfrastructure/database-operator` differ between the deployed commit and the commit, as described under [Development Database Reset](#development-database-reset).
 4. Assume the GitHub deployment role through OpenID Connect and invoke the function once.
 5. Poll the revision endpoint for up to 30 minutes until the instance serves the commit.

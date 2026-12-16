@@ -99,13 +99,22 @@ def has_commit(revision: str) -> bool:
     return git("cat-file", "-e", f"{revision}^{{commit}}", check=False).returncode == 0
 
 
-def plan(candidate_path: str, revision: str, base_url: str) -> tuple[str, dict]:
+def deployed_revision(base_url: str, attempts: int, interval: float) -> str:
+    """The served commit, asking a few times over about a minute before deciding the instance does not answer."""
+    for attempt in range(attempts):
+        try:
+            return served_revision(base_url)
+        except (OSError, ValueError, Stop) as error:
+            print(f"{base_url + REVISION_PATH}: {error}")
+            if attempt + 1 < attempts:
+                time.sleep(interval)
+    raise Stop(FIRST_DEPLOYMENT.format(url=base_url + REVISION_PATH))
+
+
+def plan(candidate_path: str, revision: str, base_url: str, attempts: int = 5, interval: float = 15) -> tuple[str, dict]:
     """Return ("deploy", request) or ("verify", request), or raise Stop."""
     request = function_request(candidate_path, revision)
-    try:
-        deployed = served_revision(base_url)
-    except (OSError, ValueError, Stop):
-        raise Stop(FIRST_DEPLOYMENT.format(url=base_url + REVISION_PATH)) from None
+    deployed = deployed_revision(base_url, attempts, interval)
     print(f"The instance serves {deployed}.")
     if deployed == revision:
         print(f"{revision} is deployed; only verifying it.")
@@ -132,7 +141,7 @@ def invoke(function: str, request: dict) -> dict:
         # The function waits for the sync to start; a retried call would run it again.
         result = subprocess.run(
             ["aws", "lambda", "invoke", "--function-name", function, "--payload", f"fileb://{payload}",
-             "--cli-read-timeout", "900", "--cli-connect-timeout", "30", "--output", "json", str(output)],
+             "--cli-read-timeout", "300", "--cli-connect-timeout", "30", "--output", "json", str(output)],
             capture_output=True, text=True, env={**os.environ, "AWS_MAX_ATTEMPTS": "1"})
         if result.returncode != 0:
             message = result.stderr.strip()

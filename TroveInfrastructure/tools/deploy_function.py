@@ -53,8 +53,11 @@ MANIFEST_TYPES = ", ".join((
 NODE_PLATFORM = ("linux", "amd64")
 MAX_DOCUMENT = 4 * 1024 * 1024
 TIMEOUT = 30
-# The function's timeout in terraform/aws-cluster leaves room for the registry checks.
-WAIT_SECONDS = 300
+# The invocation is synchronous, and the runner's network drops a connection
+# that stays idle for about four minutes, so the function waits at most this
+# long for the sync to start. Its timeout in terraform/aws leaves room for the
+# registry checks.
+WAIT_SECONDS = 150
 
 
 class Refused(Exception):

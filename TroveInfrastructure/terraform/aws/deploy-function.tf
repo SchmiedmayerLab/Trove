@@ -121,8 +121,10 @@ resource "aws_lambda_function" "deploy" {
   filename         = data.archive_file.deploy_function.output_path
   source_code_hash = data.archive_file.deploy_function.output_base64sha256
   memory_size      = 256
-  # The registry checks, the patch and up to 300 seconds of waiting for the sync.
-  timeout = 420
+  # The registry checks, the patch and up to 150 seconds of waiting for the
+  # sync, below the four idle minutes after which the GitHub runner's network
+  # drops the synchronous invocation.
+  timeout = 220
 
   vpc_config {
     subnet_ids         = aws_subnet.private[*].id
