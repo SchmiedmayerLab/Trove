@@ -111,6 +111,8 @@ CASES = (
     Case("web", "validator", 8443, False), Case("gateway", "validator", 8443, False),
     Case("untrusted", "validator", 8443, False), Case("validator", "api", 8080, False),
     Case("validator", "clinical-db", 5432, False), Case("validator", "web", 8080, False),
+    # No ingress policy guards the other namespace, so only the validator's egress denies this.
+    Case("validator", "outside-gateway", 8080, False),
 )
 
 
