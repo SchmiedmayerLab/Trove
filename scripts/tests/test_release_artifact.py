@@ -349,6 +349,12 @@ class ReleaseArtifactTests(unittest.TestCase):
         commands = "\n".join(step.get("run", "") for step in job["steps"])
         self.assertIn("environments/image-publication", commands)
         self.assertIn("environments/image-publication/deployment-branch-policies", commands)
+        # A later deployment downloads the evidence by artifact ID.
+        evidence = next(step for step in job["steps"] if step.get("id") == "evidence")
+        self.assertEqual(evidence["with"]["name"], "Trove-Published-Candidate")
+        self.assertEqual(job["outputs"], {"evidence-artifact-id": "${{ steps.evidence.outputs.artifact-id }}"})
+        self.assertEqual(workflow[True]["workflow_call"]["outputs"]["evidence-artifact-id"]["value"],
+                         "${{ jobs.publish.outputs.evidence-artifact-id }}")
         self.assertIn('--environment "$environment" "${policies[@]}"', commands)
         self.assertIn(".repositories[$c]", commands)
         self.assertNotIn("docker build ", commands)
