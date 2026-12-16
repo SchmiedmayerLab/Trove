@@ -624,8 +624,8 @@ First list what it would delete, then run it with `--yes`:
 ```bash
 reset=(./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/reset_aws_database.py
   --environment dev --candidate candidate.json
-  --artifact-bucket "$(tofu -chdir=../../terraform/aws output -raw artifact_bucket)"
-  --backup-bucket "$(tofu -chdir=../../terraform/aws output -raw backup_bucket)")
+  --artifact-bucket "$(./tofu-operator.sh ../../terraform/aws output -raw artifact_bucket)"
+  --backup-bucket "$(./tofu-operator.sh ../../terraform/aws output -raw backup_bucket)")
 "${reset[@]}"         # lists the Cluster, claims, volumes and S3 prefixes
 "${reset[@]}" --yes   # deletes them and deploys the new commit
 ```
