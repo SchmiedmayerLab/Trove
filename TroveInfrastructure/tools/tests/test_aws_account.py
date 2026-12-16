@@ -916,6 +916,19 @@ class ScriptTest(unittest.TestCase):
         self.assertFalse(self.certificate.exists())
         self.assertIn("Usage: create-transfer-key.sh FILE", self.run_script("create-transfer-key.sh").stderr)
 
+    def test_transfer_key_keeps_a_file_that_is_no_certificate(self):
+        self.certificate.write_text("notes\n")
+        result = self.run_script("create-transfer-key.sh", str(self.certificate))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("is not a certificate", result.stderr)
+        self.assertEqual(self.certificate.read_text(), "notes\n")
+        self.assertFalse((self.work / "keychain/trove-aws-transfer-key").exists())
+        self.certificate.unlink()
+        first = self.create_transfer_key()
+        second = self.create_transfer_key()
+        fingerprint = re.search(r"SHA-256 [0-9a-f]{64}", first.stdout).group(0)
+        self.assertIn(fingerprint, second.stdout)
+
     def test_setup_refuses_before_any_change(self):
         self.assertIn("--transfer-certificate FILE", self.setup("--alert-email", "a@example.org").stderr)
         self.certificate.write_text("not a certificate\n")

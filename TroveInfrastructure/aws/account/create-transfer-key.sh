@@ -12,7 +12,8 @@
 # --transfer-certificate, which encrypts the operator's access key to the
 # certificate, so only this Mac can read it. Run this on the operator Mac before
 # the account is set up. One transfer key serves every environment. Write FILE
-# outside the repository; the certificate holds no secret.
+# outside the repository; the certificate holds no secret. An existing FILE is
+# replaced only when it holds a certificate.
 #
 # The script can be run again. An existing key is kept and only the certificate
 # is written again. The private key is never printed, written to a file or
@@ -25,6 +26,11 @@ set -euo pipefail
 umask 077
 
 CERTIFICATE_FILE="${1:?Usage: create-transfer-key.sh FILE}"
+# An earlier certificate may be replaced; any other file is kept.
+if [ -e "$CERTIFICATE_FILE" ] && ! openssl x509 -noout -in "$CERTIFICATE_FILE" 2>/dev/null; then
+  echo "$CERTIFICATE_FILE exists and is not a certificate; choose another file." >&2
+  exit 1
+fi
 
 # Prints the private key that the Keychain holds.
 stored() {
