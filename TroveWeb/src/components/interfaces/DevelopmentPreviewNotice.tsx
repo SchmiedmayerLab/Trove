@@ -50,7 +50,7 @@ export const DevelopmentPreviewNotice = ({
       ref={noticeRef}
       aria-label="Development preview"
       data-testid="development-preview"
-      className="bg-inverted text-inverted-foreground sticky bottom-0 z-20 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 px-4 py-1.5 text-center text-sm"
+      className="bg-inverted text-inverted-foreground sticky bottom-0 z-20 row-start-2 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 px-4 py-1.5 text-center text-sm"
     >
       <FlaskConical aria-hidden="true" className="size-4 shrink-0" />
       <p>

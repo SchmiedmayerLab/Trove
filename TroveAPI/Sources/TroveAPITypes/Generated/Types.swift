@@ -32,7 +32,7 @@ public protocol APIProtocol: Sendable {
     func getCollectionCapabilities(_ input: Operations.GetCollectionCapabilities.Input) async throws -> Operations.GetCollectionCapabilities.Output
     /// Get the source revision of the running server
     ///
-    /// Returns the commit the running server image was built from, the same value as the image's `org.opencontainers.image.revision` label. The image build records it; deployment configuration cannot change it. The response is not cached and requires no authentication.
+    /// Returns the commit the running server image was built from, the same value as the image's `org.opencontainers.image.revision` label. The image build records it; deployment configuration cannot change it. The operation requires no authentication, and a successful response is not cached.
     ///
     /// - Remark: HTTP `GET /revision`.
     /// - Remark: Generated from `#/paths//revision/get(getSourceRevision)`.
@@ -918,7 +918,7 @@ extension APIProtocol {
     }
     /// Get the source revision of the running server
     ///
-    /// Returns the commit the running server image was built from, the same value as the image's `org.opencontainers.image.revision` label. The image build records it; deployment configuration cannot change it. The response is not cached and requires no authentication.
+    /// Returns the commit the running server image was built from, the same value as the image's `org.opencontainers.image.revision` label. The image build records it; deployment configuration cannot change it. The operation requires no authentication, and a successful response is not cached.
     ///
     /// - Remark: HTTP `GET /revision`.
     /// - Remark: Generated from `#/paths//revision/get(getSourceRevision)`.

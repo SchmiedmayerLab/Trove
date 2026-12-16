@@ -668,7 +668,7 @@ With one node in each of the two zones, a node drain or replacement stops the po
 
 ## Deployment Verification
 
-`GET https://HOSTNAME/api/v0/revision` answers without authentication with the commit the running server image was built from, as `{"revision": "<commit>"}`.
+`GET https://HOSTNAME/api/v0/revision` answers without authentication with the commit the running server image was built from, as `{"revision": "<commit>"}`, or with `503` when the image was built without one.
 
 With access to impersonate service accounts on the intended EKS context, check the controller's effective TokenRequest permission.
 Expect `yes` for the first check and `no` for the other two.

@@ -24,7 +24,7 @@ cp "/etc/nginx/trove-transport/$APP_ENVIRONMENT.conf" /var/cache/nginx/transport
 : "${VITE_KEYCLOAK_REALM:?VITE_KEYCLOAK_REALM is required}"
 : "${VITE_KEYCLOAK_CLIENT_ID:?VITE_KEYCLOAK_CLIENT_ID is required}"
 
-# Only the development overlays mark the instance as a development preview.
+# Only the aws-dev overlay marks the instance as a development preview.
 case "${VITE_DEVELOPMENT_PREVIEW:=false}" in
   true|false) ;;
   *) echo 'VITE_DEVELOPMENT_PREVIEW must be true or false' >&2; exit 1 ;;

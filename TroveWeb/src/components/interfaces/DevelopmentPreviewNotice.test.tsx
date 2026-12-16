@@ -28,7 +28,7 @@ describe("DevelopmentPreviewNotice", () => {
     expect(markup).not.toMatch(/text-\[\d+px\]|\bh-\d/);
   });
 
-  it("lays out right-to-left without physical sides", () => {
+  it("uses no physical sides that would break right-to-left layout", () => {
     const markup = renderToStaticMarkup(
       <div dir="rtl">
         <DevelopmentPreviewNotice enabled />
