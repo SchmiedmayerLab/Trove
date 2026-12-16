@@ -9,6 +9,64 @@ SPDX-License-Identifier: MIT
 Trove runs on an Amazon EKS cluster in a dedicated AWS account.
 The AWS overlays reuse the production Traefik routes, database and schema provisioning, Keycloak, and application TLS.
 The deployment uses a public TCP Network Load Balancer (NLB), Amazon EBS for the two databases, AWS Secrets Manager for bootstrap secrets, and Amazon S3 for artifacts.
+The [OpenTofu configuration](terraform/aws) creates the network, cluster, identities, bucket, secret containers and hostname record that the sections below describe.
+
+## Provisioning
+
+The configuration runs in an account prepared by the account setup, which provides the provisioning role `trove-<environment>-deployer`, the permission boundary `trove-<environment>-boundary`, the public hosted zone and the state bucket `trove-<environment>-tofu-state-<account id>`.
+Every role the configuration creates is named `trove-<environment>-...` and carries that boundary.
+All resources carry the tags `Project=Trove` and `Environment=<environment>`.
+
+From `TroveInfrastructure/terraform/aws`, with credentials of the provisioning role:
+
+1. Copy `backend.hcl.example` to `backend.hcl` and `terraform.tfvars.example` to `terraform.tfvars`, and set the state bucket, hosted zone name and allowed API addresses. Git ignores both files.
+2. Run `tofu init -backend-config=backend.hcl`, then `tofu plan -out=deployment.tfplan`, review the plan, and run `tofu apply deployment.tfplan`.
+3. Run `tofu apply -refresh-only` once after the first apply. EKS creates its private API interfaces with the cluster, and the refresh records their addresses in the `kubernetes_api_private_ips` output.
+4. Write the secret values with `python3 ../../tools/write_aws_secrets.py --region "$(tofu output -raw region)"`.
+5. Run the command in the `credentials_command` output to write the kubeconfig.
+
+The script generates the six values listed under [Identity and Storage](#identity-and-storage) and passes each to the AWS CLI on standard input, so no value appears in the OpenTofu state, files, command arguments or output.
+A rerun keeps existing values.
+`--replace NAME` replaces one named secret; the consuming component must then pick up the new value, for example a database password through its database.
+The source identity keyring is never replaced, because retained data needs it.
+
+The node group runs two on-demand `t3.large` amd64 nodes.
+IAM cannot restrict the instance types of a managed node group, so the configuration fixes the instance type, capacity type and maximum size and refuses other values.
+Changing the sizing requires a reviewed change to `eks.tf`.
+
+### Kubernetes API Access
+
+The `api_access` variable selects one of two settings.
+Both keep private access for nodes, pods and other clients in the private subnets, and both give the provisioning role an EKS access entry with cluster administration.
+
+| Setting | Access from outside the VPC |
+| --- | --- |
+| `development` | Public endpoint restricted to the CIDR blocks in `api_allowed_cidrs`. |
+| `production` | No public endpoint. A `t3.micro` instance in a private subnet with no inbound access forwards a local port through AWS Systems Manager Session Manager. |
+
+Switching between the settings changes the cluster in place and adds or removes the instance and its role, profile and security group.
+In the production setting, run the `port_forward_command` output, which forwards local port 8443 to the API, and direct kubectl to it in another shell:
+
+```bash
+endpoint=$(tofu output -raw cluster_endpoint)
+kubectl --server=https://127.0.0.1:8443 --tls-server-name="${endpoint#https://}" get nodes
+```
+
+The Session Manager plugin for the AWS CLI must be installed.
+
+### Cluster Add-ons
+
+OpenTofu provisions what must exist before Argo CD can run: the cluster, the node group, the managed VPC CNI, kube-proxy, CoreDNS and EBS CSI driver add-ons, and the IAM roles for the remaining controllers.
+Argo CD installs the Kubernetes resources on top of them:
+
+| Component | OpenTofu provides | The Argo CD layer installs |
+| --- | --- | --- |
+| Amazon VPC CNI | Managed add-on with native network policy disabled, `ANNOTATE_POD_IP=true` and the `trove-<environment>-vpc-cni` role. | |
+| Calico | | The Tigera operator with an `Installation` using `kubernetesProvider: EKS`, `cni.type: AmazonVPC` and BGP disabled. |
+| EBS CSI driver | Managed add-on with the `trove-<environment>-ebs-csi` role; volumes it creates carry the deployment tags. | The `trove-ebs` StorageClass. |
+| AWS Load Balancer Controller | Role `load_balancer_controller_role_arn` and the `vpc_id` and `region` outputs, which the controller needs because pods cannot reach instance metadata. | The controller with Shield, WAF and WAFv2 integration disabled, which the account boundary denies, and the deployment tags as default tags. |
+| cert-manager | Role `cert_manager_role_arn`, limited to the TXT record `_acme-challenge.<hostname>` in the hosted zone `hosted_zone_id`. | cert-manager and its DNS-01 issuer. |
+| External Secrets | Role `secret_reader_identity` and the six empty secrets. | The operator and the cluster secret store. |
 
 ## Account Setup
 
@@ -129,7 +187,8 @@ The operator scripts use the environment `dev` unless `TROVE_ENVIRONMENT` names 
 ## Cluster and Network
 
 - Use a dedicated IPv4 EKS cluster with Linux EC2 nodes, Kubernetes 1.35 or later, and an ImageVolume-capable runtime.
-  Use the private EKS API endpoint and restrict pod access to EC2 instance metadata. [CloudNativePG ImageVolume requirements](https://cloudnative-pg.io/docs/1.30/imagevolume_extensions/).
+  Kubernetes enables ImageVolume by default from 1.35, and the Amazon Linux 2023 EKS-optimized AMIs ship containerd 2.x, which supports it.
+  Restrict pod access to EC2 instance metadata; the node launch template requires IMDSv2 with a hop limit of one. [CloudNativePG ImageVolume requirements](https://cloudnative-pg.io/docs/1.30/imagevolume_extensions/) and [EKS AMI releases](https://github.com/awslabs/amazon-eks-ami/releases).
 - Use Amazon VPC CNI for pod networking and Calico in policy-only mode for Kubernetes NetworkPolicy enforcement.
   The Traefik and dashboard Services translate Service ports to different container ports, outside the native VPC CNI policy engine's supported configuration.
   Follow the Calico installation guidance for pod IP annotation and keep native VPC CNI policy enforcement disabled.
@@ -172,13 +231,14 @@ Enabled or suspended versioning, a missing bucket, or a failed status check prev
 The S3 provider also checks versioning before each artifact deletion in both credential modes.
 The versioning check and the object operation use separate S3 requests, so versioning can change between them.
 Use IAM to restrict `s3:PutBucketVersioning` to designated bucket administrators and keep versioning disabled for this bucket.
+The bucket policy from OpenTofu denies it to every principal except the provisioning role and denies requests without TLS.
 See [S3 permissions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3.html), [HeadBucket](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadBucket.html), [S3 Versioning](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html), and [Block Public Access](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html).
 
 Set `S3_AUTH_MODE=aws-web-identity`, `S3_BUCKET`, and `S3_REGION` through the AWS application overlay.
 The IRSA webhook supplies `AWS_ROLE_ARN` and the projected file identified by `AWS_WEB_IDENTITY_TOKEN_FILE`.
 Leave `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_STS` and `AWS_ENDPOINT_URL_S3` unset.
 
-Provision these Secrets Manager names in the same AWS region before synchronization.
+OpenTofu creates these Secrets Manager secrets without values, and [the secret script](tools/write_aws_secrets.py) writes them before synchronization, as described under [Provisioning](#provisioning).
 The shared ExternalSecret definitions map them to Kubernetes Secrets.
 
 | Secret name | Value |
@@ -198,16 +258,19 @@ See [Production Transport](README.md#production-transport) for the shared trust 
 
 Set the site values in the AWS files before rendering or synchronizing.
 
-| File | Values |
-| --- | --- |
-| [Application overlay](apps/aws/kustomization.yaml) | Site hostname in the server and web URLs and `TROVE_STUDY_CANONICAL_BASE`, published server and web image digests, server IRSA role ARN, bucket name and bucket region. |
-| [Infrastructure overlay](infrastructure/aws/kustomization.yaml) | Same site hostname in the route matches, Traefik backend identity, and Keycloak and realm import URLs. |
-| [Secret store patch](infrastructure/aws/secret-store.yaml) | Secrets Manager region. |
-| [AWS External Secrets Helm values](argocd-apps/aws/kustomization.yaml) | Reader IRSA role ARN in the controller's ServiceAccount annotation. |
-| [Network policy patches](infrastructure/aws/network.yaml) | Kubernetes Service IP and reachable private EKS API IPs on both control-plane allowlists. Set both identity-client allowlists to the NLB's Elastic IPs. |
-| [S3 and STS network policy](infrastructure/aws/server-aws-egress.yaml) | Private IPs returned by DNS for the regional S3 and STS interface endpoints. Keep the policy limited to the serving pods and TCP 443. |
-| [Traefik values](argocd-apps/aws/traefik-values.yaml) | Public subnet IDs and matching Elastic IP allocation IDs in the same order. |
-| [Root Application](argocd-apps/aws/root-app.yaml) and [child overlay](argocd-apps/aws/kustomization.yaml) | Replace every `DEPLOYMENT_REVISION` with the same protected release tag for the site configuration. For a deployment fork containing these manifests, use its repository URL in the root and both child source patches. |
+| File | Values | OpenTofu outputs |
+| --- | --- | --- |
+| [Application overlay](apps/aws/kustomization.yaml) | Site hostname in the server and web URLs and `TROVE_STUDY_CANONICAL_BASE`, published server and web image digests, server IRSA role ARN, bucket name and bucket region. | `hostname`, `server_role_arn`, `artifact_bucket`, `region` |
+| [Infrastructure overlay](infrastructure/aws/kustomization.yaml) | Same site hostname in the route matches, Traefik backend identity, and Keycloak and realm import URLs. | `hostname` |
+| [Secret store patch](infrastructure/aws/secret-store.yaml) | Secrets Manager region. | `region` |
+| [AWS External Secrets Helm values](argocd-apps/aws/kustomization.yaml) | Reader IRSA role ARN in the controller's ServiceAccount annotation. | `secret_reader_identity` |
+| [Network policy patches](infrastructure/aws/network.yaml) | Kubernetes Service IP and reachable private EKS API IPs on both control-plane allowlists. Set both identity-client allowlists to the NLB's Elastic IPs. | `kubernetes_service_ip`, `kubernetes_api_private_ips`, `load_balancer_addresses` |
+| [S3 and STS network policy](infrastructure/aws/server-aws-egress.yaml) | Private IPs returned by DNS for the regional S3 and STS interface endpoints. Keep the policy limited to the serving pods and TCP 443. | `storage_endpoint_ips` |
+| [Traefik values](argocd-apps/aws/traefik-values.yaml) | Public subnet IDs and matching Elastic IP allocation IDs in the same order. | `load_balancer_subnet_ids`, `load_balancer_allocation_ids` |
+| [Root Application](argocd-apps/aws/root-app.yaml) and [child overlay](argocd-apps/aws/kustomization.yaml) | Replace every `DEPLOYMENT_REVISION` with the same protected release tag for the site configuration. For a deployment fork containing these manifests, use its repository URL in the root and both child source patches. | |
+
+EKS can replace its private API interfaces, for example during a version update.
+Run `tofu apply -refresh-only` afterwards and update the allowlists when `kubernetes_api_private_ips` changes.
 
 From `TroveInfrastructure`, run `make validate` for local Kustomize renders.
 Render Traefik with the pinned chart from the [base Application](argocd-apps/base/traefik.yaml) using the production values followed by the AWS values.
@@ -240,6 +303,49 @@ On the target cluster, verify NetworkPolicy enforcement and the NLB return path,
 Use a synthetic artifact to verify native S3 startup, upload, download and deletion, including after credential refresh.
 Verify certificate renewal and restoration of the databases, retained artifacts and matching encryption keys before using study data.
 Use an AWS account that is approved for the data it will hold.
-Cluster creation, backups, high availability and egress for additional integrations require site configuration.
+Backups, high availability and egress for additional integrations require site configuration.
 Local renders establish configuration shape.
 EKS reconciliation, TLS, workload identity and data operations require verification on the target cluster.
+
+## Cost Estimate
+
+Estimated cost of the development sizing in `us-west-2`, from the on-demand list prices on the AWS pricing pages for [EKS](https://aws.amazon.com/eks/pricing/), [EC2](https://aws.amazon.com/ec2/pricing/on-demand/), [EBS](https://aws.amazon.com/ebs/pricing/), [VPC, NAT gateway and public IPv4 addresses](https://aws.amazon.com/vpc/pricing/), [PrivateLink](https://aws.amazon.com/privatelink/pricing/), [Elastic Load Balancing](https://aws.amazon.com/elasticloadbalancing/pricing/) and [Secrets Manager](https://aws.amazon.com/secrets-manager/pricing/).
+Usage charges, such as data processed by the NAT gateway and endpoints, data transfer, S3 storage and requests, and Route 53 queries, are small for a development deployment and not included.
+Confirm the prices on those pages before relying on the figures.
+
+| Service | Resources | Assumed price | Per day (USD) | Per month (USD) |
+| --- | --- | --- | ---: | ---: |
+| EKS | One cluster, standard support | 0.10 per hour | 2.40 | 73.00 |
+| EC2 | Two `t3.large` on-demand nodes | 0.0832 per hour each | 3.99 | 121.47 |
+| EBS | Two 20 GiB node volumes and two 50 GiB database volumes, gp3 | 0.08 per GiB-month | 0.37 | 11.20 |
+| NAT gateway | One gateway | 0.045 per hour | 1.08 | 32.85 |
+| Interface endpoints | S3, STS and Secrets Manager in two zones | 0.01 per hour per zone | 1.44 | 43.80 |
+| Network Load Balancer | One load balancer, at most one capacity unit | 0.0225 per hour and 0.006 per capacity unit hour | 0.68 | 20.81 |
+| Public IPv4 addresses | NAT gateway and two load balancer addresses | 0.005 per hour each | 0.36 | 10.95 |
+| Secrets Manager | Six secrets | 0.40 per secret-month | 0.08 | 2.40 |
+| Total | | | 10.40 | 316.48 |
+
+A month has 730 hours.
+The production API setting adds a `t3.micro` instance at 0.0104 USD per hour and its 8 GiB volume, about 0.27 USD per day.
+
+## Removal
+
+`tofu destroy` removes every resource in the OpenTofu state and leaves the account setup, the hosted zone and the state bucket.
+Kubernetes controllers create the load balancer, its security groups and the database volumes outside the state.
+Stop Argo CD from recreating them, for example by deleting its Applications, and remove them while the cluster still runs:
+
+```bash
+kubectl delete service -n trove traefik   # the controller deletes the NLB and its security groups
+kubectl delete pvc -n trove --all         # trove-ebs retains the volumes
+aws ec2 describe-volumes --region "$(tofu output -raw region)" \
+  --filters Name=tag:ebs.csi.aws.com/cluster,Values=true "Name=tag:Environment,Values=$ENVIRONMENT" \
+  --query 'Volumes[].VolumeId' --output text
+aws ec2 delete-volume --region "$(tofu output -raw region)" --volume-id VOLUME_ID   # for each listed volume
+aws s3 rm "s3://$(tofu output -raw artifact_bucket)" --recursive
+```
+
+Deleting the volumes and emptying the bucket remove study data and artifacts; keep backups and the source identity keyring first.
+The bucket is not deleted while it holds objects.
+Secrets Manager keeps the deleted secrets for `secret_recovery_window_days`; a new apply within that time needs them restored with `aws secretsmanager restore-secret` and imported, or the window set to 0 before the destroy.
+If a spend limit stage has stopped the cluster's controllers, scale the node group up after the account setup's resume step before removing these resources.
+
