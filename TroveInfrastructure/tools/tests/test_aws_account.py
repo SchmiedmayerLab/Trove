@@ -996,7 +996,8 @@ class ScriptTest(unittest.TestCase):
         key, certificate = other.split("-----BEGIN CERTIFICATE-----")
         transfer = subprocess.run(["openssl", "req", "-x509", "-key", "/dev/stdin", "-subj", "/CN=trove-aws-credential-transfer",
                                    "-days", "1"], input=key, capture_output=True, text=True, check=True).stdout
-        for content in ("notes\n", "-----BEGIN CERTIFICATE-----" + certificate, transfer + key, key + transfer):
+        for content in ("notes\n", "-----BEGIN CERTIFICATE-----" + certificate, transfer + key, key + transfer,
+                        transfer + "notes\n", "notes\n" + transfer, transfer + transfer):
             self.certificate.write_text(content)
             result = self.run_script("create-transfer-key.sh", str(self.certificate))
             self.assertEqual(result.returncode, 1)
