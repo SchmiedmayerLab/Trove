@@ -374,7 +374,9 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertNotIn("packages", workflow["jobs"]["verify"].get("permissions", {}))
         job = workflow["jobs"]["publish"]
         self.assertEqual(job["needs"], "verify")
-        self.assertEqual(job["if"], "github.event_name == 'workflow_dispatch' && inputs.publish")
+        tag_push = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/timescaledb-extension-')"
+        self.assertEqual(workflow[True]["push"], {"tags": ["timescaledb-extension-*.*.*"]})
+        self.assertEqual(job["if"], f"(github.event_name == 'workflow_dispatch' && inputs.publish) || ({tag_push})")
         self.assertEqual(job["environment"], "image-publication")
         self.assertEqual(job["runs-on"], "ubuntu-24.04")
         self.assertEqual(job["permissions"], {"contents": "read", "actions": "read", "packages": "write"})
@@ -395,6 +397,9 @@ class ReleaseArtifactTests(unittest.TestCase):
         retain = workflow["jobs"]["verify"]["steps"][-1]
         self.assertEqual(retain["with"]["name"], "Trove-TimescaleDB-Extension-${{ matrix.architecture }}-${{ github.run_attempt }}")
         self.assertIn("inputs.publish", retain["if"])
+        self.assertIn(tag_push, retain["if"])
+        self.assertIn(".verification.verified == true", commands)
+        self.assertLess(commands.index(".object.sha == $commit"), commands.index("docker image push"))
 
     def test_publication_consumes_both_tested_architectures_without_build_or_deployment(self) -> None:
         workflow = yaml.safe_load((ROOT / ".github/workflows/publish-images.yml").read_text())
