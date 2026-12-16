@@ -33,9 +33,12 @@ on:
     - cron: '17 6 * * 0'
 
 concurrency:
-  # A requested commit runs separately from the branch it was started from.
-  group: build-and-test-${{ github.ref }}${{ inputs.revision && format('-{0}', inputs.revision) || '' }}
-  cancel-in-progress: true
+  # A requested commit runs separately from the branch it was started from. Each push runs in
+  # its own group and is never cancelled, so a later push to main cannot cancel the deployment
+  # of an earlier commit; the Deploy job's own group orders deployments. Only a newer push to a
+  # pull request cancels the run of the previous one.
+  group: build-and-test-${{ github.event_name == 'push' && github.sha || github.ref }}${{ inputs.revision && format('-{0}', inputs.revision) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

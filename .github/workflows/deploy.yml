@@ -26,7 +26,8 @@ jobs:
     environment:
       name: ${{ inputs.environment }}
       url: https://${{ vars.TROVE_HOSTNAME }}
-    # One deployment at a time per environment; a running deployment is never cancelled.
+    # One deployment at a time per environment; a running deployment is never cancelled. Build and Test
+    # runs each push in its own group, so a later push does not cancel this job either.
     concurrency:
       group: deploy-${{ inputs.environment }}
       cancel-in-progress: false

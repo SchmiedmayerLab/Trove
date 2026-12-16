@@ -592,7 +592,7 @@ A deployment runs these steps:
 5. Poll the revision endpoint for up to 30 minutes until the instance serves the commit.
 6. Smoke check: the revision endpoint, the dashboard at `https://HOSTNAME/` and the OpenID configuration of the `trove` realm at `https://HOSTNAME/auth/realms/trove/.well-known/openid-configuration` each answer 200 over TLS with a certificate valid for the hostname.
 
-One deployment runs at a time per environment, and a running deployment is never cancelled.
+One deployment runs at a time per environment, and a running deployment is never cancelled: Build and Test runs each push in its own concurrency group without cancellation, so a later push to `main` does not cancel the earlier commit's deployment; its own deployment waits for the running one.
 GitHub keeps one pending deployment per environment, so a newer run replaces a pending one.
 GitHub's deployment history of the environment lists each deployment.
 
