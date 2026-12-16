@@ -22,6 +22,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 OWNER = "trove-postgres-credentials"
 RUNTIME = "trove-postgres-runtime-credentials"
+EXTENSION_IMAGE = (r"^ghcr\.io/schmiedmayerlab/trove-timescaledb-oss:2\.32\.3-18-sha-[0-9a-f]{40}-\d+-\d+"
+                   r"@sha256:[0-9a-f]{64}$")
 
 
 def named(documents, kind, name):
@@ -751,7 +753,7 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(set(consumers), {certificate["secretName"]})
 
     def test_every_extension_database_runs_the_server_the_extension_image_was_built_for(self):
-        # The pinned TimescaleDB extension image loads only into PostgreSQL 18.7.
+        # The pinned TimescaleDB extension image is built for PostgreSQL 18.7.
         for environment in ("prod", "aws", "aws-dev"):
             with self.subTest(environment=environment):
                 documents = render(ROOT / "infrastructure" / environment)
@@ -760,8 +762,7 @@ class DeploymentContractTests(unittest.TestCase):
                 self.assertRegex(trove["imageName"],
                                  r"^ghcr\.io/cloudnative-pg/postgresql:18\.7-minimal-trixie@sha256:[0-9a-f]{64}$")
                 extension, = trove["postgresql"]["extensions"]
-                self.assertRegex(extension["image"]["reference"],
-                                 r"^ghcr\.io/cloudnative-pg/timescaledb-oss:2\.32\.0-18-trixie@sha256:[0-9a-f]{64}$")
+                self.assertRegex(extension["image"]["reference"], EXTENSION_IMAGE)
 
     def test_aws_development_overlays_change_only_sizing_and_the_preview_marking(self):
         def sizing(documents):
@@ -1188,7 +1189,7 @@ class DeploymentContractTests(unittest.TestCase):
         documents = self.rendered["infrastructure", "prod"]
         database = named(documents, "Cluster", "trove-db")["spec"]
         identity = named(documents, "Cluster", "keycloak-db")["spec"]
-        # The pinned extension image loads only into PostgreSQL 18.7; the identity database has no extension.
+        # The pinned extension image is built for PostgreSQL 18.7; the identity database has no extension.
         self.assertRegex(database["imageName"], r"postgresql:18\.7-minimal-trixie@sha256:[a-f0-9]{64}$")
         self.assertEqual(identity["imageName"], database["imageName"])
         self.assertFalse(database["enableSuperuserAccess"])
@@ -1198,29 +1199,30 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(len(engine["extensions"]), 1)
         extension = engine["extensions"][0]
         self.assertEqual(extension["name"], "timescaledb-oss")
-        self.assertRegex(extension["image"]["reference"], r"timescaledb-oss:2\.32\.0-18-trixie@sha256:[a-f0-9]{64}$")
+        self.assertRegex(extension["image"]["reference"], EXTENSION_IMAGE)
         self.assertNotIn("extensions", identity.get("postgresql", {}))
         installation = named(documents, "Database", "trove")["spec"]
         self.assertEqual(installation["cluster"], {"name": "trove-db"})
         self.assertEqual(installation["owner"], database["bootstrap"]["initdb"]["owner"])
-        self.assertEqual(installation["extensions"], [{"name": "timescaledb", "version": "2.32.0"}])
+        self.assertEqual(installation["extensions"], [{"name": "timescaledb", "version": "2.32.3"}])
         self.assertFalse(any(item["kind"] == "Database" for item in self.rendered["infrastructure", "dev"]))
 
     def test_development_and_test_timescale_match_the_production_extension(self):
         documents = self.rendered["infrastructure", "prod"]
         extension = named(documents, "Cluster", "trove-db")["spec"]["postgresql"]["extensions"][0]["image"]["reference"]
-        production = re.search(r"timescaledb-oss:(\d+\.\d+\.\d+)-18-", extension).group(1)
+        production = re.search(r"trove-timescaledb-oss:(\d+\.\d+\.\d+)-18-", extension).group(1)
         installed = named(documents, "Database", "trove")["spec"]["extensions"][0]["version"]
         self.assertEqual(installed, production)
+        def references(path):
+            return re.findall(r"timescale/timescaledb:(\S+?)@sha256:[0-9a-f]{64}", (ROOT / path).read_text())
+
+        # Every environment runs the Apache-2 edition of production; only the benchmark needs compression.
         paths = ["docker/docker-compose.yml", "infrastructure/dev/timescale.yaml", "database-operator/job.yaml",
-                 "validator/verify_process_restart.py", "../TroveServer/Benchmarks/docker-compose.yml",
-                 "../.github/workflows/swift-package.yml"]
-        references = [match for path in paths
-                      for match in re.findall(r"timescale/timescaledb:(\S+?)@sha256:[0-9a-f]{64}", (ROOT / path).read_text())]
-        self.assertGreaterEqual(len(references), 7)
-        for tag in references:
-            with self.subTest(tag=tag):
-                self.assertRegex(tag, rf"^{re.escape(production)}-pg1[78]$")
+                 "validator/verify_process_restart.py", "../.github/workflows/swift-package.yml"]
+        tags = [tag for path in paths for tag in references(path)]
+        self.assertEqual(len(tags), 6)
+        self.assertEqual(set(tags), {f"{production}-pg18-oss"})
+        self.assertEqual(references("../TroveServer/Benchmarks/docker-compose.yml"), [f"{production}-pg18"])
 
     def test_duplicated_pins_stay_identical(self):
         repository = ROOT.parent
@@ -1259,10 +1261,12 @@ class DeploymentContractTests(unittest.TestCase):
         clusters = references(r"cloudnative-pg/postgresql:(\d+)\.\d+-minimal-(\w+)@sha256:[0-9a-f]{64}",
                               "TroveInfrastructure/infrastructure/base/db/cluster.yaml",
                               "TroveInfrastructure/infrastructure/base/db/keycloak-cluster.yaml")
-        extensions = references(r"timescaledb-oss:\d+\.\d+\.\d+-(\d+)-(\w+)@sha256:[0-9a-f]{64}",
+        # The extension image is built on Debian Trixie; its tag names only the PostgreSQL major version.
+        extensions = references(r"trove-timescaledb-oss:\d+\.\d+\.\d+-(\d+)-sha-[0-9a-f]{40}-\d+-\d+@sha256:[0-9a-f]{64}",
                                 "TroveInfrastructure/infrastructure/prod/patches/db-cluster.yaml")
         self.assertEqual(len(clusters), 2)
-        self.assertEqual(set(clusters), set(extensions))
+        self.assertEqual(len(extensions), 1)
+        self.assertEqual(set(clusters), {(extensions[0], "trixie")})
 
     def test_only_the_schema_owner_can_provision_runtime_roles(self):
         database = named(self.rendered["infrastructure", "prod"], "Cluster", "trove-db")["spec"]
