@@ -192,6 +192,24 @@ run "development" {
 
   assert {
     condition = (
+      local.workloads["cert-manager"].service_account == "cert-manager:cert-manager" &&
+      jsondecode(aws_iam_role_policy.workload["cert-manager"].policy).Statement == [
+        { Effect = "Allow", Action = "route53:GetChange", Resource = "arn:aws:route53:::change/*" },
+        { Effect = "Allow", Action = "route53:ListResourceRecordSets", Resource = "arn:aws:route53:::hostedzone/Z0123456789EXAMPLE" },
+        {
+          Effect = "Allow", Action = "route53:ChangeResourceRecordSets", Resource = "arn:aws:route53:::hostedzone/Z0123456789EXAMPLE",
+          Condition = { "ForAllValues:StringEquals" = {
+            "route53:ChangeResourceRecordSetsRecordTypes"           = ["TXT"]
+            "route53:ChangeResourceRecordSetsNormalizedRecordNames" = ["_acme-challenge.dev.trove.example.org"]
+          } }
+        },
+      ]
+    )
+    error_message = "cert-manager may only change the TXT validation record of the hostname in the hosted zone."
+  }
+
+  assert {
+    condition = (
       !aws_s3_bucket.artifacts.object_lock_enabled &&
       !aws_s3_bucket.artifacts.force_destroy &&
       startswith(aws_s3_bucket.artifacts.bucket_prefix, "trove-dev-") &&

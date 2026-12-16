@@ -85,6 +85,16 @@ output "server_role_arn" {
   value       = aws_iam_role.workload["server"].arn
 }
 
+output "hosted_zone_id" {
+  description = "Hosted zone of the hostname, for the cert-manager DNS-01 issuer."
+  value       = data.aws_route53_zone.this.zone_id
+}
+
+output "cert_manager_role_arn" {
+  description = "Role of the cert-manager service account for DNS-01 validation."
+  value       = aws_iam_role.workload["cert-manager"].arn
+}
+
 output "artifact_bucket" {
   description = "Name of the artifact bucket."
   value       = aws_s3_bucket.artifacts.id
