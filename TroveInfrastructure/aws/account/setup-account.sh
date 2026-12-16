@@ -472,7 +472,7 @@ body = "".join(("          " + line).rstrip() + "\n" for line in source.splitlin
 # plain values is sent on one line, which is the same YAML. Block scalars are
 # sent as they are.
 value = r"(?:'[^'\n,\[\]{}]*'|[\w.$/*?-](?:[^\s,\[\]{}#:]|:(?! |$))*)"
-values = re.compile(r"^( *)([\w.:'-]+):\n((?:\1  - " + value + r"\n)+)", re.M)
+values = re.compile(r"^( *)([\w.:'-]+):\n((?:\1  - " + value + r"\n)+)(?!\1  - )", re.M)
 def compact(part):
     kept, block = [], None
     for line in part.splitlines(True):

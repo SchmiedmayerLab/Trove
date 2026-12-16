@@ -347,7 +347,7 @@ REGIONAL = f"{REGION}:{ACCOUNT}:"
 
 
 VALUE = r"(?:'[^'\n,\[\]{}]*'|[\w.$/*?-](?:[^\s,\[\]{}#:]|:(?! |$))*)"
-VALUES = re.compile(r"^( *)([\w.:'-]+):\n((?:\1  - " + VALUE + r"\n)+)", re.M)
+VALUES = re.compile(r"^( *)([\w.:'-]+):\n((?:\1  - " + VALUE + r"\n)+)(?!\1  - )", re.M)
 
 
 MARKER = "          # SPEND_LIMIT_SOURCE\n"
@@ -1200,7 +1200,7 @@ class ScriptTest(unittest.TestCase):
     def resources_of_template():
         return render({"Environment": "dev", "Budget": 500, "DailyAlert": 25, "AlertEmail": "a@example.org"})
 
-    def test_sent_template_keeps_block_scalars(self):
+    def test_sent_template_keeps_lists_that_cannot_be_on_one_line(self):
         self.create_transfer_key()
         template = self.work / "copy/account-setup.yaml"
         lists = """  Plain:
@@ -1208,6 +1208,12 @@ class ScriptTest(unittest.TestCase):
     AllowedValues:
       - one
       - two
+  Mixed:
+    Type: String
+    AllowedValues:
+      - one
+      - 'two, three'
+      - four
   Text:
     Type: String
     Default: |
@@ -1222,6 +1228,7 @@ class ScriptTest(unittest.TestCase):
         self.assertIn("    AllowedValues: [one, two]\n", sent)
         parameters = parse(sent)["Parameters"]
         self.assertEqual(parameters["Plain"]["AllowedValues"], ["one", "two"])
+        self.assertEqual(parameters["Mixed"]["AllowedValues"], ["one", "two, three", "four"])
         self.assertEqual(parameters["Text"]["Default"], "Values:\n  - one\n  - two\n")
 
     def test_kept_state_bucket_is_used_again(self):
