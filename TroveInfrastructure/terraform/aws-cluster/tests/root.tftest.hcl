@@ -80,9 +80,10 @@ run "creates_the_root_with_the_site_values" {
     condition = (
       contains(kubernetes_manifest.root.computed_fields, "spec.source.targetRevision") &&
       contains(kubernetes_manifest.root.computed_fields, "spec.source.kustomize.commonAnnotations") &&
-      !can(kubernetes_manifest.root.manifest.spec.source.kustomize.commonAnnotations)
+      !can(kubernetes_manifest.root.manifest.spec.source.kustomize.commonAnnotations) &&
+      kubernetes_manifest.root.manifest.spec.source.kustomize.forceCommonAnnotations
     )
-    error_message = "OpenTofu leaves the revision and the annotations to a deployment."
+    error_message = "OpenTofu leaves the revision and the annotations to a deployment, which replace the committed placeholders."
   }
 
   assert {

@@ -61,14 +61,18 @@ def copy_tree(directory):
 def render_source(tree, source):
     """Render an Application source in a copied tree the way Argo CD's kustomize support does.
 
-    Argo CD runs `kustomize edit add annotation --force` for commonAnnotations, which
-    overwrites existing keys, `kustomize edit set image` for images and appends patches.
+    Argo CD runs `kustomize edit add annotation` for commonAnnotations, which fails on a
+    key the kustomization already has unless forceCommonAnnotations adds `--force`,
+    `kustomize edit set image` for images, and appends patches.
     """
     path = tree / Path(source["path"]).relative_to("TroveInfrastructure")
     options = source.get("kustomize", {})
     kustomization = yaml.safe_load((path / "kustomization.yaml").read_text())
     if "commonAnnotations" in options:
-        kustomization.setdefault("commonAnnotations", {}).update(options["commonAnnotations"])
+        existing = kustomization.setdefault("commonAnnotations", {})
+        if set(existing) & set(options["commonAnnotations"]) and not options.get("forceCommonAnnotations"):
+            raise ValueError("annotation already in kustomization file; Argo CD needs forceCommonAnnotations")
+        existing.update(options["commonAnnotations"])
     for image in options.get("images", []):
         name, digest = image.split("@")
         entries = [entry for entry in kustomization.get("images", []) if entry["name"] != name]
@@ -574,9 +578,14 @@ class DeploymentContractTests(unittest.TestCase):
             annotations.update({f"troveplatform.org/{name}-digest": f"sha256:{digit * 64}"
                                 for name in ("server", "web", "fhir-validator", "document-extractor")})
             with tempfile.TemporaryDirectory() as directory:
-                return render_source(copy_tree(directory), {**root, "kustomize": {"commonAnnotations": annotations}})
+                return render_source(copy_tree(directory), {**root, "kustomize": {
+                    "commonAnnotations": annotations, "forceCommonAnnotations": True}})
 
         first, second = deploy("1" * 40, "a"), deploy("2" * 40, "b")
+        # Without --force, kustomize refuses keys that the overlay already holds.
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(ValueError):
+            render_source(copy_tree(directory), {**root, "kustomize": {
+                "commonAnnotations": {"troveplatform.org/revision": "1" * 40}}})
         self.assertEqual([item["metadata"]["name"] for item in first], [item["metadata"]["name"] for item in second])
         for before, after in zip(first, second):
             name = before["metadata"]["name"]
@@ -616,7 +625,8 @@ class DeploymentContractTests(unittest.TestCase):
                             for name in ("server", "web", "fhir-validator", "document-extractor")})
         root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())
         source = {**root["spec"]["source"], "targetRevision": revision,
-                  "kustomize": {"patches": site_patches(SITE_VALUES), "commonAnnotations": annotations}}
+                  "kustomize": {"patches": site_patches(SITE_VALUES), "commonAnnotations": annotations,
+                                "forceCommonAnnotations": True}}
         with tempfile.TemporaryDirectory() as directory:
             tree = copy_tree(directory)
             applications = render_source(tree, source)

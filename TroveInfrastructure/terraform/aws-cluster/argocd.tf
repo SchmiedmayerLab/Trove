@@ -56,7 +56,9 @@ resource "kubernetes_manifest" "root" {
     spec = merge(local.root.spec, {
       source = merge(local.root.spec.source, {
         targetRevision = terraform_data.initial_revision.output
-        kustomize      = { patches = local.site_patches }
+        # The overlay commits placeholder annotations; Argo CD replaces them
+        # only with forceCommonAnnotations (kustomize edit add annotation --force).
+        kustomize = { patches = local.site_patches, forceCommonAnnotations = true }
       })
     })
   })
