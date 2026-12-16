@@ -544,7 +544,10 @@ The command reads the commit, the four index digests and the validator identity 
 An automated sync keeps the source it started with, revision and annotations included, so the command then ends a running operation of the root whose source differs from the patched one, as `argocd app terminate-op` does, and waits until an operation with the patched source has started; it fails if none starts within `--wait-seconds`.
 The Argo CD values end any sync after six hours, which leaves a first deployment time for the zone delegation and the certificate and keeps a child whose resources stay unhealthy from holding an old revision indefinitely.
 Argo CD does not retry a failed sync of the same commit, digests and validator identity, for example one that ran out of time or retries: fix the cause and run the command again with the same candidate; it starts a new sync and succeeds once a sync of the patched source runs or has succeeded.
-The command restarts only the root; start a new sync of a child whose sync of the current revision failed from the Argo CD interface or with `argocd app sync NAME`.
+A child Application that reads this repository keeps an older commit while its own sync waits on a resource that stays unhealthy, for example a broken database that the new commit repairs.
+After the root's sync has started, the command waits until the root has given each such child the new commit, ends a child's running sync of an older commit and prints what it did per child; Argo CD then syncs the child at the new commit.
+The deployment function may only read and patch `root-aws`, so an automatic deployment relies on the six-hour limit for such a child, and this command repairs a stuck child sooner.
+Start a new sync of a child whose sync of the current commit failed from the Argo CD interface or with `argocd app sync NAME`.
 `--revision` with `--server-digest`, `--web-digest`, `--fhir-validator-digest`, `--document-extractor-digest` and `--fhir-validator-identity` replaces `--candidate`.
 Argo CD then synchronizes the root and its children; follow it with `kubectl get applications -n argocd`.
 Access Argo CD through a port forward to the `argocd-server` Service in the `argocd` namespace at `/argo`.
@@ -575,6 +578,7 @@ The validator identity is not part of the image, so it is checked only for its f
 For each digest it reads the image index from GitHub Container Registry anonymously, checks the digest of every document it reads, requires a `linux/amd64` image, and requires the `org.opencontainers.image.revision` label of every platform image to name the commit.
 It then performs the calls of the operator command under [Revision and Image Digests](#revision-and-image-digests), ending a running operation of another source, starting a new sync after a failed sync of the same source, and waiting up to 150 seconds for a sync of the new source to run, and returns the previous and the new revision.
 It does not check that a commit is on `main`.
+It neither lists nor patches child Applications, so a child whose running sync still uses an older commit ends at the six-hour sync limit; the operator command under [Revision and Image Digests](#revision-and-image-digests) ends it sooner.
 
 The function runs in the private subnets with a security group that allows outbound HTTPS only.
 It reaches the Kubernetes API through the private endpoint, which admits the security group, and the registry through the NAT gateway.
