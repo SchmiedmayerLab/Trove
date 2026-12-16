@@ -145,6 +145,7 @@ public func configure(_ app: Application) async throws {
         return
     }
     let auditConfiguration = try AuditConfiguration(applicationRevision: Environment.get("APPLICATION_REVISION"))
+    let sourceRevision = try SourceRevision.load(directory: app.directory.workingDirectory)
     try configureTransports(for: app)
     app.asyncCommands.use(CleanupArtifactsCommand(auditConfiguration: auditConfiguration), as: "cleanup-artifacts")
     app.asyncCommands.use(TaskObservationDrainCommand(auditConfiguration: auditConfiguration), as: TaskObservationDrainCommand.name)
@@ -183,7 +184,12 @@ public func configure(_ app: Application) async throws {
     }
 
     try await configureAuthenticatedRoutes(
-        for: app, keycloak: keycloak, tokenPolicy: tokenPolicy, signingKeys: signingKeys, audit: auditConfiguration
+        for: app,
+        keycloak: keycloak,
+        tokenPolicy: tokenPolicy,
+        signingKeys: signingKeys,
+        audit: auditConfiguration,
+        sourceRevision: sourceRevision
     )
     app.lifecycle.use(AuthoringRetentionLifecycle())
     await configureStudyExportWorker(for: app, keycloak: keycloakConfig, auditConfiguration: auditConfiguration)
@@ -319,7 +325,8 @@ private func configureAuthenticatedRoutes(
     keycloak: KeycloakClient,
     tokenPolicy: KeycloakTokenPolicy,
     signingKeys: KeycloakSigningKeys,
-    audit: AuditConfiguration
+    audit: AuditConfiguration,
+    sourceRevision: SourceRevision?
 ) async throws {
     let inferenceConnections = try await InferenceServingConfiguration.configured(application: app)
     let auth = AuthMiddleware(
@@ -343,7 +350,8 @@ private func configureAuthenticatedRoutes(
             ),
             authorizeSession: keycloak.checkBrowserSession
         ),
-        inferenceConnections: inferenceConnections
+        inferenceConnections: inferenceConnections,
+        sourceRevision: sourceRevision
     )
 }
 
@@ -357,12 +365,14 @@ func configureRoutes(
     middlewares: [any ServerMiddleware],
     browserDownloads: StudyExportBrowserDownloads.Configuration = .init(),
     inferenceConnections: InferenceConnectionHTTPRuntime? = nil,
+    sourceRevision: SourceRevision? = nil,
     routePrefix: String? = nil
 ) throws {
     let controller = Controller(
         grove: app.grove,
         browserDownloads: .init(database: app.db, configuration: browserDownloads),
-        inferenceConnections: inferenceConnections
+        inferenceConnections: inferenceConnections,
+        sourceRevision: sourceRevision
     )
     let routes: any RoutesBuilder = routePrefix.map { app.grouped(PathComponent(stringLiteral: $0)) } ?? app
     let transport = VaporTransport(routesBuilder: routes)

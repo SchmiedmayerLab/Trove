@@ -68,6 +68,7 @@ enum TestApp {
         scheduleRefresh: @escaping RefreshNotificationService.Schedule = RefreshNotificationService.inBackground,
         refreshNotifications: (any RefreshNotificationTransport)? = nil,
         inferenceConnections: (@Sendable (Application) async throws -> InferenceConnectionHTTPRuntime)? = nil,
+        sourceRevision: SourceRevision? = nil,
         _ test: @escaping @Sendable (Application, String?) async throws -> Void
     ) async throws {
         let app = try await makeApplication()
@@ -92,7 +93,8 @@ enum TestApp {
                 providerRuntime: providerRuntime,
                 scheduleRefresh: scheduleRefresh,
                 refreshNotifications: refreshNotifications,
-                inferenceConnections: inferenceConnections
+                inferenceConnections: inferenceConnections,
+                sourceRevision: sourceRevision
             )
             let token: String? = switch tokenConfig {
             case .none:
@@ -160,7 +162,8 @@ enum TestApp {
         providerRuntime: (@Sendable (Application, AuthorizationService, StudyRepository) -> ProviderRuntime)? = nil,
         scheduleRefresh: @escaping RefreshNotificationService.Schedule = RefreshNotificationService.inBackground,
         refreshNotifications: (any RefreshNotificationTransport)? = nil,
-        inferenceConnections: (@Sendable (Application) async throws -> InferenceConnectionHTTPRuntime)? = nil
+        inferenceConnections: (@Sendable (Application) async throws -> InferenceConnectionHTTPRuntime)? = nil,
+        sourceRevision: SourceRevision? = nil
     ) async throws -> JWTKeyCollection {
         try await TestDatabase.configure(
             for: app, repeatableReadDefault: repeatableReadDefault, postgresConnectionsPerEventLoop: postgresConnectionsPerEventLoop
@@ -189,7 +192,11 @@ enum TestApp {
         let inferenceRuntime = try await inferenceConnections?(app)
         try await inferenceRuntime?.service.validateRouteRegistrations()
         return try await configureTransport(
-            for: app, browserDownloads: browserDownloads, clientPolicy: clientPolicy, inferenceConnections: inferenceRuntime
+            for: app,
+            browserDownloads: browserDownloads,
+            clientPolicy: clientPolicy,
+            inferenceConnections: inferenceRuntime,
+            sourceRevision: sourceRevision
         )
     }
 
@@ -197,7 +204,8 @@ enum TestApp {
         for app: Application,
         browserDownloads: StudyExportBrowserDownloads.Configuration = .init(),
         clientPolicy: KeycloakClientPolicy = .production,
-        inferenceConnections: InferenceConnectionHTTPRuntime? = nil
+        inferenceConnections: InferenceConnectionHTTPRuntime? = nil,
+        sourceRevision: SourceRevision? = nil
     ) async throws -> JWTKeyCollection {
         let keys = JWTKeyCollection()
         await keys.add(hmac: HMACKey(from: testSecret), digestAlgorithm: .sha256, kid: "test-key")
@@ -216,7 +224,13 @@ enum TestApp {
             )
         ]
 
-        try configureRoutes(for: app, middlewares: middlewares, browserDownloads: browserDownloads, inferenceConnections: inferenceConnections)
+        try configureRoutes(
+            for: app,
+            middlewares: middlewares,
+            browserDownloads: browserDownloads,
+            inferenceConnections: inferenceConnections,
+            sourceRevision: sourceRevision
+        )
         if browserDownloads.identity != nil {
             try configureRoutes(
                 for: app,

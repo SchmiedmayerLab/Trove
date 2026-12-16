@@ -11,6 +11,7 @@ import HTTPTypes
 import JWTKit
 import Logging
 import OpenAPIRuntime
+import TroveAPIServer
 
 
 struct AuthMiddleware: ServerMiddleware {
@@ -34,6 +35,12 @@ struct AuthMiddleware: ServerMiddleware {
         if StudyExportBrowserForm.operations.contains(operationID) {
             guard request.headerFields[.authorization] == nil else { throw ServerError.invalidToken }
             return try await next(request, body, metadata)
+        }
+        // A deployment confirms the serving commit from outside the cluster without a credential.
+        if operationID == Operations.GetSourceRevision.id {
+            var response = try await next(request, body, metadata)
+            response.0.headerFields[.cacheControl] = "no-store"
+            return response
         }
         guard let authHeader = request.headerFields[.authorization] else {
             throw ServerError.missingToken

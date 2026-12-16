@@ -75,7 +75,7 @@ jobs:
       - name: Build the server and web images
         run: |
           set -euo pipefail
-          docker build --provenance=mode=max --sbom=true --label "org.opencontainers.image.revision=$SOURCE_REVISION" \
+          docker build --provenance=mode=max --sbom=true --build-arg SOURCE_REVISION="$SOURCE_REVISION" \
             -f TroveServer/Dockerfile -t ghcr.io/schmiedmayerlab/trove-server:main .
           # Release the much larger Swift build before npm needs its own cache.
           if [ "${{ runner.environment }}" = "github-hosted" ]; then
@@ -148,6 +148,8 @@ jobs:
       - name: Verify the stack
         working-directory: TroveInfrastructure/docker
         run: ./smoke-test.sh
+      - name: Verify the revision the server reports
+        run: test "$(curl -fsS http://127.0.0.1:8080/api/v0/revision | jq -r .revision)" = "$SOURCE_REVISION"
       - name: Verify the running authoring worker identity
         working-directory: TroveInfrastructure/docker
         run: |

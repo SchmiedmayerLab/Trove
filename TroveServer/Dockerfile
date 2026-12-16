@@ -87,6 +87,16 @@ WORKDIR /app
 # Copy built executable and any staged resources from builder
 COPY --from=build --chown=vapor:vapor /staging /app
 
+# The commit the image is built from. The label and the revision the server reports at
+# /api/v0/revision both come from this argument; a build without it reports none.
+ARG SOURCE_REVISION=""
+LABEL org.opencontainers.image.revision="$SOURCE_REVISION"
+RUN if [ -n "$SOURCE_REVISION" ]; then \
+        printf '%s' "$SOURCE_REVISION" | grep -Eqx '[0-9a-f]{40}' \
+        && printf '%s' "$SOURCE_REVISION" > /app/source-revision \
+        && chmod 0444 /app/source-revision; \
+    fi
+
 # Provide configuration needed by the built-in crash reporter and some sensible default behaviors.
 ENV SWIFT_BACKTRACE=enable=yes,sanitize=yes,threads=all,images=all,interactive=no,swift-backtrace=./swift-backtrace-static
 

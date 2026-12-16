@@ -391,6 +391,35 @@ extension Components {
         ///
         /// - Remark: Generated from `#/components/schemas/DeliveryProblem`.
         public typealias DeliveryProblem = TroveAPITypes.DeliveryProblem
+        /// The source revision of the running server.
+        ///
+        /// - Remark: Generated from `#/components/schemas/SourceRevision`.
+        public struct SourceRevision: Codable, Hashable, Sendable {
+            /// The full commit hash the server image was built from, in lowercase hexadecimal.
+            ///
+            /// - Remark: Generated from `#/components/schemas/SourceRevision/revision`.
+            public var revision: Swift.String
+            /// Creates a new `SourceRevision`.
+            ///
+            /// - Parameters:
+            ///   - revision: The full commit hash the server image was built from, in lowercase hexadecimal.
+            public init(revision: Swift.String) {
+                self.revision = revision
+            }
+            public enum CodingKeys: String, CodingKey {
+                case revision
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.revision = try container.decode(
+                    Swift.String.self,
+                    forKey: .revision
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "revision"
+                ])
+            }
+        }
         /// RFC 7807 Problem Details for HTTP APIs
         ///
         /// - Remark: Generated from `#/components/schemas/ProblemDetails`.
