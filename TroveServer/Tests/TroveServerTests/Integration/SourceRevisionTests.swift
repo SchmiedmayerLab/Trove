@@ -61,8 +61,11 @@ struct SourceRevisionTests {
     @Test
     func acceptsOnlyFullLowercaseCommitHashes() throws {
         #expect(try SourceRevision(Self.revision).value == Self.revision)
-        for invalid in ["", Self.revision.uppercased(), String(Self.revision.dropLast()), Self.revision + "0", Self.revision + "\n",
-                        String(Self.revision.dropLast()) + "g"] {
+        let invalidValues = [
+            "", Self.revision.uppercased(), String(Self.revision.dropLast()), Self.revision + "0", Self.revision + "\n",
+            String(Self.revision.dropLast()) + "g"
+        ]
+        for invalid in invalidValues {
             #expect(throws: ServerError.self) { try SourceRevision(invalid) }
         }
     }

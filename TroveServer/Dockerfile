@@ -92,7 +92,8 @@ COPY --from=build --chown=vapor:vapor /staging /app
 ARG SOURCE_REVISION=""
 LABEL org.opencontainers.image.revision="$SOURCE_REVISION"
 RUN if [ -n "$SOURCE_REVISION" ]; then \
-        printf '%s' "$SOURCE_REVISION" | grep -Eqx '[0-9a-f]{40}' \
+        case "$SOURCE_REVISION" in *[!0-9a-f]*) exit 1 ;; esac \
+        && [ "${#SOURCE_REVISION}" -eq 40 ] \
         && printf '%s' "$SOURCE_REVISION" > /app/source-revision \
         && chmod 0444 /app/source-revision; \
     fi

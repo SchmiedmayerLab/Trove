@@ -145,7 +145,6 @@ public func configure(_ app: Application) async throws {
         return
     }
     let auditConfiguration = try AuditConfiguration(applicationRevision: Environment.get("APPLICATION_REVISION"))
-    let sourceRevision = try SourceRevision.load(directory: app.directory.workingDirectory)
     try configureTransports(for: app)
     app.asyncCommands.use(CleanupArtifactsCommand(auditConfiguration: auditConfiguration), as: "cleanup-artifacts")
     app.asyncCommands.use(TaskObservationDrainCommand(auditConfiguration: auditConfiguration), as: TaskObservationDrainCommand.name)
@@ -184,12 +183,7 @@ public func configure(_ app: Application) async throws {
     }
 
     try await configureAuthenticatedRoutes(
-        for: app,
-        keycloak: keycloak,
-        tokenPolicy: tokenPolicy,
-        signingKeys: signingKeys,
-        audit: auditConfiguration,
-        sourceRevision: sourceRevision
+        for: app, keycloak: keycloak, tokenPolicy: tokenPolicy, signingKeys: signingKeys, audit: auditConfiguration
     )
     app.lifecycle.use(AuthoringRetentionLifecycle())
     await configureStudyExportWorker(for: app, keycloak: keycloakConfig, auditConfiguration: auditConfiguration)
@@ -325,9 +319,10 @@ private func configureAuthenticatedRoutes(
     keycloak: KeycloakClient,
     tokenPolicy: KeycloakTokenPolicy,
     signingKeys: KeycloakSigningKeys,
-    audit: AuditConfiguration,
-    sourceRevision: SourceRevision?
+    audit: AuditConfiguration
 ) async throws {
+    // A malformed revision file prevents startup before any route serves.
+    let sourceRevision = try SourceRevision.load(directory: app.directory.workingDirectory)
     let inferenceConnections = try await InferenceServingConfiguration.configured(application: app)
     let auth = AuthMiddleware(
         keyProvider: signingKeys,

@@ -78,7 +78,8 @@ class VerificationInputTests(unittest.TestCase):
         runtime = (ROOT / "TroveServer/Dockerfile").read_text().split("# Run image", 1)[1]
         self.assertIn('ARG SOURCE_REVISION=""', runtime)
         self.assertIn('LABEL org.opencontainers.image.revision="$SOURCE_REVISION"', runtime)
-        self.assertIn("grep -Eqx '[0-9a-f]{40}'", runtime)
+        self.assertIn('case "$SOURCE_REVISION" in *[!0-9a-f]*) exit 1 ;; esac', runtime)
+        self.assertIn('[ "${#SOURCE_REVISION}" -eq 40 ]', runtime)
         self.assertIn('> /app/source-revision', runtime)
         # Image candidates pass the commit they build, and the running stack must report it.
         stack = (ROOT / ".github/workflows/dev-stack.yml").read_text()

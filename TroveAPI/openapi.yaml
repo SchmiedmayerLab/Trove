@@ -51,7 +51,8 @@ paths:
       description: >-
         Returns the commit the running server image was built from, the same value as the image's
         `org.opencontainers.image.revision` label. The image build records it; deployment
-        configuration cannot change it. The operation requires no authentication, and a successful response is not cached.
+        configuration cannot change it. The operation requires no authentication, and a successful
+        response is not cached.
       security: []
       responses:
         '200':
