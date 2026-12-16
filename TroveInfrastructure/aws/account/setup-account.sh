@@ -1,0 +1,568 @@
+#!/usr/bin/env bash
+#
+# This source file is part of the Trove open-source project
+#
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+#
+# SPDX-License-Identifier: MIT
+#
+# Prepares a dedicated AWS account for one Trove environment and produces an
+# encrypted access key for the operator Mac.
+#
+# Run this where the AWS CLI is signed in as an administrator of the account:
+# on your own Mac after `aws login`, or in AWS CloudShell. It needs bash, AWS
+# CLI version 2, openssl and python3, and the files account-setup.yaml and
+# spend_limit.py next to it. It refuses to run in any account other than the
+# one named with --account.
+#
+# It deploys one CloudFormation stack, trove-ENVIRONMENT-account-setup. Every
+# name in it starts with trove-ENVIRONMENT-:
+#   - the IAM user -operator, which may only assume the deployment role;
+#   - the deployment role -deployer with one-hour sessions, limited to one
+#     region and to the services a Trove deployment uses;
+#   - the permission boundary -boundary for every role that role creates;
+#   - the role -github-deploy, which GitHub Actions jobs of one repository and
+#     GitHub environment receive through OpenID Connect, and which can only
+#     invoke the function -deploy that OpenTofu creates later;
+#   - a monthly budget with email alerts at 25, 50, 80 and 100 percent and at a
+#     forecast of 100 percent, a daily alert, and a cost anomaly subscription;
+#   - the spend limit function -spend-limit and its report topic.
+#
+# AWS has no hard spending cap. The spend limit reacts to budget notifications,
+# and cost data arrives 8 to 24 hours late, so each stage follows its threshold
+# with that delay and the month can end above the budget.
+#   Stage 1, at 80 percent: every EKS managed node group and Auto Scaling group
+#     goes to zero, other running instances are stopped, and the deployment role
+#     can only read and remove. Data on the nodes themselves is lost. The
+#     cluster, NAT gateways, load balancers, VPC endpoints, addresses and
+#     volumes keep costing, about 6 USD a day for one small deployment
+#     (estimate: cluster 2.40, NAT gateway 1.08, load balancer 0.54, two
+#     interface endpoints in two zones 0.96, three addresses 0.36, 100 GiB of
+#     volumes 0.27).
+#   Stage 2, at 90 percent: NAT gateways, load balancers and interface VPC
+#     endpoints are deleted and unassociated Elastic IPs are released. Public
+#     addresses change when OpenTofu creates them again. The cluster, volumes,
+#     buckets and secrets keep costing, about 3 USD a day (estimate). A cluster
+#     with extended support would cost 14.40 USD a day in place of 2.40; the
+#     deployment role cannot create one.
+# Clusters, volumes, snapshots, buckets, secrets and hosted zones are never deleted.
+#
+# Usage:
+#   ./setup-account.sh --account ACCOUNT_NUMBER --alert-email ADDRESS
+#                      --transfer-certificate FILE
+#                      [--environment dev] [--region us-west-2] [--budget 500]
+#                      [--daily-alert 25] [--source-cidr CIDR] [--dns-zone NAME]
+#                      [--github-repository SchmiedmayerLab/Trove] [--resume] [--new-key]
+#
+#   --account            Account number the AWS CLI must be signed in to. Required.
+#   --transfer-certificate
+#                        Certificate that create-transfer-key.sh wrote on the
+#                        operator Mac. The operator's access key is encrypted to
+#                        it. Required on the first run and with --new-key, and
+#                        whenever the operator has no access key.
+#   --alert-email        Address for the budget, anomaly and spend limit emails.
+#                        Required on the first run. It receives one request to
+#                        confirm the subscription to the spend limit reports.
+#   --environment        Name of the environment (default dev). It is part of
+#                        every resource name and of the GitHub environment name.
+#   --region             Region the deployment role is limited to (default
+#                        us-west-2). It cannot be changed while the stack exists.
+#   --budget             Monthly spend limit in USD for the whole account (default 500).
+#   --daily-alert        Daily cost in USD above which an email is sent (default 25).
+#                        An account holds one environment.
+#   --source-cidr        Address range the deployment role may be assumed from
+#                        (default: any). Pass '' to remove the restriction again.
+#   --dns-zone           Public Route 53 hosted zone for the deployment. An
+#                        existing zone of this name is used; otherwise it is
+#                        created. Its name servers are printed for a delegation
+#                        request. The zone is kept when the stack is deleted.
+#   --github-repository  Repository whose GitHub Actions jobs may deploy
+#                        (default SchmiedmayerLab/Trove).
+#   --resume             Let the deployment role create and change resources again
+#                        after the spend limit acted. A higher --budget does the same.
+#   --new-key            Replace the operator's access key: create a new one and
+#                        delete the existing ones. Without it, an existing key is
+#                        kept and no credentials file is written.
+#
+# The script can be run again. It updates the stack, and options that are not
+# given keep the values of the previous run. After --resume, scale the node
+# groups up yourself; the stop applies again at the next threshold.
+#
+# Result: trove-ENVIRONMENT-aws-credentials.pem in the current directory. Only
+# the operator Mac can decrypt it, so it may be sent over any channel.
+
+set -euo pipefail
+umask 077
+
+ACCOUNT=""
+ENVIRONMENT="dev"
+REGION="us-west-2"
+BUDGET=""
+DAILY_ALERT=""
+ALERT_EMAIL=""
+DNS_ZONE=""
+REPOSITORY=""
+unset SOURCE_CIDR
+RESUME="no"
+NEW_KEY="no"
+TRANSFER_CERTIFICATE=""
+HERE=$(cd "$(dirname "$0")" && pwd)
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --account) ACCOUNT="${2:?--account needs a value}"; shift 2 ;;
+    --environment) ENVIRONMENT="${2:?--environment needs a value}"; shift 2 ;;
+    --region) REGION="${2:?--region needs a value}"; shift 2 ;;
+    --budget) BUDGET="${2:?--budget needs a value}"; shift 2 ;;
+    --daily-alert) DAILY_ALERT="${2:?--daily-alert needs a value}"; shift 2 ;;
+    --alert-email) ALERT_EMAIL="${2:?--alert-email needs a value}"; shift 2 ;;
+    --source-cidr) SOURCE_CIDR="${2?--source-cidr needs a value}"; shift 2 ;;
+    --dns-zone) DNS_ZONE="${2:?--dns-zone needs a value}"; shift 2 ;;
+    --github-repository) REPOSITORY="${2:?--github-repository needs a value}"; shift 2 ;;
+    --transfer-certificate) TRANSFER_CERTIFICATE="${2:?--transfer-certificate needs a value}"; shift 2 ;;
+    --resume) RESUME="yes"; shift ;;
+    --new-key) NEW_KEY="yes"; shift ;;
+    *) echo "Unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+case "$ACCOUNT" in
+  [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+  *) echo "--account is required: the twelve-digit account number" >&2; exit 2 ;;
+esac
+# The same rule as the Environment parameter of the template.
+[[ "$ENVIRONMENT" =~ ^[a-z][a-z0-9]{1,15}$ ]] ||
+  { echo "--environment must be 2 to 16 lowercase letters and digits, starting with a letter" >&2; exit 2; }
+DNS_ZONE=$(printf '%s' "${DNS_ZONE%.}" | tr '[:upper:]' '[:lower:]')
+if [ -n "${SOURCE_CIDR-}" ] && ! python3 -c 'import ipaddress, sys
+assert "/" in sys.argv[1]
+ipaddress.ip_network(sys.argv[1])' "$SOURCE_CIDR" 2>/dev/null; then
+  echo "--source-cidr must be an address range such as 203.0.113.7/32" >&2
+  exit 2
+fi
+PREFIX="trove-$ENVIRONMENT"
+STACK="$PREFIX-account-setup"
+USER_NAME="$PREFIX-operator"
+ROLE_NAME="$PREFIX-deployer"
+STOP_POLICY="$PREFIX-spend-stop"
+OUTPUT="$PREFIX-aws-credentials.pem"
+ROLE_ARN="arn:aws:iam::$ACCOUNT:role/$ROLE_NAME"
+STOP_ARN="arn:aws:iam::$ACCOUNT:policy/$STOP_POLICY"
+GITHUB_PROVIDER_ARN="arn:aws:iam::$ACCOUNT:oidc-provider/token.actions.githubusercontent.com"
+
+command -v aws >/dev/null || { echo "The AWS CLI is not installed" >&2; exit 1; }
+case "$(aws --version 2>&1)" in aws-cli/2.*) ;; *) echo "AWS CLI version 2 is required" >&2; exit 1 ;; esac
+command -v openssl >/dev/null || { echo "openssl is not installed" >&2; exit 1; }
+python3 -c "" 2>/dev/null || { echo "python3 is not installed" >&2; exit 1; }
+for FILE in account-setup.yaml spend_limit.py; do
+  [ -f "$HERE/$FILE" ] || { echo "$FILE is missing next to this script" >&2; exit 1; }
+done
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/trove-setup.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+export AWS_PAGER="" AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
+
+# The certificate of the transfer key in the operator Mac's Keychain, written
+# by create-transfer-key.sh. Its fingerprint is that of the key's public half,
+# which stays the same when create-transfer-key.sh writes a new certificate for
+# the same key.
+FINGERPRINT=""
+if [ -n "$TRANSFER_CERTIFICATE" ]; then
+  if ! openssl x509 -noout -in "$TRANSFER_CERTIFICATE" 2>/dev/null; then
+    echo "$TRANSFER_CERTIFICATE is not a certificate. Use the file that create-transfer-key.sh wrote on the operator Mac." >&2
+    exit 1
+  fi
+  cp "$TRANSFER_CERTIFICATE" "$WORK/transfer-cert.pem"
+  FINGERPRINT=$(openssl x509 -noout -pubkey -in "$WORK/transfer-cert.pem" | openssl pkey -pubin -outform DER | openssl dgst -sha256)
+  FINGERPRINT="SHA-256 ${FINGERPRINT##*= }"
+fi
+
+IDENTITY=$(aws sts get-caller-identity --query '[Account, Arn]' --output text) ||
+  { echo "The AWS CLI is not signed in; run: aws login" >&2; exit 1; }
+SIGNED_IN=$(echo "$IDENTITY" | cut -f1)
+CALLER=$(echo "$IDENTITY" | cut -f2)
+if [ "$SIGNED_IN" != "$ACCOUNT" ]; then
+  echo "The AWS CLI is signed in to account $SIGNED_IN, not $ACCOUNT. Nothing was changed." >&2
+  exit 1
+fi
+
+# Preflight. The account belongs to an organization whose policies can refuse
+# calls that an administrator is otherwise allowed to make. These calls only
+# read. What the organization refuses to create shows when the stack is
+# deployed, and is then printed with the resource and the reason.
+REFUSED="no"
+probe() {
+  local LABEL="$1"
+  shift
+  if ! "$@" >"$WORK/probe.out" 2>"$WORK/probe.err"; then
+    REFUSED="yes"
+    echo "Refused: $LABEL" >&2
+    sed 's/^/  /' "$WORK/probe.err" >&2
+  fi
+}
+# Counts the entries of the JSON list a probe printed.
+count() {
+  python3 -c 'import json, sys
+print(len(json.load(open(sys.argv[1]))))' "$WORK/probe.out" 2>/dev/null || echo "unknown"
+}
+
+STACK_STATUS=""
+if aws cloudformation describe-stacks --stack-name "$STACK" --output json >"$WORK/stack.json" 2>"$WORK/probe.err"; then
+  STACK_STATUS=$(python3 -c 'import json, sys
+print(json.load(open(sys.argv[1]))["Stacks"][0]["StackStatus"])' "$WORK/stack.json")
+elif ! grep -q "does not exist" "$WORK/probe.err"; then
+  REFUSED="yes"
+  echo "Refused: reading CloudFormation stacks in $REGION" >&2
+  sed 's/^/  /' "$WORK/probe.err" >&2
+fi
+# A stack whose first creation failed or never started holds nothing that is in
+# use. It cannot be updated, so it is deleted before the deployment and treated
+# as absent until then. A hosted zone it created is kept and found again below.
+EMPTY_STACK=""
+case "$STACK_STATUS" in
+  ROLLBACK_COMPLETE|REVIEW_IN_PROGRESS)
+    EMPTY_STACK="$STACK_STATUS"
+    STACK_STATUS="" ;;
+  ROLLBACK_FAILED|UPDATE_ROLLBACK_FAILED)
+    echo "The stack $STACK is in $STACK_STATUS: a change failed and CloudFormation could not undo it." >&2
+    echo "Look at its events for the resource that blocks the rollback. After fixing that, continue the rollback" >&2
+    echo "(UPDATE_ROLLBACK_FAILED) or delete the stack (ROLLBACK_FAILED), and run this script again:" >&2
+    echo "  aws cloudformation describe-stack-events --region $REGION --stack-name $STACK" >&2
+    echo "  aws cloudformation continue-update-rollback --region $REGION --stack-name $STACK" >&2
+    exit 1 ;;
+  DELETE_FAILED)
+    echo "The stack $STACK is in DELETE_FAILED: a deletion was started and could not finish." >&2
+    echo "Look at its events, remove what blocks it, delete the stack, and run this script again:" >&2
+    echo "  aws cloudformation describe-stack-events --region $REGION --stack-name $STACK" >&2
+    exit 1 ;;
+  *IN_PROGRESS)
+    echo "The stack $STACK is changing ($STACK_STATUS). Run this script again when that has finished." >&2
+    exit 1 ;;
+esac
+# An account holds one environment, and IAM names are global. A deployment role
+# of another environment, or this environment's role without a stack in this
+# region, means the account is already set up differently.
+if [ -z "$STACK_STATUS" ] && [ -z "$EMPTY_STACK" ] && [ "$REFUSED" = "no" ]; then
+  probe "listing IAM roles" aws iam list-roles --output text \
+    --query "Roles[?starts_with(RoleName, 'trove-') && ends_with(RoleName, '-deployer')].RoleName"
+  for EXISTING in $(tr '\t' ' ' <"$WORK/probe.out"); do
+    if [ "$EXISTING" = "$ROLE_NAME" ]; then
+      echo "The role $ROLE_NAME exists, but $REGION has no stack $STACK." >&2
+      echo "The environment was set up in another region. Use that --region, or delete that stack first." >&2
+    else
+      echo "This account already holds another environment: the role $EXISTING exists." >&2
+      echo "An account holds one environment. Use that --environment, or a separate account for $ENVIRONMENT." >&2
+    fi
+    exit 1
+  done
+fi
+
+# Prints a parameter of the previous run, or nothing.
+previous() {
+  [ -n "$STACK_STATUS" ] || return 0
+  python3 -c 'import json, sys
+parameters = json.load(open(sys.argv[1]))["Stacks"][0].get("Parameters", [])
+print(next((p["ParameterValue"] for p in parameters if p["ParameterKey"] == sys.argv[2]), ""))' "$WORK/stack.json" "$1"
+}
+# Sets OWNED to the id of a resource the stack created, or to nothing. What
+# exists in the account without belonging to the stack is passed to the stack
+# to be used. Any failure other than "does not exist" stops the run: taking a
+# resource of the stack for a foreign one would make the stack delete it.
+owned() {
+  OWNED=""
+  [ -n "$STACK_STATUS" ] || return 0
+  if ! OWNED=$(aws cloudformation describe-stack-resource --stack-name "$STACK" --logical-resource-id "$1" \
+      --query StackResourceDetail.PhysicalResourceId --output text 2>"$WORK/probe.err"); then
+    OWNED=""
+    if ! grep -q "does not exist" "$WORK/probe.err"; then
+      echo "The stack's resource $1 could not be read. Nothing was changed; run this script again." >&2
+      sed 's/^/  /' "$WORK/probe.err" >&2
+      exit 1
+    fi
+  fi
+}
+# With cli_history enabled, the AWS CLI records the responses of its calls,
+# which would include the new access key, in ~/.aws/cli/history.
+history_is_off() {
+  [ "$(aws configure get cli_history 2>/dev/null || true)" != "enabled" ] && return 0
+  echo "The AWS CLI setting cli_history is enabled, so the CLI would record the new access key on this machine." >&2
+  echo "Turn it off and run this script again:  aws configure set cli_history disabled" >&2
+  return 1
+}
+# Explains that a new access key needs the transfer certificate.
+certificate_is_given() {
+  [ -z "$FINGERPRINT" ] || return 0
+  echo "A new access key for the operator is encrypted to the transfer key. Pass the certificate that" >&2
+  echo "create-transfer-key.sh wrote on the operator Mac with --transfer-certificate FILE." >&2
+  return 1
+}
+if [ "$NEW_KEY" = "yes" ] || [ -z "$STACK_STATUS" ]; then
+  certificate_is_given || exit 1
+  history_is_off || exit 1
+fi
+PREVIOUS_BUDGET=$(previous Budget)
+BUDGET=${BUDGET:-${PREVIOUS_BUDGET:-500}}
+DAILY_ALERT=${DAILY_ALERT:-$(previous DailyAlert)}
+DAILY_ALERT=${DAILY_ALERT:-25}
+ALERT_EMAIL=${ALERT_EMAIL:-$(previous AlertEmail)}
+SOURCE_CIDR=${SOURCE_CIDR-$(previous SourceCidr)}
+REPOSITORY=${REPOSITORY:-$(previous GitHubRepository)}
+REPOSITORY=${REPOSITORY:-SchmiedmayerLab/Trove}
+PREVIOUS_ZONE=$(previous DnsZone)
+DNS_ZONE=${DNS_ZONE:-$PREVIOUS_ZONE}
+for NUMBER in "$BUDGET" "$DAILY_ALERT" "${PREVIOUS_BUDGET:-0}"; do
+  case "$NUMBER" in ''|*[!0-9]*) echo "--budget and --daily-alert must be whole numbers of USD" >&2; exit 2 ;; esac
+done
+if [ "$BUDGET" -eq 0 ] || [ "$DAILY_ALERT" -eq 0 ]; then
+  echo "--budget and --daily-alert must be above zero" >&2
+  exit 2
+fi
+[ -n "$ALERT_EMAIL" ] || { echo "--alert-email is required" >&2; exit 2; }
+if [ -n "$PREVIOUS_ZONE" ] && [ "$DNS_ZONE" != "$PREVIOUS_ZONE" ]; then
+  echo "The stack already uses the hosted zone $PREVIOUS_ZONE; it cannot be changed to another one." >&2
+  exit 2
+fi
+[ "$BUDGET" -gt "${PREVIOUS_BUDGET:-$BUDGET}" ] && RESUME="yes"
+
+probe "reading the IAM account summary" aws iam get-account-summary
+probe "listing availability zones in $REGION; the region may not be allowed" aws ec2 describe-availability-zones
+probe "listing running instances in $REGION" aws ec2 describe-instances --output json \
+  --filters Name=instance-state-name,Values=running --query 'Reservations[].Instances[].InstanceId'
+INSTANCES=$(count)
+probe "listing EKS clusters in $REGION" aws eks list-clusters --output json --query clusters
+CLUSTERS=$(count)
+probe "listing Lambda functions in $REGION" aws lambda list-functions --max-items 1
+probe "listing SNS topics in $REGION" aws sns list-topics
+probe "reading budgets; the organization may not share billing data with this account" \
+  aws budgets describe-budgets --account-id "$ACCOUNT" --max-results 1
+# An account can have one service-level anomaly monitor. One that already exists is used.
+probe "reading cost anomaly monitors; Cost Explorer may not be enabled for this account" \
+  aws ce get-anomaly-monitors --output text --query \
+  "AnomalyMonitors[?MonitorType=='DIMENSIONAL' && MonitorDimension=='SERVICE' && MonitorName!='$PREFIX-services'].MonitorArn | [0]"
+ANOMALY_MONITOR=$(cat "$WORK/probe.out")
+[ "$ANOMALY_MONITOR" = "None" ] && ANOMALY_MONITOR=""
+# An account can have one OIDC provider for GitHub Actions.
+probe "listing IAM OIDC providers" aws iam list-open-id-connect-providers --output text \
+  --query "OpenIDConnectProviderList[?Arn=='$GITHUB_PROVIDER_ARN'].Arn"
+GITHUB_PROVIDER=$(cat "$WORK/probe.out")
+owned GitHubProvider
+[ -z "$OWNED" ] || GITHUB_PROVIDER=""
+if [ -n "$GITHUB_PROVIDER" ]; then
+  probe "reading the existing OIDC provider for GitHub Actions" aws iam get-open-id-connect-provider \
+    --open-id-connect-provider-arn "$GITHUB_PROVIDER" --query ClientIDList --output text
+  if [ "$REFUSED" = "no" ] && ! tr '\t' '\n' <"$WORK/probe.out" | grep -qx sts.amazonaws.com; then
+    echo "The existing OIDC provider for GitHub Actions does not list the audience sts.amazonaws.com. Add it first:" >&2
+    echo "  aws iam add-client-id-to-open-id-connect-provider --open-id-connect-provider-arn $GITHUB_PROVIDER --client-id sts.amazonaws.com" >&2
+    exit 1
+  fi
+fi
+# A second public zone of the same name is never created. The zones are looked
+# up by name whatever the state of the stack, because a zone outlives the stack
+# that created it, also when a first run failed. One that the stack does not
+# hold is passed to the stack to be used.
+ZONE_ID=""
+if [ -n "$DNS_ZONE" ]; then
+  probe "listing Route 53 hosted zones" aws route53 list-hosted-zones-by-name --dns-name "$DNS_ZONE." --output text \
+    --query "HostedZones[?Name=='$DNS_ZONE.' && !Config.PrivateZone].Id"
+  ZONE_ID=$(tr '\t' ' ' <"$WORK/probe.out" | sed 's|/hostedzone/||g')
+  case "$ZONE_ID" in
+    *" "*)
+      echo "More than one public hosted zone is named $DNS_ZONE: $ZONE_ID." >&2
+      echo "Keep the delegated one and delete the others; then run this script again." >&2
+      exit 1 ;;
+  esac
+  owned Zone
+  [ -z "$ZONE_ID" ] || [ "$OWNED" != "$ZONE_ID" ] || ZONE_ID=""
+fi
+if [ "$REFUSED" = "yes" ]; then
+  echo "The account refuses calls the setup needs; report the messages above. Nothing was changed." >&2
+  exit 1
+fi
+
+if [ -n "$FINGERPRINT" ]; then
+  echo "Transfer key:      $FINGERPRINT"
+  echo "                   compare with the output of create-transfer-key.sh"
+else
+  echo "Transfer key:      not given"
+fi
+echo "Signed in as:      $CALLER"
+echo "Account:           $ACCOUNT"
+echo "Environment:       $ENVIRONMENT"
+echo "Region:            $REGION"
+echo "Stack:             $STACK (${STACK_STATUS:-will be created})"
+[ -z "$EMPTY_STACK" ] || echo "                   the empty stack left in $EMPTY_STACK is deleted first"
+# The spend limit acts on everything in the region, so show what is there.
+echo "Running instances: $INSTANCES"
+echo "EKS clusters:      $CLUSTERS"
+echo "Operator user:     $USER_NAME"
+echo "Deployment role:   $ROLE_NAME, assumable from ${SOURCE_CIDR:-any address}"
+echo "GitHub role:       $PREFIX-github-deploy, for $REPOSITORY in the GitHub environment $ENVIRONMENT"
+[ -z "$GITHUB_PROVIDER" ] || echo "                   the existing OIDC provider for GitHub Actions is used"
+echo "Spend limit:       $BUDGET USD per month; stage 1 at $((BUDGET * 80 / 100)) USD, stage 2 at $((BUDGET * 90 / 100)) USD"
+echo "Alert emails:      $ALERT_EMAIL; daily alert above $DAILY_ALERT USD"
+if [ -z "$DNS_ZONE" ]; then
+  echo "Hosted zone:       none"
+elif [ -n "$ZONE_ID" ]; then
+  echo "Hosted zone:       $DNS_ZONE, the existing zone $ZONE_ID is used"
+else
+  echo "Hosted zone:       $DNS_ZONE, created or kept by the stack"
+fi
+[ -z "$ANOMALY_MONITOR" ] || echo "Anomaly monitor:   the existing service monitor is used"
+[ "$RESUME" = "no" ] || echo "Resume:            the deployment role may create and change resources again"
+printf "Continue? [y/N] "
+read -r ANSWER
+[ "$ANSWER" = "y" ] || { echo "Stopped; nothing changed."; exit 0; }
+
+if [ -n "$EMPTY_STACK" ]; then
+  echo "Removing the empty stack left in $EMPTY_STACK."
+  aws cloudformation delete-stack --stack-name "$STACK"
+  aws cloudformation wait stack-delete-complete --stack-name "$STACK"
+fi
+
+python3 - "$HERE/account-setup.yaml" "$HERE/spend_limit.py" "$WORK" \
+  "Environment=$ENVIRONMENT" "Budget=$BUDGET" "DailyAlert=$DAILY_ALERT" "AlertEmail=$ALERT_EMAIL" \
+  "SourceCidr=$SOURCE_CIDR" "DnsZone=$DNS_ZONE" "DnsZoneId=$ZONE_ID" "GitHubRepository=$REPOSITORY" \
+  "GitHubProviderArn=$GITHUB_PROVIDER" "AnomalyMonitorArn=$ANOMALY_MONITOR" <<'PY'
+import json, sys
+template, source = (open(path).read() for path in sys.argv[1:3])
+marker = "          # SPEND_LIMIT_SOURCE\n"
+assert template.count(marker) == 1, "account-setup.yaml has no place for the function source"
+body = "".join(("          " + line).rstrip() + "\n" for line in source.splitlines())
+# CloudFormation takes 51,200 bytes without an S3 bucket, so the template's
+# comment lines stay in the file and are not sent.
+parts = ["".join(line for line in part.splitlines(True) if not line.lstrip().startswith("#"))
+         for part in template.split(marker)]
+open(sys.argv[3] + "/template.yaml", "w").write(body.join(parts))
+pairs = (argument.split("=", 1) for argument in sys.argv[4:])
+json.dump([{"ParameterKey": key, "ParameterValue": value} for key, value in pairs],
+          open(sys.argv[3] + "/parameters.json", "w"))
+PY
+
+echo "Deploying the stack; this takes a few minutes."
+if ! aws cloudformation deploy --stack-name "$STACK" --template-file "$WORK/template.yaml" \
+    --parameter-overrides "file://$WORK/parameters.json" --capabilities CAPABILITY_NAMED_IAM \
+    --no-fail-on-empty-changeset; then
+  echo "The stack was not deployed. Latest failures, with the resource and what was refused:" >&2
+  aws cloudformation describe-stack-events --stack-name "$STACK" --max-items 60 --output text --query \
+    "StackEvents[?ends_with(ResourceStatus, 'FAILED')].[LogicalResourceId, ResourceType, ResourceStatusReason]" >&2 || true
+  if [ -n "$STACK_STATUS" ]; then
+    echo "The update was rolled back. The previous setup, with its spend limit of ${PREVIOUS_BUDGET:-?} USD, is still in place." >&2
+  else
+    echo "THE SPEND LIMIT IS NOT ACTIVE." >&2
+  fi
+  echo "Report the messages above; the script can be run again." >&2
+  exit 1
+fi
+
+STOPPED=$(aws iam list-attached-role-policies --role-name "$ROLE_NAME" --output text \
+  --query "AttachedPolicies[?PolicyName=='$STOP_POLICY'].PolicyName")
+if [ -n "$STOPPED" ] && [ "$RESUME" = "yes" ]; then
+  aws iam detach-role-policy --role-name "$ROLE_NAME" --policy-arn "$STOP_ARN"
+  STOPPED=""
+  echo "Detached $STOP_POLICY from $ROLE_NAME. Node groups stay at zero until they are scaled up."
+fi
+# The spend limit also set the deploy function's reserved concurrency to zero.
+# Nothing else sets one: the deployment role is denied concurrency changes, so
+# the function's OpenTofu resource does not manage a reserved concurrency.
+if [ "$RESUME" = "yes" ] && [ "$(aws lambda get-function-concurrency --function-name "$PREFIX-deploy" \
+    --query ReservedConcurrentExecutions --output text 2>/dev/null)" = "0" ]; then
+  aws lambda delete-function-concurrency --function-name "$PREFIX-deploy"
+  echo "The function $PREFIX-deploy can be invoked again."
+fi
+
+# The last lines of the run state what exists and what to do next.
+finish() {
+  echo
+  echo "Account $ACCOUNT, environment $ENVIRONMENT, region $REGION, stack $STACK:"
+  echo "  Operator user:    $USER_NAME, may only assume the deployment role"
+  echo "  Deployment role:  $ROLE_ARN"
+  echo "  GitHub role:      arn:aws:iam::$ACCOUNT:role/$PREFIX-github-deploy"
+  echo "                    for $REPOSITORY, GitHub environment $ENVIRONMENT; invokes the function $PREFIX-deploy"
+  echo "  Budget:           $BUDGET USD per month, alerts to $ALERT_EMAIL"
+  echo "  Spend limit:      stage 1 at $((BUDGET * 80 / 100)) USD, stage 2 at $((BUDGET * 90 / 100)) USD, function $PREFIX-spend-limit"
+  echo "                    $ALERT_EMAIL must confirm the subscription to its reports once"
+  if [ -n "$DNS_ZONE" ]; then
+    ZONE_ID=$(aws cloudformation describe-stacks --stack-name "$STACK" --output text \
+      --query "Stacks[0].Outputs[?OutputKey=='ZoneId'].OutputValue")
+    echo "  Hosted zone:      $DNS_ZONE ($ZONE_ID); request a delegation to these name servers:"
+    aws route53 get-hosted-zone --id "$ZONE_ID" --query DelegationSet.NameServers --output text |
+      tr '\t' '\n' | sed 's/^/                    /'
+  fi
+  if [ -n "$STOPPED" ]; then
+    echo "  THE SPEND LIMIT HAS ACTED: the deployment role can only read and remove."
+    echo "  Run again with --resume or a higher --budget to lift that."
+  fi
+  exit 0
+}
+
+OLD_KEYS=$(aws iam list-access-keys --user-name "$USER_NAME" --query 'AccessKeyMetadata[].AccessKeyId' --output text)
+if [ -n "$OLD_KEYS" ] && [ "$NEW_KEY" != "yes" ]; then
+  echo
+  echo "The operator already has an access key; none was created. Run again with --new-key to replace it."
+  finish
+fi
+[ ! -e "$OUTPUT" ] || { echo "$OUTPUT already exists; move it away first" >&2; exit 1; }
+certificate_is_given || exit 1
+history_is_off || exit 1
+
+# A user can have two keys. A second one is what an interrupted run leaves
+# behind. A key that was never used is in nobody's hands, so it is the one to
+# remove; if that does not single out one key, the choice is left to a person.
+# shellcheck disable=SC2086
+set -- $OLD_KEYS
+if [ $# -ge 2 ]; then
+  UNUSED=""
+  for KEY in "$@"; do
+    if [ "$(aws iam get-access-key-last-used --access-key-id "$KEY" --query AccessKeyLastUsed.LastUsedDate --output text)" = "None" ]; then
+      UNUSED="$UNUSED $KEY"
+    fi
+  done
+  # shellcheck disable=SC2086
+  set -- $UNUSED
+  if [ $# -ne 1 ]; then
+    echo "The operator has two access keys ($OLD_KEYS) and it is not clear which one is in use." >&2
+    echo "Delete the one that is not on the operator Mac, then run this script again:" >&2
+    echo "  aws iam delete-access-key --user-name $USER_NAME --access-key-id KEY_ID" >&2
+    exit 1
+  fi
+  echo "The operator has two access keys. Deleting $1, which was never used."
+  aws iam delete-access-key --user-name "$USER_NAME" --access-key-id "$1"
+  OLD_KEYS=$(echo " $OLD_KEYS " | tr '\t' ' ' | sed "s/ $1 / /")
+fi
+
+echo "Creating and encrypting the operator's access key for the transfer key"
+echo "  $FINGERPRINT"
+# The key goes from the AWS CLI through python into openssl without touching
+# the disk. Python passes the credentials on and writes only the key's id to
+# file descriptor 3, which is needed to delete the key if a later step fails.
+CREDENTIALS='import json, os, sys
+try:
+    key = json.load(sys.stdin)["AccessKey"]
+except ValueError:
+    sys.exit(1)  # The AWS CLI printed why no key was created.
+os.write(3, key["AccessKeyId"].encode())
+json.dump({"type": "trove-aws-operator", "environment": sys.argv[4], "account": sys.argv[1],
+           "user": key["UserName"], "role_arn": sys.argv[2], "region": sys.argv[3],
+           "access_key_id": key["AccessKeyId"], "secret_access_key": key["SecretAccessKey"]}, sys.stdout)'
+if ! NEW_KEY_ID=$({ aws iam create-access-key --user-name "$USER_NAME" --output json |
+    python3 -c "$CREDENTIALS" "$ACCOUNT" "$ROLE_ARN" "$REGION" "$ENVIRONMENT" |
+    openssl smime -encrypt -aes256 -binary -outform PEM -out "$WORK/out.pem" "$WORK/transfer-cert.pem"; } 3>&1) ||
+    ! { cp "$WORK/out.pem" "$OUTPUT" && chmod 644 "$OUTPUT"; }; then
+  if [ -n "$NEW_KEY_ID" ]; then
+    # Without this, the next run would meet the limit of two keys per user.
+    aws iam delete-access-key --user-name "$USER_NAME" --access-key-id "$NEW_KEY_ID"
+    echo "The key could not be encrypted and was deleted again. The existing key is unchanged." >&2
+  else
+    echo "Key creation failed. An organization policy may forbid access keys, or the user already has two; report the message above." >&2
+  fi
+  exit 1
+fi
+for KEY in $OLD_KEYS; do
+  aws iam delete-access-key --user-name "$USER_NAME" --access-key-id "$KEY"
+done
+
+echo
+echo "Done. Send $(pwd)/$OUTPUT to the operator Mac and run there:"
+echo "  ./import-credentials.sh $OUTPUT && TROVE_ENVIRONMENT=$ENVIRONMENT ./verify-credentials.sh"
+echo "The unencrypted key was never written to this machine's disk."
+finish

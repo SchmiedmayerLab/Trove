@@ -1,0 +1,989 @@
+#
+# This source file is part of the Trove open-source project
+#
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+#
+# SPDX-License-Identifier: MIT
+#
+
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Trove account setup for one environment: operator user, deployment role with
+  guardrails, GitHub deployment role, budgets, staged spend limit and cost
+  anomaly alerts. Deployed by setup-account.sh, which inserts spend_limit.py as
+  the function source. Deleting the stack removes everything it created except
+  the hosted zone.
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    AllowedPattern: '[a-z][a-z0-9]{1,15}'
+    Description: Every name the stack creates starts with trove-<environment>-.
+  Budget:
+    Type: Number
+    MinValue: 1
+    Description: Monthly spend limit in USD for the whole account.
+  DailyAlert:
+    Type: Number
+    MinValue: 1
+    Description: Daily cost in USD above which an email is sent.
+  AlertEmail:
+    Type: String
+    AllowedPattern: '[^@\s]+@[^@\s]+'
+  SourceCidr:
+    Type: String
+    Default: ''
+    Description: Address range the deployment role may be assumed from. Empty for any.
+  DnsZone:
+    Type: String
+    Default: ''
+    Description: Name of the public hosted zone for the deployment. Empty for none.
+  DnsZoneId:
+    Type: String
+    Default: ''
+    Description: Id of an existing zone of that name. The stack creates the zone when this is empty.
+  GitHubRepository:
+    Type: String
+    Default: SchmiedmayerLab/Trove
+    AllowedPattern: '[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
+  GitHubProviderArn:
+    Type: String
+    Default: ''
+    Description: >-
+      Existing IAM OIDC provider for GitHub Actions. An account can have only
+      one, so the stack creates it only when this is empty.
+  AnomalyMonitorArn:
+    Type: String
+    Default: ''
+    Description: >-
+      Existing service-level cost anomaly monitor to subscribe to. An account
+      can have only one, so the stack creates it only when this is empty.
+
+Conditions:
+  HasSourceCidr: !Not [!Equals [!Ref SourceCidr, '']]
+  HasDnsZone: !Not [!Equals [!Ref DnsZone, '']]
+  CreateZone: !And [!Condition HasDnsZone, !Equals [!Ref DnsZoneId, '']]
+  CreateGitHubProvider: !Equals [!Ref GitHubProviderArn, '']
+  CreateAnomalyMonitor: !Equals [!Ref AnomalyMonitorArn, '']
+
+Resources:
+  # Operator identity. Its access key is created by the setup script, outside
+  # the stack, so the secret never appears in the stack.
+  Operator:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: !Sub trove-${Environment}-operator
+      Policies:
+        - PolicyName: assume-deployer
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: sts:AssumeRole
+                Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/trove-${Environment}-deployer
+              # A role in the same account can name this user in its trust
+              # policy, which would be enough to assume it. The deployment
+              # role can write such trust policies, so every other role is
+              # denied here.
+              - Effect: Deny
+                Action:
+                  - sts:AssumeRole
+                  - sts:TagSession
+                  - sts:SetSourceIdentity
+                NotResource: !Sub arn:aws:iam::${AWS::AccountId}:role/trove-${Environment}-deployer
+
+  # The source address condition applies to assuming the role. A session that
+  # was issued stays valid for its hour from any address.
+  Deployer:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub trove-${Environment}-deployer
+      Description: Provisions and operates the Trove deployment.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !GetAtt Operator.Arn
+            Action: sts:AssumeRole
+            Condition: !If
+              - HasSourceCidr
+              - IpAddress:
+                  aws:SourceIp: !Ref SourceCidr
+              - !Ref AWS::NoValue
+      ManagedPolicyArns:
+        - !Ref Boundary
+        - !Ref DeployerAccess
+
+  # The services a Trove deployment uses, and the guardrails. Attached to the
+  # deployment role and required as the permission boundary of every role the
+  # deployment role creates, so those roles, including the role of the deploy
+  # function and the roles of workloads in the cluster, can never do more than
+  # this. It allows no IAM changes and no Lambda, and it denies assuming a
+  # role, so neither the deployment role nor a role it created can move on to
+  # another role. Workloads receive their roles through the cluster's identity
+  # provider, which this does not affect.
+  #
+  # Residual: IAM cannot restrict the trust policy of a role. The deployment
+  # role can create a trove-<environment>- role that an AWS service or a
+  # principal outside the account may assume. That principal can then do what
+  # this policy allows: use the listed services in the one region. It cannot
+  # change IAM, touch what the stack created, or lift a spend stop for the
+  # deployment role.
+  Boundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub trove-${Environment}-boundary
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: Services
+            Effect: Allow
+            Action:
+              - ec2:*
+              - eks:*
+              - eks-auth:AssumeRoleForPodIdentity
+              - elasticloadbalancing:*
+              - autoscaling:*
+              - s3:*
+              - secretsmanager:*
+              - kms:*
+              - logs:*
+              - ecr:GetAuthorizationToken
+              - ecr:BatchCheckLayerAvailability
+              - ecr:GetDownloadUrlForLayer
+              - ecr:BatchGetImage
+              - ecr:Describe*
+              - ecr:List*
+              - sts:GetCallerIdentity
+              - sts:DecodeAuthorizationMessage
+              - route53:GetChange
+              - route53:ListHostedZones
+              - route53:ListHostedZonesByName
+              # Lets the Session Manager agent on an instance register.
+              - ssm:UpdateInstanceInformation
+              - ssmmessages:*
+            Resource: '*'
+          # Records for the deployment and for certificate validation by DNS.
+          - !If
+            - HasDnsZone
+            - Sid: RecordsInOneZone
+              Effect: Allow
+              Action:
+                - route53:GetHostedZone
+                - route53:ListResourceRecordSets
+                - route53:ListTagsForResource
+                - route53:ChangeResourceRecordSets
+              Resource: !Sub
+                - arn:aws:route53:::hostedzone/${Id}
+                - Id: !If [CreateZone, !Ref Zone, !Ref DnsZoneId]
+            - !Ref AWS::NoValue
+          - Sid: PublicParameters
+            Effect: Allow
+            Action: ssm:GetParameter*
+            Resource: arn:aws:ssm:*::parameter/aws/service/*
+          # Service-linked roles have names chosen by AWS and no boundary.
+          - Sid: ServiceLinkedRoles
+            Effect: Allow
+            Action: iam:CreateServiceLinkedRole
+            Resource: arn:aws:iam::*:role/aws-service-role/*
+            Condition:
+              StringEquals:
+                iam:AWSServiceName:
+                  - eks.amazonaws.com
+                  - eks-nodegroup.amazonaws.com
+                  - elasticloadbalancing.amazonaws.com
+                  - autoscaling.amazonaws.com
+          - Sid: OneRegion
+            Effect: Deny
+            NotAction:
+              - iam:*
+              - sts:*
+              - route53:*
+              - budgets:*
+              - ce:*
+              - s3:ListAllMyBuckets
+              - s3:GetBucketLocation
+            Resource: '*'
+            Condition:
+              StringNotEquals:
+                aws:RequestedRegion: !Ref AWS::Region
+          # Everything the stack itself created can be read, at most. The names
+          # of these resources also start with trove-<environment>-.
+          - Sid: SetupIsReadOnly
+            Effect: Deny
+            NotAction:
+              - iam:Get*
+              - iam:List*
+              - logs:Describe*
+              - logs:Get*
+              - logs:FilterLogEvents
+            Resource:
+              - !Sub arn:aws:iam::${AWS::AccountId}:user/trove-${Environment}-operator
+              - !Sub arn:aws:iam::${AWS::AccountId}:role/trove-${Environment}-deployer
+              - !Sub arn:aws:iam::${AWS::AccountId}:role/trove-${Environment}-spend-limit
+              - !Sub arn:aws:iam::${AWS::AccountId}:role/trove-${Environment}-github-deploy
+              - !Sub arn:aws:iam::${AWS::AccountId}:policy/trove-${Environment}-boundary
+              - !Sub arn:aws:iam::${AWS::AccountId}:policy/trove-${Environment}-deployer
+              - !Sub arn:aws:iam::${AWS::AccountId}:policy/trove-${Environment}-spend-stop
+              - !Sub arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+              - !Sub arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/trove-${Environment}-spend-limit*
+              - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:trove-${Environment}-spend-limit*
+              - !Sub arn:aws:sns:${AWS::Region}:${AWS::AccountId}:trove-${Environment}-spend-*
+              - !Sub arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/trove-${Environment}-account-setup/*
+          - Sid: NoRoleAssumption
+            Effect: Deny
+            Action:
+              - sts:AssumeRole
+              - sts:TagSession
+              - sts:SetSourceIdentity
+            Resource: '*'
+          # Only the spend limit sets the concurrency of the deploy function,
+          # and only the setup script removes it again.
+          - Sid: NoConcurrencyChanges
+            Effect: Deny
+            Action:
+              - lambda:PutFunctionConcurrency
+              - lambda:DeleteFunctionConcurrency
+              - lambda:PutProvisionedConcurrencyConfig
+            Resource: '*'
+          # Records can be changed. Zones cannot be created, deleted or changed.
+          - Sid: DnsRecordsOnly
+            Effect: Deny
+            NotAction:
+              - route53:Get*
+              - route53:List*
+              - route53:ChangeResourceRecordSets
+            Resource: arn:aws:route53:::*
+          - Sid: NoUsersCredentialsOrBoundaryRemoval
+            Effect: Deny
+            Action:
+              - iam:CreateUser
+              - iam:DeleteUser
+              - iam:UpdateUser
+              - iam:*UserPolicy
+              - iam:*UserPermissionsBoundary
+              - iam:*AccessKey*
+              - iam:*LoginProfile
+              - iam:*Group*
+              - iam:*MFADevice*
+              - iam:*SSHPublicKey
+              - iam:*ServiceSpecificCredential
+              - iam:*SigningCertificate
+              - iam:*SAMLProvider
+              - iam:*AccountPasswordPolicy
+              - iam:*AccountAlias
+              - iam:DeleteRolePermissionsBoundary
+            Resource: '*'
+          - Sid: NoAccountOrBillingChanges
+            Effect: Deny
+            Action:
+              - account:*
+              - organizations:*
+              - billing:*
+              - payments:*
+              - invoicing:*
+              - tax:*
+              - purchase-orders:*
+              - aws-portal:*
+              - savingsplans:*
+              - servicequotas:Request*
+              - budgets:Create*
+              - budgets:Modify*
+              - budgets:Update*
+              - budgets:Delete*
+              - budgets:Execute*
+              - ce:Create*
+              - ce:Update*
+              - ce:Delete*
+              - ce:Start*
+              # Account-wide settings of the region.
+              - s3:PutAccountPublicAccessBlock
+              - ec2:Disable*BlockPublicAccess
+              - ec2:DisableEbsEncryptionByDefault
+              - ec2:EnableSerialConsoleAccess
+            Resource: '*'
+          - Sid: NoExpensiveUnrelatedServices
+            Effect: Deny
+            Action:
+              - sagemaker:*
+              - bedrock:*
+              - redshift:*
+              - redshift-serverless:*
+              - elasticmapreduce:*
+              - emr-serverless:*
+              - emr-containers:*
+              - rds:*
+              - es:*
+              - aoss:*
+              - elasticache:*
+              - memorydb:*
+              - kafka:*
+              - glue:*
+              - fsx:*
+              - workspaces:*
+              - lightsail:*
+              - shield:*
+              - globalaccelerator:*
+              - directconnect:*
+              - outposts:*
+              - snowball:*
+              - route53domains:*
+              - aws-marketplace:*
+              - ec2:Purchase*
+              - ec2:*ReservedInstances*
+              - ec2:CreateCapacityReservation*
+              - ec2:AllocateHosts
+              - ec2:CreateTransitGateway*
+              - ec2:CreateVpnConnection
+              - ec2:CreateClientVpnEndpoint
+              - ec2:RequestSpotInstances
+              - ec2:RequestSpotFleet
+              - eks:*EksAnywhereSubscription*
+              - eks:CreateCapability
+              # Pods on Fargate would keep running after the spend limit acted.
+              - eks:CreateFargateProfile
+              # Object Lock can make data impossible to delete for years.
+              - s3:PutBucketObjectLockConfiguration
+              - s3:PutObjectRetention
+              - s3:PutObjectLegalHold
+            Resource: '*'
+          # The spend limit cannot stop nodes that EKS Auto Mode manages.
+          - Sid: NoAutoMode
+            Effect: Deny
+            Action:
+              - eks:CreateCluster
+              - eks:UpdateClusterConfig
+            Resource: '*'
+            Condition:
+              Bool:
+                eks:computeConfigEnabled: 'true'
+          # Extended support costs six times the standard cluster fee, and a
+          # cluster is created with it unless standard support is requested.
+          # The provisioned control plane tiers are billed by the hour.
+          - Sid: NoExtendedSupport
+            Effect: Deny
+            Action:
+              - eks:CreateCluster
+              - eks:UpdateClusterConfig
+            Resource: '*'
+            Condition:
+              StringEqualsIgnoreCase:
+                eks:supportType: EXTENDED
+          - Sid: SupportTypeIsStated
+            Effect: Deny
+            Action: eks:CreateCluster
+            Resource: '*'
+            Condition:
+              'Null':
+                eks:supportType: 'true'
+          - Sid: NoProvisionedControlPlane
+            Effect: Deny
+            Action:
+              - eks:CreateCluster
+              - eks:UpdateClusterConfig
+            Resource: '*'
+            Condition:
+              'Null':
+                eks:controlPlaneScalingTier: 'false'
+              StringNotEqualsIgnoreCase:
+                eks:controlPlaneScalingTier: standard
+          # Covers launches by the role itself, like the instance type rule
+          # below. A managed node group with spot capacity or an Auto Scaling
+          # group with a spot launch template is launched by AWS services and
+          # is not covered.
+          - Sid: NoSpot
+            Effect: Deny
+            Action: ec2:RunInstances
+            Resource: arn:aws:ec2:*:*:instance/*
+            Condition:
+              StringEquals:
+                ec2:InstanceMarketType: spot
+          # ec2:InstanceType exists for RunInstances only. Instances of an EKS
+          # managed node group or of a plain Auto Scaling group are launched by
+          # AWS services and are not covered, and EKS has no condition key for
+          # node group instance types. A type change of a stopped instance is
+          # not covered either.
+          - Sid: NoAcceleratedMetalOrVeryLargeInstances
+            Effect: Deny
+            Action: ec2:RunInstances
+            Resource: arn:aws:ec2:*:*:instance/*
+            Condition:
+              StringLike:
+                ec2:InstanceType:
+                  - p*
+                  - g*
+                  - inf*
+                  - dl*
+                  - trn*
+                  - f*
+                  - vt*
+                  - hpc*
+                  - '*.metal*'
+                  - '*.??xlarge'
+                  - '*.???xlarge'
+
+  # What only the deployment role may do, on top of the boundary: manage roles
+  # and policies named trove-<environment>-, cluster identity providers, and
+  # the one function that GitHub invokes. IAM cannot restrict the trust policy
+  # of a role, so such a role can name any principal; the boundary limits what
+  # that role can do.
+  DeployerAccess:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub trove-${Environment}-deployer
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: ReadIdentityAndCosts
+            Effect: Allow
+            Action:
+              - iam:Get*
+              - iam:List*
+              - budgets:ViewBudget
+              - budgets:Describe*
+              - ce:Get*
+              - ce:Describe*
+              - ce:List*
+            Resource: '*'
+          - Sid: RolesWithBoundary
+            Effect: Allow
+            Action:
+              - iam:CreateRole
+              - iam:PutRolePermissionsBoundary
+              - iam:AttachRolePolicy
+              - iam:DetachRolePolicy
+              - iam:PutRolePolicy
+              - iam:DeleteRolePolicy
+            Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/trove-${Environment}-*
+            Condition:
+              StringEquals:
+                iam:PermissionsBoundary: !Sub arn:aws:iam::${AWS::AccountId}:policy/trove-${Environment}-boundary
+          - Sid: Roles
+            Effect: Allow
+            Action:
+              - iam:DeleteRole
+              - iam:TagRole
+              - iam:UntagRole
+              - iam:UpdateRole
+              - iam:UpdateRoleDescription
+              - iam:UpdateAssumeRolePolicy
+              - iam:PassRole
+            Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/trove-${Environment}-*
+          - Sid: Policies
+            Effect: Allow
+            Action:
+              - iam:CreatePolicy
+              - iam:DeletePolicy
+              - iam:CreatePolicyVersion
+              - iam:DeletePolicyVersion
+              - iam:SetDefaultPolicyVersion
+              - iam:TagPolicy
+              - iam:UntagPolicy
+            Resource: !Sub arn:aws:iam::${AWS::AccountId}:policy/trove-${Environment}-*
+          - Sid: ClusterIdentityProviders
+            Effect: Allow
+            Action:
+              - iam:CreateOpenIDConnectProvider
+              - iam:DeleteOpenIDConnectProvider
+              - iam:TagOpenIDConnectProvider
+              - iam:UntagOpenIDConnectProvider
+              - iam:UpdateOpenIDConnectProviderThumbprint
+              - iam:AddClientIDToOpenIDConnectProvider
+              - iam:RemoveClientIDFromOpenIDConnectProvider
+            Resource: !Sub arn:aws:iam::${AWS::AccountId}:oidc-provider/oidc.eks.${AWS::Region}.amazonaws.com/*
+          # Instance profiles for the one Session Manager instance. The role in
+          # a profile is one of the roles above, so it carries the boundary.
+          - Sid: InstanceProfiles
+            Effect: Allow
+            Action:
+              - iam:CreateInstanceProfile
+              - iam:DeleteInstanceProfile
+              - iam:AddRoleToInstanceProfile
+              - iam:RemoveRoleFromInstanceProfile
+              - iam:TagInstanceProfile
+              - iam:UntagInstanceProfile
+              - iam:GetInstanceProfile
+            Resource: !Sub arn:aws:iam::${AWS::AccountId}:instance-profile/trove-${Environment}-*
+          # Port forwarding through Session Manager, to reach a private
+          # Kubernetes API endpoint. The document check makes a session name
+          # one of the two documents, so a session without a document, which
+          # would be a shell, is refused. No Run Command.
+          - Sid: PortForwardingSessions
+            Effect: Allow
+            Action: ssm:StartSession
+            Resource:
+              - !Sub arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+              - !Sub arn:aws:ssm:${AWS::Region}::document/AWS-StartPortForwardingSession
+              - !Sub arn:aws:ssm:${AWS::Region}::document/AWS-StartPortForwardingSessionToRemoteHost
+            Condition:
+              BoolIfExists:
+                ssm:SessionDocumentAccessCheck: 'true'
+          - Sid: ListSessions
+            Effect: Allow
+            Action:
+              - ssm:DescribeSessions
+              - ssm:DescribeInstanceInformation
+            Resource: '*'
+          # A session carries the id of the role session that started it.
+          - Sid: OwnSessions
+            Effect: Allow
+            Action:
+              - ssm:TerminateSession
+              - ssm:ResumeSession
+            Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:session/*
+            Condition:
+              StringLike:
+                ssm:resourceTag/aws:ssmmessages:session-id: '${aws:userid}'
+          # The function runs with a role the deployment role passes to it,
+          # which can only be a role that carries the boundary. No permission
+          # to let other principals invoke it or on any other function, and
+          # none to change its concurrency: the function's OpenTofu resource
+          # must not set a reserved concurrency.
+          - Sid: DeployFunction
+            Effect: Allow
+            Action:
+              - lambda:CreateFunction
+              - lambda:DeleteFunction
+              - lambda:UpdateFunctionCode
+              - lambda:UpdateFunctionConfiguration
+              - lambda:TagResource
+              - lambda:UntagResource
+              - lambda:InvokeFunction
+              - lambda:Get*
+              - lambda:List*
+            Resource:
+              - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:trove-${Environment}-deploy
+              - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:trove-${Environment}-deploy:*
+
+  # Attached to the deployment role by the spend limit function. Reading and
+  # removing stay possible, so a deployment can still be inspected and
+  # destroyed. The actions that are not reads or removals are what a destroy
+  # with OpenTofu calls: s3:PutObject for its state, the S3 bucket settings
+  # whose removal is a Put action, and attribute changes before a deletion.
+  # Assuming a role is not allowed, so the role cannot continue through one of
+  # the roles it created.
+  StopPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub trove-${Environment}-spend-stop
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: OnlyReadAndRemove
+            Effect: Deny
+            NotAction:
+              - ec2:Describe*
+              - ec2:Get*
+              - ec2:Delete*
+              - ec2:Terminate*
+              - ec2:Stop*
+              - ec2:Release*
+              - ec2:Disassociate*
+              - ec2:Detach*
+              - ec2:Revoke*
+              - ec2:Deregister*
+              - ec2:ModifyVpcEndpoint
+              - ec2:ReplaceRouteTableAssociation
+              - eks:Describe*
+              - eks:List*
+              - eks:Delete*
+              - eks:Disassociate*
+              - elasticloadbalancing:Describe*
+              - elasticloadbalancing:Delete*
+              - elasticloadbalancing:Deregister*
+              - elasticloadbalancing:ModifyLoadBalancerAttributes
+              - autoscaling:Describe*
+              - autoscaling:Delete*
+              - iam:Get*
+              - iam:List*
+              - iam:Delete*
+              - iam:Detach*
+              - iam:Remove*
+              - lambda:Get*
+              - lambda:List*
+              - lambda:DeleteFunction
+              - s3:Get*
+              - s3:List*
+              - s3:Delete*
+              - s3:AbortMultipartUpload
+              - s3:PutObject
+              - s3:PutBucketPublicAccessBlock
+              - s3:PutEncryptionConfiguration
+              - s3:PutLifecycleConfiguration
+              - s3:PutBucketVersioning
+              - s3:PutBucketOwnershipControls
+              - s3:PutBucketLogging
+              - s3:PutBucketCORS
+              - s3:PutBucketNotification
+              - secretsmanager:Describe*
+              - secretsmanager:Get*
+              - secretsmanager:List*
+              - secretsmanager:Delete*
+              - secretsmanager:UpdateSecretVersionStage
+              - kms:Describe*
+              - kms:Get*
+              - kms:List*
+              - kms:Decrypt
+              - kms:GenerateDataKey*
+              - kms:DeleteAlias
+              - kms:ScheduleKeyDeletion
+              - kms:RevokeGrant
+              - logs:Describe*
+              - logs:Get*
+              - logs:List*
+              - logs:FilterLogEvents
+              - logs:Delete*
+              - ecr:Get*
+              - ecr:BatchGet*
+              - ecr:BatchCheck*
+              - ecr:Describe*
+              - ecr:List*
+              - route53:Get*
+              - route53:List*
+              - route53:ChangeResourceRecordSets
+              - budgets:View*
+              - budgets:Describe*
+              - ce:Get*
+              - ce:Describe*
+              - ce:List*
+              - ssm:GetParameter*
+              - sts:GetCallerIdentity
+              - sts:DecodeAuthorizationMessage
+            Resource: '*'
+
+  # GitHub Actions deployments. Only a workflow job of the named repository
+  # that runs in the GitHub environment of this name receives the role, and
+  # the role can only invoke the deploy function, which OpenTofu creates later.
+  GitHubProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateGitHubProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  GitHubDeploy:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub trove-${Environment}-github-deploy
+      Description: Lets GitHub Actions invoke the deploy function.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If [CreateGitHubProvider, !Ref GitHubProvider, !Ref GitHubProviderArn]
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepository}:environment:${Environment}
+      Policies:
+        - PolicyName: invoke-deploy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:trove-${Environment}-deploy
+
+  # Kept when the stack is deleted, because a new zone gets new name servers
+  # and needs a new delegation. The setup script passes an existing zone of
+  # the same name as DnsZoneId, so a later stack uses it again.
+  Zone:
+    Type: AWS::Route53::HostedZone
+    Condition: CreateZone
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: !Ref DnsZone
+      HostedZoneConfig:
+        Comment: !Sub Trove ${Environment}
+      HostedZoneTags:
+        - Key: trove-environment
+          Value: !Ref Environment
+
+  # AWS Budgets allows five notifications per budget, so the alerts and the
+  # two stop thresholds use separate budgets. Credits and refunds are left out,
+  # so the limit applies to the usage before credits. The budgets have
+  # generated names because a change of their notifications replaces them;
+  # thresholds that were already passed then notify again. A budget notifies
+  # once per threshold and month. The stop budget has no email subscriber, so
+  # a new alert address does not replace it; the function reports each stage.
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref Budget
+          Unit: USD
+        CostTypes:
+          IncludeCredit: false
+          IncludeRefund: false
+      NotificationsWithSubscribers:
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 25, ThresholdType: PERCENTAGE}
+          Subscribers:
+            - {SubscriptionType: EMAIL, Address: !Ref AlertEmail}
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 50, ThresholdType: PERCENTAGE}
+          Subscribers:
+            - {SubscriptionType: EMAIL, Address: !Ref AlertEmail}
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 80, ThresholdType: PERCENTAGE}
+          Subscribers:
+            - {SubscriptionType: EMAIL, Address: !Ref AlertEmail}
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE}
+          Subscribers:
+            - {SubscriptionType: EMAIL, Address: !Ref AlertEmail}
+        - Notification: {NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE}
+          Subscribers:
+            - {SubscriptionType: EMAIL, Address: !Ref AlertEmail}
+
+  StopBudget:
+    Type: AWS::Budgets::Budget
+    DependsOn: [Stage1TopicPolicy, Stage2TopicPolicy, Stage1Subscription, Stage2Subscription, Stage1Permission, Stage2Permission]
+    Properties:
+      Budget:
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref Budget
+          Unit: USD
+        CostTypes:
+          IncludeCredit: false
+          IncludeRefund: false
+      NotificationsWithSubscribers:
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 80, ThresholdType: PERCENTAGE}
+          Subscribers:
+            - {SubscriptionType: SNS, Address: !Ref Stage1Topic}
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 90, ThresholdType: PERCENTAGE}
+          Subscribers:
+            - {SubscriptionType: SNS, Address: !Ref Stage2Topic}
+
+  DailyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetType: COST
+        TimeUnit: DAILY
+        BudgetLimit:
+          Amount: !Ref DailyAlert
+          Unit: USD
+        CostTypes:
+          IncludeCredit: false
+          IncludeRefund: false
+      NotificationsWithSubscribers:
+        - Notification: {NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE}
+          Subscribers:
+            - {SubscriptionType: EMAIL, Address: !Ref AlertEmail}
+
+  AnomalyMonitor:
+    Type: AWS::CE::AnomalyMonitor
+    Condition: CreateAnomalyMonitor
+    Properties:
+      MonitorName: !Sub trove-${Environment}-services
+      MonitorType: DIMENSIONAL
+      MonitorDimension: SERVICE
+
+  AnomalySubscription:
+    Type: AWS::CE::AnomalySubscription
+    Properties:
+      SubscriptionName: !Sub trove-${Environment}-anomalies
+      Frequency: DAILY
+      MonitorArnList:
+        - !If [CreateAnomalyMonitor, !Ref AnomalyMonitor, !Ref AnomalyMonitorArn]
+      Subscribers:
+        - {Type: EMAIL, Address: !Ref AlertEmail}
+      ThresholdExpression: '{"Dimensions": {"Key": "ANOMALY_TOTAL_IMPACT_ABSOLUTE", "MatchOptions": ["GREATER_THAN_OR_EQUAL"], "Values": ["10"]}}'
+
+  Stage1Topic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub trove-${Environment}-spend-stage-1
+
+  Stage2Topic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub trove-${Environment}-spend-stage-2
+
+  # Receives a summary of every stage run and the event of a run that still
+  # failed after its retries. The address must confirm the subscription once.
+  ReportTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub trove-${Environment}-spend-reports
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+
+  Stage1TopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref Stage1Topic]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: budgets.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref Stage1Topic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+  Stage2TopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref Stage2Topic]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: budgets.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref Stage2Topic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+  Stage1Subscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref Stage1Topic
+      Protocol: lambda
+      Endpoint: !GetAtt SpendLimit.Arn
+
+  Stage2Subscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref Stage2Topic
+      Protocol: lambda
+      Endpoint: !GetAtt SpendLimit.Arn
+
+  Stage1Permission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref SpendLimit
+      Action: lambda:InvokeFunction
+      Principal: sns.amazonaws.com
+      SourceArn: !Ref Stage1Topic
+
+  Stage2Permission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref SpendLimit
+      Action: lambda:InvokeFunction
+      Principal: sns.amazonaws.com
+      SourceArn: !Ref Stage2Topic
+
+  SpendLimitLog:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/trove-${Environment}-spend-limit
+      RetentionInDays: 30
+
+  SpendLimitRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub trove-${Environment}-spend-limit
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: spend-limit
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt SpendLimitLog.Arn
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref ReportTopic
+              # Keeps GitHub from starting deployments during a stop.
+              - Effect: Allow
+                Action: lambda:PutFunctionConcurrency
+                Resource: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:trove-${Environment}-deploy
+              - Effect: Allow
+                Action: iam:AttachRolePolicy
+                Resource: !GetAtt Deployer.Arn
+                Condition:
+                  ArnEquals:
+                    iam:PolicyARN: !Ref StopPolicy
+              - Effect: Allow
+                Action:
+                  - eks:ListClusters
+                  - eks:ListNodegroups
+                  - eks:DescribeNodegroup
+                  - eks:UpdateNodegroupConfig
+                  - autoscaling:DescribeAutoScalingGroups
+                  - autoscaling:UpdateAutoScalingGroup
+                  - ec2:DescribeInstances
+                  - ec2:StopInstances
+                  - ec2:DescribeNatGateways
+                  - ec2:DeleteNatGateway
+                  - ec2:DescribeVpcEndpoints
+                  - ec2:DeleteVpcEndpoints
+                  - ec2:DescribeAddresses
+                  - ec2:ReleaseAddress
+                  - elasticloadbalancing:DescribeLoadBalancers
+                  - elasticloadbalancing:DeleteLoadBalancer
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: !Ref AWS::Region
+
+  SpendLimit:
+    Type: AWS::Lambda::Function
+    DependsOn: SpendLimitLog
+    Properties:
+      FunctionName: !Sub trove-${Environment}-spend-limit
+      Description: Suspends compute and network resources when the monthly budget is nearly used.
+      Runtime: python3.13
+      Handler: index.handler
+      Timeout: 900
+      MemorySize: 256
+      Role: !GetAtt SpendLimitRole.Arn
+      Environment:
+        Variables:
+          DEPLOYER_ROLE: !Ref Deployer
+          STOP_POLICY_ARN: !Ref StopPolicy
+          STAGE_1_TOPIC: !Ref Stage1Topic
+          STAGE_2_TOPIC: !Ref Stage2Topic
+          REPORT_TOPIC: !Ref ReportTopic
+          DEPLOY_FUNCTION: !Sub trove-${Environment}-deploy
+      Code:
+        ZipFile: |
+          # SPEND_LIMIT_SOURCE
+
+  # A run that ends with an error is retried twice. If the last attempt fails
+  # too, its event goes to the report topic.
+  SpendLimitInvocation:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref SpendLimit
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 2
+      DestinationConfig:
+        OnFailure:
+          Destination: !Ref ReportTopic
+
+Outputs:
+  DeployerRoleArn:
+    Value: !GetAtt Deployer.Arn
+  GitHubRoleArn:
+    Value: !GetAtt GitHubDeploy.Arn
+  ZoneId:
+    Condition: HasDnsZone
+    Value: !If [CreateZone, !Ref Zone, !Ref DnsZoneId]
