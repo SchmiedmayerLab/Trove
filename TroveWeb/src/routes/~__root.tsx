@@ -38,8 +38,9 @@ const RootComponent = () => {
           data-testid="app-surface"
           className="bg-bg text-text grid min-h-svh grid-rows-[1fr_auto]"
         >
-          <Outlet />
+          {/* First in reading order; its grid row keeps it at the bottom of the page. */}
           <DevelopmentPreviewNotice enabled={isDevelopmentPreview} />
+          <Outlet />
         </div>
         <Toaster position="top-center" />
       </GroveProvider>

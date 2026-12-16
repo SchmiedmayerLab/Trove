@@ -52,6 +52,34 @@ test.describe("development preview", () => {
     });
   }
 
+  test("is read before the page and does not make the dashboard scroll", async ({
+    researcherPage: page,
+  }) => {
+    await enablePreview(page);
+    await page.reload();
+    await page.getByRole("button", { name: "User menu" }).waitFor();
+    const notice = page.getByRole("region", { name: "Development preview" });
+    await expect(notice).toBeInViewport({ ratio: 1 });
+    const layout = await page.evaluate(() => {
+      const surface = document.querySelector('[data-testid="app-surface"]');
+      const wrapper = document.querySelector('[data-slot="sidebar-wrapper"]');
+      const notice = surface?.querySelector("section");
+      if (!surface || !wrapper || !notice) throw new Error("layout not found");
+      return {
+        firstChild: surface.firstElementChild === notice,
+        minHeight: parseFloat(getComputedStyle(wrapper).minHeight),
+        noticeHeight: notice.getBoundingClientRect().height,
+        viewportHeight: window.innerHeight,
+      };
+    });
+    expect(layout.firstChild).toBe(true);
+    // The dashboard fills the viewport above the notice, so short pages do not scroll.
+    expect(layout.minHeight + layout.noticeHeight).toBeCloseTo(
+      layout.viewportHeight,
+      0,
+    );
+  });
+
   test("stays in view in right-to-left layout", async ({ page }) => {
     await enablePreview(page);
     const notice = await open(page);
