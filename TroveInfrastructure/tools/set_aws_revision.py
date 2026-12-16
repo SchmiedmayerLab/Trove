@@ -15,22 +15,26 @@ evidence of a candidate:
 
 or with --revision and the four --*-digest options in its place.
 
-An automated sync keeps the source it started with, and while it runs Argo CD
-does not start a sync of a changed spec. After the patch, the command therefore
-ends a running operation of the root that uses another revision, the way
-`argocd app terminate-op` does, and waits until a sync of the new revision has
-started. The deployment function performs the same calls:
+An automated sync keeps a copy of the source it started with, revision and
+annotations included, and while it runs Argo CD does not start a sync of a
+changed spec. After the patch, the command therefore ends a running operation
+whose source differs from the patched spec, the way `argocd app terminate-op`
+does, and waits until an operation with the patched source has started. The
+deployment function performs the same calls:
 
-1. GET the Application; note .operation.sync.revision and
-   .status.operationState.phase.
-2. Merge-patch spec.source.targetRevision and the five annotations.
-3. If .operation exists, the phase is Running and .operation.sync.revision is
-   not the new revision: merge-patch status.operationState.phase to
-   Terminating, with metadata.resourceVersion from a fresh GET so a concurrent
+1. Merge-patch spec.source.targetRevision and the five annotations.
+2. GET the Application. The source an operation uses is .operation.sync.source
+   while it runs (Argo CD copies spec.source into it for an automated sync),
+   then .status.operationState.operation.sync.source or, failing that,
+   .status.operationState.syncResult.source.
+3. If .operation exists, .status.operationState.phase is Running and its
+   source differs from .spec.source: merge-patch status.operationState.phase
+   to Terminating, with metadata.resourceVersion from that GET so a concurrent
    change fails with a conflict and is retried. The Application CRD has no
    status subresource, so this is a patch of the Application itself.
-4. Poll the Application until .operation.sync.revision or
-   .status.operationState.operation.sync.revision is the new revision.
+4. Poll until the source of the current or last operation equals .spec.source.
+   Argo CD's automated sync retries a terminated revision only when the
+   source differs from the last sync result, which a patch always makes true.
 """
 
 import argparse
@@ -59,8 +63,10 @@ def commit(value: str) -> str:
 
 
 def digest(value: str) -> str:
-    if re.fullmatch(r"sha256:[0-9a-f]{64}", value) is None or value == "sha256:" + "0" * 64:
+    if re.fullmatch(r"sha256:[0-9a-f]{64}", value) is None:
         raise argparse.ArgumentTypeError("expected an image digest sha256:<64 lowercase hex digits>")
+    if value == "sha256:" + "0" * 64:
+        raise argparse.ArgumentTypeError("the all-zero placeholder digest of the overlay is refused")
     return value
 
 
@@ -102,24 +108,22 @@ def root() -> dict:
     return json.loads(kubectl("get", *APPLICATION, "--output", "json"))
 
 
-def operation_revision(application: dict) -> str | None:
-    """Revision of the current operation, or of the last one once it has finished."""
-    for operation in (application.get("operation"), application.get("status", {}).get("operationState", {}).get("operation")):
-        revision = (operation or {}).get("sync", {}).get("revision")
-        if revision:
-            return revision
-    return None
+def operation_source(application: dict) -> dict | None:
+    """Source of the running operation, or of the last one once it has finished."""
+    if application.get("operation"):
+        return (application["operation"].get("sync") or {}).get("source")
+    state = application.get("status", {}).get("operationState") or {}
+    return ((state.get("operation") or {}).get("sync") or {}).get("source") or (state.get("syncResult") or {}).get("source")
 
 
-def terminate_stale_operation(revision: str) -> bool:
-    """End a running operation that syncs another revision, as argocd app terminate-op does."""
+def terminate_stale_operation() -> bool:
+    """End a running operation whose source differs from the spec, as argocd app terminate-op does."""
     for _ in range(10):
         application = root()
         state = application.get("status", {}).get("operationState") or {}
-        operation = application.get("operation")
-        if not operation or state.get("phase") != "Running":
+        if not application.get("operation") or state.get("phase") != "Running":
             return False
-        if (operation.get("sync") or {}).get("revision") == revision:
+        if operation_source(application) == application["spec"]["source"]:
             return False
         body = {"metadata": {"resourceVersion": application["metadata"]["resourceVersion"]},
                 "status": {"operationState": {"phase": "Terminating"}}}
@@ -162,18 +166,19 @@ def main() -> None:
     previous = root()["spec"]["source"].get("targetRevision")
     kubectl("patch", *APPLICATION, "--type", "merge", f"--field-manager={FIELD_MANAGER}", "--patch", json.dumps(body))
     print(f"root-aws revision: {previous} -> {revision}")
-    if terminate_stale_operation(revision):
-        print("Terminated the running operation of the previous revision.")
+    if terminate_stale_operation():
+        print("Terminated the running operation of the previous source.")
     deadline = time.monotonic() + arguments.wait_seconds
     while True:
-        if operation_revision(root()) == revision:
-            print(f"Argo CD started a sync of {revision}.")
+        application = root()
+        if operation_source(application) == application["spec"]["source"]:
+            print(f"Argo CD started a sync of {revision} with these digests.")
             return
         if time.monotonic() >= deadline:
             sys.exit(f"No sync of {revision} started within {arguments.wait_seconds} seconds; "
                      "check kubectl get application root-aws -n argocd.")
         time.sleep(5)
-        terminate_stale_operation(revision)
+        terminate_stale_operation()
 
 
 if __name__ == "__main__":

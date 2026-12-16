@@ -23,15 +23,19 @@ REVISION = "0123456789abcdef0123456789abcdef01234567"
 DIGESTS = {name: f"sha256:{digit * 64}" for name, digit in
            (("server", "1"), ("web", "2"), ("fhir-validator", "3"), ("document-extractor", "4"))}
 
-# Keeps the root Application in a JSON file. A spec patch merges "after_spec" and a
-# terminating status patch merges "after_terminate", standing in for the controller.
+# Keeps the root Application in a JSON file. Standing in for the controller, a
+# spec patch starts an operation with the patched source when "start_on_spec" is
+# set, and a terminating status patch does so when "start_on_terminate" is set.
 FAKE_KUBECTL = textwrap.dedent("""\
     #!{python}
-    import json, os, sys
+    import copy, json, os, sys
     def merge(base, change):
         for key, value in change.items():
             base[key] = merge(base.get(key, {{}}), value) if isinstance(value, dict) else value
         return base
+    def start(app):
+        app["operation"] = {{"sync": {{"source": copy.deepcopy(app["spec"]["source"])}}}}
+        app["status"]["operationState"] = {{"phase": "Running", "operation": copy.deepcopy(app["operation"])}}
     with open(os.environ["FAKE_KUBECTL_LOG"], "a") as log:
         log.write(json.dumps(sys.argv[1:]) + "\\n")
     path = os.environ["FAKE_KUBECTL_STATE"]
@@ -44,26 +48,32 @@ FAKE_KUBECTL = textwrap.dedent("""\
     else:
         body = json.loads(sys.argv[sys.argv.index("--patch") + 1])
         merge(state["app"], body)
-        if "spec" in body:
-            merge(state["app"], state.get("after_spec", {{}}))
+        if "spec" in body and state.get("start_on_spec"):
+            start(state["app"])
         if body.get("status", {{}}).get("operationState", {{}}).get("phase") == "Terminating":
-            merge(state["app"], state.get("after_terminate", {{}}))
+            state["app"].pop("operation")
+            if state.get("start_on_terminate"):
+                start(state["app"])
         json.dump(state, open(path, "w"))
     """)
 
+ZERO = "sha256:" + "0" * 64
+
+
+def source(revision, digest=ZERO):
+    annotations = {"troveplatform.org/revision": revision}
+    annotations.update({f"troveplatform.org/{name}-digest": digest for name in DIGESTS})
+    return {"repoURL": "https://github.com/SchmiedmayerLab/Trove.git", "path": "TroveInfrastructure/argocd-apps/aws",
+            "targetRevision": revision, "kustomize": {"patches": [{"patch": "site"}], "commonAnnotations": annotations}}
+
 
 def application(revision="1" * 40, running=None):
-    app = {"metadata": {"name": "root-aws", "resourceVersion": "7"}, "spec": {"source": {"targetRevision": revision}},
-           "status": {}}
+    """The root at a revision with placeholder digests, optionally running an operation with the given source."""
+    app = {"metadata": {"name": "root-aws", "resourceVersion": "7"}, "spec": {"source": source(revision)}, "status": {}}
     if running:
-        app["operation"] = {"sync": {"revision": running}}
-        app["status"]["operationState"] = {"phase": "Running", "operation": app["operation"]}
+        app["operation"] = {"sync": {"source": running}}
+        app["status"]["operationState"] = {"phase": "Running", "operation": {"sync": {"source": running}}}
     return app
-
-
-def operation(revision):
-    return {"operation": {"sync": {"revision": revision}},
-            "status": {"operationState": {"phase": "Running", "operation": {"sync": {"revision": revision}}}}}
 
 
 def arguments(**overrides):
@@ -73,7 +83,7 @@ def arguments(**overrides):
 
 class SetRevisionTests(unittest.TestCase):
     def run_script(self, *extra, state=None):
-        state = state or {"app": application(), "after_spec": operation(REVISION)}
+        state = state or {"app": application(), "start_on_spec": True}
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "state").write_text(json.dumps(state))
             kubectl = Path(directory) / "kubectl"
@@ -108,24 +118,49 @@ class SetRevisionTests(unittest.TestCase):
         self.assertEqual(set(overlay["commonAnnotations"]), set(annotations))
 
     def test_terminates_a_running_operation_of_the_previous_revision(self):
-        stale = "1" * 40
+        stale = source("1" * 40)
         result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={
-            "app": application(running=stale), "after_terminate": operation(REVISION)})
+            "app": application(running=stale), "start_on_terminate": True})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Terminated the running operation", result.stdout)
         terminate = json.loads(calls[3][calls[3].index("--patch") + 1])
         self.assertEqual(terminate, {"metadata": {"resourceVersion": "7"},
                                      "status": {"operationState": {"phase": "Terminating"}}})
 
-        # A running sync of the new revision is left alone.
-        result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={"app": application(running=REVISION)})
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([call[0] for call in calls], ["get", "patch", "get", "get"])
-
-        # Without a sync of the new revision the command fails after the wait.
+        # Without a sync of the patched source the command fails after the wait.
         result, _ = self.run_script(*arguments(), "--wait-seconds", "0", state={"app": application()})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(f"No sync of {REVISION} started", result.stderr)
+
+    def test_terminates_an_operation_of_the_same_revision_with_other_digests(self):
+        # The root already names the commit, and its running sync pinned the placeholder digests.
+        running = source(REVISION)
+        result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={
+            "app": application(REVISION, running=running), "start_on_terminate": True})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Terminated the running operation", result.stdout)
+        self.assertEqual([call[0] for call in calls], ["get", "patch", "get", "patch", "get"])
+
+        # Not terminated, an operation with the old digests is no success.
+        result, _ = self.run_script(*arguments(), "--wait-seconds", "0", state={
+            "app": application(REVISION, running={**running, "kustomize": {}})})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Terminated the running operation", result.stdout)
+
+        # A running sync of exactly the patched source is left alone.
+        wanted = source(REVISION, DIGESTS["server"])
+        wanted["kustomize"]["commonAnnotations"].update(
+            {f"troveplatform.org/{name}-digest": value for name, value in DIGESTS.items()})
+        result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={
+            "app": application(REVISION, running=wanted)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([call[0] for call in calls], ["get", "patch", "get", "get"])
+
+    def test_names_the_placeholder_digest(self):
+        result, calls = self.run_script(*arguments(**{"web-digest": ZERO}))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("placeholder digest", result.stderr)
+        self.assertEqual(calls, [])
 
     def test_reports_the_error_of_a_failed_kubectl_call(self):
         result, _ = self.run_script(*arguments(), state={"fail": "Error from server (Forbidden): denied"})
