@@ -39,9 +39,10 @@ locals {
     storage_endpoint_peers            = local.peers.storage_endpoint
   }
 
-  # Rendered from the checked values, so the preconditions below run before
-  # the template is parsed.
-  site_patches = yamldecode(templatefile("${path.module}/site-patches.yaml.tftpl", terraform_data.site_values.output))
+  # Known at plan time, so a plan shows the changed patches. A value with
+  # characters that break the YAML yields null here; the root depends on the
+  # precondition below, which reports it first.
+  site_patches = try(yamldecode(templatefile("${path.module}/site-patches.yaml.tftpl", local.site_values)), null)
 }
 
 # The values are inserted into YAML without quoting, so each one must stay
