@@ -312,6 +312,8 @@ From `TroveInfrastructure/terraform/aws-cluster`, with credentials of the provis
 3. Run `tofu apply -target=helm_release.argocd` once to install Argo CD, whose resource definitions the project and root need at planning time.
 4. Run `tofu plan -out=cluster.tfplan`, review the plan, and run `tofu apply cluster.tfplan`.
 
+After the first apply, the children stay at the placeholder revision `DEPLOYMENT_REVISION` and do not synchronize until the operator command under [Revision and Image Digests](#revision-and-image-digests) has run; this state is expected and is no failure.
+
 `make validate` renders the overlays locally, and `python3 tools/render_charts.py argocd-apps/aws DIRECTORY` renders their charts the way Argo CD does.
 The [deployment tests](tools/tests/test_deployment.py) render the root with test site values and annotations and then each child, and fail on any remaining placeholder.
 
@@ -390,6 +392,9 @@ Backups, high availability and egress for additional integrations require site c
 Local renders establish configuration shape.
 EKS reconciliation, TLS, workload identity and data operations require verification on the target cluster.
 
+In a trial on EKS, `external-secrets-operator` stayed Progressing for more than five minutes with CustomResourceDefinitions as the cause, although every CRD reported `NamesAccepted` and `Established`, and a refresh made it Healthy at once; the cause in Argo CD is not determined.
+If an Application stays Progressing that way, refresh it with `kubectl annotate application -n argocd NAME argocd.argoproj.io/refresh=normal`.
+
 ## Cost Estimate
 
 Estimated cost of the development sizing in `us-west-2`, from the on-demand list prices on the AWS pricing pages for [EKS](https://aws.amazon.com/eks/pricing/), [EC2](https://aws.amazon.com/ec2/pricing/on-demand/), [EBS](https://aws.amazon.com/ebs/pricing/), [VPC, NAT gateway and public IPv4 addresses](https://aws.amazon.com/vpc/pricing/), [PrivateLink](https://aws.amazon.com/privatelink/pricing/), [Elastic Load Balancing](https://aws.amazon.com/elasticloadbalancing/pricing/), [Secrets Manager](https://aws.amazon.com/secrets-manager/pricing/), [CloudWatch](https://aws.amazon.com/cloudwatch/pricing/) and [Route 53](https://aws.amazon.com/route53/pricing/).
@@ -423,10 +428,19 @@ The log volume depends on the API traffic; check the log group's ingestion in th
 ## Deployment Removal
 
 `tofu destroy` removes every resource in the OpenTofu state and leaves the account setup, the hosted zone and the state bucket.
-Kubernetes controllers create the load balancer, its security groups and the database volumes outside the state.
-Run `tofu destroy` in `terraform/aws-cluster` first, which removes Argo CD so it no longer recreates them, and remove them while the cluster still runs:
+Kubernetes controllers create the load balancer, its security groups, the database volumes and the DNS-01 validation record outside the state.
+Remove them while the cluster still runs, in this order:
+
+1. Run `tofu destroy` in `terraform/aws-cluster`, which removes Argo CD so it no longer recreates them. Applications whose resources carry the pre-delete finalizer of the Calico chart remain as objects without a controller; they go away with the cluster.
+2. Delete the Certificate, so cert-manager removes the TXT record `_acme-challenge.HOSTNAME` that it created in the hosted zone.
+3. Delete the Traefik Service; the controller deletes the NLB and its security groups within about a minute.
+4. Delete the volume claims and then the retained volumes.
+5. Run `tofu destroy` in `terraform/aws`.
+
+From `terraform/aws`, steps 2 to 4 are:
 
 ```bash
+kubectl delete certificate -n trove trove-main-tls-cert   # cert-manager removes the TXT record
 kubectl delete service -n trove traefik   # the controller deletes the NLB and its security groups
 kubectl delete pvc -n trove --all         # trove-ebs retains the volumes
 aws ec2 describe-volumes --region "$(tofu output -raw region)" \
@@ -445,5 +459,6 @@ After the destroy, these keep billing:
 
 - The hosted zone and the state bucket, which belong to the account setup.
 - EBS volumes, snapshots and objects that were not deleted with the commands above.
+- The TXT record `_acme-challenge.HOSTNAME` in the hosted zone if the Certificate was not deleted first; delete it in Route 53.
 - The artifact bucket while it holds objects; the destroy then stops with an error and leaves it.
 
