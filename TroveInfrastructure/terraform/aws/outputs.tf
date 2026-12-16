@@ -40,6 +40,11 @@ output "region" {
   value       = var.region
 }
 
+output "tags" {
+  description = "Tags of every resource, for the resources that controllers in the cluster create."
+  value       = local.tags
+}
+
 output "vpc_id" {
   description = "VPC of the cluster, for the AWS Load Balancer Controller."
   value       = aws_vpc.this.id

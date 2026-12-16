@@ -2,6 +2,9 @@
 # SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 # SPDX-License-Identifier: MIT
 
+# The committed site values are placeholders: the root Application adds the
+# site values as patches (terraform/aws-cluster/site-patches.yaml.tftpl), and
+# root-app.yaml and project.yaml are created by OpenTofu, not by this overlay.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -18,6 +21,12 @@ patches:
       metadata:
         name: unused
       $patch: delete
+  - target:
+      kind: Application
+    patch: |
+      - op: replace
+        path: /spec/project
+        value: trove
   - target:
       kind: Application
       name: traefik

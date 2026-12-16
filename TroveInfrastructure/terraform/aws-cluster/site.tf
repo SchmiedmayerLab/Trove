@@ -1,0 +1,68 @@
+#
+# This source file is part of the Trove open-source project
+#
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+#
+# SPDX-License-Identifier: MIT
+#
+
+# Site values from the ../aws outputs, rendered into the root's Kustomize
+# patches. Nothing account-specific is committed.
+
+locals {
+  peers = {
+    for name, addresses in {
+      # The Kubernetes Service address and the private EKS API addresses.
+      api              = concat([local.infrastructure.kubernetes_service_ip], local.infrastructure.kubernetes_api_private_ips)
+      load_balancer    = local.infrastructure.load_balancer_addresses
+      storage_endpoint = local.infrastructure.storage_endpoint_ips
+    } : name => jsonencode([for address in addresses : { ipBlock = { cidr = "${address}/32" } }])
+  }
+
+  site_values = {
+    overlay                           = var.overlay
+    hostname                          = local.infrastructure.hostname
+    region                            = local.infrastructure.region
+    cluster_name                      = local.infrastructure.cluster_name
+    vpc_id                            = local.infrastructure.vpc_id
+    hosted_zone_id                    = local.infrastructure.hosted_zone_id
+    server_role_arn                   = local.infrastructure.server_role_arn
+    secret_reader_role_arn            = local.infrastructure.secret_reader_identity
+    cert_manager_role_arn             = local.infrastructure.cert_manager_role_arn
+    load_balancer_controller_role_arn = local.infrastructure.load_balancer_controller_role_arn
+    artifact_bucket                   = local.infrastructure.artifact_bucket
+    load_balancer_subnets             = join(",", local.infrastructure.load_balancer_subnet_ids)
+    load_balancer_allocations         = join(",", local.infrastructure.load_balancer_allocation_ids)
+    default_tags                      = jsonencode(local.infrastructure.tags)
+    api_peers                         = local.peers.api
+    load_balancer_peers               = local.peers.load_balancer
+    storage_endpoint_peers            = local.peers.storage_endpoint
+  }
+
+  site_patches = yamldecode(templatefile("${path.module}/site-patches.yaml.tftpl", local.site_values))
+}
+
+# The values are inserted into YAML without quoting, so each one must stay
+# within the characters its kind of value uses.
+resource "terraform_data" "site_values" {
+  input = local.site_values
+
+  lifecycle {
+    precondition {
+      condition = alltrue([
+        for name, value in local.site_values :
+        can(regex(endswith(name, "_peers") || name == "default_tags" ? "^[][{}\":,./A-Za-z0-9_ -]+$" : "^[A-Za-z0-9:/.,_-]+$", value))
+      ])
+      error_message = "A site value contains characters outside its expected set."
+    }
+
+    precondition {
+      condition = (
+        length(local.infrastructure.kubernetes_api_private_ips) > 0 &&
+        length(local.infrastructure.storage_endpoint_ips) > 0 &&
+        length(local.infrastructure.load_balancer_addresses) == length(local.infrastructure.load_balancer_subnet_ids)
+      )
+      error_message = "The ../aws outputs lack the API or endpoint addresses; run tofu apply -refresh-only there first."
+    }
+  }
+}
