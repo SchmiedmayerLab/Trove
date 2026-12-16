@@ -161,7 +161,7 @@ def package(root: Path, revision: str, component: str, architecture: str, image:
                 "archiveSHA256": digest(output / "image.tar"),
                 "evidence": {name: digest(evidence / name) for name in EVIDENCE}}
     if component == "validator":
-        # Deployments pass this identity to the server, which compares it with the running validator.
+        # The server's FHIR_VALIDATOR_IDENTITY setting expects this value from the running validator.
         artifact["validatorIdentity"] = "sha256:" + digest(root / VALIDATOR_MANIFEST)
     (output / "artifact.json").write_text(json.dumps(artifact, indent=2) + "\n")
 
