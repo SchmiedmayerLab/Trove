@@ -36,6 +36,22 @@ def render(path):
     return list(yaml.safe_load_all(result.stdout))
 
 
+def undigested_images(value):
+    """Return every image reference in rendered documents that does not name a digest."""
+    if isinstance(value, list):
+        return [reference for item in value for reference in undigested_images(item)]
+    if not isinstance(value, dict):
+        return []
+    found = []
+    for key, item in value.items():
+        if key in ("image", "imageName", "reference") and isinstance(item, str):
+            if re.search(r"@sha256:[0-9a-f]{64}$", item) is None:
+                found.append(item)
+        else:
+            found.extend(undigested_images(item))
+    return found
+
+
 def secrets(container):
     return {entry["valueFrom"]["secretKeyRef"]["name"] for entry in container.get("env", [])
             if "secretKeyRef" in entry.get("valueFrom", {})}
@@ -347,6 +363,18 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(storage["egress"][0]["ports"], [{"port": 443, "protocol": "TCP"}])
         for peer in storage["egress"][0]["to"]:
             self.assertEqual(ip_network(peer["ipBlock"]["cidr"]).prefixlen, 32)
+
+    def test_aws_overlays_reference_images_only_by_digest(self):
+        # The deployment sets the published candidate digests; a tag would let the registry choose the image.
+        for layer in ("apps", "infrastructure"):
+            with self.subTest(layer=layer):
+                self.assertEqual(undigested_images(self.rendered[layer, "aws"]), [])
+        pinned = set(re.findall(r"ghcr\.io/schmiedmayerlab/(trove-[a-z-]+)@sha256:", json.dumps(self.rendered["apps", "aws"])))
+        self.assertLessEqual({"trove-server", "trove-web"}, pinned)
+        pod = {"spec": {"containers": [{"image": "ghcr.io/schmiedmayerlab/trove-server:main"}],
+                        "initContainers": [{"image": "busybox@sha256:" + "0" * 64}]}}
+        self.assertEqual(undigested_images([pod, {"imageName": "postgres:18"}, {"reference": "registry/name"}]),
+                         ["ghcr.io/schmiedmayerlab/trove-server:main", "postgres:18", "registry/name"])
 
     def test_aws_gitops_uses_the_deployment_revision_for_all_trove_sources(self):
         root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())["spec"]["source"]
