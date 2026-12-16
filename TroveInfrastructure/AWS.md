@@ -341,7 +341,8 @@ Without the delegation, Let's Encrypt cannot validate the DNS-01 challenge, so t
 
 The command reads the commit and the four index digests from the publication evidence, checks the image repositories, patches only these fields of `root-aws` and prints the previous and new revision.
 An automated sync keeps the source it started with, revision and annotations included, so the command then ends a running operation of the root whose source differs from the patched one, as `argocd app terminate-op` does, and waits until an operation with the patched source has started; it fails if none starts within `--wait-seconds`.
-The Argo CD values also end any sync after 30 minutes, so a child that stays unhealthy does not hold the root's operation indefinitely.
+A sync has no time limit, so on a first deployment the root waits for the zone delegation and the certificate as long as they take.
+When a sync of the same commit and digests has failed, for example after its retries, Argo CD does not retry it, and the command starts a new sync; it succeeds once a sync of the patched source runs or has succeeded.
 `--revision` with `--server-digest`, `--web-digest`, `--fhir-validator-digest` and `--document-extractor-digest` replaces `--candidate`.
 Argo CD then synchronizes the root and its children; follow it with `kubectl get applications -n argocd`.
 Access Argo CD through a port forward to the `argocd-server` Service in the `argocd` namespace at `/argo`.
@@ -392,8 +393,7 @@ Backups, high availability and egress for additional integrations require site c
 Local renders establish configuration shape.
 EKS reconciliation, TLS, workload identity and data operations require verification on the target cluster.
 
-In a trial on EKS, `external-secrets-operator` stayed Progressing for more than five minutes with CustomResourceDefinitions as the cause, although every CRD reported `NamesAccepted` and `Established`, and a refresh made it Healthy at once; the cause in Argo CD is not determined.
-If an Application stays Progressing that way, refresh it with `kubectl annotate application -n argocd NAME argocd.argoproj.io/refresh=normal`.
+If an Application's health looks stale, for example Progressing while every resource it names is ready, refresh it with `kubectl annotate application -n argocd NAME argocd.argoproj.io/refresh=normal`.
 
 ## Cost Estimate
 

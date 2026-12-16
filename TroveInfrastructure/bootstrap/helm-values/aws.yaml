@@ -24,7 +24,3 @@ configs:
       return hs
   params:
     server.insecure: "false"
-    # Ends a sync that waits on an unhealthy child, so the automated sync of a
-    # new revision can start; the first sync waits for certificate issuance and
-    # database initialization.
-    controller.sync.timeout.seconds: "1800"
