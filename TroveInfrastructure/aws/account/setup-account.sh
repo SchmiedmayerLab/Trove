@@ -462,20 +462,33 @@ python3 - "$HERE/account-setup.yaml" "$HERE/spend_limit.py" "$WORK" \
   "Environment=$ENVIRONMENT" "Budget=$BUDGET" "DailyAlert=$DAILY_ALERT" "AlertEmail=$ALERT_EMAIL" \
   "SourceCidr=$SOURCE_CIDR" "DnsZone=$DNS_ZONE" "DnsZoneId=$ZONE_ID" "GitHubRepository=$REPOSITORY" \
   "GitHubProviderArn=$GITHUB_PROVIDER" "AnomalyMonitorArn=$ANOMALY_MONITOR" "StateBucketExists=$STATE_BUCKET_EXISTS" <<'PY'
-import json, re, sys
+import itertools, json, re, sys
 template, source = (open(path).read() for path in sys.argv[1:3])
 marker = "          # SPEND_LIMIT_SOURCE\n"
 assert template.count(marker) == 1, "account-setup.yaml has no place for the function source"
 body = "".join(("          " + line).rstrip() + "\n" for line in source.splitlines())
 # CloudFormation takes 51,200 bytes without an S3 bucket. The template's
 # comment and blank lines stay in the file and are not sent, and each list of
-# plain values is sent on one line, which is the same YAML.
+# plain values is sent on one line, which is the same YAML. Block scalars are
+# sent as they are.
 value = r"(?:'[^'\n,\[\]{}]*'|[\w.$/*?-](?:[^\s,\[\]{}#:]|:(?! |$))*)"
 values = re.compile(r"^( *)([\w.:'-]+):\n((?:\1  - " + value + r"\n)+)", re.M)
 def compact(part):
-    part = "".join(line for line in part.splitlines(True) if line.strip() and not line.lstrip().startswith("#"))
-    return values.sub(lambda match: "%s%s: [%s]\n" % (match.group(1), match.group(2), ", ".join(
-        line.split("- ", 1)[1] for line in match.group(3).splitlines())), part)
+    kept, block = [], None
+    for line in part.splitlines(True):
+        indent = len(line) - len(line.lstrip(" "))
+        if block is not None and (not line.strip() or indent > block):
+            kept.append((True, line))
+            continue
+        block = None
+        if line.strip() and not line.lstrip().startswith("#"):
+            kept.append((False, line))
+            if re.search(r"(?:^|: |- )[|>][0-9]?[-+]?$", line.strip()):
+                block = indent
+    return "".join("".join(line for _, line in group) if scalar else values.sub(
+        lambda match: "%s%s: [%s]\n" % (match.group(1), match.group(2), ", ".join(
+            line.split("- ", 1)[1] for line in match.group(3).splitlines())), "".join(line for _, line in group))
+        for scalar, group in itertools.groupby(kept, key=lambda entry: entry[0]))
 open(sys.argv[3] + "/template.yaml", "w").write(body.join(compact(part) for part in template.split(marker)))
 pairs = (argument.split("=", 1) for argument in sys.argv[4:])
 json.dump([{"ParameterKey": key, "ParameterValue": value} for key, value in pairs],
