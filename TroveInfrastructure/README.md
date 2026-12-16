@@ -339,6 +339,12 @@ request-path logs do not record source/enrollment identifiers. This does not dis
 the transactional study audit trail. Do not enable verbose application or database
 logging against real participant data; reproduce with synthetic fixtures instead.
 
+### Realm Import
+
+The `keycloak-config-cli` Job imports [the realm](infrastructure/base/keycloak/realm/00-realm.json) after each synchronization, and applies it when its content after substitution changed.
+The realm owns its identity providers and top-level authentication flows: an import that applies the realm removes those created in the Keycloak console.
+Without identity provider settings, the realm has none; on AWS, [Identity Provider](AWS.md#identity-provider) describes the settings.
+
 ### Local Kubernetes
 
 #### Existing Kind Clusters

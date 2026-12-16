@@ -174,7 +174,7 @@ From `TroveInfrastructure/terraform/aws`, with credentials of the provisioning r
 4. Write the secret values with `python3 ../../tools/write_aws_secrets.py --region "$(tofu output -raw region)"`.
 5. Run the command in the `credentials_command` output to write the kubeconfig.
 
-The script generates the six values listed under [Identity and Storage](#identity-and-storage) and passes each to the AWS CLI on standard input, so no value appears in the OpenTofu state, files, command arguments or output.
+The script generates the values listed under [Identity and Storage](#identity-and-storage), except `identity-provider-credentials`, and passes each to the AWS CLI on standard input, so no value appears in the OpenTofu state, files, command arguments or output.
 A rerun keeps existing values.
 `--replace NAME` replaces one named secret; the consuming component must then pick up the new value, for example a database password through its database.
 The source identity keyring is never replaced, because retained data needs it.
@@ -528,13 +528,16 @@ The apply changes only the site values.
 Researchers can sign in through one OpenID Connect identity provider of the deployment's institution.
 Without the variable `identity_provider` of the [cluster configuration](terraform/aws-cluster/variables.tf), researchers and participants sign in with accounts of the Keycloak realm.
 
-With the variable, the root adds the [identity provider component](infrastructure/components/identity-provider) to the infrastructure, and the realm import configures Keycloak as follows:
+With the variable, the root adds the [identity provider component](infrastructure/components/identity-provider) to the infrastructure, and the realm import and the server work as follows:
 
-- The dashboard (`trove-web`) and the researcher tools (`trove-cli`, `trove-draft-editor`) send the sign-in to the identity provider. A session that exists continues; there is no password form and no registration.
-- The participant app (`trove-app`) keeps the realm's sign-in page with password and registration, which does not offer the identity provider. Accounts registered there receive only `trove-participant`.
+- The dashboard (`trove-web`) and the researcher tools (`trove-cli`, `trove-draft-editor`) send the sign-in to the identity provider, and their sign-in page has no password form. A Keycloak session that exists in the browser continues without the provider.
+- The participant app (`trove-app`) keeps the realm's sign-in page with password and registration, which does not offer the identity provider. Its tokens carry no role other than `trove-participant`.
 - The first sign-in through the identity provider creates the account from its claims, with the email address marked as verified. When an account with the same username or email address exists, the sign-in fails; accounts are never linked.
-- At every sign-in through the identity provider, mappers set `trove-researcher` when the groups claim holds one of `researcher_groups`, `trove-platform-admin` when the identity claim is one of `administrators`, and the membership of each realm group in `groups` when the groups claim holds one of its groups. Each value is removed at the next sign-in when the claims no longer grant it, also when it was granted in the Keycloak console.
+- At each sign-in through the identity provider, mappers set `trove-researcher` when the groups claim holds one of `researcher_groups`, `trove-platform-admin` when the identity claim is one of `administrators`, and the membership of each realm group in `groups` when the groups claim holds one of its groups. Each value is removed at the next sign-in through the provider when the claims no longer grant it, also when it was granted in the Keycloak console. A sign-in without the provider changes none of them.
+- Tokens for the API carry the claim `identity_provider` with the alias of the provider through which the Keycloak session signed in. The server receives `KEYCLOAK_IDENTITY_PROVIDER` with the alias and grants the researcher role, team memberships from groups and the platform administrator role only to a token with that claim. Any other token, such as one of a password sign-in, holds only `trove-participant`.
 - The server receives `INFERENCE_PLATFORM_ADMIN_ROLE=trove-platform-admin`, which grants the platform administration of inference routes.
+
+Keycloak offers no switch per client for the realm's registration, password reset and the update-password action, so they remain reachable with the client identifier of the dashboard. Accounts and passwords made there sign in without the provider and therefore hold no researcher or administrator authority in Trove.
 
 The realm import adds no local user. Local accounts that exist from before remain until an operator deletes them in the Keycloak console.
 The administrator of Keycloak's `master` realm from `keycloak-admin-credentials` is no account of the `trove` realm.
@@ -551,10 +554,10 @@ The administrator of Keycloak's `master` realm from `keycloak-admin-credentials`
 | `identity_claim` | Claim with the identity that `administrators` lists, such as an account name. |
 | `researcher_groups` | Groups whose members receive `trove-researcher`. |
 | `administrators` | Values of the identity claim that receive `trove-platform-admin`. |
-| `groups` | Optional map from a realm group path, such as `/Example Lab/admin`, to the groups whose members belong to it. The realm groups must exist before the import. |
+| `groups` | Optional map from a realm group path, such as `/Example Lab/admin`, to the groups whose members belong to it. A mapping to a realm group that does not exist grants nothing until an operator creates the group. |
 
 Groups and identities match as exact text.
-OpenTofu refuses an incomplete or malformed `identity_provider` at planning time.
+OpenTofu refuses an incomplete or malformed `identity_provider` at planning time, including values that contain `$(` or `${`.
 
 ```hcl
 identity_provider = {
@@ -586,7 +589,7 @@ Keycloak reaches the provider's endpoints over HTTPS. The NetworkPolicy `allow-k
 
 ### Client Secret
 
-Write the client secret to `identity-provider-credentials` before applying the variable, without placing it in a file or command argument, for example from the macOS Keychain:
+Write the client secret to `identity-provider-credentials`, without placing it in a file or command argument, for example from the macOS Keychain:
 
 ```bash
 security find-generic-password -w -s KEYCHAIN_ITEM \
@@ -594,11 +597,11 @@ security find-generic-password -w -s KEYCHAIN_ITEM \
   | aws secretsmanager put-secret-value --region REGION --secret-id identity-provider-credentials --secret-string file:///dev/stdin
 ```
 
-The ExternalSecret `keycloak-identity-provider-secret` maps it into the cluster, and the realm import reads it from its environment and stores it as the provider's client secret in Keycloak's database.
+The ExternalSecret `keycloak-identity-provider-secret` maps it into the cluster, and Keycloak reads it from the file `trove_identity-provider-client-secret` of its file vault (`KC_VAULT=file`).
+The provider's settings in the realm refer to it as `${vault.identity-provider-client-secret}`, so the secret does not pass through the realm import, its log or Keycloak's database, and it may contain any character.
 It does not appear in the repository, the rendered manifests or the OpenTofu state.
-The import inserts the secret into the provider's JSON settings as it is, so a secret with a quotation mark or backslash fails the import.
-Without a value the import cannot start and the realm keeps its previous settings.
-The realm import runs at each synchronization of the `infrastructure` Application, which applies a changed secret or changed settings.
+Keycloak reads the file each time it uses the secret: a changed value applies at the next sign-in, once External Secrets and the kubelet have updated the file, without an import or a restart.
+Without a value Keycloak runs, and sign-in through the provider fails.
 
 ### Access Recovery
 
@@ -606,7 +609,8 @@ When the provider or its settings fail, researchers cannot sign in; Keycloak's o
 
 1. Sign in to `https://HOSTNAME/auth/admin/` with the username and password from `keycloak-admin-credentials`.
 2. To correct the settings, change `identity_provider`, plan and apply the cluster configuration again, and let the `infrastructure` Application synchronize.
-3. To return to local accounts, remove `identity_provider` and apply. The next import removes the provider and its mappers, and the researcher clients show the password form again. The flows `trove-researcher-sign-in` and `trove-identity-provider-first-sign-in` remain unused; delete them under Authentication in the Keycloak console. In the `trove` realm, give each researcher a local account with a password, `trove-researcher` and the realm groups of their teams. Accounts created through the provider have no password.
+3. When a researcher's first sign-in fails because an account with the same email address or username exists, for example one registered through the participant app, check in the `trove` realm that this account belongs to the researcher. Delete it, and the next sign-in through the provider creates the researcher's account. An account that belongs to another person stays; the researcher then needs a different email address at the provider.
+4. To return to local accounts, remove `identity_provider` and apply. The next import removes the provider and its mappers, and the researcher clients show the password form again. The server no longer receives `KEYCLOAK_IDENTITY_PROVIDER`, so password sessions hold their roles again. The flows `trove-researcher-sign-in` and `trove-identity-provider-first-sign-in` remain until an import applies a changed realm, or until they are deleted under Authentication in the Keycloak console. In the `trove` realm, give each researcher a local account with a password, `trove-researcher` and the realm groups of their teams. Accounts created through the provider have no password.
 
 ## Revision and Image Digests
 
