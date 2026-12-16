@@ -499,9 +499,10 @@ jobs:
       xcodeversion: latest-stable
       # The shared Swift jobs name the report after the artifact, while the local web jobs
       # upload their native lcov.info files inside named artifact directories.
+      # The PostgreSQL job retains its coverage alongside the validator diagnostics.
       coveragereports_lcov: >-
         ${{ needs.api.result == 'success' && 'Trove-API-Tests.lcov' || '' }}
-        ${{ needs.server.result == 'success' && 'Trove-Server-Tests.lcov' || '' }}
+        ${{ needs.server.result == 'success' && 'Trove-Server-Tests.lcov TroveServer-postgres-verification/coverage.lcov' || '' }}
         ${{ needs.native-line-coverage.result == 'success' && 'Trove-iOS-Line-Tests.lcov' || '' }}
         ${{ needs.web.result == 'success' && 'Trove-Web-Tests.lcov/lcov.info' || '' }}
         ${{ needs.dev-stack.result == 'success' && 'Trove-Web-E2E.lcov/lcov.info' || '' }}
