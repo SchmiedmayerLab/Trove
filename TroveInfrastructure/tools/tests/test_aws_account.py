@@ -13,6 +13,7 @@
 
 import fnmatch
 import importlib.util
+import itertools
 import io
 import json
 import os
@@ -346,24 +347,55 @@ REGIONAL = f"{REGION}:{ACCOUNT}:"
 
 
 VALUE = r"(?:'[^'\n,\[\]{}]*'|[\w.$/*?-](?:[^\s,\[\]{}#:]|:(?! |$))*)"
-VALUES = re.compile(r"^( *)([\w.:'-]+):\n((?:\1  - " + VALUE + r"\n)+)", re.M)
+VALUES = re.compile(r"^( *)([\w.:'-]+):\n((?:\1  - " + VALUE + r"\n)+)(?!\1  - )", re.M)
 
 
-def merged_template(compact=True):
-    """The template as setup-account.sh sends it, or without its lists on one line."""
-    template = (HERE / "account-setup.yaml").read_text()
+MARKER = "          # SPEND_LIMIT_SOURCE\n"
+
+
+def function_body():
     source = (HERE / "spend_limit.py").read_text()
-    body = "".join(("          " + line).rstrip() + "\n" for line in source.splitlines())
+    return "".join(("          " + line).rstrip() + "\n" for line in source.splitlines())
 
+
+def merged_template():
+    """The template as setup-account.sh sends it."""
     def sent(part):
-        part = "".join(line for line in part.splitlines(True) if line.strip() and not line.lstrip().startswith("#"))
-        return VALUES.sub(lambda match: "%s%s: [%s]\n" % (match.group(1), match.group(2), ", ".join(
-            line.split("- ", 1)[1] for line in match.group(3).splitlines())), part) if compact else part
+        kept, block = [], None
+        for line in part.splitlines(True):
+            indent = len(line) - len(line.lstrip(" "))
+            if block is not None and (not line.strip() or indent > block):
+                kept.append((True, line))
+                continue
+            block = None
+            if line.strip() and not line.lstrip().startswith("#"):
+                kept.append((False, line))
+                if re.search(r"(?:^|: |- )[|>][0-9]?[-+]?$", line.strip()):
+                    block = indent
+        return "".join("".join(line for _, line in group) if scalar else VALUES.sub(
+            lambda match: "%s%s: [%s]\n" % (match.group(1), match.group(2), ", ".join(
+                line.split("- ", 1)[1] for line in match.group(3).splitlines())), "".join(line for _, line in group))
+            for scalar, group in itertools.groupby(kept, key=lambda entry: entry[0]))
 
-    return body.join(sent(part) for part in template.split("          # SPEND_LIMIT_SOURCE\n"))
+    return function_body().join(sent(part) for part in (HERE / "account-setup.yaml").read_text().split(MARKER))
 
 
-def render(parameters, compact=True):
+def parse(text):
+    """Loads a template with its tags kept as {"!Tag": value}."""
+
+    class Loader(yaml.SafeLoader):
+        pass
+
+    def tag(loader, suffix, node):
+        construct = {yaml.ScalarNode: loader.construct_scalar, yaml.SequenceNode: loader.construct_sequence}
+        value = construct.get(type(node), loader.construct_mapping)(node, **({} if isinstance(node, yaml.ScalarNode) else {"deep": True}))
+        return {"!" + suffix: value}
+
+    Loader.add_multi_constructor("!", tag)
+    return yaml.load(text, Loader=Loader)
+
+
+def render(parameters):
     """Loads the merged template and resolves its functions for the given parameters."""
 
     class Loader(yaml.SafeLoader):
@@ -375,7 +407,7 @@ def render(parameters, compact=True):
         return {suffix if suffix in ("Ref", "Condition") else "Fn::" + suffix: value}
 
     Loader.add_multi_constructor("!", tag)
-    document = yaml.load(merged_template(compact), Loader=Loader)
+    document = yaml.load(merged_template(), Loader=Loader)
     values = {name: parameter.get("Default") for name, parameter in document["Parameters"].items()}
     values.update(parameters, **{"AWS::AccountId": ACCOUNT, "AWS::Region": REGION})
     missing = object()
@@ -470,9 +502,10 @@ class TemplateTest(unittest.TestCase):
     def test_template_with_function_fits_a_direct_deployment(self):
         # CloudFormation accepts 51,200 bytes without an S3 bucket; keep 2 KiB of that free.
         self.assertLess(len(merged_template().encode()), 51200 - 2048)
-        # Lists on one line are the same YAML.
-        self.assertLess(len(merged_template()), len(merged_template(compact=False)))
-        self.assertEqual(render(self.parameters), render(self.parameters, compact=False))
+        # What is sent is the file with the function source in place, only shorter.
+        complete = (HERE / "account-setup.yaml").read_text().replace(MARKER, function_body())
+        self.assertLess(len(merged_template()), len(complete))
+        self.assertEqual(parse(merged_template()), parse(complete))
         self.assertEqual((HERE / "account-setup.yaml").read_text().count("          # SPEND_LIMIT_SOURCE\n"), 1)
         source = self.resources["SpendLimit"]["Properties"]["Code"]["ZipFile"]
         compile(source, "index.py", "exec")
@@ -1166,6 +1199,37 @@ class ScriptTest(unittest.TestCase):
     @staticmethod
     def resources_of_template():
         return render({"Environment": "dev", "Budget": 500, "DailyAlert": 25, "AlertEmail": "a@example.org"})
+
+    def test_sent_template_keeps_lists_that_cannot_be_on_one_line(self):
+        self.create_transfer_key()
+        template = self.work / "copy/account-setup.yaml"
+        lists = """  Plain:
+    Type: String
+    AllowedValues:
+      - one
+      - two
+  Mixed:
+    Type: String
+    AllowedValues:
+      - one
+      - 'two, three'
+      - four
+  Text:
+    Type: String
+    Default: |
+      Values:
+        - one
+        - two
+"""
+        template.write_text(template.read_text().replace("Parameters:\n", "Parameters:\n" + lists, 1))
+        result = self.setup("--alert-email", "a@example.org")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sent = (self.work / "run/template.yaml").read_text()
+        self.assertIn("    AllowedValues: [one, two]\n", sent)
+        parameters = parse(sent)["Parameters"]
+        self.assertEqual(parameters["Plain"]["AllowedValues"], ["one", "two"])
+        self.assertEqual(parameters["Mixed"]["AllowedValues"], ["one", "two, three", "four"])
+        self.assertEqual(parameters["Text"]["Default"], "Values:\n  - one\n  - two\n")
 
     def test_kept_state_bucket_is_used_again(self):
         self.create_transfer_key()
