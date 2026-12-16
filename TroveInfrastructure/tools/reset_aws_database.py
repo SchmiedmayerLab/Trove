@@ -31,9 +31,10 @@ Without --yes it only lists what it would delete. With --yes, in this order:
    volume first its EBS volume and then the PersistentVolume, so that a
    rerun after an interruption still finds what is left.
 3. Delete the Trove database's base backups and WAL in the backup bucket:
-   every server prefix databases/trove-db*/, the cluster's own and those of
-   earlier archives that a cluster replacement left with another server
-   name, such as databases/trove-db-2/. Keycloak's prefixes and the keyring
+   the server prefixes databases/trove-db/ and databases/trove-db-NUMBER/,
+   the cluster's own and those of earlier archives that a cluster
+   replacement left, such as databases/trove-db-2/. Other prefixes, such as
+   Keycloak's, and the keyring
    records stay. The bucket is versioned: the deleted objects stay as
    noncurrent versions until the bucket's lifecycle rule expires them after
    seven days. Archiving lists only current objects, so they do not keep the
@@ -136,17 +137,42 @@ def inventory(artifact_bucket: str, backup_bucket: str | None) -> dict:
         handle = (volume["spec"].get("csi") or {}).get("volumeHandle")
         if handle is None or re.fullmatch(r"vol-[0-9a-f]+", handle) is None:
             raise RuntimeError(f"the volume {volume['metadata']['name']} is not an EBS volume")
-        volumes[volume["metadata"]["name"]] = {"volume": handle, "claim": claim["name"]}
+        if ebs_volume_exists(handle, claim["name"]):
+            volumes[volume["metadata"]["name"]] = {"volume": handle, "claim": claim["name"]}
+        else:
+            volumes[volume["metadata"]["name"]] = {"volume": None, "claim": claim["name"]}
     config = get("configmap", SERVER_CONFIG, "--namespace", NAMESPACE) or {}
     if config.get("data", {}).get("S3_BUCKET") != artifact_bucket:
         raise RuntimeError(f"{SERVER_CONFIG} names another artifact bucket than {artifact_bucket}")
     backups = copy = None
     if backup_bucket is not None:
         check_backup_configuration(cluster, backup_bucket)
-        backups = f"s3://{backup_bucket}/databases/"
+        backups = [f"s3://{backup_bucket}/{prefix}" for prefix in database_prefixes(backup_bucket)]
         copy = f"s3://{backup_bucket}/artifacts/"
     return {"cluster": cluster is not None, "claims": [claim["metadata"]["name"] for claim in claims],
             "volumes": volumes, "backups": backups, "bucket": artifact_bucket, "artifact_copy": copy}
+
+
+def database_prefixes(backup_bucket: str) -> list[str]:
+    """The Trove database's server prefixes: databases/trove-db/ and databases/trove-db-NUMBER/ of replacements."""
+    listing = json.loads(aws("s3api", "list-objects-v2", "--bucket", backup_bucket, "--prefix", "databases/",
+                             "--delimiter", "/", "--query", "CommonPrefixes[].Prefix"))
+    return sorted(prefix for prefix in listing or [] if re.fullmatch(rf"databases/{CLUSTER}(-[0-9]+)?/", prefix))
+
+
+def ebs_volume_exists(volume: str, claim: str) -> bool:
+    """Whether the EBS volume still exists; refuse it when the EBS CSI driver's tags name another claim."""
+    try:
+        described = json.loads(aws("ec2", "describe-volumes", "--volume-ids", volume))["Volumes"][0]
+    except RuntimeError as error:
+        if "InvalidVolume.NotFound" in str(error):
+            return False
+        raise
+    tags = {tag["Key"]: tag["Value"] for tag in described.get("Tags", [])}
+    if (tags.get("kubernetes.io/created-for/pvc/name"), tags.get("kubernetes.io/created-for/pvc/namespace")) != (
+            claim, NAMESPACE):
+        raise RuntimeError(f"the EBS volume {volume} was not created for the claim {NAMESPACE}/{claim}")
+    return True
 
 
 def check_backup_configuration(cluster: dict | None, backup_bucket: str) -> None:
@@ -162,9 +188,9 @@ def check_backup_configuration(cluster: dict | None, backup_bucket: str) -> None
         if plugin.get("name") != BACKUP_PLUGIN:
             continue
         server = parameters.get("serverName") or CLUSTER
-        if parameters.get("barmanObjectName") != OBJECT_STORE or not server.startswith(CLUSTER):
+        if parameters.get("barmanObjectName") != OBJECT_STORE or re.fullmatch(rf"{CLUSTER}(-[0-9]+)?", server) is None:
             raise RuntimeError(f"the Cluster archives to {parameters.get('barmanObjectName')}/{server}, "
-                               f"not to a {CLUSTER}* server in {OBJECT_STORE}")
+                               f"not to a {CLUSTER} or {CLUSTER}-NUMBER server in {OBJECT_STORE}")
     job = get("cronjob", ARTIFACT_BACKUP, "--namespace", NAMESPACE)
     if job is None:
         raise RuntimeError(f"the CronJob {ARTIFACT_BACKUP} does not exist; use --no-backups if backups are not configured")
@@ -221,14 +247,13 @@ def delete_data(found: dict) -> None:
             "--ignore-not-found", "--wait=true", "--timeout=300s")
     print(f"Deleted the {CLUSTER} Cluster and its claims.")
     for name, volume in found["volumes"].items():
-        delete_ebs_volume(volume["volume"], volume["claim"])
+        delete_ebs_volume(volume["volume"])
         kubectl("delete", "persistentvolume", name, "--ignore-not-found", "--wait=true", "--timeout=300s")
         print(f"Deleted the EBS volume {volume['volume']} and the volume {name}.")
-    if found["backups"]:
-        # Every server prefix of the Trove database, also of earlier archives after a replacement.
-        aws("s3", "rm", found["backups"], "--recursive", "--exclude", "*", "--include", f"{CLUSTER}*",
-            "--only-show-errors")
-        print(f"Deleted the backups in {found['backups']}{CLUSTER}*/.")
+    # Every server prefix of the Trove database, also of earlier archives after a replacement.
+    for prefix in found["backups"] or []:
+        aws("s3", "rm", prefix, "--recursive", "--only-show-errors")
+        print(f"Deleted the backups in {prefix}.")
     aws("s3", "rm", f"s3://{found['bucket']}", "--recursive", "--only-show-errors")
     print(f"Deleted the objects in the artifact bucket {found['bucket']}.")
     if found["artifact_copy"]:
@@ -236,18 +261,11 @@ def delete_data(found: dict) -> None:
         print(f"Deleted the artifact copy in {found['artifact_copy']}.")
 
 
-def delete_ebs_volume(volume: str, claim: str) -> None:
-    """Delete the EBS volume of the claim once it is detached; an earlier run may have deleted it already.
-
-    The EBS CSI driver tags a volume with the claim it was created for; a
-    volume tagged for another claim is refused.
-    """
+def delete_ebs_volume(volume: str | None) -> None:
+    """Delete the EBS volume, checked during the inventory, once it is detached; an earlier run may have deleted it."""
+    if volume is None:
+        return
     try:
-        described = json.loads(aws("ec2", "describe-volumes", "--volume-ids", volume))["Volumes"][0]
-        tags = {tag["Key"]: tag["Value"] for tag in described.get("Tags", [])}
-        if (tags.get("kubernetes.io/created-for/pvc/name"), tags.get("kubernetes.io/created-for/pvc/namespace")) != (
-                claim, NAMESPACE):
-            raise RuntimeError(f"the EBS volume {volume} was not created for the claim {NAMESPACE}/{claim}")
         aws("ec2", "wait", "volume-available", "--volume-ids", volume)
         aws("ec2", "delete-volume", "--volume-id", volume)
     except RuntimeError as error:
@@ -282,9 +300,9 @@ def main() -> None:
     print(f"Reset of the {arguments.environment} Trove database for {revision}:")
     print(f"  Cluster {CLUSTER}: {'present' if found['cluster'] else 'absent'}")
     print(f"  Claims: {', '.join(found['claims']) or 'none'}")
-    volumes = [f"{name} ({volume['volume']})" for name, volume in found["volumes"].items()]
+    volumes = [f"{name} ({volume['volume'] or 'EBS volume already deleted'})" for name, volume in found["volumes"].items()]
     print(f"  Volumes: {', '.join(volumes) or 'none'}")
-    print(f"  Backups: {found['backups'] + CLUSTER + '*/' if found['backups'] else 'none'}")
+    print(f"  Backups: {', '.join(found['backups'] or []) or 'none'}")
     print(f"  Artifact bucket: s3://{found['bucket']} (every object)")
     print(f"  Artifact copy: {found['artifact_copy'] or 'none'}")
     if not arguments.yes:

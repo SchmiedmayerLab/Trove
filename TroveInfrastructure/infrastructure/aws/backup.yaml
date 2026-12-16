@@ -74,7 +74,8 @@ spec:
     name: barman-cloud.cloudnative-pg.io
 ---
 # Records the version IDs and staging labels of the keyring secret, not its
-# value, then copies the artifacts that the backup bucket does not hold yet.
+# value, and copies the artifacts that the backup bucket does not hold yet.
+# Each step runs even if the other fails, and the job fails if either does.
 # It never deletes: an artifact that the server deletes stays in the backup
 # bucket.
 apiVersion: v1
@@ -135,13 +136,16 @@ spec:
                 - /bin/sh
                 - -c
                 - |
-                  set -eu
+                  set -u
+                  status=0
                   aws secretsmanager describe-secret --secret-id "$KEYRING_SECRET" \
-                    --query '{Name: Name, VersionIdsToStages: VersionIdsToStages}' --output json > /tmp/keyring-versions.json
-                  aws s3 cp /tmp/keyring-versions.json \
-                    "s3://$BACKUP_BUCKET/keyring-versions/$(date -u +%Y-%m-%dT%H%M%SZ).json" --only-show-errors
+                    --query '{Name: Name, VersionIdsToStages: VersionIdsToStages}' --output json > /tmp/keyring-versions.json &&
+                    aws s3 cp /tmp/keyring-versions.json \
+                      "s3://$BACKUP_BUCKET/keyring-versions/$(date -u +%Y-%m-%dT%H%M%SZ).json" --only-show-errors ||
+                    status=1
                   aws s3 sync "s3://$ARTIFACT_BUCKET" "s3://$BACKUP_BUCKET/artifacts" \
-                    --copy-props metadata-directive --no-progress --only-show-errors
+                    --copy-props metadata-directive --no-progress --only-show-errors || status=1
+                  exit "$status"
               env:
                 - name: ARTIFACT_BUCKET
                   value: trove-artifacts-replace-me
