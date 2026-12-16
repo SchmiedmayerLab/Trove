@@ -639,8 +639,16 @@ class TemplateTest(unittest.TestCase):
         settings = statements["BucketSettingsByAdministrators"]
         self.assertEqual((settings["Effect"], settings["Principal"], settings["Resource"]), ("Deny", "*", f"arn:aws:s3:::{name}"))
         for action in ("s3:DeleteBucket", "s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:PutBucketVersioning",
-                       "s3:PutBucketPublicAccessBlock"):
+                       "s3:PutBucketPublicAccessBlock", "s3:PutEncryptionConfiguration", "s3:PutLifecycleConfiguration",
+                       "s3:PutBucketOwnershipControls", "s3:PutBucketAcl", "s3:PutReplicationConfiguration",
+                       "s3:PutBucketLogging", "s3:PutBucketNotification", "s3:PutBucketCORS"):
             self.assertIn(action, settings["Action"])
+        self.assertEqual(properties["LifecycleConfiguration"], {"Rules": [
+            {"Status": "Enabled", "NoncurrentVersionExpiration": {"NoncurrentDays": 90}, "ExpiredObjectDeleteMarker": True}]})
+        history = statements["StateHistoryByAdministrators"]
+        self.assertEqual((history["Effect"], history["Principal"], history["Action"], history["Resource"]),
+                         ("Deny", "*", "s3:DeleteObjectVersion", f"arn:aws:s3:::{name}/*"))
+        self.assertEqual(history["Condition"], settings["Condition"])
         # The roles the provisioning role may create share the name pattern of its own role.
         principals = settings["Condition"]["ArnLike"]["aws:PrincipalArn"]
         self.assertEqual(principals, [f"{IAM}role/trove-staging-*", f"{IAM}user/trove-staging-operator"])
@@ -655,6 +663,7 @@ class TemplateTest(unittest.TestCase):
             self.assertTrue(permits(self.statement("Boundary", "Services")["Action"], action), action)
             self.assertTrue(permits(stop["NotAction"], action), action)
             self.assertFalse(permits(settings["Action"], action), action)
+            self.assertFalse(permits(history["Action"], action), action)
 
         kept = render(dict(self.parameters, StateBucketExists="true"))
         self.assertNotIn("StateBucket", kept)

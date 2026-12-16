@@ -40,8 +40,8 @@ With `--dns-zone`, the stack creates a public Route 53 hosted zone of that name 
 The zone is kept when the stack is deleted, so its name servers stay the same across rebuilds.
 The provisioning role can change only records in it.
 The stack also creates the OpenTofu state bucket `trove-ENVIRONMENT-tofu-state-ACCOUNT` for the S3 backend with lock files.
-It is versioned and encrypted, blocks public access, and is kept when the stack is deleted; a later setup uses it again.
-Its bucket policy refuses connections without TLS and leaves deleting the bucket and changing its policy, versioning, encryption, lifecycle and public access to the account administrators.
+It is versioned and encrypted, blocks public access, keeps earlier states for 90 days, and is kept when the stack is deleted; a later setup uses it again.
+Its bucket policy refuses connections without TLS and leaves deleting the bucket or earlier states and changing the bucket's configuration to the account administrators.
 The provisioning role reads, writes and deletes state objects, also during a spend stop.
 
 ### Budget Controls

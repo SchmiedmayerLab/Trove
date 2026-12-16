@@ -732,6 +732,9 @@ Resources:
       PublicAccessBlockConfiguration:
         {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
       OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+      # Earlier states stay for 90 days.
+      LifecycleConfiguration:
+        Rules: [{Status: Enabled, NoncurrentVersionExpiration: {NoncurrentDays: 90}, ExpiredObjectDeleteMarker: true}]
 
   # The provisioning role can create roles named trove-<environment>- only,
   # so these names cover it, every role it creates, the GitHub deployment role
@@ -756,8 +759,22 @@ Resources:
             Effect: Deny
             Principal: '*'
             Action: [s3:DeleteBucket, s3:PutBucketPolicy, s3:DeleteBucketPolicy, s3:PutBucketVersioning,
-                     s3:PutBucketPublicAccessBlock, s3:PutEncryptionConfiguration, s3:PutLifecycleConfiguration]
+                     s3:PutBucketPublicAccessBlock, s3:PutEncryptionConfiguration, s3:PutLifecycleConfiguration,
+                     s3:PutBucketOwnershipControls, s3:PutBucketAcl, s3:PutReplicationConfiguration,
+                     s3:PutBucketLogging, s3:PutBucketNotification, s3:PutBucketCORS]
             Resource: !Sub arn:aws:s3:::trove-${Environment}-tofu-state-${AWS::AccountId}
+            Condition:
+              ArnLike:
+                aws:PrincipalArn:
+                  - !Sub arn:aws:iam::${AWS::AccountId}:role/trove-${Environment}-*
+                  - !Sub arn:aws:iam::${AWS::AccountId}:user/trove-${Environment}-operator
+          # The S3 backend reads, writes and deletes current objects only, so
+          # the state history stays.
+          - Sid: StateHistoryByAdministrators
+            Effect: Deny
+            Principal: '*'
+            Action: s3:DeleteObjectVersion
+            Resource: !Sub arn:aws:s3:::trove-${Environment}-tofu-state-${AWS::AccountId}/*
             Condition:
               ArnLike:
                 aws:PrincipalArn:
