@@ -27,6 +27,9 @@
 #   - a monthly budget with email alerts at 25, 50, 80 and 100 percent and at a
 #     forecast of 100 percent, a daily alert, and a cost anomaly subscription;
 #   - the spend limit function -spend-limit and its report topic.
+# It also creates the versioned, encrypted OpenTofu state bucket
+# trove-ENVIRONMENT-tofu-state-ACCOUNT, which is kept when the stack is deleted
+# and used again by a later stack, like the hosted zone.
 #
 # AWS has no hard spending cap. The spend limit reacts to budget notifications,
 # and cost data arrives 8 to 24 hours late, so each stage follows its threshold
@@ -146,6 +149,7 @@ USER_NAME="$PREFIX-operator"
 ROLE_NAME="$PREFIX-deployer"
 STOP_POLICY="$PREFIX-spend-stop"
 OUTPUT="$PREFIX-aws-credentials.pem"
+STATE_BUCKET="$PREFIX-tofu-state-$ACCOUNT"
 ROLE_ARN="arn:aws:iam::$ACCOUNT:role/$ROLE_NAME"
 STOP_ARN="arn:aws:iam::$ACCOUNT:policy/$STOP_POLICY"
 GITHUB_PROVIDER_ARN="arn:aws:iam::$ACCOUNT:oidc-provider/token.actions.githubusercontent.com"
@@ -385,6 +389,18 @@ if [ -n "$DNS_ZONE" ]; then
   owned Zone
   [ -z "$ZONE_ID" ] || [ "$OWNED" != "$ZONE_ID" ] || ZONE_ID=""
 fi
+# The state bucket outlives the stack like the zone. One that the stack does
+# not hold is passed to the stack to be used.
+STATE_BUCKET_EXISTS="false"
+if aws s3api head-bucket --bucket "$STATE_BUCKET" >/dev/null 2>"$WORK/probe.err"; then
+  STATE_BUCKET_EXISTS="true"
+elif ! grep -q "(404)" "$WORK/probe.err"; then
+  REFUSED="yes"
+  echo "Refused: reading the state bucket $STATE_BUCKET" >&2
+  sed 's/^/  /' "$WORK/probe.err" >&2
+fi
+owned StateBucket
+[ "$OWNED" != "$STATE_BUCKET" ] || STATE_BUCKET_EXISTS="false"
 if [ "$REFUSED" = "yes" ]; then
   echo "The account refuses calls the setup needs; report the messages above. Nothing was changed." >&2
   exit 1
@@ -418,6 +434,11 @@ elif [ -n "$ZONE_ID" ]; then
 else
   echo "Hosted zone:       $DNS_ZONE, created or kept by the stack"
 fi
+if [ "$STATE_BUCKET_EXISTS" = "true" ]; then
+  echo "State bucket:      $STATE_BUCKET, the existing bucket is used"
+else
+  echo "State bucket:      $STATE_BUCKET, created or kept by the stack"
+fi
 [ -z "$ANOMALY_MONITOR" ] || echo "Anomaly monitor:   the existing service monitor is used"
 [ "$RESUME" = "no" ] || echo "Resume:            the deployment role may create and change resources again"
 printf "Continue? [y/N] "
@@ -433,7 +454,7 @@ fi
 python3 - "$HERE/account-setup.yaml" "$HERE/spend_limit.py" "$WORK" \
   "Environment=$ENVIRONMENT" "Budget=$BUDGET" "DailyAlert=$DAILY_ALERT" "AlertEmail=$ALERT_EMAIL" \
   "SourceCidr=$SOURCE_CIDR" "DnsZone=$DNS_ZONE" "DnsZoneId=$ZONE_ID" "GitHubRepository=$REPOSITORY" \
-  "GitHubProviderArn=$GITHUB_PROVIDER" "AnomalyMonitorArn=$ANOMALY_MONITOR" <<'PY'
+  "GitHubProviderArn=$GITHUB_PROVIDER" "AnomalyMonitorArn=$ANOMALY_MONITOR" "StateBucketExists=$STATE_BUCKET_EXISTS" <<'PY'
 import json, sys
 template, source = (open(path).read() for path in sys.argv[1:3])
 marker = "          # SPEND_LIMIT_SOURCE\n"
@@ -492,6 +513,7 @@ finish() {
   echo "  Budget:           $BUDGET USD per month, alerts to $ALERT_EMAIL"
   echo "  Spend limit:      stage 1 at $((BUDGET * 80 / 100)) USD, stage 2 at $((BUDGET * 90 / 100)) USD, function $PREFIX-spend-limit"
   echo "                    $ALERT_EMAIL must confirm the subscription to its reports once"
+  echo "  State bucket:     $STATE_BUCKET, for the OpenTofu S3 backend with lock files"
   if [ -n "$DNS_ZONE" ]; then
     ZONE_ID=$(aws cloudformation describe-stacks --stack-name "$STACK" --output text \
       --query "Stacks[0].Outputs[?OutputKey=='ZoneId'].OutputValue")

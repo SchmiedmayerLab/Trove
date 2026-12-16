@@ -53,6 +53,12 @@ Parameters:
     Description: >-
       Existing IAM OIDC provider for GitHub Actions. An account can have only
       one, so the stack creates it only when this is empty.
+  # Whether the OpenTofu state bucket exists outside the stack, kept from an
+  # earlier stack. The stack creates it when this is false.
+  StateBucketExists:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
   AnomalyMonitorArn:
     Type: String
     Default: ''
@@ -65,6 +71,7 @@ Conditions:
   HasDnsZone: !Not [!Equals [!Ref DnsZone, '']]
   CreateZone: !And [!Condition HasDnsZone, !Equals [!Ref DnsZoneId, '']]
   CreateGitHubProvider: !Equals [!Ref GitHubProviderArn, '']
+  CreateStateBucket: !Equals [!Ref StateBucketExists, 'false']
   CreateAnomalyMonitor: !Equals [!Ref AnomalyMonitorArn, '']
 
 Resources:
@@ -706,6 +713,57 @@ Resources:
         - Key: trove-environment
           Value: !Ref Environment
 
+  # OpenTofu state of the deployment. Kept when the stack is deleted, like the
+  # zone; the setup script passes an existing bucket of this name as
+  # StateBucketExists, so a later stack uses it again. The provisioning role
+  # reads, writes and deletes state objects and lock files, also during a
+  # spend stop.
+  StateBucket:
+    Type: AWS::S3::Bucket
+    Condition: CreateStateBucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub trove-${Environment}-tofu-state-${AWS::AccountId}
+      VersioningConfiguration: {Status: Enabled}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - {ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}, BucketKeyEnabled: false}
+      PublicAccessBlockConfiguration:
+        {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+
+  # The provisioning role can create roles named trove-<environment>- only,
+  # so these names cover it, every role it creates, the GitHub deployment role
+  # and the operator. Account administrators keep control of the bucket. The
+  # policy applies to a kept bucket as well and is removed with the stack.
+  StateBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !If [CreateStateBucket, !Ref StateBucket, !Sub 'trove-${Environment}-tofu-state-${AWS::AccountId}']
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: SecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !Sub arn:aws:s3:::trove-${Environment}-tofu-state-${AWS::AccountId}
+              - !Sub arn:aws:s3:::trove-${Environment}-tofu-state-${AWS::AccountId}/*
+            Condition: {Bool: {aws:SecureTransport: 'false'}}
+          - Sid: BucketSettingsByAdministrators
+            Effect: Deny
+            Principal: '*'
+            Action: [s3:DeleteBucket, s3:PutBucketPolicy, s3:DeleteBucketPolicy, s3:PutBucketVersioning,
+                     s3:PutBucketPublicAccessBlock, s3:PutEncryptionConfiguration, s3:PutLifecycleConfiguration]
+            Resource: !Sub arn:aws:s3:::trove-${Environment}-tofu-state-${AWS::AccountId}
+            Condition:
+              ArnLike:
+                aws:PrincipalArn:
+                  - !Sub arn:aws:iam::${AWS::AccountId}:role/trove-${Environment}-*
+                  - !Sub arn:aws:iam::${AWS::AccountId}:user/trove-${Environment}-operator
+
   # AWS Budgets allows five notifications per budget, so the alerts and the
   # two stop thresholds use separate budgets. Credits and refunds are left out,
   # so the limit applies to the usage before credits. The budgets have
@@ -984,6 +1042,8 @@ Outputs:
     Value: !GetAtt Deployer.Arn
   GitHubRoleArn:
     Value: !GetAtt GitHubDeploy.Arn
+  StateBucket:
+    Value: !Sub trove-${Environment}-tofu-state-${AWS::AccountId}
   ZoneId:
     Condition: HasDnsZone
     Value: !If [CreateZone, !Ref Zone, !Ref DnsZoneId]
