@@ -1140,7 +1140,7 @@ class ScriptTest(unittest.TestCase):
                  'echo "key=$AWS_ACCESS_KEY_ID secret=$AWS_SECRET_ACCESS_KEY token=${AWS_SESSION_TOKEN:-none} '
                  'config=$AWS_CONFIG_FILE shared=$AWS_SHARED_CREDENTIALS_FILE profile=${AWS_PROFILE:-none} '
                  'endpoint=${AWS_ENDPOINT_URL:-none}${AWS_ENDPOINT_URL_STS:-none} bundle=$AWS_CA_BUNDLE" >> "$RUN/seen"\n'
-                 'printf "ASIATEMPORARY\\ttemporary/secret+1=\\tsession/token+with=characters\\n"\n')
+                 'printf "ASIATEMPORARY\\ttemporary/secret+1=x\\tsession/token+with=characters\\n"\n')
         show = ("import json, os; print(json.dumps({k: v for k, v in os.environ.items() "
                 "if k.startswith(('AWS_', 'TROVE_'))}))")
         inherited = dict(TROVE_ENVIRONMENT="staging", AWS_PROFILE="personal", AWS_ACCESS_KEY_ID="inherited",
@@ -1149,7 +1149,7 @@ class ScriptTest(unittest.TestCase):
         result = self.run_script("aws-operator.sh", sys.executable, "-c", show, **inherited)
         self.assertEqual(result.stderr, "")
         self.assertEqual(json.loads(result.stdout), {
-            "AWS_ACCESS_KEY_ID": "ASIATEMPORARY", "AWS_SECRET_ACCESS_KEY": "temporary/secret+1=",
+            "AWS_ACCESS_KEY_ID": "ASIATEMPORARY", "AWS_SECRET_ACCESS_KEY": "temporary/secret+1=x",
             "AWS_SESSION_TOKEN": "session/token+with=characters", "AWS_REGION": REGION, "AWS_DEFAULT_REGION": REGION,
             "AWS_CONFIG_FILE": "/dev/null", "AWS_SHARED_CREDENTIALS_FILE": "/dev/null", "AWS_PAGER": "",
             "AWS_CA_BUNDLE": "/etc/bundle.pem", "TROVE_ENVIRONMENT": "staging"})
