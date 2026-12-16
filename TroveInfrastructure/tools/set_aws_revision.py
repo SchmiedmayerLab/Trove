@@ -43,6 +43,11 @@ client for the same calls:
    the same source; for one, merge-patch .operation with a sync of
    .spec.source and the root's retry policy, with metadata.resourceVersion,
    as `argocd app sync` does.
+
+Only the root is handled here, which is all the deployment function may get
+and patch. A child Application whose sync waits on a resource that stays
+unhealthy keeps its source until the sync timeout in the Argo CD values ends
+it; the next sync of the root then gives it the new revision.
 """
 
 import argparse
@@ -161,6 +166,12 @@ def operation_source(application: dict) -> dict | None:
 
 
 def uses_spec(application: dict) -> bool:
+    """Whether the running or last operation uses the spec's source, and its revision when it names one."""
+    state = application.get("status", {}).get("operationState") or {}
+    operation = application.get("operation") or state.get("operation") or {}
+    revision = (operation.get("sync") or {}).get("revision")
+    if revision and revision != application["spec"]["source"].get("targetRevision"):
+        return False
     return operation_source(application) == without_empty(application["spec"]["source"])
 
 
