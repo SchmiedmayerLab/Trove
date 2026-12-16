@@ -498,6 +498,13 @@ if ! aws cloudformation deploy --stack-name "$STACK" --template-file "$WORK/temp
   exit 1
 fi
 
+# The stack sets the lifecycle of a bucket it creates. A kept bucket gets the
+# same rule here; the stack's bucket policy applies to both.
+if [ "$STATE_BUCKET_EXISTS" = "true" ]; then
+  aws s3api put-bucket-lifecycle-configuration --bucket "$STATE_BUCKET" --lifecycle-configuration \
+    '{"Rules": [{"ID": "state-versions", "Status": "Enabled", "Filter": {}, "NoncurrentVersionExpiration": {"NoncurrentDays": 90}, "Expiration": {"ExpiredObjectDeleteMarker": true}}]}'
+fi
+
 STOPPED=$(aws iam list-attached-role-policies --role-name "$ROLE_NAME" --output text \
   --query "AttachedPolicies[?PolicyName=='$STOP_POLICY'].PolicyName")
 if [ -n "$STOPPED" ] && [ "$RESUME" = "yes" ]; then

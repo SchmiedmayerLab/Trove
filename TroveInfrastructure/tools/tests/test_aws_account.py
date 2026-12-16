@@ -1154,21 +1154,37 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(kept.returncode, 0, kept.stderr)
         self.assertEqual(output.read_text(), "earlier file\n")
 
+    @staticmethod
+    def resources_of_template():
+        return render({"Environment": "dev", "Budget": 500, "DailyAlert": 25, "AlertEmail": "a@example.org"})
+
     def test_kept_state_bucket_is_used_again(self):
         self.create_transfer_key()
         bucket = f"trove-dev-tofu-state-{ACCOUNT}"
         kept = self.setup("--alert-email", "a@example.org", BUCKETS=bucket)
         self.assertEqual(kept.returncode, 0, kept.stderr)
         self.assertEqual(self.parameters()["StateBucketExists"], "true")
+        # The kept bucket gets the lifecycle rule of a bucket the stack creates, after the deployment.
+        (lifecycle,) = self.calls("s3api put-bucket-lifecycle-configuration")
+        self.assertIn(f"--bucket {bucket} ", lifecycle)
+        rule, = json.loads(lifecycle.split("--lifecycle-configuration ", 1)[1])["Rules"]
+        template, = self.resources_of_template()["StateBucket"]["Properties"]["LifecycleConfiguration"]["Rules"]
+        self.assertEqual((rule["Status"], rule["NoncurrentVersionExpiration"], rule["Expiration"]["ExpiredObjectDeleteMarker"]),
+                         (template["Status"], template["NoncurrentVersionExpiration"], template["ExpiredObjectDeleteMarker"]))
+        order = [line.split()[1:3] for line in self.calls()
+                 if line.split()[1:3] in (["cloudformation", "deploy"], ["s3api", "put-bucket-lifecycle-configuration"])]
+        self.assertEqual(order, [["cloudformation", "deploy"], ["s3api", "put-bucket-lifecycle-configuration"]])
         self.assertIn(f"State bucket:           {bucket}, the existing bucket is used", kept.stdout)
         self.assertIn(f"State bucket:           {bucket}, for the OpenTofu S3 backend", kept.stdout)
         # A bucket the stack holds stays with the stack.
         (self.work / "run/trove-dev-aws-credentials.pem").unlink()
         stack = json.dumps({"Stacks": [{"StackStatus": "UPDATE_COMPLETE", "Parameters": [
             {"ParameterKey": "AlertEmail", "ParameterValue": "a@example.org"}]}]})
+        (self.work / "run/aws.log").unlink()
         held = self.setup(STACK_JSON=stack, STACK_OWNS=bucket, BUCKETS=bucket, OLD_KEYS="AKIAOLD", ROLES="trove-dev-deployer")
         self.assertEqual(held.returncode, 0, held.stderr)
         self.assertEqual(self.parameters()["StateBucketExists"], "false")
+        self.assertEqual(self.calls("s3api put-bucket-lifecycle-configuration"), [])
         (self.work / "run/aws.log").unlink()
         foreign = self.setup("--alert-email", "a@example.org", BUCKET_ERROR="403")
         self.assertEqual(foreign.returncode, 1)
