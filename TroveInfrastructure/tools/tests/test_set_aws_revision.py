@@ -208,6 +208,15 @@ class SetRevisionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([call[0] for call in calls], ["get", "patch", "get", "get"])
 
+        # A manual sync of another commit is stale although its sync result names the spec's source.
+        app["operation"] = {"sync": {"revision": "1" * 40}}
+        app["status"]["operationState"]["operation"] = app["operation"]
+        result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={"app": app, "start_on_terminate": True})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Terminated the running operation", result.stdout)
+        app["operation"] = {"sync": {"revision": REVISION}}
+        app["status"]["operationState"]["operation"] = app["operation"]
+
         # Without any recorded source the operation is not terminated.
         app["status"]["operationState"].pop("syncResult")
         result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={"app": app})
