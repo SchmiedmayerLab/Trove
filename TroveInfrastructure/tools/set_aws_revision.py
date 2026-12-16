@@ -40,6 +40,11 @@ deployment function performs the same calls:
    the same source; for one, merge-patch .operation with a sync of
    .spec.source and the root's retry policy, with metadata.resourceVersion,
    as `argocd app sync` does.
+
+Only the root is handled here, which is all the deployment function may get
+and patch. A child Application whose sync waits on a resource that stays
+unhealthy keeps its source until the sync timeout in the Argo CD values ends
+it; the next sync of the root then gives it the new revision.
 """
 
 import argparse

@@ -24,3 +24,7 @@ configs:
       return hs
   params:
     server.insecure: "false"
+    # Bounds every sync, also of children that set_aws_revision.py does not
+    # reach. Six hours leave a first deployment time for the zone delegation
+    # and the certificate; a sync that runs out ends as Failed.
+    controller.sync.timeout.seconds: "21600"
