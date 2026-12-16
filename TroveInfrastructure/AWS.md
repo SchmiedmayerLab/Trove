@@ -289,6 +289,8 @@ See [Production Transport](README.md#production-transport) for the shared trust 
 
 The [cluster configuration](terraform/aws-cluster) installs Argo CD with the chart version pinned in [the bootstrap script](tools/setup.py), the [shared](bootstrap/helm-values/base.yaml) and [AWS](bootstrap/helm-values/aws.yaml) values, the [`trove` project](argocd-apps/aws/project.yaml) and the [`root-aws` Application](argocd-apps/aws/root-app.yaml) with automated sync.
 The project admits this repository and the pinned chart repositories as sources, the platform's namespaces as destinations and the cluster-scoped kinds the charts and overlays install; the root and every child Application belong to it.
+The root also empties the `default` project, which Argo CD creates with every source and destination allowed, so an Application outside the `trove` project cannot synchronize.
+The projects guard against mistakes; they do not confine the manifests of the deployed commit, which can change Argo CD's own configuration in the `argocd` namespace, and the publication approval of a candidate controls what is deployed.
 An Application is healthy only after its children are synchronized and healthy, so the root becomes healthy only once secrets, certificate and images exist.
 The AWS health check for the CloudNativePG `Database` waits for the database extension before the schema Job runs.
 

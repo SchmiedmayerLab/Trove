@@ -121,6 +121,10 @@ def merged(base, override):
     return {**base, **{key: merged(base.get(key), value) for key, value in override.items()}}
 
 
+def applications_of(documents):
+    return [document for document in documents if document["kind"] == "Application"]
+
+
 def secrets(container):
     return {entry["valueFrom"]["secretKeyRef"]["name"] for entry in container.get("env", [])
             if "secretKeyRef" in entry.get("valueFrom", {})}
@@ -447,7 +451,7 @@ class DeploymentContractTests(unittest.TestCase):
 
     def test_aws_gitops_uses_the_deployment_revision_for_all_trove_sources(self):
         root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())["spec"]["source"]
-        applications = self.rendered["argocd-apps", "aws"]
+        applications = applications_of(self.rendered["argocd-apps", "aws"])
         for name, layer in (("infrastructure", "infrastructure"), ("apps", "apps")):
             source = named(applications, "Application", name)["spec"]["source"]
             self.assertEqual(source["path"], f"TroveInfrastructure/{layer}/aws")
@@ -462,7 +466,7 @@ class DeploymentContractTests(unittest.TestCase):
         ])
 
     def test_aws_installs_the_cluster_components_the_overlays_need(self):
-        applications = self.rendered["argocd-apps", "aws"]
+        applications = applications_of(self.rendered["argocd-apps", "aws"])
         infrastructure = self.rendered["infrastructure", "aws"]
         self.assertNotIn("bootstrap", [item["metadata"]["name"] for item in applications])
         for application in applications:
@@ -629,7 +633,8 @@ class DeploymentContractTests(unittest.TestCase):
                                 "forceCommonAnnotations": True}}
         with tempfile.TemporaryDirectory() as directory:
             tree = copy_tree(directory)
-            applications = render_source(tree, source)
+            root_documents = render_source(tree, source)
+            applications = applications_of(root_documents)
             children = {application["metadata"]["name"]: render_source(tree, application["spec"]["source"])
                         for application in applications if "path" in application["spec"].get("source", {})}
 
@@ -639,7 +644,7 @@ class DeploymentContractTests(unittest.TestCase):
         for path in traefik["valueFiles"]:
             values = merged(values, yaml.safe_load((ROOT.parent / path.removeprefix("$values/")).read_text()))
         values = merged(values, traefik["valuesObject"])
-        rendered = {"root": applications, "traefik values": values, **children}
+        rendered = {"root": root_documents, "traefik values": values, **children}
         for name, documents in rendered.items():
             text = json.dumps(documents)
             for placeholder in PLACEHOLDERS:
@@ -680,7 +685,7 @@ class DeploymentContractTests(unittest.TestCase):
     def test_aws_project_admits_only_this_repository_and_the_platform_namespaces(self):
         project = yaml.safe_load((ROOT / "argocd-apps/aws/project.yaml").read_text())["spec"]
         root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())["spec"]
-        applications = self.rendered["argocd-apps", "aws"]
+        applications = applications_of(self.rendered["argocd-apps", "aws"])
         sources = {source["repoURL"] for application in applications + [{"spec": root}]
                    for source in application["spec"].get("sources", [application["spec"].get("source")])}
         self.assertEqual(set(project["sourceRepos"]), sources)
@@ -696,6 +701,12 @@ class DeploymentContractTests(unittest.TestCase):
                 if namespace:
                     self.assertIn(("https://kubernetes.default.svc", namespace), destinations)
         self.assertNotIn({"group": "*", "kind": "*"}, project["clusterResourceWhitelist"])
+        # The root empties the default project that Argo CD creates with everything allowed.
+        default = named(self.rendered["argocd-apps", "aws"], "AppProject", "default")
+        self.assertEqual(default["metadata"]["namespace"], "argocd")
+        self.assertEqual(default["spec"], {"sourceRepos": [], "destinations": [], "clusterResourceWhitelist": []})
+        self.assertEqual([item["kind"] for item in self.rendered["argocd-apps", "aws"] if item["kind"] != "Application"],
+                         ["AppProject"])
 
     @unittest.skipUnless(os.environ.get("TROVE_TEST_CHART_RENDERS"),
                          "set TROVE_TEST_CHART_RENDERS to the output of tools/render_charts.py argocd-apps/aws")
@@ -705,7 +716,7 @@ class DeploymentContractTests(unittest.TestCase):
         destinations = {item["namespace"] for item in project["destinations"]}
         renders = Path(os.environ["TROVE_TEST_CHART_RENDERS"])
         documents = {}
-        for application in self.rendered["argocd-apps", "aws"]:
+        for application in applications_of(self.rendered["argocd-apps", "aws"]):
             if "path" not in application["spec"].get("source", {}):
                 path = renders / f"{application['metadata']['name']}.yaml"
                 documents[application["spec"]["destination"]["namespace"], path.stem] = [

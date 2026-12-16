@@ -11,6 +11,7 @@ resources:
   - ../base
   - calico.yaml
   - aws-load-balancer-controller.yaml
+  - default-project.yaml
 patches:
   - target:
       kind: Application

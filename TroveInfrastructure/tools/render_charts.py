@@ -59,6 +59,8 @@ def main() -> None:
                                 "$values/TroveInfrastructure/bootstrap/helm-values/aws.yaml"]}}))
     print(f"Rendered argo-cd {version.group(1)} to {arguments.output / 'argocd.yaml'}")
     for application in yaml.safe_load_all(overlay):
+        if application["kind"] != "Application":
+            continue
         for source in chart_sources(application):
             path = arguments.output / f"{application['metadata']['name']}.yaml"
             path.write_text(render(application, source))
