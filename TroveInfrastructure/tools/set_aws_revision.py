@@ -22,7 +22,8 @@ annotations included, and while it runs Argo CD does not start a sync of a
 changed spec. After the patch, the command therefore ends a running operation
 whose source differs from the patched spec, the way `argocd app terminate-op`
 does, and waits until an operation with the patched source has started. The
-deployment function performs the same calls:
+deployment function (deploy_function.py) runs deploy() below with its own
+client for the same calls:
 
 1. Merge-patch spec.source.targetRevision and the six annotations.
 2. GET the Application. The source an operation uses is .operation.sync.source
@@ -109,6 +110,10 @@ def patch(revision: str, digests: dict[str, str], validator_identity: str) -> di
     return {"spec": {"source": {"targetRevision": revision, "kustomize": {"commonAnnotations": annotations}}}}
 
 
+class Conflict(RuntimeError):
+    """The Application changed since it was read."""
+
+
 def kubectl(*arguments: str) -> str:
     result = subprocess.run(["kubectl", *arguments], capture_output=True, text=True)
     if result.returncode != 0:
@@ -116,8 +121,20 @@ def kubectl(*arguments: str) -> str:
     return result.stdout
 
 
-def root() -> dict:
-    return json.loads(kubectl("get", *APPLICATION, "--output", "json"))
+class Kubectl:
+    """The root Application through kubectl. The deployment function has its own client with get and patch."""
+
+    def get(self) -> dict:
+        return json.loads(kubectl("get", *APPLICATION, "--output", "json"))
+
+    def patch(self, body: dict) -> None:
+        try:
+            kubectl("patch", *APPLICATION, "--type", "merge", f"--field-manager={FIELD_MANAGER}",
+                    "--patch", json.dumps(body))
+        except RuntimeError as error:
+            if "conflict" in str(error).lower() or "modified" in str(error).lower():
+                raise Conflict(str(error)) from error
+            raise
 
 
 def operation_source(application: dict) -> dict | None:
@@ -128,25 +145,53 @@ def operation_source(application: dict) -> dict | None:
     return ((state.get("operation") or {}).get("sync") or {}).get("source") or (state.get("syncResult") or {}).get("source")
 
 
-def terminate_stale_operation() -> bool:
+def terminate_stale_operation(root) -> bool:
     """End a running operation whose source differs from the spec, as argocd app terminate-op does."""
     for _ in range(10):
-        application = root()
+        application = root.get()
         state = application.get("status", {}).get("operationState") or {}
         if not application.get("operation") or state.get("phase") != "Running":
             return False
         if operation_source(application) == application["spec"]["source"]:
             return False
-        body = {"metadata": {"resourceVersion": application["metadata"]["resourceVersion"]},
-                "status": {"operationState": {"phase": "Terminating"}}}
         try:
-            kubectl("patch", *APPLICATION, "--type", "merge", f"--field-manager={FIELD_MANAGER}",
-                    "--patch", json.dumps(body))
+            root.patch(terminate(application["metadata"]["resourceVersion"]))
             return True
-        except RuntimeError as error:
-            if "conflict" not in str(error).lower() and "modified" not in str(error).lower():
-                raise
+        except Conflict:
+            continue
     raise RuntimeError("could not terminate the running operation: too many conflicts")
+
+
+def terminate(resource_version: str) -> dict:
+    """The merge patch that ends the running operation of the Application at this resource version."""
+    return {"metadata": {"resourceVersion": resource_version}, "status": {"operationState": {"phase": "Terminating"}}}
+
+
+def wait_for_operation(root, revision: str, wait_seconds: float) -> None:
+    """Wait until an operation with the spec's source has started, ending stale operations meanwhile."""
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        application = root.get()
+        if operation_source(application) == application["spec"]["source"]:
+            print(f"Argo CD started a sync of {revision} with these digests and validator identity.")
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"No sync of {revision} started within {wait_seconds:g} seconds; "
+                               "check kubectl get application root-aws -n argocd.")
+        time.sleep(5)
+        terminate_stale_operation(root)
+
+
+def deploy(root, revision: str, digests: dict[str, str], validator_identity: str, wait_seconds: float) -> str | None:
+    """Patch the revision and annotations, end a stale operation and wait for the new one; return the previous revision."""
+    body = patch(revision, digests, validator_identity)
+    previous = root.get()["spec"]["source"].get("targetRevision")
+    root.patch(body)
+    print(f"root-aws revision: {previous} -> {revision}")
+    if terminate_stale_operation(root):
+        print("Terminated the running operation of the previous source.")
+    wait_for_operation(root, revision, wait_seconds)
+    return previous
 
 
 def main() -> None:
@@ -174,26 +219,10 @@ def main() -> None:
         revision, digests, validator_identity = explicit[0], dict(zip(DIGESTS, explicit[1:-1])), explicit[-1]
     else:
         parser.error("give --candidate, or --revision, all four digests and --fhir-validator-identity")
-    body = patch(revision, digests, validator_identity)
     if arguments.dry_run:
-        print(json.dumps(body, indent=2))
+        print(json.dumps(patch(revision, digests, validator_identity), indent=2))
         return
-    previous = root()["spec"]["source"].get("targetRevision")
-    kubectl("patch", *APPLICATION, "--type", "merge", f"--field-manager={FIELD_MANAGER}", "--patch", json.dumps(body))
-    print(f"root-aws revision: {previous} -> {revision}")
-    if terminate_stale_operation():
-        print("Terminated the running operation of the previous source.")
-    deadline = time.monotonic() + arguments.wait_seconds
-    while True:
-        application = root()
-        if operation_source(application) == application["spec"]["source"]:
-            print(f"Argo CD started a sync of {revision} with these digests and validator identity.")
-            return
-        if time.monotonic() >= deadline:
-            sys.exit(f"No sync of {revision} started within {arguments.wait_seconds} seconds; "
-                     "check kubectl get application root-aws -n argocd.")
-        time.sleep(5)
-        terminate_stale_operation()
+    deploy(Kubectl(), revision, digests, validator_identity, arguments.wait_seconds)
 
 
 if __name__ == "__main__":
