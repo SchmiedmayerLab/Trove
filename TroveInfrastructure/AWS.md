@@ -259,6 +259,8 @@ See [EKS service-account roles](https://docs.aws.amazon.com/eks/latest/userguide
 | `system:serviceaccount:trove:trove-server` | `s3:ListBucket` (for HeadBucket) and `s3:GetBucketVersioning` on `arn:aws:s3:::BUCKET`. Grant `s3:PutObject`, `s3:GetObject` and `s3:DeleteObject` on `arn:aws:s3:::BUCKET/*`. |
 | `system:serviceaccount:external-secrets:external-secrets-sa` | `secretsmanager:GetSecretValue` on the exact AWS Secrets Manager secret ARNs for this deployment. A customer-managed Secrets Manager key also requires `kms:Decrypt` on that key. |
 | `system:serviceaccount:cert-manager:cert-manager` | `route53:ChangeResourceRecordSets` on the hosted zone, limited to the TXT record `_acme-challenge.HOSTNAME`, `route53:ListResourceRecordSets` on the hosted zone and `route53:GetChange`. |
+| `system:serviceaccount:trove:trove-db` and `system:serviceaccount:trove:keycloak-db`, one role each | `s3:ListBucket` on the backup bucket, and `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BACKUP_BUCKET/databases/CLUSTER/*` of its own cluster. |
+| `system:serviceaccount:trove:trove-artifact-backup` | `s3:ListBucket` on both buckets, `s3:GetObject` on `arn:aws:s3:::BUCKET/*`, and `s3:PutObject` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BACKUP_BUCKET/artifacts/*`. |
 
 Create a dedicated, same-region, general-purpose S3 bucket with a dot-free name, Block Public Access and default encryption.
 SSE-S3 works with the permissions above.
@@ -269,6 +271,10 @@ The S3 provider also checks versioning before each artifact deletion in both cre
 The versioning check and the object operation use separate S3 requests, so versioning can change between them.
 Use IAM to restrict `s3:PutBucketVersioning` to designated bucket administrators and keep versioning disabled for this bucket.
 The bucket policy from OpenTofu denies it to every principal except the provisioning role and denies requests without TLS.
+
+A second bucket of the same kind holds the backups described under [Backups](#backups).
+Its bucket policy denies writing and deleting objects to every principal except the three backup roles above and the provisioning role, and denies requests without TLS.
+The server role has no access to it, and the database backup roles have none to the artifact bucket.
 See [S3 permissions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3.html), [HeadBucket](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadBucket.html), [S3 Versioning](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html), and [Block Public Access](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html).
 
 Set `S3_AUTH_MODE=aws-web-identity`, `S3_BUCKET`, and `S3_REGION` through the AWS application overlay.
