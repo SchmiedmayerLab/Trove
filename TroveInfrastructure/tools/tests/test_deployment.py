@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import urllib.parse
 
 import yaml
 
@@ -695,7 +696,8 @@ class DeploymentContractTests(unittest.TestCase):
         sources = {source["repoURL"] for application in applications + [{"spec": root}]
                    for source in application["spec"].get("sources", [application["spec"].get("source")])}
         self.assertEqual(set(project["sourceRepos"]), sources)
-        self.assertEqual([url for url in sources if "github.com" in url], ["https://github.com/SchmiedmayerLab/Trove.git"])
+        self.assertEqual([url for url in sources if urllib.parse.urlsplit(url).hostname == "github.com"],
+                         ["https://github.com/SchmiedmayerLab/Trove.git"])
         destinations = {(item["server"], item["namespace"]) for item in project["destinations"]}
         used = {(application["spec"]["destination"]["server"], application["spec"]["destination"]["namespace"])
                 for application in applications + [{"spec": root}]}
