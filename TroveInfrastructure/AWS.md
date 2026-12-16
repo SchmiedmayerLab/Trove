@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT
 Trove runs on an Amazon EKS cluster in a dedicated AWS account.
 The AWS overlays reuse the production Traefik routes, database and schema provisioning, Keycloak, and application TLS.
 The deployment uses a public TCP Network Load Balancer (NLB), Amazon EBS for the two databases, AWS Secrets Manager for bootstrap secrets, and Amazon S3 for artifacts.
-The [infrastructure configuration](terraform/aws) creates the network, cluster, identities, bucket, secret containers and hostname record that the sections below describe.
+The [infrastructure configuration](terraform/aws) creates the network, cluster, identities, buckets, secret containers and hostname record that the sections below describe.
 The [cluster configuration](terraform/aws-cluster) installs Argo CD and the root Application, which installs everything else in the cluster.
 
 A deployment follows these steps:
@@ -219,6 +219,7 @@ Every other component in the cluster is an Argo CD Application or a resource in 
 - The [AWS Load Balancer Controller](argocd-apps/aws/aws-load-balancer-controller.yaml) in `kube-system` with the service account `aws-load-balancer-controller`, the role from `load_balancer_controller_role_arn`, and the `region` and `vpc_id` outputs as settings, because pods cannot reach instance metadata. Its Shield, WAF and WAFv2 integrations are disabled, because the account boundary denies them. The deployment tags are its default tags, and cert-manager issues its webhook certificate.
 - cert-manager with the role from `cert_manager_role_arn`, which may change only the TXT record `_acme-challenge.HOSTNAME` in the hosted zone `hosted_zone_id`, the DNS-01 issuer and the [platform certificate](infrastructure/aws/certificate.yaml), as described under [Identity and Storage](#identity-and-storage).
 - External Secrets with the role from `secret_reader_identity`, as described under [Identity and Storage](#identity-and-storage).
+- The Barman Cloud plugin of CloudNativePG, as described under [Backups](#backups).
 
 ## Cluster and Network
 
@@ -327,6 +328,88 @@ The Compose restrictions that Kubernetes cannot express as written:
 | `noexec`, `nosuid` and `nodev` on `/tmp` | An `emptyDir` volume has no mount options. Without capabilities or privilege escalation, `nosuid` and `nodev` change nothing; files written to `/tmp` can be executed. Accepted. |
 | Compose health checks | The validator has a startup probe on `/health` and no liveness or readiness probe, because its single worker would delay probes behind a long validation. The extractor has no probe, so an extractor outage leaves a retryable extraction lease and the server stays in service. |
 
+## Backups
+
+The [infrastructure overlay](infrastructure/aws/backup.yaml) backs up both database clusters and the artifacts to the backup bucket from the `backup_bucket` output.
+
+The pinned CloudNativePG 1.30.1 (chart 0.29.1) still accepts the built-in `barmanObjectStore` backup, which is deprecated since 1.26 and removed in 1.32.0.
+It runs the Barman Cloud tools of the PostgreSQL image, and the pinned minimal PostgreSQL images do not contain them.
+The clusters therefore use the [Barman Cloud plugin](https://cloudnative-pg.io/plugin-barman-cloud/), installed by the [`barman-cloud-plugin` Application](argocd-apps/aws/barman-cloud-plugin.yaml) from chart 0.9.0 (plugin 0.16.0) next to the operator in `cnpg-system`.
+The plugin requires CloudNativePG 1.30 or later and cert-manager, which issues the certificates between the operator and the plugin.
+It adds a sidecar with the Barman Cloud tools to each database pod; the `infrastructure` Application waits for it in a later sync wave.
+
+| What | Schedule | Where in the backup bucket | Retention |
+| --- | --- | --- | --- |
+| WAL of `trove-db` and `keycloak-db` | Continuously, at least every five minutes while the database writes | `databases/CLUSTER/wals/` | 14 days |
+| Base backups of both clusters | Daily at 03:00 (`trove-db`) and 03:15 UTC (`keycloak-db`), and once when the cluster is created | `databases/CLUSTER/base/` | 14 days: the plugin keeps the base backups and WAL needed to recover to any point in the last 14 days |
+| Artifacts | Daily at 04:00 UTC | `artifacts/` | Until the backup bucket is emptied |
+
+Each cluster's service account carries its own role, which can use only its prefix of the backup bucket and has no access to the artifact bucket.
+The CronJob `trove-artifact-backup` runs `aws s3 sync` with a role that only reads the artifact bucket and adds objects under `artifacts/`.
+It copies the objects that are missing in the backup bucket and deletes nothing, so artifacts that the server deletes stay in the backup bucket.
+S3 replication and AWS Backup need versioning on the artifact bucket, which the server refuses, so the copy is a job.
+The NetworkPolicy `allow-backup-to-aws-storage` lets the database pods and the job reach the S3 and STS interface endpoints.
+
+List the base backups and run a backup or a copy outside the schedule:
+
+```bash
+kubectl get backups -n trove
+kubectl create -f - <<'EOF'
+apiVersion: postgresql.cnpg.io/v1
+kind: Backup
+metadata:
+  generateName: trove-db-manual-
+  namespace: trove
+spec:
+  cluster:
+    name: trove-db
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+EOF
+kubectl create job -n trove --from=cronjob/trove-artifact-backup artifact-backup-manual
+```
+
+The source identity keyring in `source-identity-keyring` is not in the backup bucket.
+A restore needs it, and keys are only added to it, so its current version decrypts every older backup.
+`tofu destroy` deletes the secret, in the dev environment without a recovery window.
+
+### Restore
+
+A restore starts fresh clusters from the backups, here `trove-db-restore` and `keycloak-db-restore` next to the running clusters.
+Each copies the specification of its source cluster, recovers from the source's base backup and WAL, and archives nothing itself.
+It uses the source cluster's service account, so it reads the backups with the source's role:
+
+```bash
+for cluster in trove-db keycloak-db; do
+  kubectl get cluster -n trove "$cluster" -o json | jq --arg cluster "$cluster" '{
+    apiVersion, kind,
+    metadata: {name: ($cluster + "-restore"), namespace: "trove"},
+    spec: (.spec | del(.plugins, .serviceAccountTemplate, .bootstrap) + {
+      serviceAccountName: $cluster,
+      bootstrap: {recovery: {source: "origin"}},
+      externalClusters: [{name: "origin", plugin: {name: "barman-cloud.cloudnative-pg.io",
+        parameters: {barmanObjectName: "trove-backup", serverName: $cluster}}}]
+    })
+  }' | kubectl apply -f -
+done
+kubectl wait -n trove --for=condition=Ready cluster/trove-db-restore cluster/keycloak-db-restore --timeout=30m
+```
+
+To recover to an earlier time, add `recoveryTarget: {targetTime: "2026-12-01T10:00:00Z"}` to `bootstrap.recovery`.
+Restore the artifacts with the provisioning role from `TroveInfrastructure/aws/account`:
+
+```bash
+./aws-operator.sh aws s3 sync "s3://BACKUP_BUCKET/artifacts" "s3://ARTIFACT_BUCKET" --copy-props metadata-directive
+```
+
+The restored clusters' volumes are kept like all `trove-ebs` volumes.
+Remove the clusters after the check, then their volumes as under [Deployment Removal](#deployment-removal):
+
+```bash
+kubectl delete cluster -n trove trove-db-restore keycloak-db-restore
+```
+
 ## Argo CD and Site Values
 
 The [cluster configuration](terraform/aws-cluster) installs Argo CD with the chart version pinned in [the bootstrap script](tools/setup.py), the [shared](bootstrap/helm-values/base.yaml) and [AWS](bootstrap/helm-values/aws.yaml) values, the [`trove` project](argocd-apps/aws/project.yaml) and the [`root-aws` Application](argocd-apps/aws/root-app.yaml) with automated sync.
@@ -337,7 +420,7 @@ An Application is healthy only after its children are synchronized and healthy, 
 The AWS health check for the CloudNativePG `Database` waits for the database extension before the schema Job runs.
 
 The committed AWS overlays hold placeholders for every account-specific value.
-The cluster configuration reads the values from the outputs of the infrastructure configuration's state and writes them into the root's `spec.source.kustomize.patches`, rendered from [`site-patches.yaml.tftpl`](terraform/aws-cluster/site-patches.yaml.tftpl): hostname, region, hosted zone, VPC, cluster name, role ARNs, bucket, subnets and Elastic IP allocations, the NetworkPolicy addresses and the overlay paths.
+The cluster configuration reads the values from the outputs of the infrastructure configuration's state and writes them into the root's `spec.source.kustomize.patches`, rendered from [`site-patches.yaml.tftpl`](terraform/aws-cluster/site-patches.yaml.tftpl): hostname, region, hosted zone, VPC, cluster name, role ARNs, buckets, subnets and Elastic IP allocations, the NetworkPolicy addresses and the overlay paths.
 The variable `overlay` selects `aws-dev`, the development sizing, or `aws`.
 
 From `TroveInfrastructure/terraform/aws-cluster`, with credentials of the provisioning role, after the [provisioning](#provisioning) steps:
@@ -387,18 +470,19 @@ The `aws-dev` overlays, [`apps/aws-dev`](apps/aws-dev/kustomization.yaml) and [`
 `apps/dev` and `infrastructure/dev` are the local kind overlays.
 
 The two `t3.large` nodes provide about 3.8 CPUs and 14 GiB of allocatable memory.
-The declared requests add up to about 1.6 CPUs and 5.1 GiB:
+The declared requests add up to about 1.6 CPUs and 5.3 GiB:
 
 | Pods | CPU | Memory |
 | --- | ---: | ---: |
 | Server, web and Keycloak in the `aws-dev` overlays | 400m | 1,152 MiB |
 | FHIR validator with its TLS proxy, and the document extractor | 120m | 2,144 MiB |
-| The two database instances | 200m | 512 MiB |
+| The two database instances with their Barman Cloud sidecars | 220m | 640 MiB |
 | Schema Job while it runs | 100m | 256 MiB |
+| Artifact copy while it runs | 50m | 128 MiB |
 | AWS Load Balancer Controller, two replicas | 100m | 256 MiB |
 | EKS add-ons: VPC CNI, kube-proxy, CoreDNS and EBS CSI driver | about 630m | about 860 MiB |
 
-Argo CD, Calico, cert-manager, External Secrets, the CloudNativePG operator and Traefik declare no requests.
+Argo CD, Calico, cert-manager, External Secrets, the CloudNativePG operator, the Barman Cloud plugin and Traefik declare no requests.
 A drain does not fit on one node: a `t3.large` node holds at most 35 pods with the VPC CNI, fewer than the platform runs, and the database volumes are bound to the availability zone of their node.
 With one node in each of the two zones, a node drain or replacement stops the pods that do not fit and the databases on that node until it returns.
 
@@ -424,7 +508,7 @@ On the target cluster, verify NetworkPolicy enforcement and the NLB return path,
 Use a synthetic artifact to verify native S3 startup, upload, download and deletion, including after credential refresh.
 Verify certificate renewal and restoration of the databases, retained artifacts and matching encryption keys before using study data.
 Use an AWS account that is approved for the data it will hold.
-Backups, high availability and egress for additional integrations require site configuration.
+High availability and egress for additional integrations require site configuration.
 Local renders establish configuration shape.
 EKS reconciliation, TLS, workload identity and data operations require verification on the target cluster.
 
@@ -434,7 +518,7 @@ If an Application stays Progressing that way, refresh it with `kubectl annotate 
 ## Cost Estimate
 
 Estimated cost of the development sizing in `us-west-2`, from the on-demand list prices on the AWS pricing pages for [EKS](https://aws.amazon.com/eks/pricing/), [EC2](https://aws.amazon.com/ec2/pricing/on-demand/), [EBS](https://aws.amazon.com/ebs/pricing/), [VPC, NAT gateway and public IPv4 addresses](https://aws.amazon.com/vpc/pricing/), [PrivateLink](https://aws.amazon.com/privatelink/pricing/), [Elastic Load Balancing](https://aws.amazon.com/elasticloadbalancing/pricing/), [Secrets Manager](https://aws.amazon.com/secrets-manager/pricing/), [CloudWatch](https://aws.amazon.com/cloudwatch/pricing/) and [Route 53](https://aws.amazon.com/route53/pricing/).
-Usage charges, such as data processed by the NAT gateway and endpoints, data transfer, S3 storage and requests, and Route 53 queries, are small for a development deployment and not included.
+Usage charges, such as data processed by the NAT gateway and endpoints, data transfer, artifact storage and requests, and Route 53 queries, are small for a development deployment and not included.
 Confirm the prices on those pages before relying on the figures.
 
 | Service | Resources | Assumed price | Per day (USD) | Per month (USD) |
@@ -447,7 +531,8 @@ Confirm the prices on those pages before relying on the figures.
 | Network Load Balancer | One load balancer, at most one capacity unit | 0.0225 per hour and 0.006 per capacity unit hour | 0.68 | 20.81 |
 | Public IPv4 addresses | NAT gateway and two load balancer addresses | 0.005 per hour each | 0.36 | 10.95 |
 | Secrets Manager | Six secrets | 0.40 per secret-month | 0.08 | 2.40 |
-| Total | | | 10.19 | 310.08 |
+| S3 backups | Base backups and WAL of both databases for 14 days, assuming 3 GB, and about 18,000 PUT requests for WAL segments every five minutes | 0.023 per GB-month and 0.005 per 1,000 PUT requests | 0.01 | 0.16 |
+| Total | | | 10.20 | 310.24 |
 
 A month has 730 hours.
 The account setup bills the hosted zone at 0.50 USD per month and the state bucket's storage, a few cents per month.
@@ -484,10 +569,11 @@ aws ec2 describe-volumes --region "$(tofu output -raw region)" \
   --query 'Volumes[].VolumeId' --output text
 aws ec2 delete-volume --region "$(tofu output -raw region)" --volume-id VOLUME_ID   # for each listed volume
 aws s3 rm "s3://$(tofu output -raw artifact_bucket)" --recursive
+aws s3 rm "s3://$(tofu output -raw backup_bucket)" --recursive
 ```
 
-Deleting the volumes and emptying the bucket remove study data and artifacts; keep backups and the source identity keyring first.
-The bucket is not deleted while it holds objects.
+Deleting the volumes and emptying the buckets remove study data, artifacts and their backups; copy what must be kept, and the source identity keyring, first.
+A bucket is not deleted while it holds objects.
 Outside the dev environment, Secrets Manager keeps deleted secrets recoverable for seven days, and a new apply within that time needs them restored with `aws secretsmanager restore-secret` and imported.
 If a spend limit stage has stopped the cluster's controllers, scale the node group up after the account setup's resume step before removing these resources.
 
@@ -496,5 +582,5 @@ After the destroy, these keep billing:
 - The hosted zone and the state bucket, which belong to the account setup.
 - EBS volumes, snapshots and objects that were not deleted with the commands above.
 - The TXT record `_acme-challenge.HOSTNAME` in the hosted zone if the Certificate was not deleted first; delete it in Route 53.
-- The artifact bucket while it holds objects; the destroy then stops with an error and leaves it.
+- The artifact and backup buckets while they hold objects; the destroy then stops with an error and leaves them.
 

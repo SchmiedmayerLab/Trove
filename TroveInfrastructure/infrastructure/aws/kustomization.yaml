@@ -12,6 +12,7 @@ resources:
   - certificate.yaml
   - internal-tls.yaml
   - validation-network.yaml
+  - backup.yaml
 patches:
   - path: secret-store.yaml
   - path: network.yaml
@@ -22,6 +23,45 @@ patches:
       - op: add
         path: /spec/storage/storageClass
         value: trove-ebs
+      # WAL archiving and base backups to the object store in backup.yaml.
+      - op: add
+        path: /spec/plugins
+        value:
+          - name: barman-cloud.cloudnative-pg.io
+            isWALArchiver: true
+            parameters:
+              barmanObjectName: trove-backup
+      # Admits the database pods to allow-backup-to-aws-storage.
+      - op: add
+        path: /spec/inheritedMetadata
+        value:
+          labels:
+            troveplatform.org/backup: "true"
+  # The web identity role of each cluster's service account; site values.
+  - patch: |
+      apiVersion: postgresql.cnpg.io/v1
+      kind: Cluster
+      metadata:
+        name: trove-db
+        namespace: trove
+      spec:
+        serviceAccountTemplate:
+          metadata:
+            annotations:
+              eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/trove-trove-db-backup
+              eks.amazonaws.com/sts-regional-endpoints: "true"
+  - patch: |
+      apiVersion: postgresql.cnpg.io/v1
+      kind: Cluster
+      metadata:
+        name: keycloak-db
+        namespace: trove
+      spec:
+        serviceAccountTemplate:
+          metadata:
+            annotations:
+              eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/trove-keycloak-db-backup
+              eks.amazonaws.com/sts-regional-endpoints: "true"
   # The validator resolves no names (../../apps/aws/fhir-validator.yaml).
   - target:
       kind: NetworkPolicy

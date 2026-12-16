@@ -31,6 +31,10 @@ locals {
     cert_manager_role_arn             = local.infrastructure.cert_manager_role_arn
     load_balancer_controller_role_arn = local.infrastructure.load_balancer_controller_role_arn
     artifact_bucket                   = local.infrastructure.artifact_bucket
+    backup_bucket                     = local.infrastructure.backup_bucket
+    trove_db_backup_role_arn          = local.infrastructure.trove_db_backup_role_arn
+    keycloak_db_backup_role_arn       = local.infrastructure.keycloak_db_backup_role_arn
+    artifact_backup_role_arn          = local.infrastructure.artifact_backup_role_arn
     load_balancer_subnets             = join(",", local.infrastructure.load_balancer_subnet_ids)
     load_balancer_allocations         = join(",", local.infrastructure.load_balancer_allocation_ids)
     default_tags                      = jsonencode(local.infrastructure.tags)

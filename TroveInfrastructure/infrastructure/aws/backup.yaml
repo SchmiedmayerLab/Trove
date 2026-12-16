@@ -1,0 +1,182 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# Backups to the backup bucket (terraform/aws/storage.tf). Both database
+# clusters archive their WAL continuously and take a base backup every day
+# through the Barman Cloud plugin, under databases/CLUSTER/; a daily job copies
+# new artifacts under artifacts/. The bucket name and the role ARNs are site
+# values; kustomization.yaml connects the clusters to this object store.
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: trove-backup
+  namespace: trove
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  # Base backups and WAL needed to recover to any point in the last 14 days.
+  retentionPolicy: 14d
+  configuration:
+    destinationPath: s3://trove-backups-replace-me/databases
+    s3Credentials:
+      # The web identity role of the cluster's service account.
+      inheritFromIAMRole: true
+    wal:
+      compression: gzip
+    data:
+      compression: gzip
+  instanceSidecarConfiguration:
+    resources:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: trove-db-daily
+  namespace: trove
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  # Seconds, minutes, hours, day of month, month, day of week, in UTC.
+  schedule: "0 0 3 * * *"
+  # The first base backup starts once the cluster exists.
+  immediate: true
+  backupOwnerReference: self
+  cluster:
+    name: trove-db
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: keycloak-db-daily
+  namespace: trove
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  schedule: "0 15 3 * * *"
+  immediate: true
+  backupOwnerReference: self
+  cluster:
+    name: keycloak-db
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+---
+# Copies the artifacts that the backup bucket does not hold yet. It never
+# deletes: an artifact that the server deletes stays in the backup bucket.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: trove-artifact-backup
+  namespace: trove
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/trove-artifact-backup
+    eks.amazonaws.com/sts-regional-endpoints: "true"
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: trove-artifact-backup
+  namespace: trove
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  # After both base backups.
+  schedule: "0 4 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 3600
+      template:
+        metadata:
+          labels:
+            app: trove-artifact-backup
+            troveplatform.org/backup: "true"
+        spec:
+          serviceAccountName: trove-artifact-backup
+          restartPolicy: Never
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            # Reads the web identity token as this group.
+            fsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          volumes:
+            - name: tmp
+              emptyDir:
+                sizeLimit: 64Mi
+          containers:
+            - name: copy
+              image: docker.io/amazon/aws-cli:2.42.4@sha256:4a1a668837d5f97ced202e03827da1bc0b48cda946be89909cd7a02023f62921
+              args:
+                - s3
+                - sync
+                - s3://$(ARTIFACT_BUCKET)
+                - s3://$(BACKUP_BUCKET)/artifacts
+                # Copies the object metadata within S3 and no tags, which the role may not read.
+                - --copy-props
+                - metadata-directive
+                - --no-progress
+                - --only-show-errors
+              env:
+                - name: ARTIFACT_BUCKET
+                  value: trove-artifacts-replace-me
+                - name: BACKUP_BUCKET
+                  value: trove-backups-replace-me
+                - name: HOME
+                  value: /tmp
+              securityContext:
+                readOnlyRootFilesystem: true
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+---
+# Database pods and the artifact copy reach the S3 and STS interface endpoints.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-backup-to-aws-storage
+  namespace: trove
+spec:
+  podSelector:
+    matchLabels:
+      troveplatform.org/backup: "true"
+  policyTypes: [Egress]
+  egress:
+    - to:
+        # Regional S3 and STS interface endpoint addresses.
+        - ipBlock: {cidr: 203.0.113.10/32}
+        - ipBlock: {cidr: 203.0.113.11/32}
+        - ipBlock: {cidr: 203.0.113.12/32}
+        - ipBlock: {cidr: 203.0.113.13/32}
+      ports:
+        - protocol: TCP
+          port: 443

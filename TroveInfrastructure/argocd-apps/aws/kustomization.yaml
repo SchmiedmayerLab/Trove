@@ -11,6 +11,7 @@ resources:
   - ../base
   - calico.yaml
   - aws-load-balancer-controller.yaml
+  - barman-cloud-plugin.yaml
   - default-project.yaml
 patches:
   - target:
@@ -76,6 +77,7 @@ patches:
               # The controller reads the web identity token as this group.
               securityContext:
                 fsGroup: 1001
+  # The infrastructure's object store needs the Barman Cloud plugin of wave 1.
   - target:
       kind: Application
       name: infrastructure
@@ -83,6 +85,9 @@ patches:
       - op: replace
         path: /spec/source/path
         value: TroveInfrastructure/infrastructure/aws
+      - op: replace
+        path: /metadata/annotations/argocd.argoproj.io~1sync-wave
+        value: "2"
   - target:
       kind: Application
       name: apps
@@ -90,6 +95,9 @@ patches:
       - op: replace
         path: /spec/source/path
         value: TroveInfrastructure/apps/aws
+      - op: replace
+        path: /metadata/annotations/argocd.argoproj.io~1sync-wave
+        value: "3"
       - op: add
         path: /spec/source/kustomize
         value:

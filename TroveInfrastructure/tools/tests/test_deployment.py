@@ -94,6 +94,10 @@ SITE_VALUES = {
     "cert_manager_role_arn": "arn:aws:iam::111122223333:role/trove-test-cert-manager",
     "load_balancer_controller_role_arn": "arn:aws:iam::111122223333:role/trove-test-load-balancer-controller",
     "artifact_bucket": "trove-test-artifacts-20260101",
+    "backup_bucket": "trove-test-backups-20260101",
+    "trove_db_backup_role_arn": "arn:aws:iam::111122223333:role/trove-test-trove-db-backup",
+    "keycloak_db_backup_role_arn": "arn:aws:iam::111122223333:role/trove-test-keycloak-db-backup",
+    "artifact_backup_role_arn": "arn:aws:iam::111122223333:role/trove-test-artifact-backup",
     "load_balancer_subnets": "subnet-0aaaaaaaaaaaaaaaa,subnet-0bbbbbbbbbbbbbbbb",
     "load_balancer_allocations": "eipalloc-0aaaaaaaaaaaaaaaa,eipalloc-0bbbbbbbbbbbbbbbb",
     "default_tags": json.dumps({"Environment": "test", "Project": "Trove"}),
@@ -547,6 +551,71 @@ class DeploymentContractTests(unittest.TestCase):
                     if selects:
                         self.assertEqual(policy["spec"].get("egress", []), [])
 
+    def test_aws_backs_up_both_databases_and_the_artifacts_to_the_backup_bucket(self):
+        infrastructure = self.rendered["infrastructure", "aws"]
+        applications = applications_of(self.rendered["argocd-apps", "aws"])
+        identities = (ROOT / "terraform/aws/identities.tf").read_text()
+        store = named(infrastructure, "ObjectStore", "trove-backup")
+        configuration = store["spec"]["configuration"]
+        self.assertRegex(configuration["destinationPath"], r"^s3://[a-z0-9-]+/databases$")
+        self.assertEqual(configuration["s3Credentials"], {"inheritFromIAMRole": True})
+        self.assertEqual(store["spec"]["retentionPolicy"], "14d")
+        policy = named(infrastructure, "NetworkPolicy", "allow-backup-to-aws-storage")["spec"]
+        self.assertEqual(policy["policyTypes"], ["Egress"])
+        self.assertEqual(policy["egress"][0]["ports"], [{"port": 443, "protocol": "TCP"}])
+        backup_label = policy["podSelector"]["matchLabels"]
+        schedules = {item["spec"]["cluster"]["name"]: item["spec"] for item in infrastructure if item["kind"] == "ScheduledBackup"}
+        roles = set()
+        for cluster in ("trove-db", "keycloak-db"):
+            with self.subTest(cluster=cluster):
+                spec = named(infrastructure, "Cluster", cluster)["spec"]
+                # The minimal images lack the Barman Cloud tools of the built-in object store backup.
+                self.assertIn("-minimal-", spec["imageName"])
+                self.assertNotIn("backup", spec)
+                self.assertEqual(spec["plugins"], [{"name": "barman-cloud.cloudnative-pg.io", "isWALArchiver": True,
+                                                    "parameters": {"barmanObjectName": store["metadata"]["name"]}}])
+                self.assertEqual(spec["inheritedMetadata"]["labels"], backup_label)
+                roles.add(spec["serviceAccountTemplate"]["metadata"]["annotations"]["eks.amazonaws.com/role-arn"])
+                # CloudNativePG names the service account after the cluster, which the role trusts.
+                self.assertIn(f'service_account = "trove:{cluster}"', identities)
+                self.assertEqual(schedules[cluster]["method"], "plugin")
+                self.assertEqual(schedules[cluster]["pluginConfiguration"], {"name": "barman-cloud.cloudnative-pg.io"})
+                self.assertEqual(len(schedules[cluster]["schedule"].split()), 6)
+        self.assertEqual(len(roles), 2)
+        self.assertEqual(set(schedules), {"trove-db", "keycloak-db"})
+
+        # The plugin runs next to the operator, after cert-manager and before the clusters.
+        plugin = named(applications, "Application", "barman-cloud-plugin")
+        operator = named(applications, "Application", "cnpg-operator")
+        self.assertEqual(plugin["spec"]["source"]["repoURL"], operator["spec"]["source"]["repoURL"])
+        self.assertEqual(plugin["spec"]["destination"]["namespace"], operator["spec"]["destination"]["namespace"])
+        for image in plugin["spec"]["source"]["helm"]["valuesObject"].values():
+            self.assertRegex(image["tag"], r"^v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$")
+        waves = {item["metadata"]["name"]: int(item["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"])
+                 for item in applications}
+        self.assertLess(max(waves["cert-manager"], waves["cnpg-operator"]), waves["barman-cloud-plugin"])
+        self.assertLess(waves["barman-cloud-plugin"], waves["infrastructure"])
+        self.assertLess(waves["infrastructure"], waves["apps"])
+
+        # The artifact copy only adds objects, with its own role.
+        job = named(infrastructure, "CronJob", "trove-artifact-backup")["spec"]
+        self.assertEqual(job["concurrencyPolicy"], "Forbid")
+        pod = job["jobTemplate"]["spec"]["template"]
+        account = named(infrastructure, "ServiceAccount", pod["spec"]["serviceAccountName"])
+        self.assertIn(f'service_account = "trove:{account["metadata"]["name"]}"', identities)
+        self.assertNotIn(account["metadata"]["annotations"]["eks.amazonaws.com/role-arn"], roles)
+        self.assertIs(account["automountServiceAccountToken"], False)
+        self.assertEqual({key: pod["metadata"]["labels"][key] for key in backup_label}, backup_label)
+        copy, = pod["spec"]["containers"]
+        self.assertEqual(copy["args"][:4], ["s3", "sync", "s3://$(ARTIFACT_BUCKET)", "s3://$(BACKUP_BUCKET)/artifacts"])
+        self.assertNotIn("--delete", copy["args"])
+        self.assertIs(copy["securityContext"]["readOnlyRootFilesystem"], True)
+        self.assertEqual(copy["securityContext"]["capabilities"], {"drop": ["ALL"]})
+        # Only backup pods carry the label.
+        for document in infrastructure + self.rendered["apps", "aws"]:
+            if document["kind"] in ("Deployment", "StatefulSet", "Job"):
+                self.assertNotIn("troveplatform.org/backup", document["spec"]["template"]["metadata"].get("labels", {}))
+
     def test_aws_gitops_uses_the_deployment_revision_for_all_trove_sources(self):
         root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())["spec"]["source"]
         applications = applications_of(self.rendered["argocd-apps", "aws"])
@@ -655,6 +724,8 @@ class DeploymentContractTests(unittest.TestCase):
             return float(value)
 
         requests = {"cpu": 0.0, "memory": 0.0}
+        sidecar = named(render(ROOT / "infrastructure/aws-dev"), "ObjectStore", "trove-backup")["spec"][
+            "instanceSidecarConfiguration"]["resources"]["requests"]
         for layer in ("apps", "infrastructure"):
             with self.subTest(layer=layer):
                 production, development = render(ROOT / layer / "aws"), render(ROOT / layer / "aws-dev")
@@ -668,6 +739,9 @@ class DeploymentContractTests(unittest.TestCase):
                         self.assertEqual(document["spec"]["instances"], 1)
                         for resource, value in document["spec"]["resources"]["requests"].items():
                             requests[resource] += quantity(value)
+                        # The Barman Cloud sidecar of each instance.
+                        for resource, value in sidecar.items():
+                            requests[resource] += quantity(value)
                     if document["kind"] == "Deployment":
                         replicas = document["spec"].get("replicas", 1)
                         self.assertEqual(replicas, 1)
@@ -676,7 +750,7 @@ class DeploymentContractTests(unittest.TestCase):
                                 requests[resource] += replicas * quantity(value)
         # AWS.md states the sum with the controllers and add-ons on two t3.large nodes.
         self.assertLessEqual(requests["cpu"], 0.75)
-        self.assertLessEqual(requests["memory"], 3.75 * 2 ** 30)
+        self.assertLessEqual(requests["memory"], 3.9 * 2 ** 30)
 
     def test_aws_revision_and_digests_reach_every_source_of_this_repository(self):
         root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())["spec"]["source"]
@@ -787,6 +861,20 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(peers["allow-server-to-keycloak-egress"], json.loads(SITE_VALUES["load_balancer_peers"]))
         self.assertEqual(peers["allow-config-cli-to-keycloak-egress"], json.loads(SITE_VALUES["load_balancer_peers"]))
         self.assertEqual(peers["allow-server-to-aws-storage"], json.loads(SITE_VALUES["storage_endpoint_peers"]))
+        self.assertEqual(named(infrastructure, "NetworkPolicy", "allow-backup-to-aws-storage")["spec"]["egress"][0]["to"],
+                         json.loads(SITE_VALUES["storage_endpoint_peers"]))
+        self.assertEqual(named(infrastructure, "ObjectStore", "trove-backup")["spec"]["configuration"]["destinationPath"],
+                         f"s3://{SITE_VALUES['backup_bucket']}/databases")
+        for cluster in ("trove-db", "keycloak-db"):
+            template = named(infrastructure, "Cluster", cluster)["spec"]["serviceAccountTemplate"]
+            self.assertEqual(template["metadata"]["annotations"]["eks.amazonaws.com/role-arn"],
+                             SITE_VALUES[f"{cluster.replace('-', '_')}_backup_role_arn"])
+        self.assertEqual(named(infrastructure, "ServiceAccount", "trove-artifact-backup")["metadata"]["annotations"][
+            "eks.amazonaws.com/role-arn"], SITE_VALUES["artifact_backup_role_arn"])
+        copy, = named(infrastructure, "CronJob", "trove-artifact-backup")["spec"]["jobTemplate"]["spec"]["template"][
+            "spec"]["containers"]
+        self.assertEqual({entry["name"]: entry["value"] for entry in copy["env"] if entry["name"].endswith("_BUCKET")},
+                         {"ARTIFACT_BUCKET": SITE_VALUES["artifact_bucket"], "BACKUP_BUCKET": SITE_VALUES["backup_bucket"]})
         annotations = values["service"]["annotations"]
         self.assertEqual(annotations["service.beta.kubernetes.io/aws-load-balancer-subnets"],
                          SITE_VALUES["load_balancer_subnets"])

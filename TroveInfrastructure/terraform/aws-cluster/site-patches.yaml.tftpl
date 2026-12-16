@@ -138,6 +138,69 @@
                 - op: replace
                   path: /spec/egress/0/to
                   value: ${storage_endpoint_peers}
+            - target:
+                kind: NetworkPolicy
+                name: allow-backup-to-aws-storage
+              patch: |
+                - op: replace
+                  path: /spec/egress/0/to
+                  value: ${storage_endpoint_peers}
+            # The backup bucket and the roles of the backups.
+            - target:
+                kind: ObjectStore
+                name: trove-backup
+              patch: |
+                - op: replace
+                  path: /spec/configuration/destinationPath
+                  value: "s3://${backup_bucket}/databases"
+            - patch: |
+                apiVersion: postgresql.cnpg.io/v1
+                kind: Cluster
+                metadata:
+                  name: trove-db
+                  namespace: trove
+                spec:
+                  serviceAccountTemplate:
+                    metadata:
+                      annotations:
+                        eks.amazonaws.com/role-arn: "${trove_db_backup_role_arn}"
+            - patch: |
+                apiVersion: postgresql.cnpg.io/v1
+                kind: Cluster
+                metadata:
+                  name: keycloak-db
+                  namespace: trove
+                spec:
+                  serviceAccountTemplate:
+                    metadata:
+                      annotations:
+                        eks.amazonaws.com/role-arn: "${keycloak_db_backup_role_arn}"
+            - patch: |
+                apiVersion: v1
+                kind: ServiceAccount
+                metadata:
+                  name: trove-artifact-backup
+                  namespace: trove
+                  annotations:
+                    eks.amazonaws.com/role-arn: "${artifact_backup_role_arn}"
+            - patch: |
+                apiVersion: batch/v1
+                kind: CronJob
+                metadata:
+                  name: trove-artifact-backup
+                  namespace: trove
+                spec:
+                  jobTemplate:
+                    spec:
+                      template:
+                        spec:
+                          containers:
+                            - name: copy
+                              env:
+                                - name: ARTIFACT_BUCKET
+                                  value: "${artifact_bucket}"
+                                - name: BACKUP_BUCKET
+                                  value: "${backup_bucket}"
 - target:
     kind: Application
     name: apps
