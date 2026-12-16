@@ -541,8 +541,9 @@ Without the delegation, Let's Encrypt cannot validate the DNS-01 challenge, so t
 
 The command reads the commit, the four index digests and the validator identity from the publication evidence, checks the image repositories, patches only these fields of `root-aws` and prints the previous and new revision.
 An automated sync keeps the source it started with, revision and annotations included, so the command then ends a running operation of the root whose source differs from the patched one, as `argocd app terminate-op` does, and waits until an operation with the patched source has started; it fails if none starts within `--wait-seconds`.
-A sync has no time limit, so on a first deployment the root waits for the zone delegation and the certificate as long as they take.
-When a sync of the same commit, digests and validator identity has failed, for example after its retries, Argo CD does not retry it, and the command starts a new sync; it succeeds once a sync of the patched source runs or has succeeded.
+The Argo CD values end any sync after six hours, which leaves a first deployment time for the zone delegation and the certificate and keeps a child whose resources stay unhealthy from holding an old revision indefinitely.
+Argo CD does not retry a failed sync of the same commit, digests and validator identity, for example one that ran out of time or retries: fix the cause and run the command again with the same candidate; it starts a new sync and succeeds once a sync of the patched source runs or has succeeded.
+The command restarts only the root; start a new sync of a child whose sync of the current revision failed from the Argo CD interface or with `argocd app sync NAME`.
 `--revision` with `--server-digest`, `--web-digest`, `--fhir-validator-digest`, `--document-extractor-digest` and `--fhir-validator-identity` replaces `--candidate`.
 Argo CD then synchronizes the root and its children; follow it with `kubectl get applications -n argocd`.
 Access Argo CD through a port forward to the `argocd-server` Service in the `argocd` namespace at `/argo`.
