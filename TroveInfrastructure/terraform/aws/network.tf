@@ -159,11 +159,13 @@ resource "aws_vpc_endpoint" "interface" {
   tags = { Name = "${local.name}-${each.key}" }
 }
 
-# With private DNS, every S3 request in the VPC uses this endpoint, the nodes'
-# included. Its policy admits only the deployment's buckets and the bucket
-# from which nodes download the layers of images in Amazon ECR, such as those
-# of the EKS add-ons, so a pod that brings its own credentials cannot reach
-# another bucket through it.
+# With private DNS, requests in the VPC to the regional S3 names of this
+# region use this endpoint, the nodes' included. Its policy admits only the
+# deployment's buckets and the bucket from which nodes download the layers of
+# images in Amazon ECR, such as those of the EKS add-ons; a request to another
+# bucket fails with 403 AccessDenied. Other names leave through the NAT
+# gateway, so the limit holds for pods whose NetworkPolicies admit only the
+# endpoint addresses.
 data "aws_iam_policy_document" "s3_endpoint" {
   statement {
     sid       = "DeploymentBuckets"

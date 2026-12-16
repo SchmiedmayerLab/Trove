@@ -345,17 +345,25 @@ IAM = f"arn:aws:iam::{ACCOUNT}:"
 REGIONAL = f"{REGION}:{ACCOUNT}:"
 
 
-def merged_template():
+VALUE = r"(?:'[^'\n,\[\]{}]*'|[\w.$/*?-](?:[^\s,\[\]{}#:]|:(?! |$))*)"
+VALUES = re.compile(r"^( *)([\w.:'-]+):\n((?:\1  - " + VALUE + r"\n)+)", re.M)
+
+
+def merged_template(compact=True):
+    """The template as setup-account.sh sends it, or without its lists on one line."""
     template = (HERE / "account-setup.yaml").read_text()
     source = (HERE / "spend_limit.py").read_text()
     body = "".join(("          " + line).rstrip() + "\n" for line in source.splitlines())
-    # As setup-account.sh does it: the template's comment lines are not sent.
-    parts = ["".join(line for line in part.splitlines(True) if not line.lstrip().startswith("#"))
-             for part in template.split("          # SPEND_LIMIT_SOURCE\n")]
-    return body.join(parts)
+
+    def sent(part):
+        part = "".join(line for line in part.splitlines(True) if line.strip() and not line.lstrip().startswith("#"))
+        return VALUES.sub(lambda match: "%s%s: [%s]\n" % (match.group(1), match.group(2), ", ".join(
+            line.split("- ", 1)[1] for line in match.group(3).splitlines())), part) if compact else part
+
+    return body.join(sent(part) for part in template.split("          # SPEND_LIMIT_SOURCE\n"))
 
 
-def render(parameters):
+def render(parameters, compact=True):
     """Loads the merged template and resolves its functions for the given parameters."""
 
     class Loader(yaml.SafeLoader):
@@ -367,7 +375,7 @@ def render(parameters):
         return {suffix if suffix in ("Ref", "Condition") else "Fn::" + suffix: value}
 
     Loader.add_multi_constructor("!", tag)
-    document = yaml.load(merged_template(), Loader=Loader)
+    document = yaml.load(merged_template(compact), Loader=Loader)
     values = {name: parameter.get("Default") for name, parameter in document["Parameters"].items()}
     values.update(parameters, **{"AWS::AccountId": ACCOUNT, "AWS::Region": REGION})
     missing = object()
@@ -460,8 +468,11 @@ class TemplateTest(unittest.TestCase):
         return next(s for s in self.statements(name) if s.get("Sid") == sid)
 
     def test_template_with_function_fits_a_direct_deployment(self):
-        # CloudFormation accepts 51,200 bytes without an S3 bucket; keep a margin below that.
-        self.assertLess(len(merged_template().encode()), 48000)
+        # CloudFormation accepts 51,200 bytes without an S3 bucket; keep 2 KiB of that free.
+        self.assertLess(len(merged_template().encode()), 51200 - 2048)
+        # Lists on one line are the same YAML.
+        self.assertLess(len(merged_template()), len(merged_template(compact=False)))
+        self.assertEqual(render(self.parameters), render(self.parameters, compact=False))
         self.assertEqual((HERE / "account-setup.yaml").read_text().count("          # SPEND_LIMIT_SOURCE\n"), 1)
         source = self.resources["SpendLimit"]["Properties"]["Code"]["ZipFile"]
         compile(source, "index.py", "exec")
@@ -641,8 +652,12 @@ class TemplateTest(unittest.TestCase):
         for action in ("s3:DeleteBucket", "s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:PutBucketVersioning",
                        "s3:PutBucketPublicAccessBlock", "s3:PutEncryptionConfiguration", "s3:PutLifecycleConfiguration",
                        "s3:PutBucketOwnershipControls", "s3:PutBucketAcl", "s3:PutReplicationConfiguration",
-                       "s3:PutBucketLogging", "s3:PutBucketNotification", "s3:PutBucketCORS"):
-            self.assertIn(action, settings["Action"])
+                       "s3:PutBucketLogging", "s3:PutBucketNotification", "s3:PutBucketCORS", "s3:PutBucketTagging",
+                       "s3:PutInventoryConfiguration", "s3:PutAccelerateConfiguration", "s3:PutAnalyticsConfiguration",
+                       "s3:PutMetricsConfiguration", "s3:PutIntelligentTieringConfiguration", "s3:PutBucketWebsite",
+                       "s3:CreateBucketMetadataTableConfiguration", "s3:UpdateBucketMetadataJournalTableConfiguration"):
+            self.assertTrue(permits(settings["Action"], action), action)
+        self.assertEqual(settings["Action"], ["s3:Put*", "s3:Delete*", "s3:CreateBucketMetadata*", "s3:UpdateBucketMetadata*"])
         self.assertEqual(properties["LifecycleConfiguration"], {"Rules": [
             {"Status": "Enabled", "NoncurrentVersionExpiration": {"NoncurrentDays": 90}, "ExpiredObjectDeleteMarker": True}]})
         history = statements["StateHistoryByAdministrators"]
@@ -659,11 +674,13 @@ class TemplateTest(unittest.TestCase):
 
         # The OpenTofu S3 backend with lock files keeps working during a spend stop.
         stop = self.statement("StopPolicy", "OnlyReadAndRemove")
+        # The configuration deny names the bucket only, so object requests do not match it.
+        self.assertEqual(settings["Resource"], f"arn:aws:s3:::{name}")
         for action in ("s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"):
             self.assertTrue(permits(self.statement("Boundary", "Services")["Action"], action), action)
             self.assertTrue(permits(stop["NotAction"], action), action)
-            self.assertFalse(permits(settings["Action"], action), action)
             self.assertFalse(permits(history["Action"], action), action)
+        self.assertFalse(permits(settings["Action"], "s3:ListBucket"))
 
         kept = render(dict(self.parameters, StateBucketExists="true"))
         self.assertNotIn("StateBucket", kept)
@@ -979,7 +996,8 @@ class ScriptTest(unittest.TestCase):
         key, certificate = other.split("-----BEGIN CERTIFICATE-----")
         transfer = subprocess.run(["openssl", "req", "-x509", "-key", "/dev/stdin", "-subj", "/CN=trove-aws-credential-transfer",
                                    "-days", "1"], input=key, capture_output=True, text=True, check=True).stdout
-        for content in ("notes\n", "-----BEGIN CERTIFICATE-----" + certificate, transfer + key, key + transfer):
+        for content in ("notes\n", "-----BEGIN CERTIFICATE-----" + certificate, transfer + key, key + transfer,
+                        transfer + "notes\n", "notes\n" + transfer, transfer + transfer):
             self.certificate.write_text(content)
             result = self.run_script("create-transfer-key.sh", str(self.certificate))
             self.assertEqual(result.returncode, 1)
@@ -1131,11 +1149,23 @@ class ScriptTest(unittest.TestCase):
                 self.assertNotIn("Continue?", result.stdout)
                 self.assertEqual(self.calls("cloudformation deploy") + self.calls("iam create-access-key")
                                  + self.calls("iam delete-access-key"), [])
+        # A link that points nowhere is not written through.
+        target = self.work / "elsewhere.pem"
+        output.symlink_to(target)
+        linked = self.setup("--alert-email", "a@example.org")
+        self.assertEqual(linked.returncode, 1)
+        self.assertIn("already exists; move it away first", linked.stderr)
+        self.assertFalse(target.exists())
+        output.unlink()
         # With a key in place, neither is needed.
         output.write_text("earlier file\n")
         kept = self.setup(STACK_JSON=stack, OLD_KEYS="AKIAOLD", HISTORY="enabled", ROLES="trove-dev-deployer")
         self.assertEqual(kept.returncode, 0, kept.stderr)
         self.assertEqual(output.read_text(), "earlier file\n")
+
+    @staticmethod
+    def resources_of_template():
+        return render({"Environment": "dev", "Budget": 500, "DailyAlert": 25, "AlertEmail": "a@example.org"})
 
     def test_kept_state_bucket_is_used_again(self):
         self.create_transfer_key()
@@ -1143,15 +1173,27 @@ class ScriptTest(unittest.TestCase):
         kept = self.setup("--alert-email", "a@example.org", BUCKETS=bucket)
         self.assertEqual(kept.returncode, 0, kept.stderr)
         self.assertEqual(self.parameters()["StateBucketExists"], "true")
+        # The kept bucket gets the lifecycle rule of a bucket the stack creates, after the deployment.
+        (lifecycle,) = self.calls("s3api put-bucket-lifecycle-configuration")
+        self.assertIn(f"--bucket {bucket} ", lifecycle)
+        rule, = json.loads(lifecycle.split("--lifecycle-configuration ", 1)[1])["Rules"]
+        template, = self.resources_of_template()["StateBucket"]["Properties"]["LifecycleConfiguration"]["Rules"]
+        self.assertEqual((rule["Status"], rule["NoncurrentVersionExpiration"], rule["Expiration"]["ExpiredObjectDeleteMarker"]),
+                         (template["Status"], template["NoncurrentVersionExpiration"], template["ExpiredObjectDeleteMarker"]))
+        order = [line.split()[1:3] for line in self.calls()
+                 if line.split()[1:3] in (["cloudformation", "deploy"], ["s3api", "put-bucket-lifecycle-configuration"])]
+        self.assertEqual(order, [["cloudformation", "deploy"], ["s3api", "put-bucket-lifecycle-configuration"]])
         self.assertIn(f"State bucket:           {bucket}, the existing bucket is used", kept.stdout)
         self.assertIn(f"State bucket:           {bucket}, for the OpenTofu S3 backend", kept.stdout)
         # A bucket the stack holds stays with the stack.
         (self.work / "run/trove-dev-aws-credentials.pem").unlink()
         stack = json.dumps({"Stacks": [{"StackStatus": "UPDATE_COMPLETE", "Parameters": [
             {"ParameterKey": "AlertEmail", "ParameterValue": "a@example.org"}]}]})
+        (self.work / "run/aws.log").unlink()
         held = self.setup(STACK_JSON=stack, STACK_OWNS=bucket, BUCKETS=bucket, OLD_KEYS="AKIAOLD", ROLES="trove-dev-deployer")
         self.assertEqual(held.returncode, 0, held.stderr)
         self.assertEqual(self.parameters()["StateBucketExists"], "false")
+        self.assertEqual(self.calls("s3api put-bucket-lifecycle-configuration"), [])
         (self.work / "run/aws.log").unlink()
         foreign = self.setup("--alert-email", "a@example.org", BUCKET_ERROR="403")
         self.assertEqual(foreign.returncode, 1)

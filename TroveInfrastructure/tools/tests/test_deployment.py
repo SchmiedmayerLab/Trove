@@ -12,7 +12,9 @@ import re
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
+import urllib.parse
 
 import yaml
 
@@ -553,6 +555,40 @@ class DeploymentContractTests(unittest.TestCase):
                     if selects:
                         self.assertEqual(policy["spec"].get("egress", []), [])
 
+    def test_documented_cluster_replacement_recovers_and_archives_under_a_new_name(self):
+        procedure = (ROOT / "AWS.md").read_text()
+        section = procedure[procedure.index("### Replacing a Cluster"):]
+        block = re.search(r"```yaml\n(.*?)```", section, re.DOTALL).group(1)
+        entry, = yaml.safe_load(textwrap.dedent(block))
+        patch = yaml.safe_load(entry["patch"])
+        cluster = patch["metadata"]["name"]
+        with tempfile.TemporaryDirectory() as directory:
+            tree = copy_tree(directory)
+            path = tree / "infrastructure/aws/kustomization.yaml"
+            kustomization = yaml.safe_load(path.read_text())
+            plugin = next(index for index, item in enumerate(kustomization["patches"]) if "/spec/plugins" in item.get("patch", ""))
+            for position, expected in ((len(kustomization["patches"]), patch["spec"]["plugins"][0]["parameters"]["serverName"]),
+                                       (plugin, None)):
+                with self.subTest(position=position):
+                    changed = {**kustomization, "patches": kustomization["patches"][:position] + [entry]
+                               + kustomization["patches"][position:]}
+                    path.write_text(yaml.safe_dump(changed))
+                    spec = named(render(tree / "infrastructure/aws-dev"), "Cluster", cluster)["spec"]
+                    server = spec["plugins"][0]["parameters"].get("serverName")
+                    if expected is None:
+                        # Before the plugin patch, the new server name is lost, as AWS.md warns.
+                        self.assertIsNone(server)
+                        continue
+                    # Appended last, as AWS.md says, the cluster recovers and archives under the new name.
+                    self.assertEqual(server, expected)
+                    self.assertNotEqual(server, cluster)
+                    self.assertTrue(server.startswith(cluster))
+                    self.assertEqual(spec["bootstrap"], {"recovery": {"source": "origin"}})
+                    origin, = spec["externalClusters"]
+                    self.assertEqual(origin["plugin"]["parameters"], {"barmanObjectName": "trove-backup", "serverName": cluster})
+                    self.assertTrue(spec["plugins"][0]["isWALArchiver"])
+        self.assertIn("as the last entry of `patches`", section)
+
     def test_aws_backs_up_both_databases_and_the_artifacts_to_the_backup_bucket(self):
         infrastructure = self.rendered["infrastructure", "aws"]
         applications = applications_of(self.rendered["argocd-apps", "aws"])
@@ -907,7 +943,8 @@ class DeploymentContractTests(unittest.TestCase):
         sources = {source["repoURL"] for application in applications + [{"spec": root}]
                    for source in application["spec"].get("sources", [application["spec"].get("source")])}
         self.assertEqual(set(project["sourceRepos"]), sources)
-        self.assertEqual([url for url in sources if "github.com" in url], ["https://github.com/SchmiedmayerLab/Trove.git"])
+        self.assertEqual([url for url in sources if urllib.parse.urlsplit(url).hostname == "github.com"],
+                         ["https://github.com/SchmiedmayerLab/Trove.git"])
         destinations = {(item["server"], item["namespace"]) for item in project["destinations"]}
         used = {(application["spec"]["destination"]["server"], application["spec"]["destination"]["namespace"])
                 for application in applications + [{"spec": root}]}

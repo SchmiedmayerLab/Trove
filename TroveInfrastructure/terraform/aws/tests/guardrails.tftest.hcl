@@ -370,9 +370,12 @@ run "development" {
         ["arn:aws:iam::111122223333:role/trove-dev-deployer"],
         [for name in ["trove-db-backup", "keycloak-db-backup", "artifact-backup"] : aws_iam_role.workload[name].arn]
       )) &&
-      one(data.aws_iam_policy_document.backups.statement[1].condition).variable == "aws:SecureTransport"
+      data.aws_iam_policy_document.backups.statement[1].actions == toset(["s3:DeleteObjectVersion"]) &&
+      data.aws_iam_policy_document.backups.statement[1].effect == "Deny" &&
+      one(data.aws_iam_policy_document.backups.statement[1].condition).values == tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"]) &&
+      one(data.aws_iam_policy_document.backups.statement[2].condition).variable == "aws:SecureTransport"
     )
-    error_message = "Only the backup roles and the provisioning role may write the backup bucket, and every request uses TLS."
+    error_message = "Only the backup roles and the provisioning role may write the backup bucket, only the provisioning role may delete versions, and every request uses TLS."
   }
 
   assert {
