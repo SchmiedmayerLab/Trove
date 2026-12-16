@@ -1069,7 +1069,12 @@ class DeploymentContractTests(unittest.TestCase):
                      for documents in (without, with_provider)]
         self.assertEqual([annotations["troveplatform.org/identity-provider"] for annotations in templates], ["", "institution"])
 
+        # No session links an account to an identity of the provider, with or without one configured.
+        linking = [{"alias": "idp_link", "name": "Linking Identity Provider", "providerId": "idp_link",
+                    "enabled": False, "defaultAction": False}]
+        self.assertEqual(realm["requiredActions"], linking)
         realm, environment = realm_import(infrastructure)
+        self.assertEqual(realm["requiredActions"], linking)
         # The client secret reaches Keycloak only through its vault, never through the import.
         self.assertFalse([value for value in environment.values() if value.startswith("secret keycloak-identity-provider")])
         provider, = realm["identityProviders"]
