@@ -24,6 +24,11 @@ on:
         required: false
         type: boolean
         default: false
+      deploy:
+        description: Deploy the published candidate to the development environment; requires publish, and the dev environment decides which branches may deploy
+        required: false
+        type: boolean
+        default: false
   schedule:
     - cron: '17 6 * * 0'
 
@@ -145,6 +150,7 @@ jobs:
             devstack:
               - ".github/workflows/dev-stack.yml"
               - ".github/workflows/publish-images.yml"
+              - ".github/workflows/deploy.yml"
               - ".github/actions/setup-trivy/**"
 
   api:
@@ -478,6 +484,25 @@ jobs:
       contents: read
       packages: write
     with:
+      revision: ${{ needs.changes.outputs.revision }}
+
+  deploy:
+    name: Deploy to Development
+    needs: [changes, publish-images]
+    # Every push to main that published images deploys them; a manual run deploys its published
+    # candidate when its deploy input is set. TROVE_DEPLOYMENT_ENABLED turns deployment on separately
+    # from publication. The dev environment decides which branches may deploy.
+    if: >-
+      !cancelled() &&
+      needs.publish-images.result == 'success' &&
+      vars.TROVE_DEPLOYMENT_ENABLED == 'true' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy))
+    uses: ./.github/workflows/deploy.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: dev
       revision: ${{ needs.changes.outputs.revision }}
 
   native-line-coverage:

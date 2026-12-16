@@ -185,7 +185,7 @@ class CIResultTests(unittest.TestCase):
         self.assertEqual(step["env"]["TROVE_CI_NEEDS"], "${{ toJSON(needs) }}")
         self.assertIn("set -euo pipefail", step["run"])
         self.assertIn("python3 scripts/check-ci-results.py", step["run"])
-        self.assertEqual(set(jobs) - {"verification", "publish-images"}, set(JOBS))
+        self.assertEqual(set(jobs) - {"verification", "publish-images", "deploy"}, set(JOBS))
         for selector, job in (("api", "api"), ("server", "server"), ("web", "web"),
                               ("ios", "ios"), ("ios_ui", "ios-ui"), ("infrastructure", "infrastructure")):
             self.assertEqual(jobs[job]["needs"], "changes")
@@ -202,6 +202,34 @@ class CIResultTests(unittest.TestCase):
         ))
         self.assertEqual(set(jobs["publish-images"]["needs"]), {"changes", "verification", "dev-stack"})
         self.assertIn("always() && !inputs.revision &&", " ".join(jobs["coverage"]["if"].split()))
+
+    def test_deployment_follows_publication_in_the_dev_environment(self) -> None:
+        workflows = ROOT / ".github/workflows"
+        jobs = yaml.safe_load((workflows / "build-and-test.yml").read_text())["jobs"]
+        deploy = jobs["deploy"]
+        self.assertEqual(set(deploy["needs"]), {"changes", "publish-images"})
+        # Which refs may deploy is decided by the dev environment, not by the workflow.
+        self.assertEqual(" ".join(deploy["if"].split()), "!cancelled() && needs.publish-images.result == 'success' && "
+                         "vars.TROVE_DEPLOYMENT_ENABLED == 'true' && "
+                         "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy))")
+        self.assertEqual(deploy["uses"], "./.github/workflows/deploy.yml")
+        self.assertEqual(deploy["with"], {"environment": "dev", "revision": "${{ needs.changes.outputs.revision }}"})
+        self.assertEqual(deploy["permissions"], {"contents": "read", "id-token": "write"})
+
+        source = (workflows / "deploy.yml").read_text()
+        job = yaml.safe_load(source)["jobs"]["deploy"]
+        self.assertEqual(job["environment"]["name"], "${{ inputs.environment }}")
+        self.assertEqual(job["concurrency"], {"group": "deploy-${{ inputs.environment }}", "cancel-in-progress": False})
+        self.assertEqual(job["permissions"], {"contents": "read", "id-token": "write"})
+        self.assertNotIn("if", job)
+        self.assertTrue(job["runs-on"].startswith("ubuntu-"))
+        credentials = next(step for step in job["steps"] if "configure-aws-credentials" in step.get("uses", ""))
+        self.assertRegex(credentials["uses"], r"@[0-9a-f]{40}$")
+        self.assertEqual(credentials["with"]["role-to-assume"], "${{ secrets.AWS_DEPLOY_ROLE_ARN }}")
+        self.assertIs(credentials["with"]["mask-aws-account-id"], True)
+        # The workflow reaches the cloud only through the deployment function.
+        for forbidden in ("kubectl", "eks ", "aws-access-key-id", "github.actor", "github.ref"):
+            self.assertNotIn(forbidden, source)
 
     def test_linux_workflow_installs_the_execution_verifier_runtime(self) -> None:
         workflow = yaml.safe_load((ROOT / ".github/workflows/swift-package.yml").read_text())
