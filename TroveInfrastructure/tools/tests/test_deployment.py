@@ -315,7 +315,7 @@ class DeploymentContractTests(unittest.TestCase):
             "server-credentials": {"trove-server-secret"},
             "source-identity-keyring": {"trove-source-identity-keyring"},
         }
-        provider_names = set(re.findall(r'^    "([a-z-]+)",$', (ROOT / "terraform/secrets.tf").read_text(),
+        provider_names = set(re.findall(r'^    "([a-z-]+)",$', (ROOT / "terraform/gke/secrets.tf").read_text(),
                                         re.MULTILINE))
         self.assertEqual(provider_names, set(expected))
         references = {}
@@ -771,7 +771,7 @@ class DeploymentContractTests(unittest.TestCase):
             runtime = named(documents, "ExternalSecret", RUNTIME)
             self.assertNotEqual(owner["spec"]["data"][0]["remoteRef"]["key"],
                                 runtime["spec"]["data"][0]["remoteRef"]["key"])
-        source = (ROOT / "terraform/secrets.tf").read_text()
+        source = (ROOT / "terraform/gke/secrets.tf").read_text()
         self.assertIn('"server-runtime-db-credentials"', source)
         self.assertNotIn('resource "google_secret_manager_secret_version"', source)
         self.assertNotIn("secret_data", source)

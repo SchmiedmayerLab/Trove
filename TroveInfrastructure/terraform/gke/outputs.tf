@@ -27,17 +27,17 @@ output "cluster_endpoint" {
   sensitive   = true
 }
 
-output "traefik_static_ip" {
-  description = "Static IP for Traefik LoadBalancer (set as DNS A record)"
-  value       = google_compute_address.traefik.address
+output "load_balancer_addresses" {
+  description = "Static IP for the Traefik load balancer (set as DNS A record)"
+  value       = [google_compute_address.traefik.address]
 }
 
-output "external_secrets_sa_email" {
+output "secret_reader_identity" {
   description = "GCP service account email for External Secrets Operator"
   value       = google_service_account.external_secrets.email
 }
 
-output "get_credentials_command" {
+output "credentials_command" {
   description = "Run this to configure kubectl"
   value       = "gcloud container clusters get-credentials ${google_container_cluster.primary.name} --zone ${var.zone} --project ${var.project_id}"
 }
@@ -48,8 +48,8 @@ output "post_apply_instructions" {
 
     Post-apply checklist:
 
-    1. Get kubeconfig (run from terraform/):
-       $(tofu output -raw get_credentials_command)
+    1. Get kubeconfig (run from terraform/gke/):
+       $(tofu output -raw credentials_command)
 
     2. Verify loadBalancerIP in argocd-apps/prod/traefik-values.yaml matches: ${google_compute_address.traefik.address}
        (commit and push before bootstrapping)
