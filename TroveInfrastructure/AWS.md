@@ -470,7 +470,7 @@ Replace a lost cluster from its backups instead, through the infrastructure over
                serverName: trove-db-2
    ```
 
-   The earlier `serverName` is the cluster name, or the name of the previous replacement. The new one must start with the cluster name, because the cluster's role may write only below `databases/CLUSTER*`.
+   The earlier `serverName` is the cluster name, or the name of the previous replacement. The new one is the cluster name followed by `-` and the next number, such as `trove-db-2` and then `trove-db-3`, because the cluster's role may write only below `databases/CLUSTER*` and the [development database reset](#development-database-reset) deletes exactly these names.
 2. Deploy the commit as described under [Revision and Image Digests](#revision-and-image-digests), with `--revision` and the digests and validator identity that run.
 3. Delete the cluster, and with it its volume claims; Argo CD creates it again from the recovery bootstrap:
 
@@ -628,6 +628,7 @@ It refuses every environment other than `dev`, a role other than `trove-dev-depl
 Run it from `TroveInfrastructure/aws/account` with the `candidate.json` of the new commit and the `artifact_bucket` and `backup_bucket` outputs of the infrastructure configuration.
 The prefixes it deletes follow from these names alone, and it fails when the deployed manifests name other buckets or lack the `trove-backup` ObjectStore or the `trove-artifact-backup` CronJob, so a deployed commit cannot direct it elsewhere.
 In an environment without backups, `--no-backups` replaces `--backup-bucket`, and nothing in a backup bucket is deleted.
+Before it changes anything, it also checks that the EBS CSI driver's tags of each volume name the volume's claim.
 First list what it would delete, then run it with `--yes`:
 
 ```bash
@@ -642,8 +643,8 @@ reset=(./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/reset_aws_databas
 It runs these steps in order:
 
 1. Turn off automated sync on `root-aws`, then on `infrastructure` and `apps`, and end their running operations. The root goes first, because its sync restores the children's sync policy, and the self-heal of `infrastructure` would recreate the database at the old commit.
-2. Delete the `trove-db` Cluster and its volume claims, then for each retained volume first its EBS volume, after checking that the EBS CSI driver's tags name the volume's claim, and then the PersistentVolume, so a rerun after an interruption still finds what is left.
-3. Delete the base backups and WAL of `trove-db` under every `databases/trove-db*/` prefix in the backup bucket: the cluster's server name and the names of earlier archives that a replacement under [Replacing a Cluster](#replacing-a-cluster) left, such as `databases/trove-db-2/`. Without them, the new cluster could not archive to a destination that already holds WAL of the same server name.
+2. Delete the `trove-db` Cluster and its volume claims, then for each retained volume first its EBS volume and then the PersistentVolume, so a rerun after an interruption still finds what is left.
+3. Delete the base backups and WAL of `trove-db` under `databases/trove-db/` and every `databases/trove-db-NUMBER/` prefix in the backup bucket: the cluster's server name and the names of earlier archives that a replacement under [Replacing a Cluster](#replacing-a-cluster) left, such as `databases/trove-db-2/`. Without them, the new cluster could not archive to a destination that already holds WAL of the same server name.
    The backup bucket is versioned, so the deleted objects stay as noncurrent versions until its lifecycle rule expires them after seven days; archiving lists only current objects.
 4. Delete every object in the artifact bucket, then the artifact copy under `artifacts/` in the backup bucket.
 5. Set the new commit, digests and validator identity with `set_aws_revision.py` and turn automated sync on for `root-aws` again. Its sync restores the children's sync policy, and Argo CD creates the database and runs the schema Job.
