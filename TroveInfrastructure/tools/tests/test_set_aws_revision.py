@@ -156,6 +156,60 @@ class SetRevisionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([call[0] for call in calls], ["get", "patch", "get", "get"])
 
+    def wanted(self):
+        source_ = source(REVISION)
+        source_["kustomize"]["commonAnnotations"].update(
+            {f"troveplatform.org/{name}-digest": value for name, value in DIGESTS.items()})
+        return source_
+
+    def test_starts_a_new_sync_after_a_failed_one_of_the_same_source(self):
+        # A sync of the candidate ran into the timeout or its retry limit; Argo CD does not retry it.
+        app = application(REVISION)
+        app["spec"]["source"] = self.wanted()
+        app["spec"]["syncPolicy"] = {"retry": {"limit": 5}, "syncOptions": ["ServerSideApply=true"]}
+        app["status"]["operationState"] = {"phase": "Failed", "operation": {"sync": {"source": self.wanted()}}}
+        result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={"app": app})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Started a new sync", result.stdout)
+        self.assertEqual([call[0] for call in calls], ["get", "patch", "get", "get", "patch", "get"])
+        start = json.loads(calls[4][calls[4].index("--patch") + 1])
+        self.assertEqual(start, {"metadata": {"resourceVersion": "7"}, "operation": {
+            "sync": {"source": self.wanted(), "prune": True, "syncOptions": ["ServerSideApply=true"]},
+            "initiatedBy": {"username": "trove-deployment"}, "retry": {"limit": 5}}})
+
+        # A succeeded operation of the same source needs nothing.
+        app["status"]["operationState"]["phase"] = "Succeeded"
+        result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={"app": app})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([call[0] for call in calls], ["get", "patch", "get", "get"])
+
+    def test_keeps_an_operation_whose_source_matches_or_is_unknown(self):
+        # Argo CD's copy drops empty values that the stored spec may hold.
+        app = application(REVISION)
+        app["spec"]["source"] = {**self.wanted(), "namespace": ""}
+        app["spec"]["source"]["kustomize"] = {**self.wanted()["kustomize"], "forceCommonAnnotations": False, "images": []}
+        app["operation"] = {"sync": {"source": self.wanted()}}
+        app["status"]["operationState"] = {"phase": "Running", "operation": app["operation"]}
+        result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={"app": app})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([call[0] for call in calls], ["get", "patch", "get", "get"])
+
+        # A manual sync names no source in the operation; its sync result shows it uses the spec.
+        app = application(REVISION)
+        app["spec"]["source"] = self.wanted()
+        app["operation"] = {"sync": {"revision": REVISION}}
+        app["status"]["operationState"] = {"phase": "Running", "operation": app["operation"],
+                                           "syncResult": {"source": self.wanted()}}
+        result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={"app": app})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([call[0] for call in calls], ["get", "patch", "get", "get"])
+
+        # Without any recorded source the operation is not terminated.
+        app["status"]["operationState"].pop("syncResult")
+        result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={"app": app})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([call[0] for call in calls], ["get", "patch", "get", "get"])
+
     def test_names_the_placeholder_digest(self):
         result, calls = self.run_script(*arguments(**{"web-digest": ZERO}))
         self.assertNotEqual(result.returncode, 0)
