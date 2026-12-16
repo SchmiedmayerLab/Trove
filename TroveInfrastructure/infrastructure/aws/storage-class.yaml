@@ -1,0 +1,18 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# Both database claims use this class. Deleting a claim keeps its volume.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: trove-ebs
+  annotations:
+    argocd.argoproj.io/sync-wave: "-3"
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+  encrypted: "true"
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Retain
+allowVolumeExpansion: true

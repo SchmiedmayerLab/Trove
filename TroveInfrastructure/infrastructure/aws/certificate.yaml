@@ -1,0 +1,41 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# Let's Encrypt production: the server and the realm import verify the chain
+# and hostname, which a staging certificate fails. cert-manager answers the
+# DNS-01 challenge in the hosted zone with its web identity role. The zone,
+# region and hostname are site values.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+  annotations:
+    argocd.argoproj.io/sync-wave: "-3"
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-prod
+    solvers:
+      - dns01:
+          route53:
+            region: us-west-2
+            hostedZoneID: REPLACE_HOSTED_ZONE
+---
+# Traefik, Keycloak, the server and the web pods mount this Secret.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: trove-main-tls-cert
+  namespace: trove
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  secretName: trove-main-tls-secret
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer
+  commonName: trove.example.org
+  dnsNames:
+    - trove.example.org

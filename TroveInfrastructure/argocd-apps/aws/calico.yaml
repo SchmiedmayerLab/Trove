@@ -1,0 +1,51 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# Calico enforces NetworkPolicy next to the Amazon VPC CNI, which keeps pod
+# networking; the VPC CNI's own policy engine stays disabled.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: calico
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+spec:
+  project: default
+  source:
+    repoURL: https://docs.tigera.io/calico/charts
+    chart: tigera-operator
+    targetRevision: v3.33.1
+    helm:
+      valuesObject:
+        installation:
+          kubernetesProvider: EKS
+          cni:
+            type: AmazonVPC
+          calicoNetwork:
+            bgp: Disabled
+        apiServer:
+          enabled: false
+        goldmane:
+          enabled: false
+        whisker:
+          enabled: false
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: tigera-operator
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+      # The operator creates the Installation CRD after it starts.
+      - SkipDryRunOnMissingResource=true

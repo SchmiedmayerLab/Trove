@@ -6,10 +6,12 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../base
+  - calico.yaml
+  - aws-load-balancer-controller.yaml
 patches:
   - target:
       kind: Application
-      name: (bootstrap|cert-manager)
+      name: bootstrap
     patch: |
       apiVersion: argoproj.io/v1alpha1
       kind: Application
@@ -47,6 +49,23 @@ patches:
                   eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/trove-secret-reader
               rbac:
                 serviceAccountTokenCreate: false
+  - patch: |
+      apiVersion: argoproj.io/v1alpha1
+      kind: Application
+      metadata:
+        name: cert-manager
+        namespace: argocd
+      spec:
+        source:
+          helm:
+            valuesObject:
+              serviceAccount:
+                name: cert-manager
+                annotations:
+                  eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/trove-cert-manager
+              # The controller reads the web identity token as this group.
+              securityContext:
+                fsGroup: 1001
   - target:
       kind: Application
       name: infrastructure

@@ -392,6 +392,70 @@ class DeploymentContractTests(unittest.TestCase):
             "$values/TroveInfrastructure/argocd-apps/aws/traefik-values.yaml",
         ])
 
+    def test_aws_installs_the_cluster_components_the_overlays_need(self):
+        applications = self.rendered["argocd-apps", "aws"]
+        infrastructure = self.rendered["infrastructure", "aws"]
+        self.assertNotIn("bootstrap", [item["metadata"]["name"] for item in applications])
+        for application in applications:
+            with self.subTest(application=application["metadata"]["name"]):
+                for source in application["spec"].get("sources", [application["spec"].get("source")]):
+                    if "chart" in source:
+                        self.assertRegex(source["targetRevision"], r"^v?\d+\.\d+\.\d+$")
+
+        calico = named(applications, "Application", "calico")["spec"]["source"]
+        self.assertEqual(calico["chart"], "tigera-operator")
+        values = calico["helm"]["valuesObject"]
+        self.assertEqual(values["installation"], {"kubernetesProvider": "EKS", "cni": {"type": "AmazonVPC"},
+                                                  "calicoNetwork": {"bgp": "Disabled"}})
+        argocd = yaml.safe_load((ROOT / "bootstrap/helm-values/aws.yaml").read_text())
+        self.assertIn("resource.customizations.health.operator.tigera.io_Installation", argocd["configs"]["cm"])
+
+        controller = named(applications, "Application", "aws-load-balancer-controller")
+        values = controller["spec"]["source"]["helm"]["valuesObject"]
+        version = controller["spec"]["source"]["targetRevision"]
+        self.assertRegex(values["image"]["tag"], rf"^v{re.escape(version)}@sha256:[0-9a-f]{{64}}$")
+        for integration in ("enableShield", "enableWaf", "enableWafv2", "enableServiceMutatorWebhook"):
+            self.assertIs(values[integration], False)
+        self.assertEqual(values["serviceAccount"]["name"], "aws-load-balancer-controller")
+        self.assertEqual(controller["spec"]["destination"]["namespace"], "kube-system")
+        self.assertEqual(set(values["defaultTags"]), {"Project", "Environment"})
+        self.assertTrue(values["enableCertManager"])
+        waves = {item["metadata"]["name"]: int(item["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"])
+                 for item in applications}
+        self.assertGreater(waves["aws-load-balancer-controller"], waves["cert-manager"])
+        self.assertLess(waves["calico"], waves["infrastructure"])
+
+        manager = named(applications, "Application", "cert-manager")
+        values = manager["spec"]["source"]["helm"]["valuesObject"]
+        self.assertEqual(values["serviceAccount"]["name"], "cert-manager")
+        self.assertIn("eks.amazonaws.com/role-arn", values["serviceAccount"]["annotations"])
+
+        storage = named(infrastructure, "StorageClass", "trove-ebs")
+        self.assertEqual(storage["provisioner"], "ebs.csi.aws.com")
+        self.assertEqual(storage["parameters"], {"type": "gp3", "encrypted": "true"})
+        self.assertEqual(storage["volumeBindingMode"], "WaitForFirstConsumer")
+        self.assertEqual(storage["reclaimPolicy"], "Retain")
+
+        issuer = named(infrastructure, "ClusterIssuer", "letsencrypt-prod")["spec"]["acme"]
+        self.assertEqual(issuer["server"], "https://acme-v02.api.letsencrypt.org/directory")
+        solver, = issuer["solvers"]
+        self.assertEqual(set(solver), {"dns01"})
+        store = named(infrastructure, "ClusterSecretStore", "secret-store")["spec"]["provider"]["aws"]
+        self.assertEqual(solver["dns01"]["route53"]["region"], store["region"])
+        certificate = named(infrastructure, "Certificate", "trove-main-tls-cert")["spec"]
+        host = named(infrastructure, "ServersTransport", "platform-https")["spec"]["serverName"]
+        self.assertEqual(certificate["dnsNames"], [host])
+        self.assertEqual(certificate["issuerRef"], {"name": "letsencrypt-prod", "kind": "ClusterIssuer"})
+        # Every consumer of the TLS Secret reads the issued certificate.
+        consumers = [route["spec"]["tls"]["secretName"] for route in infrastructure
+                     if route["kind"] == "IngressRoute" and "tls" in route["spec"]]
+        for document in infrastructure + self.rendered["apps", "aws"]:
+            if document["kind"] == "Deployment":
+                consumers += [volume["secret"]["secretName"] for volume in document["spec"]["template"]["spec"]
+                              .get("volumes", []) if volume.get("secret", {}).get("secretName", "").endswith("-tls-secret")]
+        self.assertEqual(len(consumers), 5)
+        self.assertEqual(set(consumers), {certificate["secretName"]})
+
     def test_source_keyring_is_restricted_to_serving_and_never_seeded_in_production(self):
         for environment in ("dev", "prod"):
             with self.subTest(environment=environment):
