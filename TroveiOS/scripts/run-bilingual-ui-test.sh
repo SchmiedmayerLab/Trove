@@ -10,6 +10,7 @@
 # Runs the real-stack participant journey with the bilingual Questionnaire on a new
 # iPhone 18 Pro simulator with iOS 27.2, then removes the simulator and the stack.
 # Set TROVE_UI_TEST_LARGE_TEXT=1 to run at the largest accessibility text size.
+# Set TROVE_UI_TEST_UNSUPPORTED_REVISION=1 to check an incompatible offer before normal adoption.
 
 set -euo pipefail
 
@@ -81,7 +82,9 @@ fi
 (
     cd TroveiOS
     set -o pipefail
-    TEST_RUNNER_TROVE_UI_TEST_BILINGUAL=1 xcodebuild test \
+    TEST_RUNNER_TROVE_UI_TEST_BILINGUAL=1 \
+        TEST_RUNNER_TROVE_UI_TEST_UNSUPPORTED_REVISION="${TROVE_UI_TEST_UNSUPPORTED_REVISION:-0}" \
+        xcodebuild test \
         -project Trove.xcodeproj \
         -scheme Trove \
         -onlyUsePackageVersionsFromResolvedFile \

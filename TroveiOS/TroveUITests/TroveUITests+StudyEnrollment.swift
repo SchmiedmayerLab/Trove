@@ -57,6 +57,9 @@ extension TroveUITests {
     @MainActor
     func reviewAndAdoptRevision(_ app: XCUIApplication) async throws {
         try await StudyRevisionFixture.publishSecondRevision(studyTitle: Self.studyTitle)
+        if ProcessInfo.processInfo.environment["TROVE_UI_TEST_UNSUPPORTED_REVISION"] == "1" {
+            try await verifyUnsupportedRevision(app)
+        }
         reopenStudy(app)
         let currentRevision = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Current revision, 1")).firstMatch
         revealStudyElement(currentRevision, in: app)
@@ -84,10 +87,54 @@ extension TroveUITests {
     }
 
     @MainActor
+    private func verifyUnsupportedRevision(_ app: XCUIApplication) async throws {
+        let fixture = try ParticipantReadFixture(scenario: .unsupportedRevision)
+        let originalBaseURL = app.launchEnvironment["TROVE_API_BASE_URL"]
+        defer {
+            app.launchEnvironment["TROVE_API_BASE_URL"] = originalBaseURL
+            fixture.stop()
+        }
+        app.launchEnvironment["TROVE_API_BASE_URL"] = try await fixture.start()
+        let studies = fixture.expectStudyList()
+        let enrollments = fixture.expectEnrollmentList()
+        let offer = fixture.expectRevisionOffer()
+        relaunch(app)
+        let studiesResult = await XCTWaiter.fulfillment(of: [studies], timeout: 20)
+        XCTAssertEqual(studiesResult, .completed, "The restored account did not load the study list through the fixture.")
+        openRestoredStudy(in: app)
+        let enrollmentsResult = await XCTWaiter.fulfillment(of: [enrollments], timeout: 20)
+        XCTAssertEqual(enrollmentsResult, .completed, "The app did not load its current enrollment through the fixture.")
+        let current = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Current revision, 1")).firstMatch
+        revealStudyElement(current, in: app)
+        XCTAssertTrue(current.exists, "An unsupported revision must leave the participant on revision 1.")
+        revealStudyElement(app.buttons["Review Consent"], in: app)
+        let offerResult = await XCTWaiter.fulfillment(of: [offer], timeout: 20)
+        XCTAssertEqual(offerResult, .completed, "The app did not load the incompatible revision offer.")
+        XCTContext.runActivity(named: "Refuse Unsupported Revision") { _ in
+            let unsupported = app.staticTexts[
+                "This version of the app cannot run revision 2. Your enrollment stays at revision 1."
+            ]
+            revealStudyElement(unsupported, in: app)
+            XCTAssertTrue(unsupported.waitForExistence(timeout: 15), "The app did not explain the incompatible revision.")
+            XCTAssertFalse(app.buttons["Review Revision 2"].exists, "An incompatible revision must not offer consent.")
+        }
+    }
+
+    @MainActor
     private func reopenStudy(_ app: XCUIApplication) {
+        relaunch(app)
+        openRestoredStudy(in: app)
+    }
+
+    @MainActor
+    private func relaunch(_ app: XCUIApplication) {
         app.terminate()
         app.launchArguments.removeAll { $0 == "--reset-authentication-state" }
         app.launch()
+    }
+
+    @MainActor
+    private func openRestoredStudy(in app: XCUIApplication) {
         let studies = app.navigationBars["Studies"]
         XCTAssertTrue(studies.waitForExistence(timeout: 30), "The app did not restore its authenticated session after restart.")
         let study = app.buttons.matching(identifier: Self.studyTitle).firstMatch
