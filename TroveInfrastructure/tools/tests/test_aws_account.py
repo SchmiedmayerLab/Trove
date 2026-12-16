@@ -639,8 +639,16 @@ class TemplateTest(unittest.TestCase):
         settings = statements["BucketSettingsByAdministrators"]
         self.assertEqual((settings["Effect"], settings["Principal"], settings["Resource"]), ("Deny", "*", f"arn:aws:s3:::{name}"))
         for action in ("s3:DeleteBucket", "s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:PutBucketVersioning",
-                       "s3:PutBucketPublicAccessBlock"):
+                       "s3:PutBucketPublicAccessBlock", "s3:PutEncryptionConfiguration", "s3:PutLifecycleConfiguration",
+                       "s3:PutBucketOwnershipControls", "s3:PutBucketAcl", "s3:PutReplicationConfiguration",
+                       "s3:PutBucketLogging", "s3:PutBucketNotification", "s3:PutBucketCORS"):
             self.assertIn(action, settings["Action"])
+        self.assertEqual(properties["LifecycleConfiguration"], {"Rules": [
+            {"Status": "Enabled", "NoncurrentVersionExpiration": {"NoncurrentDays": 90}, "ExpiredObjectDeleteMarker": True}]})
+        history = statements["StateHistoryByAdministrators"]
+        self.assertEqual((history["Effect"], history["Principal"], history["Action"], history["Resource"]),
+                         ("Deny", "*", "s3:DeleteObjectVersion", f"arn:aws:s3:::{name}/*"))
+        self.assertEqual(history["Condition"], settings["Condition"])
         # The roles the provisioning role may create share the name pattern of its own role.
         principals = settings["Condition"]["ArnLike"]["aws:PrincipalArn"]
         self.assertEqual(principals, [f"{IAM}role/trove-staging-*", f"{IAM}user/trove-staging-operator"])
@@ -655,6 +663,7 @@ class TemplateTest(unittest.TestCase):
             self.assertTrue(permits(self.statement("Boundary", "Services")["Action"], action), action)
             self.assertTrue(permits(stop["NotAction"], action), action)
             self.assertFalse(permits(settings["Action"], action), action)
+            self.assertFalse(permits(history["Action"], action), action)
 
         kept = render(dict(self.parameters, StateBucketExists="true"))
         self.assertNotIn("StateBucket", kept)
@@ -965,12 +974,25 @@ class ScriptTest(unittest.TestCase):
         self.assertIn("Usage: create-transfer-key.sh FILE", self.run_script("create-transfer-key.sh").stderr)
 
     def test_transfer_key_keeps_a_file_that_is_no_certificate(self):
-        self.certificate.write_text("notes\n")
+        other = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "-",
+                                "-subj", "/CN=other", "-days", "1"], capture_output=True, text=True, check=True).stdout
+        key, certificate = other.split("-----BEGIN CERTIFICATE-----")
+        transfer = subprocess.run(["openssl", "req", "-x509", "-key", "/dev/stdin", "-subj", "/CN=trove-aws-credential-transfer",
+                                   "-days", "1"], input=key, capture_output=True, text=True, check=True).stdout
+        for content in ("notes\n", "-----BEGIN CERTIFICATE-----" + certificate, transfer + key, key + transfer):
+            self.certificate.write_text(content)
+            result = self.run_script("create-transfer-key.sh", str(self.certificate))
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("is not a transfer certificate", result.stderr)
+            self.assertEqual(self.certificate.read_text(), content)
+            self.assertFalse((self.work / "keychain/trove-aws-transfer-key").exists())
+        self.certificate.unlink()
+        target = self.work / "elsewhere.pem"
+        self.certificate.symlink_to(target)
         result = self.run_script("create-transfer-key.sh", str(self.certificate))
         self.assertEqual(result.returncode, 1)
-        self.assertIn("is not a certificate", result.stderr)
-        self.assertEqual(self.certificate.read_text(), "notes\n")
-        self.assertFalse((self.work / "keychain/trove-aws-transfer-key").exists())
+        self.assertIn("is a symbolic link", result.stderr)
+        self.assertFalse(target.exists())
         self.certificate.unlink()
         first = self.create_transfer_key()
         second = self.create_transfer_key()
@@ -1082,6 +1104,38 @@ class ScriptTest(unittest.TestCase):
             self.assertEqual((parameters["DnsZone"], parameters["DnsZoneId"], parameters["Budget"]),
                              ("trove.example.org", "Z0KEPT", "500"))
             self.assertIn("the existing zone Z0KEPT is used", result.stdout)
+
+    def test_key_requirements_are_checked_before_the_stack_changes(self):
+        self.create_transfer_key()
+        stack = json.dumps({"Stacks": [{"StackStatus": "UPDATE_COMPLETE", "Parameters": [
+            {"ParameterKey": "AlertEmail", "ParameterValue": "a@example.org"}]}]})
+        output = self.work / "run/trove-dev-aws-credentials.pem"
+        cases = [
+            ({"STACK_JSON": stack, "HISTORY": "enabled"}, [], "cli_history is enabled"),
+            ({"STACK_JSON": stack, "OLD_KEYS": "AKIAOLD", "HISTORY": "enabled"}, ["--new-key"], "cli_history is enabled"),
+            ({"HISTORY": "enabled"}, ["--alert-email", "a@example.org"], "cli_history is enabled"),
+            ({"STACK_JSON": stack}, [], "already exists; move it away first"),
+            ({"STACK_JSON": stack, "OLD_KEYS": "AKIAOLD"}, ["--new-key"], "already exists; move it away first"),
+            ({}, ["--alert-email", "a@example.org"], "already exists; move it away first"),
+        ]
+        for variables, arguments, message in cases:
+            with self.subTest(message=message, arguments=arguments, keys=variables.get("OLD_KEYS")):
+                (self.work / "run/aws.log").unlink(missing_ok=True)
+                if "already exists" in message:
+                    output.write_text("earlier file\n")
+                result = self.setup(*arguments, ROLES="trove-dev-deployer" if "STACK_JSON" in variables else "",
+                                    **variables)
+                output.unlink(missing_ok=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("Continue?", result.stdout)
+                self.assertEqual(self.calls("cloudformation deploy") + self.calls("iam create-access-key")
+                                 + self.calls("iam delete-access-key"), [])
+        # With a key in place, neither is needed.
+        output.write_text("earlier file\n")
+        kept = self.setup(STACK_JSON=stack, OLD_KEYS="AKIAOLD", HISTORY="enabled", ROLES="trove-dev-deployer")
+        self.assertEqual(kept.returncode, 0, kept.stderr)
+        self.assertEqual(output.read_text(), "earlier file\n")
 
     def test_kept_state_bucket_is_used_again(self):
         self.create_transfer_key()

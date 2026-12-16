@@ -91,7 +91,7 @@ class CIPathTests(unittest.TestCase):
         self.assertEqual(step["if"], "github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'")
         condition = " ".join(workflow["jobs"]["publish-images"]["if"].split())
         self.assertEqual(condition, "!cancelled() && needs.verification.result == 'success' && "
-                         "needs.dev-stack.result == 'success' && github.ref == 'refs/heads/main' && "
+                         "needs.dev-stack.result == 'success' && "
                          "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish))")
 
     def test_requested_revision_is_built_only_by_hosted_jobs_and_never_by_publication(self) -> None:
@@ -100,8 +100,19 @@ class CIPathTests(unittest.TestCase):
         jobs = workflow["jobs"]
         source = next(step for step in jobs["changes"]["steps"] if step.get("id") == "source")
         self.assertEqual(jobs["changes"]["steps"][0], source)
-        self.assertIn('"$PUBLISH" == true && "$GITHUB_REF" != refs/heads/main', source["run"])
+        # Which branches may publish is decided by the environment, not by the workflow.
+        self.assertNotIn("refs/heads/main", (workflows / "build-and-test.yml").read_text())
+        self.assertNotIn("refs/heads/main", (workflows / "publish-images.yml").read_text())
         self.assertIn("^[0-9a-f]{40}$", source["run"])
+        steps = jobs["changes"]["steps"]
+        reachable = next(step for step in steps if step.get("name") == "Require the requested commit on a branch of this repository")
+        self.assertEqual(steps.index(reachable), 2)
+        self.assertEqual(reachable["if"], "steps.source.outputs.candidate == 'true'")
+        self.assertEqual(reachable["env"], {"REQUESTED_REVISION": "${{ steps.source.outputs.revision }}"})
+        # Only branch heads are fetched; fetching the requested SHA would admit fork commits.
+        self.assertIn("git fetch --no-tags --unshallow origin '+refs/heads/*:refs/remotes/origin/*'", reachable["run"])
+        self.assertIn('git branch --remotes --contains "$REQUESTED_REVISION"', reachable["run"])
+        self.assertNotIn("${{", reachable["run"])
         self.assertIn("inputs.revision", workflow["concurrency"]["group"])
         hosted = {"api": "swift-package.yml", "server": "swift-package.yml", "web": "web.yml",
                   "infrastructure": "infrastructure.yml", "dev-stack": "dev-stack.yml",
@@ -116,7 +127,8 @@ class CIPathTests(unittest.TestCase):
                     for runner in job.get("strategy", {}).get("matrix", {}).get("include", []):
                         self.assertTrue(runner["runner"].startswith("ubuntu-"))
                     checkouts = [step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")]
-                    self.assertEqual([step["with"]["ref"] for step in checkouts], ["${{ inputs.revision }}"])
+                    self.assertEqual([step["with"] for step in checkouts],
+                                     [{"ref": "${{ inputs.revision }}", "persist-credentials": False}])
         for name in ("ios", "ios-ui"):
             self.assertEqual(jobs[name]["if"], f"needs.changes.outputs.{name.replace('-', '_')} == 'true'")
         self.assertTrue(" ".join(jobs["api-macos"]["if"].split()).startswith("!inputs.revision && "))
@@ -134,8 +146,7 @@ class CIPathTests(unittest.TestCase):
 
         publication = yaml.safe_load((workflows / "publish-images.yml").read_text())["jobs"]["publish"]
         self.assertEqual(publication["runs-on"], "ubuntu-24.04")
-        self.assertEqual(" ".join(publication["if"].split()), "github.ref == 'refs/heads/main' && "
-                         "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && "
+        self.assertEqual(" ".join(publication["if"].split()), "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && "
                          "github.event.inputs.publish == 'true')) && vars.TROVE_CANDIDATE_PUBLICATION_ENABLED == 'true'")
         checkouts = [step for step in publication["steps"] if step.get("uses", "").startswith("actions/checkout@")]
         self.assertEqual([step["with"] for step in checkouts], [{"ref": "${{ github.sha }}", "persist-credentials": False}])

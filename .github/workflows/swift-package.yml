@@ -38,6 +38,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.revision }}
+          persist-credentials: false
       - name: Install verification and client journal build dependencies
         run: |
           apt-get update
@@ -98,6 +99,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.revision }}
+          persist-credentials: false
       - name: Prepare hosted runner disk capacity
         run: bash scripts/prepare-hosted-disk.sh
       - name: Restore pinned public validator artifacts

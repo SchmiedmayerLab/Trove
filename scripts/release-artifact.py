@@ -234,8 +234,10 @@ def approval_environment(path: Path) -> None:
     ):
         raise ValueError("Environment review must be configured")
     policy = environment.get("deployment_branch_policy")
-    if not isinstance(policy, dict) or policy.get("protected_branches") is not True:
-        raise ValueError("Publication must be restricted to protected branches")
+    if not isinstance(policy, dict) or not (
+        policy.get("protected_branches") is True or policy.get("custom_branch_policies") is True
+    ):
+        raise ValueError("Publication must be restricted to protected or selected branches")
 
 
 def registry_result(plan: Path, directory: Path) -> dict[str, object]:

@@ -49,8 +49,8 @@ With `--dns-zone`, the stack creates a public Route 53 hosted zone of that name 
 The zone is kept when the stack is deleted, so its name servers stay the same across rebuilds.
 The provisioning role can change only records in it.
 The stack also creates the OpenTofu state bucket `trove-ENVIRONMENT-tofu-state-ACCOUNT` for the S3 backend with lock files.
-It is versioned and encrypted, blocks public access, and is kept when the stack is deleted; a later setup uses it again.
-Its bucket policy refuses connections without TLS and leaves deleting the bucket and changing its policy, versioning, encryption, lifecycle and public access to the account administrators.
+It is versioned and encrypted, blocks public access, keeps earlier states for 90 days, and is kept when the stack is deleted; a later setup uses it again.
+Its bucket policy refuses connections without TLS and leaves deleting the bucket or earlier states and changing the bucket's configuration to the account administrators.
 The provisioning role reads, writes and deletes state objects, also during a spend stop.
 
 ### Budget Controls
@@ -145,6 +145,13 @@ The operator scripts use the environment `dev` unless `TROVE_ENVIRONMENT` names 
    ```
 
    The hosted zone and the state bucket stay, and a later setup in the account uses them again.
+   The bucket policy is deleted with the stack, so the kept bucket has none until the next setup run.
+   To remove the bucket, the administrator deletes every object version and delete marker, for example in the S3 console with Empty, and then deletes the bucket:
+
+   ```sh
+   aws s3api delete-bucket --region REGION --bucket trove-ENVIRONMENT-tofu-state-ACCOUNT
+   ```
+
 3. On the operator Mac, delete the operator's access key, and the transfer key once no environment needs it:
 
    ```sh

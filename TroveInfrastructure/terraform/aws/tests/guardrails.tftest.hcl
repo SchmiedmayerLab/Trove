@@ -74,6 +74,11 @@ run "development" {
   }
 
   assert {
+    condition     = aws_iam_role_policy_attachment.workload["ebs-csi/service-role/AmazonEBSCSIDriverPolicy"].policy_arn == "arn:aws:iam::aws:policy/service-role/AmazonEBSCSIDriverPolicy"
+    error_message = "The EBS CSI driver role uses the managed policy under its service-role path."
+  }
+
+  assert {
     condition     = length(aws_iam_role.session_manager) == 0 && length(aws_instance.session_manager) == 0
     error_message = "The development setting has no Session Manager instance."
   }

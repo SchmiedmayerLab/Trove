@@ -65,8 +65,8 @@ physical-device background collection or data protection.
 
 [Build and Test](https://github.com/SchmiedmayerLab/Trove/blob/main/.github/workflows/build-and-test.yml) runs the jobs of the
 components a change touches. Manual runs and the weekly scheduled run select every
-component, except that a manual run for a requested commit skips the macOS and iOS
-jobs, as described under [image candidates](#image-candidates). `Required Verification` passes only when every selected job succeeded.
+component, except that a manual run for a requested commit runs only on GitHub-hosted
+runners, as described under [image candidates](#image-candidates). `Required Verification` passes only when every selected job succeeded.
 The secret scan and the dependency vulnerability scan run on every change, and the
 [verification commands](https://github.com/SchmiedmayerLab/Trove/blob/main/AGENTS.md#verification) run the same checks locally.
 [Static Analysis](https://github.com/SchmiedmayerLab/Trove/blob/main/.github/workflows/static-analysis.yml) runs SwiftLint and Swift
@@ -94,20 +94,32 @@ and the same tag with `-amd64` or `-arm64` names each platform image.
 validator identity and the index and platform digests of every image. Publishing a
 candidate does not deploy it.
 
-A manual run of Build and Test from `main` with a full commit SHA as `revision`
-verifies that commit, for example one on a feature branch, and with `publish` set
-publishes it as a development candidate under the same tags. Such a run uses only
-GitHub-hosted runners: the Linux API, server, web, infrastructure, Dev Stack, secret
-scan and dependency scan jobs check out the requested commit, and the macOS, iOS and
-coverage jobs are skipped. The workflows, the verification gate and the scan and
-packaging scripts come from `main`. The publication job runs the scripts of `main`,
+A manual run of Build and Test with a full commit SHA as `revision` verifies that
+commit on GitHub-hosted runners, for example one on a feature branch of this
+repository, and with `publish` set publishes it as a development candidate under the
+same tags. The publication job runs the scripts of the workflow's own revision,
 verifies the tested archives and pushes them; it never checks out the requested
-commit. Runs from other branches cannot publish.
+commit. The requested commit's code runs in the jobs that scan and package its
+images, so their results are only as trustworthy as that commit. These jobs also
+share the default branch's cache scope before approval; the publication job uses no
+cache.
 
-Every publication waits for approval in the `image-publication` environment. A
-development deployment of a candidate applies the images and source commit recorded
-in its evidence, so this approval also covers what that deployment applies.
-Development candidates are not release evidence.
+Every publication waits for approval in the `image-publication` environment, whose
+deployment branch policy and required reviewers decide which branches may publish.
+The approver reviews the commit before approving. A development deployment of a
+candidate applies the images and source commit recorded in its evidence, so this
+approval also covers what that deployment applies. Approval must arrive before the
+vulnerability database's next update recorded in the scan results, or verification
+fails and the run must be repeated. Re-running only the failed jobs of a run also
+fails verification, because the archives are bound to the run attempt that built
+them. Development candidates are not release evidence.
+
+The environment must exist with required reviewers and a deployment branch policy
+before this workflow reaches `main` while `TROVE_CANDIDATE_PUBLICATION_ENABLED` is
+set; otherwise a push creates the environment without protection and the
+publication job stops at its approval check. The first publication creates the
+`trove-fhir-validator` and `trove-authoring-worker` packages, and an owner sets
+their visibility to public once.
 
 ## Local Development and Deployment
 

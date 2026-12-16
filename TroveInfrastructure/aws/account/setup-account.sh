@@ -300,21 +300,28 @@ certificate_is_given() {
   echo "create-transfer-key.sh wrote on the operator Mac with --transfer-certificate FILE." >&2
   return 1
 }
-if [ "$NEW_KEY" = "yes" ] || [ -z "$STACK_STATUS" ]; then
-  certificate_is_given || exit 1
-  history_is_off || exit 1
-fi
-# A rerun creates a key when the operator has none. Ask for the certificate
-# before anything is changed.
-if [ -n "$STACK_STATUS" ] && [ -z "$FINGERPRINT" ]; then
+# Checks what a new access key needs.
+key_can_be_created() {
+  if [ -e "$OUTPUT" ]; then
+    echo "$OUTPUT already exists; move it away first" >&2
+    return 1
+  fi
+  certificate_is_given && history_is_off
+}
+# A first run and --new-key create a key, and so does a rerun when the operator
+# has none. Check what that needs before anything is changed.
+CREATES_KEY="$NEW_KEY"
+[ -n "$STACK_STATUS" ] || CREATES_KEY="yes"
+if [ "$CREATES_KEY" = "no" ]; then
   if ! OPERATOR_KEYS=$(aws iam list-access-keys --user-name "$USER_NAME" \
       --query 'AccessKeyMetadata[].AccessKeyId' --output text 2>"$WORK/probe.err"); then
     echo "Refused: listing the access keys of $USER_NAME" >&2
     sed 's/^/  /' "$WORK/probe.err" >&2
     exit 1
   fi
-  [ -n "$OPERATOR_KEYS" ] || certificate_is_given || exit 1
+  [ -n "$OPERATOR_KEYS" ] || CREATES_KEY="yes"
 fi
+[ "$CREATES_KEY" = "no" ] || key_can_be_created || exit 1
 PREVIOUS_BUDGET=$(previous Budget)
 BUDGET=${BUDGET:-${PREVIOUS_BUDGET:-500}}
 DAILY_ALERT=${DAILY_ALERT:-$(previous DailyAlert)}
@@ -534,9 +541,7 @@ if [ -n "$OLD_KEYS" ] && [ "$NEW_KEY" != "yes" ]; then
   echo "The operator already has an access key; none was created. Run again with --new-key to replace it."
   finish
 fi
-[ ! -e "$OUTPUT" ] || { echo "$OUTPUT already exists; move it away first" >&2; exit 1; }
-certificate_is_given || exit 1
-history_is_off || exit 1
+key_can_be_created || exit 1
 
 # A user can have two keys. A second one is what an interrupted run leaves
 # behind. A key that was never used is in nobody's hands, so it is the one to
