@@ -104,6 +104,15 @@ class CIPathTests(unittest.TestCase):
         self.assertNotIn("refs/heads/main", (workflows / "build-and-test.yml").read_text())
         self.assertNotIn("refs/heads/main", (workflows / "publish-images.yml").read_text())
         self.assertIn("^[0-9a-f]{40}$", source["run"])
+        steps = jobs["changes"]["steps"]
+        reachable = next(step for step in steps if step.get("name") == "Require the requested commit on a branch of this repository")
+        self.assertEqual(steps.index(reachable), 2)
+        self.assertEqual(reachable["if"], "steps.source.outputs.candidate == 'true'")
+        self.assertEqual(reachable["env"], {"REQUESTED_REVISION": "${{ steps.source.outputs.revision }}"})
+        # Only branch heads are fetched; fetching the requested SHA would admit fork commits.
+        self.assertIn("git fetch --no-tags --unshallow origin '+refs/heads/*:refs/remotes/origin/*'", reachable["run"])
+        self.assertIn('git branch --remotes --contains "$REQUESTED_REVISION"', reachable["run"])
+        self.assertNotIn("${{", reachable["run"])
         self.assertIn("inputs.revision", workflow["concurrency"]["group"])
         hosted = {"api": "swift-package.yml", "server": "swift-package.yml", "web": "web.yml",
                   "infrastructure": "infrastructure.yml", "dev-stack": "dev-stack.yml",
