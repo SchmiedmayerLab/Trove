@@ -13,8 +13,8 @@
 # certificate, so only this Mac can read it. Run this on the operator Mac before
 # the account is set up. One transfer key serves every environment. Write FILE
 # outside the repository; the certificate holds no secret. An existing FILE is
-# replaced only when it is an earlier transfer certificate, and a symbolic link
-# is never written through.
+# replaced only when it holds an earlier transfer certificate and nothing else,
+# and a symbolic link is never written through.
 #
 # The script can be run again. An existing key is kept and only the certificate
 # is written again. The private key is never printed, written to a file or
@@ -34,7 +34,9 @@ if [ -L "$CERTIFICATE_FILE" ]; then
 fi
 if [ -e "$CERTIFICATE_FILE" ]; then
   SUBJECT=$(openssl x509 -noout -subject -nameopt RFC2253 -in "$CERTIFICATE_FILE" 2>/dev/null | tr -d ' ' || true)
-  if [ "$SUBJECT" != "subject=CN=trove-aws-credential-transfer" ] || grep -q "PRIVATE KEY" "$CERTIFICATE_FILE"; then
+  # The file holds the certificate alone, as this script writes it.
+  ALONE=$(openssl x509 -in "$CERTIFICATE_FILE" 2>/dev/null || true)
+  if [ "$SUBJECT" != "subject=CN=trove-aws-credential-transfer" ] || [ "$ALONE" != "$(<"$CERTIFICATE_FILE")" ]; then
     echo "$CERTIFICATE_FILE exists and is not a transfer certificate; choose another file." >&2
     exit 1
   fi

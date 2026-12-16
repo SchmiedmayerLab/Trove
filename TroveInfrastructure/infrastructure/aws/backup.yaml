@@ -73,9 +73,9 @@ spec:
   pluginConfiguration:
     name: barman-cloud.cloudnative-pg.io
 ---
-# Copies the artifacts that the backup bucket does not hold yet, then records
-# the version IDs and staging labels of the keyring secret, not its value. It
-# never deletes: an artifact that the server deletes stays in the backup
+# Records the version IDs and staging labels of the keyring secret, not its
+# value, then copies the artifacts that the backup bucket does not hold yet.
+# It never deletes: an artifact that the server deletes stays in the backup
 # bucket.
 apiVersion: v1
 kind: ServiceAccount
@@ -136,12 +136,12 @@ spec:
                 - -c
                 - |
                   set -eu
-                  aws s3 sync "s3://$ARTIFACT_BUCKET" "s3://$BACKUP_BUCKET/artifacts" \
-                    --copy-props metadata-directive --no-progress --only-show-errors
                   aws secretsmanager describe-secret --secret-id "$KEYRING_SECRET" \
                     --query '{Name: Name, VersionIdsToStages: VersionIdsToStages}' --output json > /tmp/keyring-versions.json
                   aws s3 cp /tmp/keyring-versions.json \
                     "s3://$BACKUP_BUCKET/keyring-versions/$(date -u +%Y-%m-%dT%H%M%SZ).json" --only-show-errors
+                  aws s3 sync "s3://$ARTIFACT_BUCKET" "s3://$BACKUP_BUCKET/artifacts" \
+                    --copy-props metadata-directive --no-progress --only-show-errors
               env:
                 - name: ARTIFACT_BUCKET
                   value: trove-artifacts-replace-me

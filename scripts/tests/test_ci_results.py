@@ -224,7 +224,15 @@ class CIResultTests(unittest.TestCase):
         self.assertEqual(job["permissions"], {"contents": "read", "id-token": "write"})
         self.assertNotIn("if", job)
         self.assertTrue(job["runs-on"].startswith("ubuntu-"))
-        evidence = next(step for step in job["steps"] if "download-artifact" in step.get("uses", ""))
+        steps = job["steps"]
+        evidence = next(step for step in steps if "download-artifact" in step.get("uses", ""))
+        guard = steps[steps.index(evidence) - 1]
+        self.assertEqual(guard["env"], {"EVIDENCE_ARTIFACT_ID": "${{ inputs.evidence-artifact-id }}"})
+        self.assertIn('=~ ^[0-9]+$ ]]', guard["run"])
+        plan = next(step for step in steps if step.get("id") == "plan")
+        self.assertEqual(plan["env"]["PUSH_EVENT"], "${{ github.event_name == 'push' }}")
+        self.assertIn("skip=(--skip-earlier)", plan["run"])
+        self.assertTrue(all(step.get("if") for step in steps[steps.index(plan) + 1:]))
         self.assertEqual(evidence["with"]["artifact-ids"], "${{ inputs.evidence-artifact-id }}")
         self.assertNotIn("name", evidence["with"])
         credentials = next(step for step in job["steps"] if "configure-aws-credentials" in step.get("uses", ""))

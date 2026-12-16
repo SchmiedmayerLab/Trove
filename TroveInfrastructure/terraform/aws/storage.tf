@@ -172,6 +172,27 @@ data "aws_iam_policy_document" "backups" {
     }
   }
 
+  # Barman retention deletes current objects, which leaves noncurrent
+  # versions; the lifecycle rule, which bucket policies do not govern, expires
+  # them. Only the provisioning role deletes versions, to empty the bucket.
+  statement {
+    sid       = "VersionDeletionByProvisioningRoleOnly"
+    effect    = "Deny"
+    actions   = ["s3:DeleteObjectVersion"]
+    resources = ["${aws_s3_bucket.backups.arn}/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "ArnNotEquals"
+      variable = "aws:PrincipalArn"
+      values   = [local.provisioning_role_arn]
+    }
+  }
+
   statement {
     sid       = "TransportSecurity"
     effect    = "Deny"

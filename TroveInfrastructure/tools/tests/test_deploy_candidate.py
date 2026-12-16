@@ -146,8 +146,16 @@ class DeployCandidateTests(unittest.TestCase):
             deploy_candidate.verify(self.later, server.url, timeout=1, interval=0.01)
 
     def test_refuses_an_ancestor_of_the_deployed_commit(self):
+        # A manual run that asks for an earlier commit fails and names the operator step.
         with self.assertRaisesRegex(deploy_candidate.Stop, "ancestor of the deployed commit.*Revision and Image Digests"):
             self.plan(self.main, self.later)
+
+    def test_skips_a_push_whose_newer_successor_deployed_first(self):
+        with instance() as server:
+            server.revisions = [self.later]
+            action, _ = deploy_candidate.plan(candidate(self.directory.name, self.main), self.main, server.url,
+                                              attempts=1, interval=0, skip_earlier=True)
+        self.assertEqual(action, "skip")
 
     def test_stops_on_a_schema_difference(self):
         for revision, deployed in ((self.schema, self.later), (self.operator, self.feature), (self.schema, self.operator)):

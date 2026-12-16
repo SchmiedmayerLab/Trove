@@ -16,8 +16,10 @@ for example from aws/account:
       --artifact-bucket ARTIFACT_BUCKET --backup-bucket BACKUP_BUCKET
 
 with the artifact_bucket and backup_bucket outputs of terraform/aws. The
-deployed commit's manifests name the buckets too; the command fails when they
-name others, so a deployed commit cannot direct it to another bucket.
+prefixes it deletes follow from these names alone. The deployed commit's
+manifests name the buckets too; the command fails when they name others or
+lack the backup ObjectStore or the artifact copy, unless --no-backups says
+that backups are not configured.
 
 Without --yes it only lists what it would delete. With --yes, in this order:
 
@@ -28,13 +30,14 @@ Without --yes it only lists what it would delete. With --yes, in this order:
 2. Delete the trove-db Cluster and its volume claims, then for each retained
    volume first its EBS volume and then the PersistentVolume, so that a
    rerun after an interruption still finds what is left.
-3. Delete the Cluster's base backups and WAL in the backup bucket: the
-   destinationPath of its Barman Cloud ObjectStore followed by its server
-   name, s3://BACKUP_BUCKET/databases/trove-db/. The Keycloak database's
-   prefix and the keyring records stay. The bucket is versioned: the deleted
-   objects stay as noncurrent versions until the bucket's lifecycle rule
-   expires them after seven days. Archiving lists only current objects, so
-   they do not keep the new cluster from archiving.
+3. Delete the Trove database's base backups and WAL in the backup bucket:
+   every server prefix databases/trove-db*/, the cluster's own and those of
+   earlier archives that a cluster replacement left with another server
+   name, such as databases/trove-db-2/. Keycloak's prefixes and the keyring
+   records stay. The bucket is versioned: the deleted objects stay as
+   noncurrent versions until the bucket's lifecycle rule expires them after
+   seven days. Archiving lists only current objects, so they do not keep the
+   new cluster from archiving.
 4. Delete every object in the artifact bucket, then the artifact copy under
    artifacts/ in the backup bucket.
 5. Set the new revision, digests and validator identity with
@@ -114,8 +117,13 @@ def require_development(environment: str) -> None:
         raise RuntimeError(f"the kubeconfig's cluster is not {name}")
 
 
-def inventory(artifact_bucket: str, backup_bucket: str) -> dict:
-    """What the reset deletes, read before anything changes, with the buckets the manifests name checked."""
+def inventory(artifact_bucket: str, backup_bucket: str | None) -> dict:
+    """What the reset deletes, read before anything changes, with the buckets the manifests name checked.
+
+    The S3 prefixes come from the validated bucket names; the manifests'
+    values only have to agree with them. Without a backup bucket, backups
+    are not configured and nothing in a backup bucket is deleted.
+    """
     cluster = get(f"clusters.postgresql.cnpg.io/{CLUSTER}", "--namespace", NAMESPACE)
     claims = (get("persistentvolumeclaims", "--namespace", NAMESPACE, "--selector", f"cnpg.io/cluster={CLUSTER}")
               or {}).get("items", [])
@@ -128,57 +136,42 @@ def inventory(artifact_bucket: str, backup_bucket: str) -> dict:
         handle = (volume["spec"].get("csi") or {}).get("volumeHandle")
         if handle is None or re.fullmatch(r"vol-[0-9a-f]+", handle) is None:
             raise RuntimeError(f"the volume {volume['metadata']['name']} is not an EBS volume")
-        volumes[volume["metadata"]["name"]] = handle
-    backup = database_backup(cluster)
-    if backup is not None and backup != f"s3://{backup_bucket}/databases/{CLUSTER}/":
-        raise RuntimeError(f"the Cluster archives to {backup}, not to databases/{CLUSTER}/ in {backup_bucket}")
+        volumes[volume["metadata"]["name"]] = {"volume": handle, "claim": claim["name"]}
     config = get("configmap", SERVER_CONFIG, "--namespace", NAMESPACE) or {}
     if config.get("data", {}).get("S3_BUCKET") != artifact_bucket:
         raise RuntimeError(f"{SERVER_CONFIG} names another artifact bucket than {artifact_bucket}")
-    copy = artifact_copy()
-    if copy is not None and copy != f"s3://{backup_bucket}/artifacts/":
-        raise RuntimeError(f"the artifact copy goes to {copy}, not to artifacts/ in {backup_bucket}")
+    backups = copy = None
+    if backup_bucket is not None:
+        check_backup_configuration(cluster, backup_bucket)
+        backups = f"s3://{backup_bucket}/databases/"
+        copy = f"s3://{backup_bucket}/artifacts/"
     return {"cluster": cluster is not None, "claims": [claim["metadata"]["name"] for claim in claims],
-            "volumes": volumes, "backup": backup, "bucket": artifact_bucket, "artifact_copy": copy}
+            "volumes": volumes, "backups": backups, "bucket": artifact_bucket, "artifact_copy": copy}
 
 
-def s3_prefix(value: str) -> str:
-    if re.fullmatch(r"s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](/[A-Za-z0-9._-]+)+/", value) is None:
-        raise RuntimeError(f"{value} is not an S3 prefix below a bucket")
-    return value
-
-
-def database_backup(cluster: dict | None) -> str | None:
-    """The prefix of the Trove database's base backups and WAL: the ObjectStore's destinationPath and server name.
-
-    The plugin parameters are read from the Cluster; after an interrupted
-    reset deleted it, the committed names apply.
-    """
-    if cluster is None:
-        parameters = {"barmanObjectName": OBJECT_STORE}
-    else:
-        plugins = [plugin for plugin in cluster.get("spec", {}).get("plugins") or [] if plugin.get("name") == BACKUP_PLUGIN]
-        if not plugins:
-            return None
-        parameters = plugins[0].get("parameters") or {}
-    store = get(f"objectstores.barmancloud.cnpg.io/{parameters.get('barmanObjectName')}", "--namespace", NAMESPACE)
+def check_backup_configuration(cluster: dict | None, backup_bucket: str) -> None:
+    """Require the ObjectStore, the Cluster's archive and the artifact copy to use the backup bucket."""
+    store = get(f"objectstores.barmancloud.cnpg.io/{OBJECT_STORE}", "--namespace", NAMESPACE)
     if store is None:
-        return None
-    destination = store.get("spec", {}).get("configuration", {}).get("destinationPath", "")
-    return s3_prefix(f"{destination.rstrip('/')}/{parameters.get('serverName') or CLUSTER}/")
-
-
-def artifact_copy() -> str | None:
-    """The prefix to which the artifact backup job copies the artifacts."""
+        raise RuntimeError(f"the ObjectStore {OBJECT_STORE} does not exist; use --no-backups if backups are not configured")
+    destination = store.get("spec", {}).get("configuration", {}).get("destinationPath", "").rstrip("/")
+    if destination != f"s3://{backup_bucket}/databases":
+        raise RuntimeError(f"the ObjectStore {OBJECT_STORE} archives to {destination}, not to databases/ in {backup_bucket}")
+    for plugin in ((cluster or {}).get("spec", {}).get("plugins") or []):
+        parameters = plugin.get("parameters") or {}
+        if plugin.get("name") != BACKUP_PLUGIN:
+            continue
+        server = parameters.get("serverName") or CLUSTER
+        if parameters.get("barmanObjectName") != OBJECT_STORE or not server.startswith(CLUSTER):
+            raise RuntimeError(f"the Cluster archives to {parameters.get('barmanObjectName')}/{server}, "
+                               f"not to a {CLUSTER}* server in {OBJECT_STORE}")
     job = get("cronjob", ARTIFACT_BACKUP, "--namespace", NAMESPACE)
     if job is None:
-        return None
+        raise RuntimeError(f"the CronJob {ARTIFACT_BACKUP} does not exist; use --no-backups if backups are not configured")
     containers = job["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"]
     environment = {item["name"]: item.get("value") for container in containers for item in container.get("env", [])}
-    bucket = environment.get("BACKUP_BUCKET")
-    if not bucket:
-        raise RuntimeError(f"the CronJob {ARTIFACT_BACKUP} names no BACKUP_BUCKET")
-    return s3_prefix(f"s3://{bucket}/artifacts/")
+    if environment.get("BACKUP_BUCKET") != backup_bucket:
+        raise RuntimeError(f"the artifact copy goes to {environment.get('BACKUP_BUCKET')}, not to {backup_bucket}")
 
 
 def automated(name: str) -> dict | None:
@@ -228,12 +221,14 @@ def delete_data(found: dict) -> None:
             "--ignore-not-found", "--wait=true", "--timeout=300s")
     print(f"Deleted the {CLUSTER} Cluster and its claims.")
     for name, volume in found["volumes"].items():
-        delete_ebs_volume(volume)
+        delete_ebs_volume(volume["volume"], volume["claim"])
         kubectl("delete", "persistentvolume", name, "--ignore-not-found", "--wait=true", "--timeout=300s")
-        print(f"Deleted the EBS volume {volume} and the volume {name}.")
-    if found["backup"]:
-        aws("s3", "rm", found["backup"], "--recursive", "--only-show-errors")
-        print(f"Deleted the backups in {found['backup']}.")
+        print(f"Deleted the EBS volume {volume['volume']} and the volume {name}.")
+    if found["backups"]:
+        # Every server prefix of the Trove database, also of earlier archives after a replacement.
+        aws("s3", "rm", found["backups"], "--recursive", "--exclude", "*", "--include", f"{CLUSTER}*",
+            "--only-show-errors")
+        print(f"Deleted the backups in {found['backups']}{CLUSTER}*/.")
     aws("s3", "rm", f"s3://{found['bucket']}", "--recursive", "--only-show-errors")
     print(f"Deleted the objects in the artifact bucket {found['bucket']}.")
     if found["artifact_copy"]:
@@ -241,9 +236,18 @@ def delete_data(found: dict) -> None:
         print(f"Deleted the artifact copy in {found['artifact_copy']}.")
 
 
-def delete_ebs_volume(volume: str) -> None:
-    """Delete the EBS volume once it is detached; an earlier run may have deleted it already."""
+def delete_ebs_volume(volume: str, claim: str) -> None:
+    """Delete the EBS volume of the claim once it is detached; an earlier run may have deleted it already.
+
+    The EBS CSI driver tags a volume with the claim it was created for; a
+    volume tagged for another claim is refused.
+    """
     try:
+        described = json.loads(aws("ec2", "describe-volumes", "--volume-ids", volume))["Volumes"][0]
+        tags = {tag["Key"]: tag["Value"] for tag in described.get("Tags", [])}
+        if (tags.get("kubernetes.io/created-for/pvc/name"), tags.get("kubernetes.io/created-for/pvc/namespace")) != (
+                claim, NAMESPACE):
+            raise RuntimeError(f"the EBS volume {volume} was not created for the claim {NAMESPACE}/{claim}")
         aws("ec2", "wait", "volume-available", "--volume-ids", volume)
         aws("ec2", "delete-volume", "--volume-id", volume)
     except RuntimeError as error:
@@ -257,7 +261,9 @@ def main() -> None:
     parser.add_argument("--candidate", required=True,
                         help="candidate.json from the new commit's Trove-Published-Candidate artifact")
     parser.add_argument("--artifact-bucket", required=True, help="the artifact_bucket output of terraform/aws")
-    parser.add_argument("--backup-bucket", required=True, help="the backup_bucket output of terraform/aws")
+    backups = parser.add_mutually_exclusive_group(required=True)
+    backups.add_argument("--backup-bucket", help="the backup_bucket output of terraform/aws")
+    backups.add_argument("--no-backups", action="store_true", help="backups are not configured in this environment")
     parser.add_argument("--yes", action="store_true", help="delete and deploy; without it, only list what is deleted")
     parser.add_argument("--wait-seconds", type=int, default=300,
                         help="how long to wait for a sync of the new revision to start (default 300)")
@@ -269,15 +275,16 @@ def main() -> None:
     require_development(arguments.environment)
     try:
         artifact_bucket = bucket(arguments.artifact_bucket, "artifacts")
-        backup_bucket = bucket(arguments.backup_bucket, "backups")
+        backup_bucket = None if arguments.no_backups else bucket(arguments.backup_bucket, "backups")
     except argparse.ArgumentTypeError as error:
         parser.error(str(error))
     found = inventory(artifact_bucket, backup_bucket)
     print(f"Reset of the {arguments.environment} Trove database for {revision}:")
     print(f"  Cluster {CLUSTER}: {'present' if found['cluster'] else 'absent'}")
     print(f"  Claims: {', '.join(found['claims']) or 'none'}")
-    print(f"  Volumes: {', '.join(f'{name} ({volume})' for name, volume in found['volumes'].items()) or 'none'}")
-    print(f"  Backups: {found['backup'] or 'none'}")
+    volumes = [f"{name} ({volume['volume']})" for name, volume in found["volumes"].items()]
+    print(f"  Volumes: {', '.join(volumes) or 'none'}")
+    print(f"  Backups: {found['backups'] + CLUSTER + '*/' if found['backups'] else 'none'}")
     print(f"  Artifact bucket: s3://{found['bucket']} (every object)")
     print(f"  Artifact copy: {found['artifact_copy'] or 'none'}")
     if not arguments.yes:

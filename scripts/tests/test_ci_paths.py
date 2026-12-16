@@ -114,7 +114,9 @@ class CIPathTests(unittest.TestCase):
         self.assertEqual(reachable["run"], "python3 -B scripts/check-requested-revision.py")
         self.assertIn("inputs.revision", workflow["concurrency"]["group"])
         # A later push must not cancel an earlier push's deployment; pull requests still cancel.
-        self.assertIn("github.event_name == 'push' && github.sha || github.ref", workflow["concurrency"]["group"])
+        self.assertEqual(workflow["concurrency"]["group"], "build-and-test-${{ github.event_name }}-"
+                         "${{ github.event_name == 'push' && github.sha || github.ref }}"
+                         "${{ inputs.revision && format('-{0}', inputs.revision) || '' }}")
         self.assertEqual(workflow["concurrency"]["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}")
         hosted = {"api": "swift-package.yml", "server": "swift-package.yml", "web": "web.yml",
                   "infrastructure": "infrastructure.yml", "dev-stack": "dev-stack.yml",

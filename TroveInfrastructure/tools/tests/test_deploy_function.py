@@ -94,7 +94,8 @@ class FakeKubernetes:
             name: "sha256:" + "0" * 64 for name in set_aws_revision.DIGESTS}, IDENTITY)["spec"]["source"]["kustomize"]["commonAnnotations"]}
         annotations["troveplatform.org/revision"] = revision
         self.app = {"metadata": {"name": "root-aws", "resourceVersion": "7"}, "status": {}, "spec": {"source": {
-            "repoURL": "https://github.com/SchmiedmayerLab/Trove.git", "targetRevision": revision,
+            "repoURL": "https://github.com/SchmiedmayerLab/Trove.git", "path": "TroveInfrastructure/argocd-apps/aws",
+            "targetRevision": revision,
             "kustomize": {"patches": [{"patch": "site"}], "commonAnnotations": annotations}}}}
         if running:
             self.app["operation"] = {"sync": {"source": running}}
@@ -223,6 +224,8 @@ class DeployFunctionTests(unittest.TestCase):
             restart_body(deployment, extra={"syncStrategy": {"apply": {"force": True}}}),
             restart_body(deployment, username="admin"),
             restart_body(deployment, prune=False),
+            merge(restart_body(deployment), {"operation": {"sync": {"source": {"repoURL": "https://example.org/x.git"}}}}),
+            merge(restart_body(deployment), {"operation": {"sync": {"source": {"path": "TroveInfrastructure/argocd-apps/dev"}}}}),
             {**restart_body(deployment), "spec": {"source": {"targetRevision": REVISION}}},
         ):
             with self.subTest(body=body):
@@ -327,6 +330,12 @@ class DeployFunctionTests(unittest.TestCase):
         followed = handler.redirect_request(request, None, 307, "redirect", {}, "https://pkg-containers.githubusercontent.com/blob")
         self.assertEqual(followed.full_url, "https://pkg-containers.githubusercontent.com/blob")
 
+    def test_restart_source_constants_name_the_committed_root(self):
+        import yaml
+        root = yaml.safe_load((Path(__file__).resolve().parents[2] / "argocd-apps/aws/root-app.yaml").read_text())
+        self.assertEqual((root["spec"]["source"]["repoURL"], root["spec"]["source"]["path"]),
+                         (deploy_function.ROOT_REPOSITORY, deploy_function.ROOT_PATH))
+
     def test_token_is_a_presigned_caller_identity_request_for_the_cluster(self):
         calls = {}
 
@@ -364,6 +373,7 @@ def restart_body(deployment, revision=None, digest=None, extra=None, username="t
                  version="8"):
     source = copy.deepcopy(deployment["spec"]["source"])
     source["repoURL"] = "https://github.com/SchmiedmayerLab/Trove.git"
+    source["path"] = "TroveInfrastructure/argocd-apps/aws"
     if revision:
         source["targetRevision"] = revision
     if digest:
