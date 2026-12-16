@@ -123,13 +123,13 @@ their visibility to public once.
 
 While the repository variable `TROVE_DEPLOYMENT_ENABLED` is `true`, after publication on
 `main` and on a manual run with `deploy` set,
-[Deploy](https://github.com/SchmiedmayerLab/Trove/blob/main/.github/workflows/deploy.yml) deploys the published
+Deploy (`.github/workflows/deploy.yml`) deploys the published
 candidate to the AWS development environment in the `dev` GitHub environment, whose
 deployment branch policy decides which branches may deploy. It invokes the deployment
 function with the recorded commit and digests, waits until the instance serves the
 commit and runs a smoke check. It stops for an earlier commit, a schema change or an
-instance that does not report its revision. See
-[Automatic Deployment](https://github.com/SchmiedmayerLab/Trove/blob/main/TroveInfrastructure/AWS.md#automatic-deployment).
+instance that does not report its revision. `TroveInfrastructure/AWS.md` describes it
+under Automatic Deployment.
 
 ## Local Development and Deployment
 
