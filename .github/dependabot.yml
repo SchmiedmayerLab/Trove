@@ -82,10 +82,6 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
-    ignore:
-      # botocore requires python-dateutil<3.0.0; remove once botocore allows a newer major version (#182).
-      - dependency-name: "python-dateutil"
-        versions: [">=3"]
     groups:
       compatible-updates:
         patterns: ["*"]
