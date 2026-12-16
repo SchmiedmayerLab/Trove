@@ -46,7 +46,10 @@ locals {
     keyring_secret                    = local.infrastructure.source_identity_keyring_secret
     infrastructure_components         = jsonencode(local.configured ? ["../components/identity-provider"] : [])
     identity_provider_settings        = jsonencode(local.identity_provider_settings)
-    server_settings                   = jsonencode(local.configured ? { INFERENCE_PLATFORM_ADMIN_ROLE = local.platform_admin_role } : {})
+    server_settings = jsonencode(local.configured ? {
+      INFERENCE_PLATFORM_ADMIN_ROLE = local.platform_admin_role
+      KEYCLOAK_IDENTITY_PROVIDER    = local.identity_provider.alias
+    } : {})
   }
 
   # Built here with jsonencode from validated variables; JSON on one line is valid YAML.

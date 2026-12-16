@@ -75,6 +75,17 @@ variable "identity_provider" {
   })
   default = null
 
+  # The realm import substitutes $(...) in the settings, and Keycloak resolves ${...}.
+  validation {
+    condition = var.identity_provider == null || alltrue([
+      for value in flatten([
+        values({ for name, value in var.identity_provider : name => value if name != "groups" }),
+        keys(var.identity_provider.groups), values(var.identity_provider.groups),
+      ]) : !strcontains(value, "$(") && !strcontains(value, "$${")
+    ])
+    error_message = "No identity provider value contains $( or $${."
+  }
+
   validation {
     condition     = var.identity_provider == null || can(regex("^[a-z][a-z0-9-]{0,39}$", var.identity_provider.alias))
     error_message = "The identity provider alias starts with a lowercase letter and has at most 40 lowercase letters, digits and hyphens."

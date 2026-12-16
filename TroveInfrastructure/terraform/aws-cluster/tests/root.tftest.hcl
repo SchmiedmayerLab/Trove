@@ -200,6 +200,8 @@ run "local_accounts_without_an_identity_provider" {
   }
 }
 
+# identity-provider-settings.json is the expectation of the deployment tests
+# (tools/tests/test_deployment.py) for these values.
 run "identity_provider_reaches_the_realm_import" {
   variables {
     identity_provider = {
@@ -221,25 +223,19 @@ run "identity_provider_reaches_the_realm_import" {
   }
 
   assert {
-    condition = (
-      jsondecode(terraform_data.site_values.input.infrastructure_components) == ["../components/identity-provider"] &&
-      jsondecode(terraform_data.site_values.input.server_settings) == { INFERENCE_PLATFORM_ADMIN_ROLE = "trove-platform-admin" } &&
-      keys(jsondecode(terraform_data.site_values.input.identity_provider_settings)) == [
-        "AUTHENTICATION_FLOWS", "AUTHENTICATOR_CONFIG", "IDENTITY_PROVIDERS", "IDENTITY_PROVIDER_MAPPERS", "RESEARCHER_SIGN_IN_FLOW",
-      ]
-    )
-    error_message = "With an identity provider the root adds the component, the realm settings and the administrator role."
+    condition     = jsonencode(local.identity_provider_settings) == jsonencode(jsondecode(file("tests/identity-provider-settings.json")))
+    error_message = "The realm settings are those that the deployment tests expect."
   }
 
   assert {
     condition = (
-      jsondecode(local.identity_provider_settings.IDENTITY_PROVIDERS)[0].config.clientSecret == "$(env:IDENTITY_PROVIDER_CLIENT_SECRET)" &&
-      jsondecode(local.identity_provider_settings.IDENTITY_PROVIDERS)[0].config.defaultScope == "openid email profile groups" &&
-      jsondecode(local.identity_provider_settings.IDENTITY_PROVIDERS)[0].config.pkceMethod == "S256" &&
-      jsondecode(local.identity_provider_settings.IDENTITY_PROVIDERS)[0].hideOnLogin &&
-      jsondecode(local.identity_provider_settings.AUTHENTICATOR_CONFIG)[0].config.defaultProvider == "institution"
+      jsondecode(terraform_data.site_values.input.infrastructure_components) == ["../components/identity-provider"] &&
+      terraform_data.site_values.input.server_settings == jsonencode({
+        INFERENCE_PLATFORM_ADMIN_ROLE = "trove-platform-admin", KEYCLOAK_IDENTITY_PROVIDER = "institution"
+      }) &&
+      terraform_data.site_values.input.identity_provider_settings == jsonencode(local.identity_provider_settings)
     )
-    error_message = "The identity provider takes its client secret from the import's environment and is reached only through the researcher sign-in."
+    error_message = "With an identity provider the root adds the component, the realm settings and the server's binding."
   }
 
   assert {
@@ -260,7 +256,82 @@ run "identity_provider_reaches_the_realm_import" {
   }
 }
 
-run "identity_provider_requires_openid_and_an_administrator" {
+run "identity_provider_requires_openid" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["email", "profile"]
+      groups_claim      = "groups"
+      identity_claim    = "preferred_username"
+      researcher_groups = ["example:researchers", "example:lab.members"]
+      administrators    = ["admin1", "admin2"]
+      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
+    }
+  }
+
+  expect_failures = [var.identity_provider]
+}
+
+run "identity_provider_requires_an_administrator" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile", "groups"]
+      groups_claim      = "groups"
+      identity_claim    = "preferred_username"
+      researcher_groups = ["example:researchers", "example:lab.members"]
+      administrators    = []
+      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
+    }
+  }
+
+  expect_failures = [var.identity_provider]
+}
+
+run "identity_provider_requires_a_researcher_group" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile", "groups"]
+      groups_claim      = "groups"
+      identity_claim    = "preferred_username"
+      researcher_groups = []
+      administrators    = ["admin1", "admin2"]
+      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
+    }
+  }
+
+  expect_failures = [var.identity_provider]
+}
+
+run "identity_provider_requires_https_endpoints" {
   command = plan
 
   variables {
@@ -273,11 +344,162 @@ run "identity_provider_requires_openid_and_an_administrator" {
       jwks_url          = "https://idp.example.edu/jwks"
       user_info_url     = "http://idp.example.edu/userinfo"
       client_id         = "trove-example"
-      scopes            = ["email"]
+      scopes            = ["openid", "email", "profile", "groups"]
       groups_claim      = "groups"
       identity_claim    = "preferred_username"
-      researcher_groups = ["example:researchers"]
-      administrators    = []
+      researcher_groups = ["example:researchers", "example:lab.members"]
+      administrators    = ["admin1", "admin2"]
+      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
+    }
+  }
+
+  expect_failures = [var.identity_provider]
+}
+
+run "identity_provider_rejects_substitutions" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-$(env:KEYCLOAK_USER)"
+      scopes            = ["openid", "email", "profile", "groups"]
+      groups_claim      = "groups"
+      identity_claim    = "preferred_username"
+      researcher_groups = ["example:researchers", "example:lab.members"]
+      administrators    = ["admin1", "admin2"]
+      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
+    }
+  }
+
+  expect_failures = [var.identity_provider]
+}
+
+run "identity_provider_rejects_vault_references" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example $${vault.other}"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile", "groups"]
+      groups_claim      = "groups"
+      identity_claim    = "preferred_username"
+      researcher_groups = ["example:researchers", "example:lab.members"]
+      administrators    = ["admin1", "admin2"]
+      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
+    }
+  }
+
+  expect_failures = [var.identity_provider]
+}
+
+run "identity_provider_rejects_quotes" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example \"University\""
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile", "groups"]
+      groups_claim      = "groups"
+      identity_claim    = "preferred_username"
+      researcher_groups = ["example:researchers", "example:lab.members"]
+      administrators    = ["admin1", "admin2"]
+      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
+    }
+  }
+
+  expect_failures = [var.identity_provider]
+}
+
+run "identity_provider_rejects_malformed_aliases" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "Institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile", "groups"]
+      groups_claim      = "groups"
+      identity_claim    = "preferred_username"
+      researcher_groups = ["example:researchers", "example:lab.members"]
+      administrators    = ["admin1", "admin2"]
+      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
+    }
+  }
+
+  expect_failures = [var.identity_provider]
+}
+
+run "identity_provider_rejects_nested_claims" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile", "groups"]
+      groups_claim      = "realm.groups"
+      identity_claim    = "preferred_username"
+      researcher_groups = ["example:researchers", "example:lab.members"]
+      administrators    = ["admin1", "admin2"]
+      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
+    }
+  }
+
+  expect_failures = [var.identity_provider]
+}
+
+run "identity_provider_rejects_group_paths_without_slash" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile", "groups"]
+      groups_claim      = "groups"
+      identity_claim    = "preferred_username"
+      researcher_groups = ["example:researchers", "example:lab.members"]
+      administrators    = ["admin1", "admin2"]
+      groups            = { "Example Lab" = ["example:lab-admins"] }
     }
   }
 

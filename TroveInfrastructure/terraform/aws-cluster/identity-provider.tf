@@ -17,6 +17,9 @@ locals {
   researcher_sign_in_flow = "trove-researcher-sign-in"
   first_sign_in_flow      = "trove-identity-provider-first-sign-in"
   platform_admin_role     = "trove-platform-admin"
+  # Keycloak reads the client secret from the file trove_<key> of its vault
+  # (infrastructure/components/identity-provider), never from the import.
+  client_secret_vault_key = "identity-provider-client-secret"
 
   # A mapper matches any of the listed values as literal text.
   claim_patterns = local.configured ? {
@@ -82,7 +85,7 @@ locals {
         validateSignature    = "true"
         clientId             = local.identity_provider.client_id
         clientAuthMethod     = "client_secret_basic"
-        clientSecret         = "$(env:IDENTITY_PROVIDER_CLIENT_SECRET)"
+        clientSecret         = "$${vault.${local.client_secret_vault_key}}"
         defaultScope         = join(" ", local.identity_provider.scopes)
         pkceEnabled          = "true"
         pkceMethod           = "S256"
@@ -119,5 +122,7 @@ locals {
     ])
     AUTHENTICATOR_CONFIG    = jsonencode([{ alias = local.researcher_sign_in_flow, config = { defaultProvider = local.identity_provider.alias } }])
     RESEARCHER_SIGN_IN_FLOW = local.researcher_sign_in_flow
+    # Tokens of the participant app carry only the participant role.
+    PARTICIPANT_APP_FULL_SCOPE = "false"
   } : {}
 }

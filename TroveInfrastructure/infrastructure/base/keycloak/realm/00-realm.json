@@ -74,6 +74,20 @@
             "access.token.claim": "true",
             "id.token.claim": "false"
           }
+        },
+        {
+          "name": "identity provider",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usersessionmodel-note-mapper",
+          "config": {
+            "user.session.note": "identity_provider",
+            "claim.name": "identity_provider",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
         }
       ]
     },
@@ -237,6 +251,7 @@
       "name": "Trove Mobile App",
       "enabled": true,
       "publicClient": true,
+      "fullScopeAllowed": $(env:PARTICIPANT_APP_FULL_SCOPE:-true),
       "redirectUris": ["trove://callback"],
       "webOrigins": [],
       "protocol": "openid-connect",
@@ -246,6 +261,9 @@
       "defaultClientScopes": ["web-origins", "acr", "profile", "email", "groups", "trove-api"],
       "optionalClientScopes": ["address", "microprofile-jwt", "offline_access", "phone"]
     }
+  ],
+  "scopeMappings": [
+    { "client": "trove-app", "roles": ["trove-participant"] }
   ],
   "authenticationFlows": $(env:AUTHENTICATION_FLOWS:-[]),
   "authenticatorConfig": $(env:AUTHENTICATOR_CONFIG:-[]),

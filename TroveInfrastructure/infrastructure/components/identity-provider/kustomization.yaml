@@ -26,9 +26,34 @@ patches:
                 envFrom:
                   - configMapRef:
                       name: keycloak-identity-provider
+  # Keycloak resolves ${vault.identity-provider-client-secret} from the file
+  # trove_identity-provider-client-secret when it uses the secret. The secret
+  # is optional, so a missing value fails only sign-in through the provider.
+  - patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: keycloak
+        namespace: trove
+      spec:
+        template:
+          spec:
+            containers:
+              - name: keycloak
                 env:
-                  - name: IDENTITY_PROVIDER_CLIENT_SECRET
-                    valueFrom:
-                      secretKeyRef:
-                        name: keycloak-identity-provider-secret
-                        key: clientSecret
+                  - name: KC_VAULT
+                    value: file
+                  - name: KC_VAULT_DIR
+                    value: /run/secrets/vault
+                volumeMounts:
+                  - name: identity-provider-vault
+                    mountPath: /run/secrets/vault
+                    readOnly: true
+            volumes:
+              - name: identity-provider-vault
+                secret:
+                  secretName: keycloak-identity-provider-secret
+                  optional: true
+                  items:
+                    - key: clientSecret
+                      path: trove_identity-provider-client-secret
