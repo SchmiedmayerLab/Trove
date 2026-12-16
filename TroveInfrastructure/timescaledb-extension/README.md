@@ -27,3 +27,27 @@ It requires a native Linux Docker host and creates a disposable kind cluster usi
 It loads the runtime manifest from the candidate archive and checks its read-only mount, SQL version, disabled scheduler, hypertable and logical restore.
 The workflow records the runtime, config and archive digests with the verified workflow identity beside the scan evidence.
 A manual run on `main` can retain the validated archives and their evidence as workflow artifacts.
+
+## Publication
+
+A manual run of the candidate workflow with `publish` enabled publishes the image to `ghcr.io/schmiedmayerlab/trove-timescaledb-oss`.
+The publication job starts after both architectures pass verification in the same run and waits for approval in the `image-publication` environment, which also limits the branches it may publish from.
+It runs on a GitHub-hosted runner, checks the environment's reviewers and branch policy, verifies both retained archives and their runtime proof, and loads and pushes those archives without rebuilding.
+
+```sh
+gh workflow run timescaledb-extension.yml --ref main -f retain_candidate=false -f publish=true
+```
+
+Each run pushes one immutable tag per architecture and a multi-architecture index.
+The tag names the TimescaleDB version and PostgreSQL major from the image labels, then the source commit, run and attempt, for example `2.32.3-18-sha-<commit>-<run>-<attempt>` with `-amd64` and `-arm64` for the platform images.
+The `Trove-TimescaleDB-Extension-Published` artifact records the repository, tag, index and platform digests, versions and source revision in `publication.json`, and the job summary shows the index digest.
+
+The first publication creates the package as private.
+An organization owner sets its visibility to public once in the package settings so that clusters can pull it without credentials.
+
+Reference the index digest in the CloudNativePG `ImageVolume` extension, as in `cnpg-imagevolume.yaml`, so that each node selects its platform image:
+
+```yaml
+image:
+  reference: ghcr.io/schmiedmayerlab/trove-timescaledb-oss@sha256:<index digest>
+```
