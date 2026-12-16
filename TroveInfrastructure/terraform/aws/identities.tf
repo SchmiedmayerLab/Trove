@@ -24,11 +24,83 @@ locals {
       service_account = "kube-system:aws-load-balancer-controller"
       managed         = []
     }
+    server = {
+      service_account = "trove:trove-server"
+      managed         = []
+    }
+    secret-reader = {
+      service_account = "external-secrets:external-secrets-sa"
+      managed         = []
+    }
+    cert-manager = {
+      service_account = "cert-manager:cert-manager"
+      managed         = []
+    }
   }
 
   # Inline policies by workload. Values may be unknown until apply; the keys are static.
   workload_policies = {
     load-balancer-controller = local.load_balancer_controller_policy
+
+    # Exactly the bucket permissions from AWS.md. Changing versioning is not
+    # granted here and is denied by the bucket policy.
+    server = jsonencode({
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Effect   = "Allow"
+          Action   = ["s3:ListBucket", "s3:GetBucketVersioning"]
+          Resource = aws_s3_bucket.artifacts.arn
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"]
+          Resource = "${aws_s3_bucket.artifacts.arn}/*"
+        },
+      ]
+    })
+
+    secret-reader = jsonencode({
+      Version = "2012-10-17"
+      Statement = [{
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = sort([for secret in aws_secretsmanager_secret.deployment : secret.arn])
+      }]
+    })
+
+    # DNS validation records for the deployment hostname in the one hosted zone.
+    cert-manager = jsonencode({
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Effect   = "Allow"
+          Action   = "route53:GetChange"
+          Resource = "arn:${local.partition}:route53:::change/*"
+        },
+        {
+          Effect   = "Allow"
+          Action   = "route53:ListResourceRecordSets"
+          Resource = data.aws_route53_zone.this.arn
+        },
+        {
+          Effect   = "Allow"
+          Action   = "route53:ChangeResourceRecordSets"
+          Resource = data.aws_route53_zone.this.arn
+          Condition = {
+            "ForAllValues:StringEquals" = {
+              "route53:ChangeResourceRecordSetsRecordTypes"           = ["TXT"]
+              "route53:ChangeResourceRecordSetsNormalizedRecordNames" = ["_acme-challenge.${local.hostname}"]
+            }
+          }
+        },
+        {
+          Effect   = "Allow"
+          Action   = "route53:ListHostedZonesByName"
+          Resource = "*"
+        },
+      ]
+    })
   }
 
   # The AWS Load Balancer Controller policy without the Cognito, ACM, WAF and

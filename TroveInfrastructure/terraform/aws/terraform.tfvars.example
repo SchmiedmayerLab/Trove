@@ -1,0 +1,16 @@
+#
+# This source file is part of the Trove open-source project
+#
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+#
+# SPDX-License-Identifier: MIT
+#
+
+# Copy to terraform.tfvars, which Git ignores, and set the site values.
+
+environment   = "dev"
+region        = "us-west-2"
+dns_zone_name = "trove.example.org"
+
+# Addresses that reach the public Kubernetes API endpoint.
+api_allowed_cidrs = ["198.51.100.0/24"]

@@ -52,3 +52,25 @@ variable "api_allowed_cidrs" {
     error_message = "The public endpoint needs at least one allowed CIDR block."
   }
 }
+
+variable "dns_zone_name" {
+  description = "Name of the existing public Route 53 hosted zone that the account setup created."
+  type        = string
+}
+
+variable "hostname" {
+  description = "Deployment hostname in that zone. Defaults to <environment>.<dns_zone_name>."
+  type        = string
+  default     = null
+}
+
+variable "secret_recovery_window_days" {
+  description = "Days Secrets Manager keeps a deleted secret recoverable. 0 deletes it at once."
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.secret_recovery_window_days == 0 || (var.secret_recovery_window_days >= 7 && var.secret_recovery_window_days <= 30)
+    error_message = "The recovery window is 0 or 7 to 30 days."
+  }
+}

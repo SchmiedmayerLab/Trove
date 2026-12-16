@@ -23,6 +23,11 @@ output "load_balancer_addresses" {
   value       = aws_eip.load_balancer[*].public_ip
 }
 
+output "secret_reader_identity" {
+  description = "Role that External Secrets assumes to read the deployment secrets."
+  value       = aws_iam_role.workload["secret-reader"].arn
+}
+
 output "credentials_command" {
   description = "Writes the cluster credentials to the local kubeconfig."
   value       = "aws eks update-kubeconfig --region ${var.region} --name ${aws_eks_cluster.this.name} --alias ${aws_eks_cluster.this.name}"
@@ -68,4 +73,29 @@ output "load_balancer_allocation_ids" {
 output "load_balancer_controller_role_arn" {
   description = "Role of the AWS Load Balancer Controller service account."
   value       = aws_iam_role.workload["load-balancer-controller"].arn
+}
+
+output "hostname" {
+  description = "Deployment hostname with its A record on the load balancer addresses."
+  value       = local.hostname
+}
+
+output "hosted_zone_id" {
+  description = "Hosted zone of the hostname, for cert-manager DNS validation."
+  value       = data.aws_route53_zone.this.zone_id
+}
+
+output "server_role_arn" {
+  description = "Role of the trove-server service account."
+  value       = aws_iam_role.workload["server"].arn
+}
+
+output "artifact_bucket" {
+  description = "Name of the artifact bucket."
+  value       = aws_s3_bucket.artifacts.id
+}
+
+output "cert_manager_role_arn" {
+  description = "Role of the cert-manager service account for DNS validation."
+  value       = aws_iam_role.workload["cert-manager"].arn
 }
