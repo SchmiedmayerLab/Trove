@@ -456,6 +456,51 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(len(consumers), 5)
         self.assertEqual(set(consumers), {certificate["secretName"]})
 
+    def test_aws_development_overlays_change_only_sizing(self):
+        def sizing(documents):
+            sizes, others = [], []
+            for document in documents:
+                document = json.loads(json.dumps(document))
+                key = (document["kind"], document["metadata"]["name"])
+                if document["kind"] == "PodDisruptionBudget":
+                    sizes.append((key, "budget", document["spec"]))
+                    continue
+                if document["kind"] == "Cluster":
+                    sizes.append((key, "storage", document["spec"]["storage"].pop("size")))
+                if document["kind"] == "Deployment":
+                    sizes.append((key, "replicas", document["spec"].pop("replicas", 1)))
+                    for container in document["spec"]["template"]["spec"]["containers"]:
+                        sizes.append((key, container["name"], container.get("resources", {}).pop("requests", {})))
+                others.append(document)
+            return sizes, others
+
+        def quantity(value):
+            value = str(value)
+            for suffix, factor in (("m", 0.001), ("Mi", 2 ** 20), ("Gi", 2 ** 30)):
+                if value.endswith(suffix):
+                    return float(value[:-len(suffix)]) * factor
+            return float(value)
+
+        requests = {"cpu": 0.0, "memory": 0.0}
+        for layer in ("apps", "infrastructure"):
+            with self.subTest(layer=layer):
+                production, development = render(ROOT / layer / "aws"), render(ROOT / layer / "aws-dev")
+                production_sizes, production_rest = sizing(production)
+                development_sizes, development_rest = sizing(development)
+                self.assertEqual(development_rest, production_rest)
+                self.assertNotEqual(development_sizes, production_sizes)
+                self.assertFalse(any(kind == "PodDisruptionBudget" for (kind, _), *_ in development_sizes))
+                for document in development:
+                    if document["kind"] == "Deployment":
+                        replicas = document["spec"].get("replicas", 1)
+                        self.assertEqual(replicas, 1)
+                        for container in document["spec"]["template"]["spec"]["containers"]:
+                            for resource, value in container.get("resources", {}).get("requests", {}).items():
+                                requests[resource] += replicas * quantity(value)
+        # AWS.md states the sum with the controllers and add-ons on two t3.large nodes.
+        self.assertLessEqual(requests["cpu"], 0.5)
+        self.assertLessEqual(requests["memory"], 1.5 * 2 ** 30)
+
     def test_source_keyring_is_restricted_to_serving_and_never_seeded_in_production(self):
         for environment in ("dev", "prod"):
             with self.subTest(environment=environment):

@@ -1,0 +1,34 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# Development sizing of the AWS infrastructure overlay: smaller database
+# volumes and Keycloak requests for the two-node development node group.
+# Every AWS setting stays in ../aws.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../aws
+patches:
+  - target:
+      kind: Cluster
+      name: (trove-db|keycloak-db)
+    patch: |
+      - op: replace
+        path: /spec/storage/size
+        value: 10Gi
+  - patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: keycloak
+        namespace: trove
+      spec:
+        template:
+          spec:
+            containers:
+              - name: keycloak
+                resources:
+                  requests:
+                    cpu: 250m
+                    memory: 768Mi
