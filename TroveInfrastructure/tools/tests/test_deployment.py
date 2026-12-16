@@ -1213,19 +1213,23 @@ class DeploymentContractTests(unittest.TestCase):
         production = re.search(r"trove-timescaledb-oss:(\d+\.\d+\.\d+)-18-", extension).group(1)
         installed = named(documents, "Database", "trove")["spec"]["extensions"][0]["version"]
         self.assertEqual(installed, production)
-        def references(path):
-            return re.findall(r"timescale/timescaledb:(\S+?@sha256:[0-9a-f]{64})", (ROOT / path).read_text())
-
         # Every environment runs the Apache-2 edition of production; only the benchmark needs compression.
-        paths = ["docker/docker-compose.yml", "infrastructure/dev/timescale.yaml", "database-operator/job.yaml",
-                 "validator/verify_process_restart.py", "../.github/workflows/swift-package.yml"]
-        images = [image for path in paths for image in references(path)]
+        found = subprocess.run(
+            ["git", "grep", "-I", "-o", "-E", r"timescale/timescaledb:[^\"'[:space:]]+", "--", ".", ":!*.md", ":!*/tests/*"],
+            cwd=ROOT.parent, check=True, capture_output=True, text=True,
+        ).stdout.splitlines()
+        references = [line.split(":", 1) for line in found]
+        benchmark = [image for path, image in references if path == "TroveServer/Benchmarks/docker-compose.yml"]
+        images = [image for path, image in references if path != "TroveServer/Benchmarks/docker-compose.yml"]
+        pinned = re.compile(r"timescale/timescaledb:(\S+)@(sha256:[0-9a-f]{64})")
         self.assertEqual(len(images), 6)
         self.assertEqual(len(set(images)), 1)
-        self.assertEqual(images[0].split("@")[0], f"{production}-pg18-oss")
-        benchmark = references("../TroveServer/Benchmarks/docker-compose.yml")
-        self.assertEqual([image.split("@")[0] for image in benchmark], [f"{production}-pg18"])
-        self.assertNotIn(benchmark[0], images)
+        self.assertEqual(len(benchmark), 1)
+        tag, digest = pinned.fullmatch(images[0]).groups()
+        benchmark_tag, benchmark_digest = pinned.fullmatch(benchmark[0]).groups()
+        self.assertEqual(tag, f"{production}-pg18-oss")
+        self.assertEqual(benchmark_tag, f"{production}-pg18")
+        self.assertNotEqual(benchmark_digest, digest)
 
     def test_duplicated_pins_stay_identical(self):
         repository = ROOT.parent
