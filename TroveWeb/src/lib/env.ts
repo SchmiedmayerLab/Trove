@@ -15,6 +15,7 @@ declare global {
       VITE_KEYCLOAK_URL?: string;
       VITE_KEYCLOAK_REALM?: string;
       VITE_KEYCLOAK_CLIENT_ID?: string;
+      VITE_DEVELOPMENT_PREVIEW?: string;
     };
   }
 }
@@ -31,9 +32,13 @@ const envSchema = z.object({
   VITE_KEYCLOAK_URL: z.url(),
   VITE_KEYCLOAK_REALM: z.string().min(1),
   VITE_KEYCLOAK_CLIENT_ID: z.string().min(1),
+  VITE_DEVELOPMENT_PREVIEW: z.enum(["true", "false"]).default("false"),
 });
 
 export const env: ImportMetaEnv = envSchema.parse({
   ...import.meta.env,
   ...window.__ENV__,
 });
+
+/** Whether the deployment marks this instance as a development preview whose data may be reset. */
+export const isDevelopmentPreview = env.VITE_DEVELOPMENT_PREVIEW === "true";

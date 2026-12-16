@@ -711,12 +711,14 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(len(consumers), 5)
         self.assertEqual(set(consumers), {certificate["secretName"]})
 
-    def test_aws_development_overlays_change_only_sizing(self):
+    def test_aws_development_overlays_change_only_sizing_and_the_preview_marking(self):
         def sizing(documents):
             sizes, others = [], []
             for document in documents:
                 document = json.loads(json.dumps(document))
                 key = (document["kind"], document["metadata"]["name"])
+                if key == ("ConfigMap", "trove-web-config"):
+                    sizes.append((key, "preview", document["data"].pop("VITE_DEVELOPMENT_PREVIEW", None)))
                 if document["kind"] == "PodDisruptionBudget":
                     sizes.append((key, "budget", document["spec"]))
                     continue
@@ -748,6 +750,11 @@ class DeploymentContractTests(unittest.TestCase):
                 self.assertEqual(development_rest, production_rest)
                 self.assertNotEqual(development_sizes, production_sizes)
                 self.assertFalse(any(kind == "PodDisruptionBudget" for (kind, _), *_ in development_sizes))
+                if layer == "apps":
+                    # Only the development overlay marks the dashboard; the production overlay keeps the default.
+                    preview = (("ConfigMap", "trove-web-config"), "preview")
+                    self.assertIn((*preview, "true"), development_sizes)
+                    self.assertIn((*preview, None), production_sizes)
                 for document in development:
                     if document["kind"] == "Cluster":
                         self.assertEqual(document["spec"]["instances"], 1)

@@ -16,6 +16,8 @@ import {
   type ErrorComponentProps,
 } from "@tanstack/react-router";
 import type { ComponentProps } from "react";
+import { DevelopmentPreviewNotice } from "@/components/interfaces/DevelopmentPreviewNotice";
+import { isDevelopmentPreview } from "@/lib/env";
 
 export interface RouterAppContext {
   queryClient: QueryClient;
@@ -34,9 +36,10 @@ const RootComponent = () => {
             so the app paints its own background rather than inheriting body's light default. */}
         <div
           data-testid="app-surface"
-          className="bg-bg text-text grid min-h-svh grid-rows-[1fr]"
+          className="bg-bg text-text grid min-h-svh grid-rows-[1fr_auto]"
         >
           <Outlet />
+          <DevelopmentPreviewNotice enabled={isDevelopmentPreview} />
         </div>
         <Toaster position="top-center" />
       </GroveProvider>

@@ -20,7 +20,7 @@ export const DashboardLayout = ({ children }: DashboardLayoutProps) => {
     <SidebarProvider className="flex flex-col">
       <Header />
       <div className="flex flex-1">
-        <AppSidebar className="top-(--header-height) !h-[calc(100svh-var(--header-height))]" />
+        <AppSidebar className="top-(--header-height) !h-[calc(100svh-var(--header-height)-var(--development-preview-height,0px))]" />
         <SidebarInset className="isolate pt-(--header-height)">
           {children}
         </SidebarInset>
