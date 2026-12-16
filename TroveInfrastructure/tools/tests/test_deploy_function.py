@@ -330,6 +330,18 @@ class DeployFunctionTests(unittest.TestCase):
         followed = handler.redirect_request(request, None, 307, "redirect", {}, "https://pkg-containers.githubusercontent.com/blob")
         self.assertEqual(followed.full_url, "https://pkg-containers.githubusercontent.com/blob")
 
+    def test_the_shared_deploy_never_reaches_the_operator_child_handling(self):
+        # deploy() and everything it calls use only the client's get and patch of root-aws; the child
+        # handling lists and patches other Applications through kubectl and runs only in the operator command.
+        import inspect
+        for function in (set_aws_revision.deploy, set_aws_revision.wait_for_operation,
+                         set_aws_revision.terminate_stale_operation):
+            source = inspect.getsource(function)
+            self.assertNotIn("kubectl(", source)
+            self.assertNotIn("end_stale_children", source)
+        self.assertNotIn("end_stale_children", inspect.getsource(deploy_function))
+        self.assertIn("end_stale_children", inspect.getsource(set_aws_revision.main))
+
     def test_restart_source_constants_name_the_committed_root(self):
         import yaml
         root = yaml.safe_load((Path(__file__).resolve().parents[2] / "argocd-apps/aws/root-app.yaml").read_text())

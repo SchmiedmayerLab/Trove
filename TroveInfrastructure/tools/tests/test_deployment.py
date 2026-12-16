@@ -750,6 +750,19 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(len(consumers), 5)
         self.assertEqual(set(consumers), {certificate["secretName"]})
 
+    def test_every_extension_database_runs_the_server_the_extension_image_was_built_for(self):
+        # The pinned TimescaleDB extension image loads only into PostgreSQL 18.7.
+        for environment in ("prod", "aws", "aws-dev"):
+            with self.subTest(environment=environment):
+                documents = render(ROOT / "infrastructure" / environment)
+                trove, keycloak = (named(documents, "Cluster", name)["spec"] for name in ("trove-db", "keycloak-db"))
+                self.assertEqual(trove["imageName"], keycloak["imageName"])
+                self.assertRegex(trove["imageName"],
+                                 r"^ghcr\.io/cloudnative-pg/postgresql:18\.7-minimal-trixie@sha256:[0-9a-f]{64}$")
+                extension, = trove["postgresql"]["extensions"]
+                self.assertRegex(extension["image"]["reference"],
+                                 r"^ghcr\.io/cloudnative-pg/timescaledb-oss:2\.32\.0-18-trixie@sha256:[0-9a-f]{64}$")
+
     def test_aws_development_overlays_change_only_sizing_and_the_preview_marking(self):
         def sizing(documents):
             sizes, others = [], []
@@ -1175,9 +1188,9 @@ class DeploymentContractTests(unittest.TestCase):
         documents = self.rendered["infrastructure", "prod"]
         database = named(documents, "Cluster", "trove-db")["spec"]
         identity = named(documents, "Cluster", "keycloak-db")["spec"]
-        # TimescaleDB 2.32.0 supports PostgreSQL up to 18.6; the identity database has no extension.
-        self.assertRegex(database["imageName"], r"postgresql:18\.6-minimal-trixie@sha256:[a-f0-9]{64}$")
-        self.assertRegex(identity["imageName"], r"postgresql:18\.7-minimal-trixie@sha256:[a-f0-9]{64}$")
+        # The pinned extension image loads only into PostgreSQL 18.7; the identity database has no extension.
+        self.assertRegex(database["imageName"], r"postgresql:18\.7-minimal-trixie@sha256:[a-f0-9]{64}$")
+        self.assertEqual(identity["imageName"], database["imageName"])
         self.assertFalse(database["enableSuperuserAccess"])
         engine = database["postgresql"]
         self.assertEqual(engine["shared_preload_libraries"], ["timescaledb"])
