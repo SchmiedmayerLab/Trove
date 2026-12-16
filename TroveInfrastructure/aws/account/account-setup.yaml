@@ -758,10 +758,9 @@ Resources:
           - Sid: BucketSettingsByAdministrators
             Effect: Deny
             Principal: '*'
-            Action: [s3:DeleteBucket, s3:PutBucketPolicy, s3:DeleteBucketPolicy, s3:PutBucketVersioning,
-                     s3:PutBucketPublicAccessBlock, s3:PutEncryptionConfiguration, s3:PutLifecycleConfiguration,
-                     s3:PutBucketOwnershipControls, s3:PutBucketAcl, s3:PutReplicationConfiguration,
-                     s3:PutBucketLogging, s3:PutBucketNotification, s3:PutBucketCORS]
+            # On the bucket itself, these are all deletions and configuration
+            # changes; object actions name the objects and are not matched.
+            Action: [s3:Put*, s3:Delete*, s3:CreateBucketMetadata*, s3:UpdateBucketMetadata*]
             Resource: !Sub arn:aws:s3:::trove-${Environment}-tofu-state-${AWS::AccountId}
             Condition:
               ArnLike:

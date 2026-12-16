@@ -23,7 +23,7 @@ import uuid
 
 
 KEYRING = "source-identity-keyring"
-SECRETS = (
+NAMES = (
     "server-db-credentials",
     "server-runtime-db-credentials",
     "keycloak-db-credentials",
@@ -87,13 +87,13 @@ def write(region, name, value):
 def main(arguments=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--region", required=True, help="Region of the secrets, as in the OpenTofu output region.")
-    parser.add_argument("--replace", action="append", default=[], choices=[name for name in SECRETS if name != KEYRING],
+    parser.add_argument("--replace", action="append", default=[], choices=[name for name in NAMES if name != KEYRING],
                         metavar="NAME", help="Replace the value of this secret. Repeat for several.")
     options = parser.parse_args(arguments)
 
     # Check every secret before writing any, so a missing one changes nothing.
-    present = {name: has_value(options.region, name) for name in SECRETS}
-    for name in SECRETS:
+    present = {name: has_value(options.region, name) for name in NAMES}
+    for name in NAMES:
         if present[name] and name not in options.replace:
             print(f"{name}: kept")
             continue
