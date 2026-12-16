@@ -652,8 +652,12 @@ class TemplateTest(unittest.TestCase):
         for action in ("s3:DeleteBucket", "s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:PutBucketVersioning",
                        "s3:PutBucketPublicAccessBlock", "s3:PutEncryptionConfiguration", "s3:PutLifecycleConfiguration",
                        "s3:PutBucketOwnershipControls", "s3:PutBucketAcl", "s3:PutReplicationConfiguration",
-                       "s3:PutBucketLogging", "s3:PutBucketNotification", "s3:PutBucketCORS"):
-            self.assertIn(action, settings["Action"])
+                       "s3:PutBucketLogging", "s3:PutBucketNotification", "s3:PutBucketCORS", "s3:PutBucketTagging",
+                       "s3:PutInventoryConfiguration", "s3:PutAccelerateConfiguration", "s3:PutAnalyticsConfiguration",
+                       "s3:PutMetricsConfiguration", "s3:PutIntelligentTieringConfiguration", "s3:PutBucketWebsite",
+                       "s3:CreateBucketMetadataTableConfiguration", "s3:UpdateBucketMetadataJournalTableConfiguration"):
+            self.assertTrue(permits(settings["Action"], action), action)
+        self.assertEqual(settings["Action"], ["s3:Put*", "s3:Delete*", "s3:CreateBucketMetadata*", "s3:UpdateBucketMetadata*"])
         self.assertEqual(properties["LifecycleConfiguration"], {"Rules": [
             {"Status": "Enabled", "NoncurrentVersionExpiration": {"NoncurrentDays": 90}, "ExpiredObjectDeleteMarker": True}]})
         history = statements["StateHistoryByAdministrators"]
@@ -670,11 +674,13 @@ class TemplateTest(unittest.TestCase):
 
         # The OpenTofu S3 backend with lock files keeps working during a spend stop.
         stop = self.statement("StopPolicy", "OnlyReadAndRemove")
+        # The configuration deny names the bucket only, so object requests do not match it.
+        self.assertEqual(settings["Resource"], f"arn:aws:s3:::{name}")
         for action in ("s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"):
             self.assertTrue(permits(self.statement("Boundary", "Services")["Action"], action), action)
             self.assertTrue(permits(stop["NotAction"], action), action)
-            self.assertFalse(permits(settings["Action"], action), action)
             self.assertFalse(permits(history["Action"], action), action)
+        self.assertFalse(permits(settings["Action"], "s3:ListBucket"))
 
         kept = render(dict(self.parameters, StateBucketExists="true"))
         self.assertNotIn("StateBucket", kept)
