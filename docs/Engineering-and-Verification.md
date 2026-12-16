@@ -91,8 +91,7 @@ exact archives to `ghcr.io/schmiedmayerlab/trove-server`, `trove-web`,
 `main`. The tag `sha-<commit>-<run>-<attempt>` names the multi-architecture image,
 and the same tag with `-amd64` or `-arm64` names each platform image.
 `Trove-Published-Candidate/candidate.json` records the source commit, run, tag,
-validator identity and the index and platform digests of every image. Publishing a
-candidate does not deploy it.
+validator identity and the index and platform digests of every image.
 
 A manual run of Build and Test with a full commit SHA as `revision` verifies that
 commit on GitHub-hosted runners, for example one on a feature branch of this
@@ -120,6 +119,16 @@ set; otherwise a push creates the environment without protection and the
 publication job stops at its approval check. The first publication creates the
 `trove-fhir-validator` and `trove-authoring-worker` packages, and an owner sets
 their visibility to public once.
+
+While the repository variable `TROVE_DEPLOYMENT_ENABLED` is `true`, after publication on
+`main` and on a manual run with `deploy` set,
+[Deploy](https://github.com/SchmiedmayerLab/Trove/blob/main/.github/workflows/deploy.yml) deploys the published
+candidate to the AWS development environment in the `dev` GitHub environment, whose
+deployment branch policy decides which branches may deploy. It invokes the deployment
+function with the recorded commit and digests, waits until the instance serves the
+commit and runs a smoke check. It stops for an earlier commit, a schema change or an
+instance that does not report its revision. See
+[Automatic Deployment](https://github.com/SchmiedmayerLab/Trove/blob/main/TroveInfrastructure/AWS.md#automatic-deployment).
 
 ## Local Development and Deployment
 
