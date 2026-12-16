@@ -45,6 +45,15 @@ jobs:
           # The ancestry and schema checks compare the deployed and the requested commit.
           fetch-depth: 0
           persist-credentials: false
+      - name: Require the evidence artifact ID
+        # An empty ID would download every artifact of the run.
+        env:
+          EVIDENCE_ARTIFACT_ID: ${{ inputs.evidence-artifact-id }}
+        run: |
+          if [[ ! "$EVIDENCE_ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
+            echo "The evidence artifact ID of the published candidate is missing or malformed." >&2
+            exit 1
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           # By ID, so only the evidence that this run's publication job uploaded is read.
@@ -56,10 +65,15 @@ jobs:
         env:
           SOURCE_REVISION: ${{ inputs.revision || github.sha }}
           TROVE_HOSTNAME: ${{ vars.TROVE_HOSTNAME }}
+          # Pushes run in parallel; one whose newer successor deployed first is skipped. A manual
+          # run for an earlier commit fails and names the operator step instead.
+          PUSH_EVENT: ${{ github.event_name == 'push' }}
         run: |
+          skip=()
+          if [[ "$PUSH_EVENT" == true ]]; then skip=(--skip-earlier); fi
           python3 -B TroveInfrastructure/tools/deploy_candidate.py plan --revision "$SOURCE_REVISION" \
             --hostname "$TROVE_HOSTNAME" --candidate "$RUNNER_TEMP/candidate/candidate.json" \
-            --request "$RUNNER_TEMP/request.json" --output "$GITHUB_OUTPUT"
+            --request "$RUNNER_TEMP/request.json" --output "$GITHUB_OUTPUT" "${skip[@]}"
       - name: Obtain the deployment role
         if: steps.plan.outputs.action == 'deploy'
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
@@ -75,6 +89,7 @@ jobs:
           python3 -B TroveInfrastructure/tools/deploy_candidate.py invoke --function "$DEPLOY_FUNCTION" \
             --request "$RUNNER_TEMP/request.json"
       - name: Wait for the commit and run the smoke check
+        if: steps.plan.outputs.action != 'skip'
         env:
           SOURCE_REVISION: ${{ inputs.revision || github.sha }}
           TROVE_HOSTNAME: ${{ vars.TROVE_HOSTNAME }}

@@ -111,8 +111,13 @@ def deployed_revision(base_url: str, attempts: int, interval: float) -> str:
     raise Stop(FIRST_DEPLOYMENT.format(url=base_url + REVISION_PATH))
 
 
-def plan(candidate_path: str, revision: str, base_url: str, attempts: int = 5, interval: float = 15) -> tuple[str, dict]:
-    """Return ("deploy", request) or ("verify", request), or raise Stop."""
+def plan(candidate_path: str, revision: str, base_url: str, attempts: int = 5, interval: float = 15,
+         skip_earlier: bool = False) -> tuple[str, dict]:
+    """Return ("deploy", request), ("verify", request) or ("skip", request), or raise Stop.
+
+    With skip_earlier, set for pushes, an ancestor of the deployed commit is
+    skipped: a later push deployed first, so the newer commit already runs.
+    """
     request = function_request(candidate_path, revision)
     deployed = deployed_revision(base_url, attempts, interval)
     print(f"The instance serves {deployed}.")
@@ -125,6 +130,10 @@ def plan(candidate_path: str, revision: str, base_url: str, attempts: int = 5, i
         raise Stop(f"The deployed commit {deployed} cannot be fetched, so its schema cannot be compared. "
                    "Deploy with the operator command under Revision and Image Digests in TroveInfrastructure/AWS.md.")
     if git("merge-base", "--is-ancestor", revision, deployed, check=False).returncode == 0:
+        if skip_earlier:
+            print(f"::notice title=Deployment skipped::The newer commit {deployed} is already deployed; "
+                  f"{revision} is its ancestor and is not deployed.")
+            return "skip", request
         raise Stop(EARLIER_COMMIT.format(revision=revision, deployed=deployed))
     changed = git("diff", "--name-only", deployed, revision, "--", *SCHEMA_PATHS).stdout.split()
     if changed:
@@ -196,7 +205,10 @@ def main() -> None:
         command.add_argument("--hostname", required=True)
     commands.choices["plan"].add_argument("--candidate", required=True, help="candidate.json of the published candidate")
     commands.choices["plan"].add_argument("--request", required=True, help="where to write the function's request")
-    commands.choices["plan"].add_argument("--output", required=True, help="file that receives action=deploy or action=verify")
+    commands.choices["plan"].add_argument("--output", required=True,
+                                          help="file that receives action=deploy, action=verify or action=skip")
+    commands.choices["plan"].add_argument("--skip-earlier", action="store_true",
+                                          help="skip, instead of refusing, a commit that is an ancestor of the deployed one")
     commands.choices["verify"].add_argument("--timeout", type=float, default=1800)
     invoke_command = commands.add_parser("invoke")
     invoke_command.add_argument("--function", required=True)
@@ -207,7 +219,8 @@ def main() -> None:
         parser.error("the hostname is a DNS name")
     try:
         if arguments.command == "plan":
-            action, request = plan(arguments.candidate, arguments.revision, base_url)
+            action, request = plan(arguments.candidate, arguments.revision, base_url,
+                                   skip_earlier=arguments.skip_earlier)
             Path(arguments.request).write_text(json.dumps(request))
             with open(arguments.output, "a") as output:
                 output.write(f"action={action}\n")
