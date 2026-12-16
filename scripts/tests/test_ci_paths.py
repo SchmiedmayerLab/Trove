@@ -77,17 +77,71 @@ class CIPathTests(unittest.TestCase):
         # PyYAML's YAML 1.1 loader reads the unquoted workflow key `on` as True.
         triggers = workflow[True]
         self.assertEqual(triggers["schedule"], [{"cron": "17 6 * * 0"}])
-        self.assertIn("workflow_dispatch", triggers)
+        self.assertEqual(set(triggers["workflow_dispatch"]["inputs"]), {"revision", "publish"})
+        self.assertIs(triggers["workflow_dispatch"]["inputs"]["publish"]["default"], False)
         changes = workflow["jobs"]["changes"]
+        selection = "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs."
         for name in SELECTORS:
-            self.assertEqual(changes["outputs"][name], "${{ github.event_name == 'schedule' || "
-                             "github.event_name == 'workflow_dispatch' || steps.filter.outputs." + name + " }}")
+            expected = "${{ " + selection + name + " }}"
+            if name in ("participant", "ios", "ios_ui"):
+                # A requested commit never selects the jobs on self-hosted macOS runners.
+                expected = "${{ !inputs.revision && (" + selection + name + ") }}"
+            self.assertEqual(changes["outputs"][name], expected)
         step = next(step for step in changes["steps"] if step.get("id") == "filter")
         self.assertEqual(step["if"], "github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'")
         condition = " ".join(workflow["jobs"]["publish-images"]["if"].split())
         self.assertEqual(condition, "!cancelled() && needs.verification.result == 'success' && "
-                         "needs.dev-stack.result == 'success' && "
-                         "github.event_name == 'push' && github.ref == 'refs/heads/main'")
+                         "needs.dev-stack.result == 'success' && github.ref == 'refs/heads/main' && "
+                         "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish))")
+
+    def test_requested_revision_is_built_only_by_hosted_jobs_and_never_by_publication(self) -> None:
+        workflows = ROOT / ".github/workflows"
+        workflow = yaml.safe_load((workflows / "build-and-test.yml").read_text())
+        jobs = workflow["jobs"]
+        source = next(step for step in jobs["changes"]["steps"] if step.get("id") == "source")
+        self.assertEqual(jobs["changes"]["steps"][0], source)
+        self.assertIn('"$PUBLISH" == true && "$GITHUB_REF" != refs/heads/main', source["run"])
+        self.assertIn("^[0-9a-f]{40}$", source["run"])
+        self.assertIn("inputs.revision", workflow["concurrency"]["group"])
+        hosted = {"api": "swift-package.yml", "server": "swift-package.yml", "web": "web.yml",
+                  "infrastructure": "infrastructure.yml", "dev-stack": "dev-stack.yml",
+                  "secret-scan": "secret-scan.yml", "vulnerability-scan": "vulnerability-scan.yml"}
+        for name, filename in hosted.items():
+            with self.subTest(job=name):
+                self.assertEqual(jobs[name]["uses"], "./.github/workflows/" + filename)
+                self.assertEqual(jobs[name]["with"]["revision"], "${{ needs.changes.outputs.revision }}")
+                called = yaml.safe_load((workflows / filename).read_text())
+                for job in called["jobs"].values():
+                    self.assertTrue(job["runs-on"].startswith("ubuntu-") or job["runs-on"] == "${{ matrix.runner }}")
+                    for runner in job.get("strategy", {}).get("matrix", {}).get("include", []):
+                        self.assertTrue(runner["runner"].startswith("ubuntu-"))
+                    checkouts = [step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")]
+                    self.assertEqual([step["with"]["ref"] for step in checkouts], ["${{ inputs.revision }}"])
+        for name in ("ios", "ios-ui"):
+            self.assertEqual(jobs[name]["if"], f"needs.changes.outputs.{name.replace('-', '_')} == 'true'")
+        self.assertTrue(" ".join(jobs["api-macos"]["if"].split()).startswith("!inputs.revision && "))
+        self.assertTrue(" ".join(jobs["coverage"]["if"].split()).startswith("always() && !inputs.revision && "))
+        self.assertEqual(jobs["native-line-coverage"]["needs"], ["ios", "ios-ui"])
+        gate = next(step for step in jobs["verification"]["steps"] if step.get("uses", "").startswith("actions/checkout@"))
+        self.assertNotIn("with", gate)
+
+        stack = yaml.safe_load((workflows / "dev-stack.yml").read_text())["jobs"]["smoke-test"]
+        self.assertEqual(stack["env"]["SOURCE_REVISION"], "${{ inputs.revision || github.sha }}")
+        tools = next(step for step in stack["steps"] if step.get("name") == "Use the evidence scripts of the workflow revision")
+        self.assertIn('git archive "$GITHUB_SHA" scripts/check-vulnerabilities.py scripts/release-artifact.py', tools["run"])
+        commands = "\n".join(step.get("run", "") for step in stack["steps"])
+        self.assertNotIn("scripts/release-artifact.py package", commands.replace('"$WORKFLOW_SCRIPTS/release-artifact.py" package', ""))
+
+        publication = yaml.safe_load((workflows / "publish-images.yml").read_text())["jobs"]["publish"]
+        self.assertEqual(publication["runs-on"], "ubuntu-24.04")
+        self.assertEqual(" ".join(publication["if"].split()), "github.ref == 'refs/heads/main' && "
+                         "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && "
+                         "github.event.inputs.publish == 'true')) && vars.TROVE_CANDIDATE_PUBLICATION_ENABLED == 'true'")
+        checkouts = [step for step in publication["steps"] if step.get("uses", "").startswith("actions/checkout@")]
+        self.assertEqual([step["with"] for step in checkouts], [{"ref": "${{ github.sha }}", "persist-credentials": False}])
+        verify = next(step for step in publication["steps"] if "release-artifact.py verify" in step.get("run", ""))
+        self.assertEqual(verify["env"]["SOURCE_REVISION"], "${{ inputs.revision || github.sha }}")
+        self.assertIn('--revision "$SOURCE_REVISION"', verify["run"])
 
     def setUp(self) -> None:
         workflow = yaml.safe_load((ROOT / ".github/workflows/build-and-test.yml").read_text())

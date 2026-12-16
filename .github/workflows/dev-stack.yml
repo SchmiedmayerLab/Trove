@@ -10,6 +10,12 @@ name: Dev Stack
 
 on:
   workflow_call:
+    inputs:
+      revision:
+        description: Commit to check out instead of the workflow's own revision.
+        required: false
+        type: string
+        default: ''
   workflow_dispatch:
 
 permissions:
@@ -32,11 +38,24 @@ jobs:
     env:
       COMPOSE_FILE: docker-compose.yml:../validator/compose.yaml:../authoring/compose.yaml
       AUTHORING_WORKER_IMAGE: trove-authoring-worker:ci
-      SOURCE_REVISION: ${{ github.sha }}
+      SOURCE_REVISION: ${{ inputs.revision || github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.revision }}
           persist-credentials: false
+      - name: Use the evidence scripts of the workflow revision
+        # A manual candidate run builds and tests a requested commit. The image scan and packaging
+        # scripts come from the workflow's revision, whose scripts also verify them before publication.
+        run: |
+          set -euo pipefail
+          if ! git cat-file -e "$GITHUB_SHA^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          fi
+          mkdir "$RUNNER_TEMP/workflow-revision"
+          git archive "$GITHUB_SHA" scripts/check-vulnerabilities.py scripts/release-artifact.py \
+            | tar --extract --directory "$RUNNER_TEMP/workflow-revision"
+          echo "WORKFLOW_SCRIPTS=$RUNNER_TEMP/workflow-revision/scripts" >> "$GITHUB_ENV"
       - name: Prepare hosted runner disk capacity
         run: bash scripts/prepare-hosted-disk.sh
       - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
@@ -95,7 +114,7 @@ jobs:
             image="ghcr.io/schmiedmayerlab/trove-$component:main"
             if [ "$component" = validator ]; then image=trove-fhir-validator:ci; fi
             if [ "$component" = authoring ]; then image="$AUTHORING_WORKER_IMAGE_ID"; fi
-            bash scripts/check vulnerabilities image --image "$image" \
+            python3 -B "$WORKFLOW_SCRIPTS/check-vulnerabilities.py" image --image "$image" \
               --output "$RUNNER_TEMP/trove-image-scans/$component" --cache "$RUNNER_TEMP/trivy-cache" || result=1
           done
           exit "$result"
@@ -197,7 +216,7 @@ jobs:
             image="ghcr.io/schmiedmayerlab/trove-$component:main"
             if [ "$component" = validator ]; then image=trove-fhir-validator:ci; fi
             if [ "$component" = authoring ]; then image="$AUTHORING_WORKER_IMAGE"; fi
-            python3 -B scripts/release-artifact.py package --source "$GITHUB_WORKSPACE" --revision "$SOURCE_REVISION" \
+            python3 -B "$WORKFLOW_SCRIPTS/release-artifact.py" package --source "$GITHUB_WORKSPACE" --revision "$SOURCE_REVISION" \
               --component "$component" --architecture "$TARGET_ARCHITECTURE" --image "$image" \
               --scans "$RUNNER_TEMP/trove-image-scans/$component" --output "$RUNNER_TEMP/trove-candidates/$component"
           done

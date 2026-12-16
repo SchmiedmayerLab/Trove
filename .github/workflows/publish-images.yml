@@ -5,13 +5,22 @@
 name: Publish Verified Images
 on:
   workflow_call:
+    inputs:
+      revision:
+        description: Requested source commit of a development candidate; defaults to the workflow's revision.
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
 jobs:
   publish:
     name: Publish the Verified Candidate
+    # This job holds the package credential. It runs only the workflow revision's scripts and
+    # never checks out or executes the requested source commit; it loads the verified archives.
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish == 'true')) &&
       vars.TROVE_CANDIDATE_PUBLICATION_ENABLED == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -23,6 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Require the configured approval boundary
         env:
@@ -40,9 +50,11 @@ jobs:
           name: Trove-Candidates-arm64
           path: ${{ runner.temp }}/candidates/arm64
       - name: Verify both architectures from this successful run
+        env:
+          SOURCE_REVISION: ${{ inputs.revision || github.sha }}
         run: |
           python3 -B scripts/release-artifact.py verify --artifacts "$RUNNER_TEMP/candidates" \
-            --revision "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --revision "$SOURCE_REVISION" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
             --output "$RUNNER_TEMP/publication-plan.json"
       - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
         with:
