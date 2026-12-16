@@ -88,7 +88,7 @@ A real run uses `{"stage": 1}` or `{"stage": 2}` with `--invocation-type Event`,
 1. On the operator Mac, run `./create-transfer-key.sh FILE` from `TroveInfrastructure/aws/account`.
    It creates the transfer key in the login Keychain as `trove-aws-transfer-key`, writes its certificate to `FILE` and prints the key's fingerprint.
    Choose a `FILE` outside the repository and hand it to the administrator; it holds no secret.
-2. The administrator signs in with `aws login` or opens AWS CloudShell and runs the setup from `TroveInfrastructure/aws/account`, with bash, AWS CLI version 2, openssl and python3:
+2. The administrator runs the setup with bash, AWS CLI version 2, openssl and python3, either from `TroveInfrastructure/aws/account` after `aws login`, or in AWS CloudShell after uploading `setup-account.sh`, `account-setup.yaml`, `spend_limit.py` and the certificate file into one directory:
 
    ```sh
    bash setup-account.sh --account ACCOUNT --environment ENVIRONMENT \
@@ -100,7 +100,7 @@ A real run uses `{"stage": 1}` or `{"stage": 2}` with `--invocation-type Event`,
    The run writes `trove-ENVIRONMENT-aws-credentials.pem`, which only the transfer key can decrypt; send it to the operator.
    Request the delegation to the printed name servers and confirm the subscription email at the alert address.
 3. On the operator Mac, `./import-credentials.sh trove-ENVIRONMENT-aws-credentials.pem` stores the access key in the Keychain as `trove-ENVIRONMENT-aws-operator-key`.
-   `./verify-credentials.sh` assumes the provisioning role, reads the account and confirms that two calls are refused.
+   `TROVE_ENVIRONMENT=ENVIRONMENT ./verify-credentials.sh` assumes the provisioning role, reads the account and confirms that two calls are refused.
 4. The administrator rehearses the spend limit with the dry run.
    A real stage 1 while nothing is deployed, lifted with `--resume`, confirms the function's permissions and the report email.
 
@@ -125,9 +125,23 @@ The operator scripts use the environment `dev` unless `TROVE_ENVIRONMENT` names 
 ### Removal
 
 1. Destroy the deployment with OpenTofu. Resources and roles it created are not part of the stack.
-2. The administrator detaches `trove-ENVIRONMENT-spend-stop` from the provisioning role if the spend limit acted, deletes the operator's access keys and deletes the stack.
-   The hosted zone stays with its records and delegation, and a later setup with the same `--dns-zone` uses it again.
-3. On the operator Mac, delete the Keychain item `trove-ENVIRONMENT-aws-operator-key`, and `trove-aws-transfer-key` once no environment needs it.
+2. The administrator detaches the stop policy if the spend limit acted, deletes the operator's access keys and deletes the stack:
+
+   ```sh
+   aws iam detach-role-policy --role-name trove-ENVIRONMENT-deployer \
+     --policy-arn arn:aws:iam::ACCOUNT:policy/trove-ENVIRONMENT-spend-stop
+   aws iam list-access-keys --user-name trove-ENVIRONMENT-operator
+   aws iam delete-access-key --user-name trove-ENVIRONMENT-operator --access-key-id KEY_ID
+   aws cloudformation delete-stack --region REGION --stack-name trove-ENVIRONMENT-account-setup
+   ```
+
+   The hosted zone and the state bucket stay, and a later setup in the account uses them again.
+3. On the operator Mac, delete the operator's access key, and the transfer key once no environment needs it:
+
+   ```sh
+   security delete-generic-password -a trove-aws -s trove-ENVIRONMENT-aws-operator-key
+   security delete-generic-password -a trove-aws -s trove-aws-transfer-key
+   ```
 
 ## Cluster and Network
 
