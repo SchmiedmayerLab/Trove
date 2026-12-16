@@ -1214,15 +1214,18 @@ class DeploymentContractTests(unittest.TestCase):
         installed = named(documents, "Database", "trove")["spec"]["extensions"][0]["version"]
         self.assertEqual(installed, production)
         def references(path):
-            return re.findall(r"timescale/timescaledb:(\S+?)@sha256:[0-9a-f]{64}", (ROOT / path).read_text())
+            return re.findall(r"timescale/timescaledb:(\S+?@sha256:[0-9a-f]{64})", (ROOT / path).read_text())
 
         # Every environment runs the Apache-2 edition of production; only the benchmark needs compression.
         paths = ["docker/docker-compose.yml", "infrastructure/dev/timescale.yaml", "database-operator/job.yaml",
                  "validator/verify_process_restart.py", "../.github/workflows/swift-package.yml"]
-        tags = [tag for path in paths for tag in references(path)]
-        self.assertEqual(len(tags), 6)
-        self.assertEqual(set(tags), {f"{production}-pg18-oss"})
-        self.assertEqual(references("../TroveServer/Benchmarks/docker-compose.yml"), [f"{production}-pg18"])
+        images = [image for path in paths for image in references(path)]
+        self.assertEqual(len(images), 6)
+        self.assertEqual(len(set(images)), 1)
+        self.assertEqual(images[0].split("@")[0], f"{production}-pg18-oss")
+        benchmark = references("../TroveServer/Benchmarks/docker-compose.yml")
+        self.assertEqual([image.split("@")[0] for image in benchmark], [f"{production}-pg18"])
+        self.assertNotIn(benchmark[0], images)
 
     def test_duplicated_pins_stay_identical(self):
         repository = ROOT.parent

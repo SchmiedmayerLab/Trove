@@ -224,12 +224,12 @@ before running the schema Job. The server verifies these prerequisites and fails
 closed if they are missing. These are fresh-database definitions, not in-place
 upgrades.
 
-The extension image, `ghcr.io/schmiedmayerlab/trove-timescaledb-oss`, is published
-from this repository and contains the Apache-2 edition. The Docker Compose stack,
-the development cluster, the schema Job and the PostgreSQL test job use the
-matching Apache-2 image `timescale/timescaledb:2.32.3-pg18-oss`, so every
-environment runs the same edition. It supports the receiver and basic hypertables;
-it does not provide the additional Timescale-licensed features, such as
+The extension image, `ghcr.io/schmiedmayerlab/trove-timescaledb-oss`, contains the
+Apache-2 edition. The Docker Compose stack, the development cluster, the schema
+Job, the restart verifier and the PostgreSQL test job use the matching Apache-2
+image `timescale/timescaledb:2.32.3-pg18-oss`, so every environment runs the same
+edition. The Apache-2 edition supports the receiver and basic hypertables; it does
+not provide the additional Timescale-licensed features, such as
 compression, that the benchmark uses. The benchmark therefore runs the community
 edition and is not production-capacity evidence. Clinical facts are stored in
 ordinary indexed tables without partitioning or compression.
