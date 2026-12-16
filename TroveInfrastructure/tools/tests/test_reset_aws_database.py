@@ -89,6 +89,8 @@ FAKE_AWS = textwrap.dedent("""\
         print(json.dumps({{"Arn": state["identity"]}}))
     elif arguments[:2] == ["eks", "describe-cluster"]:
         print(json.dumps({{"cluster": {{"endpoint": state["endpoint"]}}}}))
+    elif arguments[:2] == ["ec2", "wait"] and arguments[4] in state.get("deleted_volumes", []):
+        sys.exit("An error occurred (InvalidVolume.NotFound): The volume does not exist.")
     """)
 
 
@@ -130,7 +132,8 @@ def state(**changes):
 
 
 class ResetTests(unittest.TestCase):
-    def run_reset(self, *extra, environment="dev", fake=None):
+    def run_reset(self, *extra, environment="dev", fake=None,
+                  buckets=("trove-dev-artifacts-example", "trove-dev-backups-example")):
         fake = fake or state()
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
@@ -148,7 +151,8 @@ class ResetTests(unittest.TestCase):
                                        "digest": "sha256:" + digit * 64} for component, digit in digests.items()}}))
             result = subprocess.run(
                 [sys.executable, str(SCRIPT), "--environment", environment, "--candidate",
-                 str(directory / "candidate.json"), "--wait-seconds", "0", *extra],
+                 str(directory / "candidate.json"), "--artifact-bucket", buckets[0], "--backup-bucket", buckets[1],
+                 "--wait-seconds", "0", *extra],
                 capture_output=True, text=True, timeout=60,
                 env={**os.environ, "PATH": f"{directory}:{os.environ['PATH']}", "FAKE_LOG": str(directory / "log"),
                      "FAKE_STATE": str(directory / "state")})
@@ -198,12 +202,12 @@ class ResetTests(unittest.TestCase):
             "kubectl patch application apps",
             "kubectl delete clusters.postgresql.cnpg.io/trove-db --namespace",
             "kubectl delete persistentvolumeclaims --namespace",
+            "aws ec2 wait volume-available",
+            "aws ec2 delete-volume --volume-id",
             "kubectl delete persistentvolume pvc-1",
             "aws ec2 wait volume-available",
             "aws ec2 delete-volume --volume-id",
             "kubectl delete persistentvolume pvc-2",
-            "aws ec2 wait volume-available",
-            "aws ec2 delete-volume --volume-id",
             "aws s3 rm s3://trove-dev-backups-example/databases/trove-db/",
             "aws s3 rm s3://trove-dev-artifacts-example",
             "aws s3 rm s3://trove-dev-backups-example/artifacts/",
@@ -243,6 +247,29 @@ class ResetTests(unittest.TestCase):
         self.assertEqual([volume["metadata"]["name"] for volume in after["volumes"]], ["pvc-3"])
         self.assertEqual(after["apps"]["root-aws"]["spec"]["syncPolicy"]["automated"],
                          {"prune": True, "selfHeal": True})
+
+    def test_refuses_buckets_outside_the_environment_or_named_otherwise_by_the_manifests(self):
+        for buckets, fake, message in (
+            (("trove-prod-artifacts-example", "trove-dev-backups-example"), None, "artifacts bucket"),
+            (("trove-dev-artifacts-example", "other-backups"), None, "backups bucket"),
+            (("trove-dev-artifacts-example", "trove-dev-backups-example"),
+             state(configmap={"data": {"S3_BUCKET": "someone-elses-bucket"}}), "another artifact bucket"),
+            (("trove-dev-artifacts-example", "trove-dev-backups-example"),
+             state(stores={"trove-backup": {"spec": {"configuration": {"destinationPath": "s3://elsewhere/databases"}}}}),
+             "archives to"),
+            (("trove-dev-artifacts-other", "trove-dev-backups-example"), None, "another artifact bucket"),
+        ):
+            with self.subTest(buckets=buckets, message=message):
+                result, calls, _ = self.run_reset("--yes", fake=fake, buckets=buckets)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertFalse([call for call in calls if call[1] in ("patch", "delete") or "rm" in call])
+
+    def test_a_rerun_tolerates_an_ebs_volume_that_is_already_deleted(self):
+        result, calls, after = self.run_reset("--yes", fake=state(deleted_volumes=["vol-0aaaaaaaaaaaaaaaa"]))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([volume["metadata"]["name"] for volume in after["volumes"]], ["pvc-3"])
+        self.assertEqual([call[4] for call in calls if call[1:3] == ["ec2", "delete-volume"]], ["vol-0bbbbbbbbbbbbbbbb"])
 
     def test_restores_the_committed_root_policy(self):
         script = (ROOT / "tools/reset_aws_database.py").read_text()

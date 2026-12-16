@@ -617,22 +617,29 @@ The next deployment from `main` replaces a feature-branch commit.
 Development schemas target fresh databases, so a commit whose schema sources differ from the deployed commit stops the Deploy workflow.
 [`reset_aws_database.py`](tools/reset_aws_database.py) recreates the Trove database at the new commit and deletes its data.
 It refuses every environment other than `dev`, a role other than `trove-dev-deployer` and a kubeconfig for another cluster.
-Run it from `TroveInfrastructure/aws/account` with the `candidate.json` of the new commit; without `--yes` it only lists what it would delete:
+Run it from `TroveInfrastructure/aws/account` with the `candidate.json` of the new commit and the `artifact_bucket` and `backup_bucket` outputs of the infrastructure configuration.
+It fails when the deployed manifests name other buckets, so a deployed commit cannot direct it elsewhere.
+First list what it would delete, then run it with `--yes`:
 
 ```bash
-./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/reset_aws_database.py \
-  --environment dev --candidate candidate.json --yes
+reset=(./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/reset_aws_database.py
+  --environment dev --candidate candidate.json
+  --artifact-bucket "$(tofu -chdir=../../terraform/aws output -raw artifact_bucket)"
+  --backup-bucket "$(tofu -chdir=../../terraform/aws output -raw backup_bucket)")
+"${reset[@]}"         # lists the Cluster, claims, volumes and S3 prefixes
+"${reset[@]}" --yes   # deletes them and deploys the new commit
 ```
 
 It runs these steps in order:
 
 1. Turn off automated sync on `root-aws`, then on `infrastructure` and `apps`, and end their running operations. The root goes first, because its sync restores the children's sync policy, and the self-heal of `infrastructure` would recreate the database at the old commit.
-2. Delete the `trove-db` Cluster and its volume claims, then their retained volumes and EBS volumes.
+2. Delete the `trove-db` Cluster and its volume claims, then for each retained volume first its EBS volume and then the PersistentVolume, so a rerun after an interruption still finds what is left.
 3. Delete the base backups and WAL of `trove-db` under `databases/trove-db/` in the backup bucket, the `destinationPath` of the `trove-backup` ObjectStore followed by the cluster name. Without them, the new cluster could not archive to a destination that already holds WAL of the same server name.
+The backup bucket is versioned, so the deleted objects stay as noncurrent versions until its lifecycle rule expires them after seven days; archiving lists only current objects.
 4. Delete every object in the artifact bucket, then the artifact copy under `artifacts/` in the backup bucket.
 5. Set the new commit, digests and validator identity with `set_aws_revision.py` and turn automated sync on for `root-aws` again. Its sync restores the children's sync policy, and Argo CD creates the database and runs the schema Job.
 
-The Keycloak database and its backups under `databases/keycloak-db/` are kept.
+The Keycloak database, its backups under `databases/keycloak-db/` and the keyring records under `keyring-versions/` are kept.
 Run the Deploy workflow again afterwards; it finds the new commit deployed and runs the smoke check.
 
 ## Development Sizing
