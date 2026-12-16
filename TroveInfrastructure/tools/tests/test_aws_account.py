@@ -1083,6 +1083,38 @@ class ScriptTest(unittest.TestCase):
                              ("trove.example.org", "Z0KEPT", "500"))
             self.assertIn("the existing zone Z0KEPT is used", result.stdout)
 
+    def test_key_requirements_are_checked_before_the_stack_changes(self):
+        self.create_transfer_key()
+        stack = json.dumps({"Stacks": [{"StackStatus": "UPDATE_COMPLETE", "Parameters": [
+            {"ParameterKey": "AlertEmail", "ParameterValue": "a@example.org"}]}]})
+        output = self.work / "run/trove-dev-aws-credentials.pem"
+        cases = [
+            ({"STACK_JSON": stack, "HISTORY": "enabled"}, [], "cli_history is enabled"),
+            ({"STACK_JSON": stack, "OLD_KEYS": "AKIAOLD", "HISTORY": "enabled"}, ["--new-key"], "cli_history is enabled"),
+            ({"HISTORY": "enabled"}, ["--alert-email", "a@example.org"], "cli_history is enabled"),
+            ({"STACK_JSON": stack}, [], "already exists; move it away first"),
+            ({"STACK_JSON": stack, "OLD_KEYS": "AKIAOLD"}, ["--new-key"], "already exists; move it away first"),
+            ({}, ["--alert-email", "a@example.org"], "already exists; move it away first"),
+        ]
+        for variables, arguments, message in cases:
+            with self.subTest(message=message, arguments=arguments, keys=variables.get("OLD_KEYS")):
+                (self.work / "run/aws.log").unlink(missing_ok=True)
+                if "already exists" in message:
+                    output.write_text("earlier file\n")
+                result = self.setup(*arguments, ROLES="trove-dev-deployer" if "STACK_JSON" in variables else "",
+                                    **variables)
+                output.unlink(missing_ok=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("Continue?", result.stdout)
+                self.assertEqual(self.calls("cloudformation deploy") + self.calls("iam create-access-key")
+                                 + self.calls("iam delete-access-key"), [])
+        # With a key in place, neither is needed.
+        output.write_text("earlier file\n")
+        kept = self.setup(STACK_JSON=stack, OLD_KEYS="AKIAOLD", HISTORY="enabled", ROLES="trove-dev-deployer")
+        self.assertEqual(kept.returncode, 0, kept.stderr)
+        self.assertEqual(output.read_text(), "earlier file\n")
+
     def test_kept_state_bucket_is_used_again(self):
         self.create_transfer_key()
         bucket = f"trove-dev-tofu-state-{ACCOUNT}"
