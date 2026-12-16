@@ -327,6 +327,9 @@ From `TroveInfrastructure/aws/account`, with the kubeconfig from the `credential
 ./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/set_aws_revision.py --candidate candidate.json
 ```
 
+Before the first deployment, confirm that the parent zone delegates the hosted zone: `dig +short NS ZONE` must print the name servers that `setup-account.sh` printed.
+Without the delegation, Let's Encrypt cannot validate the DNS-01 challenge, so the certificate, the `infrastructure` and `apps` Applications and the root stay progressing, and the hostname does not resolve.
+
 The command reads the commit and the four index digests from the publication evidence, checks the image repositories, patches only these fields of `root-aws` and prints the previous and new revision.
 An automated sync keeps the revision it started with, so the command then ends a running operation of the root that uses another revision, as `argocd app terminate-op` does, and waits until a sync of the new revision has started; it fails if none starts within `--wait-seconds`.
 The Argo CD values also end any sync after 30 minutes, so a child that stays unhealthy does not hold the root's operation indefinitely.
@@ -336,20 +339,23 @@ Access Argo CD through a port forward to the `argocd-server` Service in the `arg
 
 ## Development Sizing
 
-The `aws-dev` overlays, [`apps/aws-dev`](apps/aws-dev/kustomization.yaml) and [`infrastructure/aws-dev`](infrastructure/aws-dev/kustomization.yaml), change only sizing: one server and one web replica without disruption budgets, 10 GiB database volumes, and requests of 100m CPU and 256 MiB for the server and 250m CPU and 768 MiB for Keycloak.
+The `aws-dev` overlays, [`apps/aws-dev`](apps/aws-dev/kustomization.yaml) and [`infrastructure/aws-dev`](infrastructure/aws-dev/kustomization.yaml), change only sizing: one server and one web replica without disruption budgets, 10 GiB database volumes, and requests of 100m CPU and 256 MiB for the server and each database and 250m CPU and 768 MiB for Keycloak.
 `apps/dev` and `infrastructure/dev` are the local kind overlays.
 
 The two `t3.large` nodes provide about 3.8 CPUs and 14 GiB of allocatable memory.
-The declared requests add up to about 1.2 CPUs and 2.5 GiB:
+The declared requests add up to about 1.4 CPUs and 3 GiB:
 
 | Pods | CPU | Memory |
 | --- | ---: | ---: |
 | Server, web and Keycloak in the `aws-dev` overlays | 400m | 1,152 MiB |
+| The two database instances | 200m | 512 MiB |
 | Schema Job while it runs | 100m | 256 MiB |
 | AWS Load Balancer Controller, two replicas | 100m | 256 MiB |
 | EKS add-ons: VPC CNI, kube-proxy, CoreDNS and EBS CSI driver | about 630m | about 860 MiB |
 
-Argo CD, Calico, cert-manager, External Secrets, CloudNativePG, Traefik and the two database instances declare no requests.
+Argo CD, Calico, cert-manager, External Secrets, the CloudNativePG operator and Traefik declare no requests.
+A drain does not fit on one node: a `t3.large` node holds at most 35 pods with the VPC CNI, fewer than the platform runs, and the database volumes are bound to the availability zone of their node.
+With one node in each of the two zones, a node drain or replacement stops the pods that do not fit and the databases on that node until it returns.
 
 ## Deployment Verification
 

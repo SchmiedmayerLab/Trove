@@ -541,6 +541,7 @@ class DeploymentContractTests(unittest.TestCase):
                     continue
                 if document["kind"] == "Cluster":
                     sizes.append((key, "storage", document["spec"]["storage"].pop("size")))
+                    sizes.append((key, "resources", document["spec"].pop("resources", {}).get("requests", {})))
                 if document["kind"] == "Deployment":
                     sizes.append((key, "replicas", document["spec"].pop("replicas", 1)))
                     for container in document["spec"]["template"]["spec"]["containers"]:
@@ -565,6 +566,10 @@ class DeploymentContractTests(unittest.TestCase):
                 self.assertNotEqual(development_sizes, production_sizes)
                 self.assertFalse(any(kind == "PodDisruptionBudget" for (kind, _), *_ in development_sizes))
                 for document in development:
+                    if document["kind"] == "Cluster":
+                        self.assertEqual(document["spec"]["instances"], 1)
+                        for resource, value in document["spec"]["resources"]["requests"].items():
+                            requests[resource] += quantity(value)
                     if document["kind"] == "Deployment":
                         replicas = document["spec"].get("replicas", 1)
                         self.assertEqual(replicas, 1)
@@ -572,8 +577,8 @@ class DeploymentContractTests(unittest.TestCase):
                             for resource, value in container.get("resources", {}).get("requests", {}).items():
                                 requests[resource] += replicas * quantity(value)
         # AWS.md states the sum with the controllers and add-ons on two t3.large nodes.
-        self.assertLessEqual(requests["cpu"], 0.5)
-        self.assertLessEqual(requests["memory"], 1.5 * 2 ** 30)
+        self.assertLessEqual(requests["cpu"], 0.6)
+        self.assertLessEqual(requests["memory"], 1.7 * 2 ** 30)
 
     def test_aws_revision_and_digests_reach_every_source_of_this_repository(self):
         root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())["spec"]["source"]

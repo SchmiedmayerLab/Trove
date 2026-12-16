@@ -39,7 +39,9 @@ locals {
     storage_endpoint_peers            = local.peers.storage_endpoint
   }
 
-  site_patches = yamldecode(templatefile("${path.module}/site-patches.yaml.tftpl", local.site_values))
+  # Rendered from the checked values, so the preconditions below run before
+  # the template is parsed.
+  site_patches = yamldecode(templatefile("${path.module}/site-patches.yaml.tftpl", terraform_data.site_values.output))
 }
 
 # The values are inserted into YAML without quoting, so each one must stay

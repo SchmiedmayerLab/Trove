@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: MIT
 
 # Development sizing of the AWS infrastructure overlay: smaller database
-# volumes and Keycloak requests for the two-node development node group.
+# volumes and database and Keycloak requests for the two-node development
+# node group.
 # Every AWS setting stays in ../aws.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
@@ -17,6 +18,13 @@ patches:
       - op: replace
         path: /spec/storage/size
         value: 10Gi
+      # Requests keep the database pods out of the BestEffort class.
+      - op: add
+        path: /spec/resources
+        value:
+          requests:
+            cpu: 100m
+            memory: 256Mi
   - patch: |
       apiVersion: apps/v1
       kind: Deployment
