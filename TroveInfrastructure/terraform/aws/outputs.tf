@@ -105,6 +105,11 @@ output "artifact_bucket" {
   value       = aws_s3_bucket.artifacts.id
 }
 
+output "deployment_group" {
+  description = "Kubernetes group of the deployment function, which may get and patch the root Application."
+  value       = one(aws_eks_access_entry.deploy_function.kubernetes_groups)
+}
+
 output "session_manager_instance_id" {
   description = "Instance for the Kubernetes API port forward in the production setting, otherwise null."
   value       = one(aws_instance.session_manager[*].id)

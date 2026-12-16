@@ -39,6 +39,7 @@ override_data {
       keycloak_db_backup_role_arn       = "arn:aws:iam::111122223333:role/trove-test-keycloak-db-backup"
       artifact_backup_role_arn          = "arn:aws:iam::111122223333:role/trove-test-artifact-backup"
       load_balancer_subnet_ids          = ["subnet-0aaaaaaaaaaaaaaaa", "subnet-0bbbbbbbbbbbbbbbb"]
+      deployment_group                  = "trove-deployment"
       load_balancer_allocation_ids      = ["eipalloc-0aaaaaaaaaaaaaaaa", "eipalloc-0bbbbbbbbbbbbbbbb"]
       load_balancer_addresses           = ["16.0.0.10", "16.0.0.11"]
       kubernetes_service_ip             = "172.20.0.1"
@@ -114,6 +115,31 @@ run "creates_the_root_with_the_site_values" {
       !strcontains(jsonencode(kubernetes_manifest.root.manifest.spec.source), placeholder)
     ])
     error_message = "The root carries no placeholder."
+  }
+}
+
+run "deployment_group_may_only_get_and_patch_the_root" {
+  assert {
+    condition = (
+      length(kubernetes_role_v1.deployment.rule) == 1 &&
+      kubernetes_role_v1.deployment.metadata[0].namespace == "argocd" &&
+      kubernetes_role_v1.deployment.rule[0].api_groups == toset(["argoproj.io"]) &&
+      kubernetes_role_v1.deployment.rule[0].resources == toset(["applications"]) &&
+      kubernetes_role_v1.deployment.rule[0].resource_names == toset(["root-aws"]) &&
+      kubernetes_role_v1.deployment.rule[0].verbs == toset(["get", "patch"])
+    )
+    error_message = "The Role allows get and patch on the root Application and nothing else."
+  }
+
+  assert {
+    condition = (
+      kubernetes_role_binding_v1.deployment.metadata[0].namespace == "argocd" &&
+      kubernetes_role_binding_v1.deployment.role_ref[0].name == kubernetes_role_v1.deployment.metadata[0].name &&
+      length(kubernetes_role_binding_v1.deployment.subject) == 1 &&
+      kubernetes_role_binding_v1.deployment.subject[0].kind == "Group" &&
+      kubernetes_role_binding_v1.deployment.subject[0].name == "trove-deployment"
+    )
+    error_message = "Only the deployment function's group is bound to the Role."
   }
 }
 

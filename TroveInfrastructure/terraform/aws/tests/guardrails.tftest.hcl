@@ -27,8 +27,9 @@ mock_provider "aws" {
   }
   mock_resource "aws_eks_cluster" {
     defaults = {
-      endpoint = "https://EXAMPLE.gr7.us-west-2.eks.amazonaws.com"
-      identity = [{ oidc = [{ issuer = "https://oidc.eks.us-west-2.amazonaws.com/id/EXAMPLE" }] }]
+      endpoint              = "https://EXAMPLE.gr7.us-west-2.eks.amazonaws.com"
+      certificate_authority = [{ data = "Q0E=" }]
+      identity              = [{ oidc = [{ issuer = "https://oidc.eks.us-west-2.amazonaws.com/id/EXAMPLE" }] }]
     }
   }
   mock_resource "aws_iam_openid_connect_provider" {
@@ -64,6 +65,52 @@ variables {
   api_allowed_cidrs = ["198.51.100.0/24"]
 }
 
+run "deploy_function" {
+  assert {
+    condition = (
+      aws_lambda_function.deploy.function_name == "trove-dev-deploy" &&
+      aws_lambda_function.deploy.handler == "deploy_function.handler" &&
+      aws_lambda_function.deploy.environment[0].variables.CLUSTER_NAME == "trove-dev" &&
+      aws_eks_cluster.this.name == "trove-dev" &&
+      aws_lambda_function.deploy.environment[0].variables.CLUSTER_ENDPOINT == "https://EXAMPLE.gr7.us-west-2.eks.amazonaws.com" &&
+      aws_lambda_function.deploy.vpc_config[0].subnet_ids == toset(aws_subnet.private[*].id)
+    )
+    error_message = "The account setup lets GitHub invoke trove-ENVIRONMENT-deploy, which runs in the private subnets."
+  }
+
+  assert {
+    condition     = aws_iam_role.deploy_function.permissions_boundary == "arn:aws:iam::111122223333:policy/trove-dev-boundary"
+    error_message = "The function's role carries the permission boundary."
+  }
+
+  assert {
+    condition = (
+      sort(flatten([for statement in jsondecode(aws_iam_role_policy.deploy_function.policy).Statement : statement.Action])) ==
+      sort(["logs:CreateLogStream", "logs:PutLogEvents", "ec2:CreateNetworkInterface", "ec2:DescribeNetworkInterfaces",
+      "ec2:DescribeSubnets", "ec2:DeleteNetworkInterface", "ec2:AssignPrivateIpAddresses", "ec2:UnassignPrivateIpAddresses"])
+    )
+    error_message = "The function's role has only logging and network interface permissions."
+  }
+
+  assert {
+    condition = (
+      aws_eks_access_entry.deploy_function.type == "STANDARD" &&
+      aws_eks_access_entry.deploy_function.kubernetes_groups == toset(["trove-deployment"]) &&
+      output.deployment_group == "trove-deployment"
+    )
+    error_message = "The function's access entry grants no access policy, only the group that ../aws-cluster binds."
+  }
+
+  assert {
+    condition = (
+      aws_vpc_security_group_egress_rule.deploy_function.from_port == 443 &&
+      aws_vpc_security_group_egress_rule.deploy_function.to_port == 443 &&
+      aws_vpc_security_group_ingress_rule.api_from_deploy_function.referenced_security_group_id == aws_security_group.deploy_function.id
+    )
+    error_message = "The function reaches HTTPS only, and the cluster admits it to the Kubernetes API."
+  }
+}
+
 run "development" {
   assert {
     condition     = local.tags == { Project = "Trove", Environment = "dev" }
@@ -72,7 +119,7 @@ run "development" {
 
   assert {
     condition = alltrue([
-      for role in concat([aws_iam_role.cluster, aws_iam_role.node], values(aws_iam_role.workload)) :
+      for role in concat([aws_iam_role.cluster, aws_iam_role.node, aws_iam_role.deploy_function], values(aws_iam_role.workload)) :
       startswith(role.name, "trove-dev-") && role.permissions_boundary == "arn:aws:iam::111122223333:policy/trove-dev-boundary"
     ])
     error_message = "Every role is named trove-dev- and carries the permission boundary."
@@ -421,7 +468,7 @@ run "other_environment" {
 
   assert {
     condition = alltrue([
-      for role in concat([aws_iam_role.cluster, aws_iam_role.node], values(aws_iam_role.workload)) :
+      for role in concat([aws_iam_role.cluster, aws_iam_role.node, aws_iam_role.deploy_function], values(aws_iam_role.workload)) :
       startswith(role.name, "trove-test-") && role.permissions_boundary == "arn:aws:iam::111122223333:policy/trove-test-boundary"
     ]) && aws_eks_cluster.this.name == "trove-test" && output.hostname == "test.trove.example.org"
     error_message = "Names and the boundary follow the environment."

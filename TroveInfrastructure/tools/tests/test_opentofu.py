@@ -83,7 +83,7 @@ class OpenTofuContractTests(unittest.TestCase):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, source)
         roles = re.findall(r'^resource "aws_iam_role" "[a-z_]+" \{\n(.*?)^\}', source, re.MULTILINE | re.DOTALL)
-        self.assertEqual(len(roles), 4)
+        self.assertEqual(len(roles), 5)
         for role in roles:
             self.assertIn("permissions_boundary = local.permissions_boundary", role)
             self.assertRegex(role, r'name\s+= "\$\{local\.name\}-')
@@ -97,9 +97,10 @@ class OpenTofuContractTests(unittest.TestCase):
         used = set(re.findall(r"local\.infrastructure\.([a-z_]+)", source))
         self.assertTrue(used)
         self.assertLessEqual(used, outputs(TERRAFORM / "aws"))
-        # Only the Argo CD release, the project and the root; no cloud resources.
-        self.assertEqual(sorted(re.findall(r'^resource "([a-z_]+)"', source, re.MULTILINE)), [
-            "helm_release", "kubernetes_manifest", "kubernetes_manifest", "terraform_data", "terraform_data"])
+        # Only the Argo CD release, the project, the root and the deployment function's Role; no cloud resources.
+        self.assertEqual(sorted(re.findall(r'^resource "([a-z0-9_]+)"', source, re.MULTILINE)), [
+            "helm_release", "kubernetes_manifest", "kubernetes_manifest", "kubernetes_role_binding_v1",
+            "kubernetes_role_v1", "terraform_data", "terraform_data"])
 
 
 if __name__ == "__main__":
