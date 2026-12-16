@@ -20,7 +20,7 @@ The Debian-format inventory describes the two packages represented by the staged
 It provides package identity to the scanner.
 Review Timescale's advisories for the vendor packages when evaluating the scan.
 
-The [candidate workflow](../../.github/workflows/timescaledb-extension.yml) builds on native Linux AMD64 and ARM64 and packages the image with the same artifact tool as Server and Web.
+The [extension workflow](../../.github/workflows/timescaledb-extension.yml) builds on native Linux AMD64 and ARM64 and packages the image with the same artifact tool as Server and Web.
 `verify-kind.sh` takes the architecture, checksum-pinned CNPG chart, candidate directory, and expected source revision, run and attempt.
 It checks the artifact, scan freshness, chart checksum, and OCI contents before contacting Docker or kind.
 It requires a native Linux Docker host and creates a disposable kind cluster using a private kubeconfig.
@@ -30,17 +30,27 @@ A manual run on `main` can retain the validated archives and their evidence as w
 
 ## Publication
 
-A manual run of the candidate workflow with `publish` enabled publishes the image to `ghcr.io/schmiedmayerlab/trove-timescaledb-oss`.
-The publication job starts after both architectures pass verification in the same run and waits for approval in the `image-publication` environment, which also limits the branches it may publish from.
-It runs on a GitHub-hosted runner, checks the environment's reviewers and branch policy, verifies both retained archives and their runtime proof, and loads and pushes those archives without rebuilding.
+The extension workflow publishes the image to `ghcr.io/schmiedmayerlab/trove-timescaledb-oss` from a release tag.
+An administrator creates a signed annotated tag named `timescaledb-extension-<TimescaleDB version>-<PostgreSQL major>.<n>` on the verified commit and pushes it:
 
 ```sh
-gh workflow run timescaledb-extension.yml --ref main -f retain_candidate=false -f publish=true
+git tag --sign --annotate timescaledb-extension-2.32.3-18.1 --message "TimescaleDB 2.32.3 for PostgreSQL 18" <commit>
+git push origin timescaledb-extension-2.32.3-18.1
 ```
 
+The repository's release tag ruleset limits creating, moving and deleting such tags to administrators.
+The `<n>` counter allows another publication of the same versions, for example after a new scan.
+A manual run with `publish` enabled follows the same path on a branch that the environment admits.
+
+The tag run builds, scans and verifies both architectures, then starts the publication job, which waits for approval by the required reviewers of the `image-publication` environment.
+The environment's deployment policy admits the `timescaledb-extension-*.*.*` tag pattern.
+Approve before the advisory database of the scans expires and within the seven-day retention of the verified archives; otherwise the job refuses to publish and a new tag or run is needed.
+The job runs on a GitHub-hosted runner and checks that the tag is a verified annotated tag on the run's commit and names the versions in the image labels and package inventory.
+It checks the environment's reviewers and deployment policy, verifies both retained archives and their runtime proof, and loads and pushes those archives without rebuilding.
+
 Each run pushes one immutable tag per architecture and a multi-architecture index.
-The tag names the TimescaleDB version and PostgreSQL major from the image labels, then the source commit, run and attempt, for example `2.32.3-18-sha-<commit>-<run>-<attempt>` with `-amd64` and `-arm64` for the platform images.
-The `Trove-TimescaleDB-Extension-Published` artifact records the repository, tag, index and platform digests, versions and source revision in `publication.json`, and the job summary shows the index digest.
+The image tag names the TimescaleDB version and PostgreSQL major from the image labels, then the source commit, run and attempt, for example `2.32.3-18-sha-<commit>-<run>-<attempt>` with `-amd64` and `-arm64` for the platform images.
+The `Trove-TimescaleDB-Extension-Published-<attempt>` artifact records the repository, tag, index and platform digests, versions and source revision in `publication.json`, and the job summary shows the index digest.
 
 The first publication creates the package as private.
 An organization owner sets its visibility to public once in the package settings so that clusters can pull it without credentials.
