@@ -13,9 +13,6 @@ mock_provider "aws" {
   mock_data "aws_caller_identity" {
     defaults = { account_id = "111122223333" }
   }
-  mock_data "aws_partition" {
-    defaults = { partition = "aws" }
-  }
   mock_data "aws_availability_zones" {
     defaults = { names = ["us-west-2c", "us-west-2a", "us-west-2b"] }
   }
@@ -79,6 +76,16 @@ run "development" {
   assert {
     condition     = length(aws_iam_role.session_manager) == 0 && length(aws_instance.session_manager) == 0
     error_message = "The development setting has no Session Manager instance."
+  }
+
+  assert {
+    condition     = length(aws_eks_cluster.this.enabled_cluster_log_types) == 0 && length(aws_cloudwatch_log_group.cluster) == 0
+    error_message = "The development setting keeps no control plane logs."
+  }
+
+  assert {
+    condition     = alltrue([for secret in aws_secretsmanager_secret.deployment : secret.recovery_window_in_days == 0])
+    error_message = "The dev environment deletes secrets at once, so it can be rebuilt the same day."
   }
 
   assert {
@@ -184,21 +191,6 @@ run "development" {
   }
 
   assert {
-    condition = jsondecode(aws_iam_role_policy.workload["cert-manager"].policy).Statement[2] == {
-      Effect   = "Allow"
-      Action   = "route53:ChangeResourceRecordSets"
-      Resource = "arn:aws:route53:::hostedzone/Z0123456789EXAMPLE"
-      Condition = {
-        "ForAllValues:StringEquals" = {
-          "route53:ChangeResourceRecordSetsRecordTypes"           = ["TXT"]
-          "route53:ChangeResourceRecordSetsNormalizedRecordNames" = ["_acme-challenge.dev.trove.example.org"]
-        }
-      }
-    }
-    error_message = "cert-manager may change only the validation record in the hosted zone."
-  }
-
-  assert {
     condition = (
       !aws_s3_bucket.artifacts.object_lock_enabled &&
       !aws_s3_bucket.artifacts.force_destroy &&
@@ -291,9 +283,19 @@ run "production" {
       aws_instance.session_manager[0].instance_type == "t3.micro" &&
       !aws_instance.session_manager[0].associate_public_ip_address &&
       aws_instance.session_manager[0].metadata_options[0].http_tokens == "required" &&
+      aws_instance.session_manager[0].credit_specification[0].cpu_credits == "standard" &&
       aws_instance.session_manager[0].volume_tags == tomap(merge(local.tags, { Name = "trove-dev-session-manager" }))
     )
     error_message = "The Session Manager instance is small, private and tagged."
+  }
+
+  assert {
+    condition = (
+      aws_eks_cluster.this.enabled_cluster_log_types == toset(["audit", "authenticator"]) &&
+      aws_cloudwatch_log_group.cluster[0].name == "/aws/eks/trove-dev/cluster" &&
+      aws_cloudwatch_log_group.cluster[0].retention_in_days == 7
+    )
+    error_message = "The production setting keeps audit and authenticator logs for a week."
   }
 
   assert {
@@ -309,7 +311,13 @@ run "production" {
 
 run "other_environment" {
   variables {
-    environment = "test"
+    environment   = "test"
+    dns_zone_name = "Trove.Example.org."
+  }
+
+  assert {
+    condition     = alltrue([for secret in aws_secretsmanager_secret.deployment : secret.recovery_window_in_days == 7])
+    error_message = "Other environments keep deleted secrets recoverable for a week."
   }
 
   assert {
@@ -345,8 +353,18 @@ run "public_endpoint_is_never_open_to_all" {
   command = plan
 
   variables {
-    api_allowed_cidrs = ["0.0.0.0/0"]
+    api_allowed_cidrs = ["0.0.0.0/1", "128.0.0.0/1"]
   }
 
   expect_failures = [var.api_allowed_cidrs]
+}
+
+run "secret_recovery_window_is_bounded" {
+  command = plan
+
+  variables {
+    secret_recovery_window_days = 3
+  }
+
+  expect_failures = [var.secret_recovery_window_days]
 }

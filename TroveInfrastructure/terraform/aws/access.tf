@@ -8,7 +8,8 @@
 
 # In the production setting the API has no public endpoint. Operators reach it
 # through a Session Manager port forward via this instance, which accepts no
-# inbound connections.
+# inbound connections. It keeps no state, and an apply after a new Amazon
+# Linux image is published replaces it with one on that image.
 
 locals {
   public_api      = var.api_access == "development"
@@ -27,7 +28,7 @@ resource "aws_iam_role_policy_attachment" "session_manager" {
   count = local.session_manager
 
   role       = aws_iam_role.session_manager[0].name
-  policy_arn = "arn:${local.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
 resource "aws_iam_instance_profile" "session_manager" {
@@ -96,13 +97,12 @@ resource "aws_instance" "session_manager" {
     encrypted   = true
   }
 
+  credit_specification {
+    cpu_credits = "standard"
+  }
+
   volume_tags = merge(local.tags, { Name = "${local.name}-session-manager" })
   tags        = { Name = "${local.name}-session-manager" }
-
-  # A newer image must not replace the instance on every apply.
-  lifecycle {
-    ignore_changes = [ami]
-  }
 
   depends_on = [aws_iam_role_policy_attachment.session_manager]
 }

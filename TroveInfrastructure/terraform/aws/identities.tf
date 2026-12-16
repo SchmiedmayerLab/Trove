@@ -32,10 +32,6 @@ locals {
       service_account = "external-secrets:external-secrets-sa"
       managed         = []
     }
-    cert-manager = {
-      service_account = "cert-manager:cert-manager"
-      managed         = []
-    }
   }
 
   # Inline policies by workload. Values may be unknown until apply; the keys are static.
@@ -68,47 +64,14 @@ locals {
         Resource = sort([for secret in aws_secretsmanager_secret.deployment : secret.arn])
       }]
     })
-
-    # DNS validation records for the deployment hostname in the one hosted zone.
-    cert-manager = jsonencode({
-      Version = "2012-10-17"
-      Statement = [
-        {
-          Effect   = "Allow"
-          Action   = "route53:GetChange"
-          Resource = "arn:${local.partition}:route53:::change/*"
-        },
-        {
-          Effect   = "Allow"
-          Action   = "route53:ListResourceRecordSets"
-          Resource = data.aws_route53_zone.this.arn
-        },
-        {
-          Effect   = "Allow"
-          Action   = "route53:ChangeResourceRecordSets"
-          Resource = data.aws_route53_zone.this.arn
-          Condition = {
-            "ForAllValues:StringEquals" = {
-              "route53:ChangeResourceRecordSetsRecordTypes"           = ["TXT"]
-              "route53:ChangeResourceRecordSetsNormalizedRecordNames" = ["_acme-challenge.${local.hostname}"]
-            }
-          }
-        },
-        {
-          Effect   = "Allow"
-          Action   = "route53:ListHostedZonesByName"
-          Resource = "*"
-        },
-      ]
-    })
   }
 
   # The AWS Load Balancer Controller policy without the Cognito, ACM, WAF and
-  # Shield statements, which the account boundary denies; the controller runs
-  # with those integrations disabled.
+  # Shield statements, which the account boundary denies; the controller needs
+  # those integrations disabled.
   elb_cluster_tag = "aws:ResourceTag/elbv2.k8s.aws/cluster"
   elb_request_tag = "aws:RequestTag/elbv2.k8s.aws/cluster"
-  elb_arn         = "arn:${local.partition}:elasticloadbalancing:*:*"
+  elb_arn         = "arn:aws:elasticloadbalancing:*:*"
   load_balancer_controller_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -138,7 +101,7 @@ locals {
       {
         Effect   = "Allow"
         Action   = "ec2:CreateTags"
-        Resource = "arn:${local.partition}:ec2:*:*:security-group/*"
+        Resource = "arn:aws:ec2:*:*:security-group/*"
         Condition = {
           StringEquals = { "ec2:CreateAction" = "CreateSecurityGroup" }
           Null         = { (local.elb_request_tag) = "false" }
@@ -147,7 +110,7 @@ locals {
       {
         Effect    = "Allow"
         Action    = ["ec2:CreateTags", "ec2:DeleteTags"]
-        Resource  = "arn:${local.partition}:ec2:*:*:security-group/*"
+        Resource  = "arn:aws:ec2:*:*:security-group/*"
         Condition = { Null = { (local.elb_request_tag) = "true", (local.elb_cluster_tag) = "false" } }
       },
       {
@@ -259,7 +222,7 @@ resource "aws_iam_role_policy_attachment" "workload" {
   ]...)
 
   role       = aws_iam_role.workload[each.value.role].name
-  policy_arn = "arn:${local.partition}:iam::aws:policy/${each.value.policy}"
+  policy_arn = "arn:aws:iam::aws:policy/${each.value.policy}"
 }
 
 resource "aws_iam_role_policy" "workload" {

@@ -80,11 +80,6 @@ output "hostname" {
   value       = local.hostname
 }
 
-output "hosted_zone_id" {
-  description = "Hosted zone of the hostname, for cert-manager DNS validation."
-  value       = data.aws_route53_zone.this.zone_id
-}
-
 output "server_role_arn" {
   description = "Role of the trove-server service account."
   value       = aws_iam_role.workload["server"].arn
@@ -93,11 +88,6 @@ output "server_role_arn" {
 output "artifact_bucket" {
   description = "Name of the artifact bucket."
   value       = aws_s3_bucket.artifacts.id
-}
-
-output "cert_manager_role_arn" {
-  description = "Role of the cert-manager service account for DNS validation."
-  value       = aws_iam_role.workload["cert-manager"].arn
 }
 
 output "session_manager_instance_id" {

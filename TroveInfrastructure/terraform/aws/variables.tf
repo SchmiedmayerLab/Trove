@@ -54,8 +54,8 @@ variable "api_allowed_cidrs" {
   default     = []
 
   validation {
-    condition     = alltrue([for cidr in var.api_allowed_cidrs : can(cidrnetmask(cidr)) && cidr != "0.0.0.0/0"])
-    error_message = "Each entry is an IPv4 CIDR block other than 0.0.0.0/0."
+    condition     = alltrue([for cidr in var.api_allowed_cidrs : can(cidrnetmask(cidr)) && try(tonumber(split("/", cidr)[1]) >= 8, false)])
+    error_message = "Each entry is an IPv4 CIDR block with a prefix of /8 or longer."
   }
 
   validation {
@@ -76,12 +76,12 @@ variable "hostname" {
 }
 
 variable "secret_recovery_window_days" {
-  description = "Days Secrets Manager keeps a deleted secret recoverable. 0 deletes it at once."
+  description = "Days Secrets Manager keeps a deleted secret recoverable. Defaults to 0 for the dev environment, so it can be destroyed and rebuilt at once, and 7 otherwise."
   type        = number
-  default     = 7
+  default     = null
 
   validation {
-    condition     = var.secret_recovery_window_days == 0 || (var.secret_recovery_window_days >= 7 && var.secret_recovery_window_days <= 30)
+    condition     = var.secret_recovery_window_days == null || try(var.secret_recovery_window_days == 0 || (var.secret_recovery_window_days >= 7 && var.secret_recovery_window_days <= 30), false)
     error_message = "The recovery window is 0 or 7 to 30 days."
   }
 }

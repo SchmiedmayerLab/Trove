@@ -7,12 +7,13 @@
 #
 
 locals {
-  hostname = lower(coalesce(var.hostname, "${var.environment}.${var.dns_zone_name}"))
+  zone_name = trimsuffix(lower(var.dns_zone_name), ".")
+  hostname  = trimsuffix(lower(coalesce(var.hostname, "${var.environment}.${local.zone_name}")), ".")
 }
 
 # The account setup owns the zone; this configuration only changes records in it.
 data "aws_route53_zone" "this" {
-  name         = var.dns_zone_name
+  name         = local.zone_name
   private_zone = false
 }
 
@@ -25,7 +26,7 @@ resource "aws_route53_record" "hostname" {
 
   lifecycle {
     precondition {
-      condition     = endswith(local.hostname, ".${trimsuffix(lower(var.dns_zone_name), ".")}")
+      condition     = endswith(local.hostname, ".${local.zone_name}")
       error_message = "The hostname must be a name inside the hosted zone."
     }
   }

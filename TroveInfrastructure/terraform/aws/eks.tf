@@ -8,16 +8,6 @@
 
 locals {
   service_cidr = "172.20.0.0/16"
-
-  # IAM cannot restrict the instance types or capacity type of a managed node
-  # group, so the configuration fixes them and the node group checks them.
-  nodes = {
-    instance_types = ["t3.large"]
-    capacity_type  = "ON_DEMAND"
-    desired_size   = 2
-    min_size       = 2
-    max_size       = 2
-  }
 }
 
 data "aws_iam_policy_document" "cluster_trust" {
@@ -38,7 +28,22 @@ resource "aws_iam_role" "cluster" {
 
 resource "aws_iam_role_policy_attachment" "cluster" {
   role       = aws_iam_role.cluster.name
-  policy_arn = "arn:${local.partition}:iam::aws:policy/AmazonEKSClusterPolicy"
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy"
+}
+
+# The production setting records who used the API; the development setting
+# keeps no control plane logs.
+locals {
+  control_plane_logs = var.api_access == "production" ? ["audit", "authenticator"] : []
+}
+
+# EKS writes to this group; creating it here sets the retention and lets
+# destroy remove it.
+resource "aws_cloudwatch_log_group" "cluster" {
+  count = length(local.control_plane_logs) > 0 ? 1 : 0
+
+  name              = "/aws/eks/${local.name}/cluster"
+  retention_in_days = 7
 }
 
 resource "aws_eks_cluster" "this" {
@@ -49,7 +54,7 @@ resource "aws_eks_cluster" "this" {
   # Managed add-ons below replace the self-managed defaults.
   bootstrap_self_managed_addons = false
   deletion_protection           = false
-  enabled_cluster_log_types     = []
+  enabled_cluster_log_types     = local.control_plane_logs
 
   access_config {
     authentication_mode                         = "API"
@@ -80,7 +85,7 @@ resource "aws_eks_cluster" "this" {
     public_access_cidrs     = local.public_api ? var.api_allowed_cidrs : null
   }
 
-  depends_on = [aws_iam_role_policy_attachment.cluster]
+  depends_on = [aws_iam_role_policy_attachment.cluster, aws_cloudwatch_log_group.cluster]
 }
 
 resource "aws_iam_openid_connect_provider" "cluster" {
@@ -96,7 +101,7 @@ resource "aws_eks_access_entry" "provisioning" {
 resource "aws_eks_access_policy_association" "provisioning" {
   cluster_name  = aws_eks_cluster.this.name
   principal_arn = aws_eks_access_entry.provisioning.principal_arn
-  policy_arn    = "arn:${local.partition}:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+  policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
 
   access_scope {
     type = "cluster"
@@ -124,7 +129,7 @@ resource "aws_iam_role_policy_attachment" "node" {
   for_each = toset(["AmazonEKSWorkerNodePolicy", "AmazonEC2ContainerRegistryPullOnly"])
 
   role       = aws_iam_role.node.name
-  policy_arn = "arn:${local.partition}:iam::aws:policy/${each.key}"
+  policy_arn = "arn:aws:iam::aws:policy/${each.key}"
 }
 
 resource "aws_launch_template" "nodes" {
@@ -167,14 +172,17 @@ resource "aws_eks_node_group" "this" {
   version         = aws_eks_cluster.this.version
 
   # Amazon Linux 2023 ships containerd 2.x, which supports image volumes.
-  ami_type       = "AL2023_x86_64_STANDARD"
-  capacity_type  = local.nodes.capacity_type
-  instance_types = local.nodes.instance_types
+  ami_type = "AL2023_x86_64_STANDARD"
+
+  # IAM cannot restrict the instance types or capacity type of a managed node
+  # group, so they are fixed here and checked against what EKS reports.
+  capacity_type  = "ON_DEMAND"
+  instance_types = ["t3.large"]
 
   scaling_config {
-    desired_size = local.nodes.desired_size
-    min_size     = local.nodes.min_size
-    max_size     = local.nodes.max_size
+    desired_size = 2
+    min_size     = 2
+    max_size     = 2
   }
 
   update_config {
@@ -187,13 +195,9 @@ resource "aws_eks_node_group" "this" {
   }
 
   lifecycle {
-    precondition {
-      condition = (
-        local.nodes.capacity_type == "ON_DEMAND" &&
-        alltrue([for type in local.nodes.instance_types : can(regex("^(t3|t3a|m5|m6i|m7i)\\.(large|xlarge)$", type))]) &&
-        local.nodes.max_size <= 3
-      )
-      error_message = "Nodes are on-demand amd64 general-purpose instances of at most xlarge size, and at most three."
+    postcondition {
+      condition     = self.capacity_type == "ON_DEMAND" && self.instance_types == tolist(["t3.large"]) && self.scaling_config[0].max_size == 2
+      error_message = "The node group runs at most two on-demand t3.large instances."
     }
   }
 

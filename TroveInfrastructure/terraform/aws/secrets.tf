@@ -23,5 +23,5 @@ resource "aws_secretsmanager_secret" "deployment" {
   for_each = local.secrets
 
   name                    = each.key
-  recovery_window_in_days = var.secret_recovery_window_days
+  recovery_window_in_days = coalesce(var.secret_recovery_window_days, var.environment == "dev" ? 0 : 7)
 }

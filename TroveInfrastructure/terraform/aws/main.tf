@@ -31,8 +31,6 @@ provider "aws" {
 
 data "aws_caller_identity" "current" {}
 
-data "aws_partition" "current" {}
-
 locals {
   name = "trove-${var.environment}"
   tags = {
@@ -41,10 +39,9 @@ locals {
   }
 
   account_id = data.aws_caller_identity.current.account_id
-  partition  = data.aws_partition.current.partition
 
   # The account setup requires this boundary on every role the provisioning role creates.
-  permissions_boundary = "arn:${local.partition}:iam::${local.account_id}:policy/${local.name}-boundary"
+  permissions_boundary = "arn:aws:iam::${local.account_id}:policy/${local.name}-boundary"
   # Operators assume the provisioning role to apply this configuration; it receives cluster administration.
-  provisioning_role_arn = "arn:${local.partition}:iam::${local.account_id}:role/${local.name}-deployer"
+  provisioning_role_arn = "arn:aws:iam::${local.account_id}:role/${local.name}-deployer"
 }
