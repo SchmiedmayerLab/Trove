@@ -15,6 +15,7 @@ import types
 import unittest
 import urllib.error
 import urllib.parse
+import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import deploy_function  # noqa: E402
@@ -278,6 +279,26 @@ class DeployFunctionTests(unittest.TestCase):
                     deploy_function.deploy(request or event(registry), deploy_function.Registry(opener),
                                            lambda deployment: self.fail("patched an unverified candidate"))
                 self.assertEqual(opener.kubernetes_requests(), [])
+
+    def test_refuses_an_index_entry_without_a_platform(self):
+        registry = FakeRegistry()
+        repository = REPOSITORIES["web"]
+        key = (repository.removeprefix("ghcr.io/"), registry.digests["web"])
+        index = json.loads(registry.blobs.pop(key))
+        index["manifests"].append({"digest": index["manifests"][0]["digest"], "size": 1})
+        registry.digests["web"] = registry.add(repository, index)
+        opener = FakeOpener(registry, FakeKubernetes())
+        with self.assertRaisesRegex(deploy_function.Refused, "without a platform"):
+            deploy_function.deploy(event(registry), deploy_function.Registry(opener), lambda deployment: self.fail())
+        self.assertEqual(opener.kubernetes_requests(), [])
+
+    def test_follows_redirects_only_to_https(self):
+        handler = deploy_function.HTTPSRedirects()
+        request = urllib.request.Request("https://ghcr.io/v2/schmiedmayerlab/trove-web/blobs/sha256:" + "1" * 64)
+        with self.assertRaises(deploy_function.Refused):
+            handler.redirect_request(request, None, 307, "redirect", {}, "http://example.org/blob")
+        followed = handler.redirect_request(request, None, 307, "redirect", {}, "https://pkg-containers.githubusercontent.com/blob")
+        self.assertEqual(followed.full_url, "https://pkg-containers.githubusercontent.com/blob")
 
     def test_token_is_a_presigned_caller_identity_request_for_the_cluster(self):
         calls = {}

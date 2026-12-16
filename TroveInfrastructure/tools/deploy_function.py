@@ -109,11 +109,20 @@ def descriptor_digest(descriptor: object) -> str:
     return value
 
 
+class HTTPSRedirects(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect, such as a blob's to its storage URL, only to HTTPS."""
+
+    def redirect_request(self, request, response, code, message, headers, url):
+        if urllib.parse.urlsplit(url).scheme != "https":
+            raise Refused(f"{request.full_url} redirects to a URL that is not HTTPS.")
+        return super().redirect_request(request, response, code, message, headers, url)
+
+
 class Registry:
     """Anonymous reads from GitHub Container Registry."""
 
     def __init__(self, opener: urllib.request.OpenerDirector | None = None):
-        self.opener = opener or urllib.request.build_opener()
+        self.opener = opener or urllib.request.build_opener(HTTPSRedirects())
 
     def read(self, url: str, token: str | None = None, accept: str | None = None) -> bytes:
         request = urllib.request.Request(url, headers={"Accept": accept} if accept else {})
@@ -152,10 +161,13 @@ class Registry:
         index = self.document(f"{base}/manifests/{digest}", digest, token, MANIFEST_TYPES)
         if not isinstance(index.get("manifests"), list):
             raise Refused(f"{repository}@{digest} is not a multi-platform image index.")
-        # Build attestations are listed with the platform unknown/unknown.
-        platforms = [entry for entry in index["manifests"]
-                     if isinstance(entry, dict) and isinstance(entry.get("platform"), dict)
-                     and entry["platform"].get("os") != "unknown"]
+        # Build attestations are listed with the platform unknown/unknown; every other entry is checked.
+        platforms = []
+        for entry in index["manifests"]:
+            if not isinstance(entry, dict) or not isinstance(entry.get("platform"), dict):
+                raise Refused(f"{repository}@{digest} lists an image without a platform.")
+            if entry["platform"].get("os") != "unknown":
+                platforms.append(entry)
         if NODE_PLATFORM not in {(entry["platform"].get("os"), entry["platform"].get("architecture")) for entry in platforms}:
             raise Refused(f"{repository}@{digest} has no {'/'.join(NODE_PLATFORM)} image.")
         for entry in platforms:
@@ -197,7 +209,10 @@ class Kubernetes:
         request.add_unredirected_header("Authorization", f"Bearer {self.token()}")
         try:
             with self.opener.open(request, timeout=TIMEOUT) as response:
-                return json.loads(response.read())
+                content = response.read(MAX_DOCUMENT + 1)
+            if len(content) > MAX_DOCUMENT:
+                raise RuntimeError(f"Kubernetes API {method} returned more than {MAX_DOCUMENT} bytes")
+            return json.loads(content)
         except urllib.error.HTTPError as error:
             try:
                 message = json.loads(error.read()).get("message", "")
