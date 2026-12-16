@@ -89,8 +89,15 @@ FAKE_AWS = textwrap.dedent("""\
         print(json.dumps({{"Arn": state["identity"]}}))
     elif arguments[:2] == ["eks", "describe-cluster"]:
         print(json.dumps({{"cluster": {{"endpoint": state["endpoint"]}}}}))
-    elif arguments[:2] == ["ec2", "wait"] and arguments[4] in state.get("deleted_volumes", []):
-        sys.exit("An error occurred (InvalidVolume.NotFound): The volume does not exist.")
+    elif arguments[:2] == ["ec2", "describe-volumes"]:
+        volume = arguments[3]
+        if volume in state.get("deleted_volumes", []):
+            sys.exit("An error occurred (InvalidVolume.NotFound): The volume does not exist.")
+        claim = state.get("volume_claims", {{}}).get(volume, {{
+            "vol-0aaaaaaaaaaaaaaaa": "trove-db-1", "vol-0bbbbbbbbbbbbbbbb": "trove-db-1-wal"}}.get(volume))
+        print(json.dumps({{"Volumes": [{{"VolumeId": volume, "Tags": [
+            {{"Key": "kubernetes.io/created-for/pvc/name", "Value": claim}},
+            {{"Key": "kubernetes.io/created-for/pvc/namespace", "Value": "trove"}}]}}]}}))
     """)
 
 
@@ -151,7 +158,8 @@ class ResetTests(unittest.TestCase):
                                        "digest": "sha256:" + digit * 64} for component, digit in digests.items()}}))
             result = subprocess.run(
                 [sys.executable, str(SCRIPT), "--environment", environment, "--candidate",
-                 str(directory / "candidate.json"), "--artifact-bucket", buckets[0], "--backup-bucket", buckets[1],
+                 str(directory / "candidate.json"), "--artifact-bucket", buckets[0],
+                 *(["--backup-bucket", buckets[1]] if buckets[1] else []),
                  "--wait-seconds", "0", *extra],
                 capture_output=True, text=True, timeout=60,
                 env={**os.environ, "PATH": f"{directory}:{os.environ['PATH']}", "FAKE_LOG": str(directory / "log"),
@@ -183,7 +191,7 @@ class ResetTests(unittest.TestCase):
         result, calls, after = self.run_reset()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("pvc-1 (vol-0aaaaaaaaaaaaaaaa), pvc-2 (vol-0bbbbbbbbbbbbbbbb)", result.stdout)
-        self.assertIn("s3://trove-dev-backups-example/databases/trove-db/", result.stdout)
+        self.assertIn("s3://trove-dev-backups-example/databases/trove-db*/", result.stdout)
         self.assertIn("s3://trove-dev-artifacts-example", result.stdout)
         self.assertNotIn("pvc-3", result.stdout)
         self.assertEqual({tuple(call[:2]) for call in calls} - {
@@ -208,7 +216,7 @@ class ResetTests(unittest.TestCase):
             "aws ec2 wait volume-available",
             "aws ec2 delete-volume --volume-id",
             "kubectl delete persistentvolume pvc-2",
-            "aws s3 rm s3://trove-dev-backups-example/databases/trove-db/",
+            "aws s3 rm s3://trove-dev-backups-example/databases/",
             "aws s3 rm s3://trove-dev-artifacts-example",
             "aws s3 rm s3://trove-dev-backups-example/artifacts/",
             "kubectl patch application root-aws",
@@ -223,9 +231,9 @@ class ResetTests(unittest.TestCase):
         self.assertEqual(set(revision["spec"]["source"]), {"targetRevision", "kustomize"})
         self.assertEqual(revision["spec"]["source"]["kustomize"]["commonAnnotations"][
             "troveplatform.org/fhir-validator-identity"], "sha256:" + "7" * 64)
-        # Only the Trove database's prefix; the Keycloak database's backups stay.
-        removed = [call[3] for call in changes if call[1:3] == ["s3", "rm"]]
-        self.assertFalse([prefix for prefix in removed if "keycloak" in prefix or prefix.endswith("/databases/")])
+        # Only the Trove database's server prefixes; the Keycloak database's backups stay.
+        database = next(call for call in changes if call[1:4] == ["s3", "rm", "s3://trove-dev-backups-example/databases/"])
+        self.assertEqual(database[4:9], ["--recursive", "--exclude", "*", "--include", "trove-db*"])
         restored = json.loads(changes[-1][changes[-1].index("--patch") + 1])
         self.assertEqual(restored, {"spec": {"syncPolicy": {"automated": {"prune": True, "selfHeal": True}}}})
         self.assertIn(f"Argo CD started a sync of {REVISION}", result.stdout)
@@ -264,6 +272,37 @@ class ResetTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
                 self.assertFalse([call for call in calls if call[1] in ("patch", "delete") or "rm" in call])
+
+    def test_requires_the_backup_configuration_unless_backups_are_off(self):
+        for changes, message in (({"stores": {}}, "ObjectStore trove-backup does not exist"),
+                                 ({"cronjob": None}, "CronJob trove-artifact-backup does not exist")):
+            with self.subTest(changes=changes):
+                result, calls, _ = self.run_reset("--yes", fake=state(**changes))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertFalse([call for call in calls if call[1] in ("patch", "delete") or "rm" in call])
+        result, calls, _ = self.run_reset("--yes", "--no-backups", fake=state(stores={}, cronjob=None),
+                                          buckets=("trove-dev-artifacts-example", None))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([call[3] for call in calls if call[1:3] == ["s3", "rm"]], ["s3://trove-dev-artifacts-example"])
+
+    def test_deletes_the_archives_of_a_replaced_cluster(self):
+        # After a replacement the cluster archives under trove-db-2; the reset still deletes every trove-db* prefix.
+        cluster = state()["cluster"]
+        cluster["spec"]["plugins"][0]["parameters"]["serverName"] = "trove-db-2"
+        result, calls, _ = self.run_reset("--yes", fake=state(cluster=cluster))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(["aws", "s3", "rm", "s3://trove-dev-backups-example/databases/", "--recursive", "--exclude", "*",
+                       "--include", "trove-db*", "--only-show-errors", "--output", "json"], calls)
+        cluster["spec"]["plugins"][0]["parameters"]["serverName"] = "keycloak-db"
+        result, _, _ = self.run_reset("--yes", fake=state(cluster=cluster))
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_refuses_an_ebs_volume_tagged_for_another_claim(self):
+        result, calls, _ = self.run_reset("--yes", fake=state(volume_claims={"vol-0aaaaaaaaaaaaaaaa": "keycloak-db-1"}))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("was not created for the claim trove/trove-db-1", result.stderr)
+        self.assertFalse([call for call in calls if call[1:3] == ["ec2", "delete-volume"]])
 
     def test_a_rerun_tolerates_an_ebs_volume_that_is_already_deleted(self):
         result, calls, after = self.run_reset("--yes", fake=state(deleted_volumes=["vol-0aaaaaaaaaaaaaaaa"]))
