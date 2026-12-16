@@ -5,8 +5,8 @@
 # Kustomize patches with the site values on the children of root-aws. site.tf
 # renders this template into the root's spec.source.kustomize.patches; the
 # deployment tests render it with test values. The *_peers, default_tags,
-# infrastructure_components, identity_provider_settings and server_settings
-# values are JSON; every other value is a plain string.
+# infrastructure_components, identity_provider_settings, server_settings and
+# identity_provider_alias values are JSON; every other value is a plain string.
 
 - target:
     kind: Application
@@ -272,6 +272,18 @@
                   name: trove-server-config
                   namespace: trove
                 data: ${server_settings}
+            # The server reads its settings at start; a changed binding rolls it.
+            - patch: |
+                apiVersion: apps/v1
+                kind: Deployment
+                metadata:
+                  name: trove-server
+                  namespace: trove
+                spec:
+                  template:
+                    metadata:
+                      annotations:
+                        troveplatform.org/identity-provider: ${identity_provider_alias}
 - target:
     kind: Application
     name: traefik

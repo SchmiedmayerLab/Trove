@@ -115,6 +115,7 @@ SITE_VALUES = {
     "infrastructure_components": "[]",
     "identity_provider_settings": "{}",
     "server_settings": "{}",
+    "identity_provider_alias": '""',
 }
 # What terraform/aws-cluster/identity-provider.tf renders for its test values; its tests compare the two.
 IDENTITY_PROVIDER_SETTINGS = json.loads((ROOT / "terraform/aws-cluster/tests/identity-provider-settings.json").read_text())
@@ -123,6 +124,7 @@ IDENTITY_PROVIDER_SITE_VALUES = {
     "infrastructure_components": json.dumps(["../components/identity-provider"]),
     "identity_provider_settings": json.dumps(IDENTITY_PROVIDER_SETTINGS),
     "server_settings": json.dumps({"INFERENCE_PLATFORM_ADMIN_ROLE": "trove-platform-admin", "KEYCLOAK_IDENTITY_PROVIDER": "institution"}),
+    "identity_provider_alias": '"institution"',
 }
 # Committed placeholders of the AWS overlays; none may survive the site values and a deployment.
 PLACEHOLDERS = ("trove.example.org", "000000000000", "-REPLACE", "REPLACE_", "replace-me", "us-west-2", "192.0.2.", "198.51.100.",
@@ -1053,11 +1055,19 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(block["cidr"], "0.0.0.0/0")
         for private in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"):
             self.assertIn(private, block["except"])
-        # Everything else is unchanged.
+        # Everything else is unchanged, also in content.
+        changed = {"infrastructure": {("Job", "keycloak-config-cli"), ("Deployment", "keycloak")},
+                   "apps": {("ConfigMap", "trove-server-config"), ("Deployment", "trove-server")}}
         for name in ("infrastructure", "apps"):
-            added = {(item["kind"], item["metadata"]["name"]) for item in with_provider[name]} - {
-                (item["kind"], item["metadata"]["name"]) for item in without[name]}
-            self.assertEqual(added, component if name == "infrastructure" else set())
+            before = {(item["kind"], item["metadata"]["name"]): item for item in without[name]}
+            after = {(item["kind"], item["metadata"]["name"]): item for item in with_provider[name]}
+            self.assertEqual(set(after) - set(before), component if name == "infrastructure" else set())
+            self.assertEqual(set(before) - set(after), set())
+            self.assertEqual({key for key in before if before[key] != after[key]}, changed[name])
+        # The server reads its settings at start, so its pod template changes with the binding and Argo CD rolls it.
+        templates = [named(documents["apps"], "Deployment", "trove-server")["spec"]["template"]["metadata"]["annotations"]
+                     for documents in (without, with_provider)]
+        self.assertEqual([annotations["troveplatform.org/identity-provider"] for annotations in templates], ["", "institution"])
 
         realm, environment = realm_import(infrastructure)
         # The client secret reaches Keycloak only through its vault, never through the import.

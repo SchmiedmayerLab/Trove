@@ -96,7 +96,8 @@ locals {
     IDENTITY_PROVIDER_MAPPERS = jsonencode(local.identity_provider_mappers)
     # Researcher clients redirect to the identity provider; an existing
     # session continues. A first sign-in creates the user only if no account
-    # has the same username or email address, and never links an account.
+    # has the same username or email address; it does not link to an existing
+    # account, and the realm disables the account-linking action.
     AUTHENTICATION_FLOWS = jsonencode([
       {
         alias       = local.researcher_sign_in_flow

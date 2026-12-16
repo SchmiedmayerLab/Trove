@@ -262,6 +262,15 @@
       "optionalClientScopes": ["address", "microprofile-jwt", "offline_access", "phone"]
     }
   ],
+  "requiredActions": [
+    {
+      "alias": "idp_link",
+      "name": "Linking Identity Provider",
+      "providerId": "idp_link",
+      "enabled": false,
+      "defaultAction": false
+    }
+  ],
   "scopeMappings": [
     { "client": "trove-app", "roles": ["trove-participant"] }
   ],
