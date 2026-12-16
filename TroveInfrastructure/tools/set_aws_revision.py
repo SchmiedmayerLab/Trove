@@ -41,10 +41,23 @@ deployment function performs the same calls:
    .spec.source and the root's retry policy, with metadata.resourceVersion,
    as `argocd app sync` does.
 
-Only the root is handled here, which is all the deployment function may get
-and patch. A child Application whose sync waits on a resource that stays
-unhealthy keeps its source until the sync timeout in the Argo CD values ends
-it; the next sync of the root then gives it the new revision.
+Children hold their own operations. A child Application that reads this
+repository (label troveplatform.org/revision-source in single or multiple)
+and whose sync waits on a resource that stays unhealthy keeps its old source
+after the root has given it the new revision. Once the root's sync has
+started, the command therefore waits until the root has written the new
+revision into each such child's spec, then ends a child's running operation
+whose pinned revision of this repository differs, with the same guarded
+Terminating patch, and reports per child what it did. It leaves an operation
+alone whose source is unknown or already names the new revision. Argo CD then
+starts the child's sync of the new revision by itself: a terminated operation
+ends as Failed, and automated sync retries only an attempt of the same
+revision and source, while the child's revision and source now differ.
+
+The deployment function may only get and patch root-aws. An automatic
+deployment therefore relies on the six-hour sync limit in the Argo CD values
+for a stale child, and this command is the way to repair a stuck child
+sooner.
 """
 
 import argparse
@@ -55,6 +68,8 @@ import sys
 import time
 
 APPLICATION = ("application", "root-aws", "--namespace", "argocd")
+REPOSITORY = "https://github.com/SchmiedmayerLab/Trove.git"
+CHILDREN = "troveplatform.org/revision-source in (single,multiple)"
 FIELD_MANAGER = "trove-deployment"
 DIGESTS = ("server", "web", "fhir-validator", "document-extractor")
 # Components and repositories of the publication evidence (scripts/release-artifact.py).
@@ -176,6 +191,66 @@ def terminate_stale_operation() -> bool:
     raise RuntimeError("could not terminate the running operation: too many conflicts")
 
 
+def repository_revisions(source_or_sources) -> list[str] | None:
+    """Target revisions of the sources that read this repository, or None when no source is known."""
+    if not source_or_sources:
+        return None
+    sources = source_or_sources if isinstance(source_or_sources, list) else [source_or_sources]
+    return [source.get("targetRevision") for source in sources if source.get("repoURL") == REPOSITORY]
+
+
+def pinned_revisions(child: dict) -> list[str] | None:
+    """Revisions of this repository that the child's running operation uses, or None when unknown."""
+    state = child.get("status", {}).get("operationState") or {}
+    sync = (child.get("operation") or {}).get("sync") or {}
+    result = state.get("syncResult") or {}
+    return (repository_revisions(sync.get("sources") or sync.get("source"))
+            or repository_revisions(result.get("sources") or result.get("source")))
+
+
+def end_stale_children(revision: str, deadline: float) -> bool:
+    """End running child operations of an older revision once the root has updated the child; report each."""
+    outcomes: dict[str, str] = {}
+    while True:
+        children = json.loads(kubectl("get", "applications", "--namespace", "argocd", "--selector", CHILDREN,
+                                      "--output", "json"))["items"]
+        waiting = []
+        for child in children:
+            name = child["metadata"]["name"]
+            if name in outcomes:
+                continue
+            spec = repository_revisions(child["spec"].get("sources") or child["spec"].get("source"))
+            if spec != [revision] * len(spec or [None]):
+                waiting.append(name)
+                continue
+            state = child.get("status", {}).get("operationState") or {}
+            pinned = pinned_revisions(child)
+            if not child.get("operation") or state.get("phase") != "Running":
+                outcomes[name] = "no running operation"
+            elif pinned is None:
+                outcomes[name] = "left alone: the running operation names no source"
+            elif pinned == [revision] * len(pinned):
+                outcomes[name] = f"left alone: the running operation uses {revision}"
+            else:
+                body = {"metadata": {"resourceVersion": child["metadata"]["resourceVersion"]},
+                        "status": {"operationState": {"phase": "Terminating"}}}
+                try:
+                    kubectl("patch", "application", name, "--namespace", "argocd", "--type", "merge",
+                            f"--field-manager={FIELD_MANAGER}", "--patch", json.dumps(body))
+                    outcomes[name] = f"ended the running operation of {', '.join(pinned)}; Argo CD syncs {revision}"
+                except RuntimeError as error:
+                    if "conflict" not in str(error).lower() and "modified" not in str(error).lower():
+                        raise
+                    waiting.append(name)
+        if not waiting or time.monotonic() >= deadline:
+            for name, outcome in sorted(outcomes.items()):
+                print(f"{name}: {outcome}")
+            for name in sorted(waiting):
+                print(f"{name}: the root has not yet given it {revision}")
+            return not waiting
+        time.sleep(5)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--candidate", help="candidate.json from a published candidate's Trove-Published-Candidate artifact")
@@ -215,6 +290,9 @@ def main() -> None:
         if uses_spec(application):
             if application.get("operation") or phase in ("Running", "Succeeded"):
                 print(f"Argo CD started a sync of {revision} with these digests.")
+                if not end_stale_children(revision, deadline):
+                    sys.exit(f"Not every child received {revision} within {arguments.wait_seconds} seconds; "
+                             "run the command again or check kubectl get applications -n argocd.")
                 return
             if phase in ("Failed", "Error") and not restarted:
                 # Argo CD does not retry a failed operation of the same source.

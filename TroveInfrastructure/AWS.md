@@ -344,7 +344,10 @@ The command reads the commit and the four index digests from the publication evi
 An automated sync keeps the source it started with, revision and annotations included, so the command then ends a running operation of the root whose source differs from the patched one, as `argocd app terminate-op` does, and waits until an operation with the patched source has started; it fails if none starts within `--wait-seconds`.
 The Argo CD values end any sync after six hours, which leaves a first deployment time for the zone delegation and the certificate and keeps a child whose resources stay unhealthy from holding an old revision indefinitely.
 Argo CD does not retry a failed sync of the same commit and digests, for example one that ran out of time or retries: fix the cause and run the command again with the same candidate; it starts a new sync and succeeds once a sync of the patched source runs or has succeeded.
-The command restarts only the root; start a new sync of a child whose sync of the current revision failed from the Argo CD interface or with `argocd app sync NAME`.
+A child Application that reads this repository keeps an older commit while its own sync waits on a resource that stays unhealthy, for example a broken database that the new commit repairs.
+After the root's sync has started, the command waits until the root has given each such child the new commit, ends a child's running sync of an older commit and prints what it did per child; Argo CD then syncs the child at the new commit.
+The deployment function may only read and patch `root-aws`, so an automatic deployment relies on the six-hour limit for such a child, and this command repairs a stuck child sooner.
+Start a new sync of a child whose sync of the current commit failed from the Argo CD interface or with `argocd app sync NAME`.
 `--revision` with `--server-digest`, `--web-digest`, `--fhir-validator-digest` and `--document-extractor-digest` replaces `--candidate`.
 Argo CD then synchronizes the root and its children; follow it with `kubectl get applications -n argocd`.
 Access Argo CD through a port forward to the `argocd-server` Service in the `argocd` namespace at `/argo`.
