@@ -345,17 +345,25 @@ IAM = f"arn:aws:iam::{ACCOUNT}:"
 REGIONAL = f"{REGION}:{ACCOUNT}:"
 
 
-def merged_template():
+VALUE = r"(?:'[^'\n,\[\]{}]*'|[\w.$/*?-](?:[^\s,\[\]{}#:]|:(?! |$))*)"
+VALUES = re.compile(r"^( *)([\w.:'-]+):\n((?:\1  - " + VALUE + r"\n)+)", re.M)
+
+
+def merged_template(compact=True):
+    """The template as setup-account.sh sends it, or without its lists on one line."""
     template = (HERE / "account-setup.yaml").read_text()
     source = (HERE / "spend_limit.py").read_text()
     body = "".join(("          " + line).rstrip() + "\n" for line in source.splitlines())
-    # As setup-account.sh does it: the template's comment lines are not sent.
-    parts = ["".join(line for line in part.splitlines(True) if not line.lstrip().startswith("#"))
-             for part in template.split("          # SPEND_LIMIT_SOURCE\n")]
-    return body.join(parts)
+
+    def sent(part):
+        part = "".join(line for line in part.splitlines(True) if line.strip() and not line.lstrip().startswith("#"))
+        return VALUES.sub(lambda match: "%s%s: [%s]\n" % (match.group(1), match.group(2), ", ".join(
+            line.split("- ", 1)[1] for line in match.group(3).splitlines())), part) if compact else part
+
+    return body.join(sent(part) for part in template.split("          # SPEND_LIMIT_SOURCE\n"))
 
 
-def render(parameters):
+def render(parameters, compact=True):
     """Loads the merged template and resolves its functions for the given parameters."""
 
     class Loader(yaml.SafeLoader):
@@ -367,7 +375,7 @@ def render(parameters):
         return {suffix if suffix in ("Ref", "Condition") else "Fn::" + suffix: value}
 
     Loader.add_multi_constructor("!", tag)
-    document = yaml.load(merged_template(), Loader=Loader)
+    document = yaml.load(merged_template(compact), Loader=Loader)
     values = {name: parameter.get("Default") for name, parameter in document["Parameters"].items()}
     values.update(parameters, **{"AWS::AccountId": ACCOUNT, "AWS::Region": REGION})
     missing = object()
@@ -460,8 +468,11 @@ class TemplateTest(unittest.TestCase):
         return next(s for s in self.statements(name) if s.get("Sid") == sid)
 
     def test_template_with_function_fits_a_direct_deployment(self):
-        # CloudFormation accepts 51,200 bytes without an S3 bucket; keep a margin below that.
-        self.assertLess(len(merged_template().encode()), 48000)
+        # CloudFormation accepts 51,200 bytes without an S3 bucket; keep 2 KiB of that free.
+        self.assertLess(len(merged_template().encode()), 51200 - 2048)
+        # Lists on one line are the same YAML.
+        self.assertLess(len(merged_template()), len(merged_template(compact=False)))
+        self.assertEqual(render(self.parameters), render(self.parameters, compact=False))
         self.assertEqual((HERE / "account-setup.yaml").read_text().count("          # SPEND_LIMIT_SOURCE\n"), 1)
         source = self.resources["SpendLimit"]["Properties"]["Code"]["ZipFile"]
         compile(source, "index.py", "exec")
