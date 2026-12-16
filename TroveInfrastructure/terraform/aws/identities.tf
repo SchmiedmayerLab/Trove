@@ -18,7 +18,8 @@ locals {
     }
     ebs-csi = {
       service_account = "kube-system:ebs-csi-controller-sa"
-      managed         = ["AmazonEBSCSIDriverPolicy"]
+      # This managed policy sits under the service-role path, unlike the others.
+      managed = ["service-role/AmazonEBSCSIDriverPolicy"]
     }
     load-balancer-controller = {
       service_account = "kube-system:aws-load-balancer-controller"
