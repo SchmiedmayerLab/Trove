@@ -70,7 +70,13 @@ The secret scan and the dependency vulnerability scan run on every change, and t
 [verification commands](https://github.com/SchmiedmayerLab/Trove/blob/main/AGENTS.md#verification) run the same checks locally.
 [Static Analysis](https://github.com/SchmiedmayerLab/Trove/blob/main/.github/workflows/static-analysis.yml) runs SwiftLint and Swift
 CodeQL, and [CodeQL](https://github.com/SchmiedmayerLab/Trove/blob/main/.github/workflows/codeql.yml) analyzes JavaScript,
-TypeScript, Python and the GitHub Actions workflows. The workflows and
+TypeScript, Python and the GitHub Actions workflows.
+Wolfi Runtime Refresh (`.github/workflows/wolfi-runtime-refresh.yml`) runs
+weekly. It moves the server and validator runtimes to the current Wolfi base and the
+validator packages to their newest builds on both architectures, without the Dependabot
+cooldown. It keeps one maintenance pull request open and dispatches the required checks on its protected, commit-addressed branch.
+Later runs reuse that pull request and start only checks that have yet to be dispatched.
+The workflows and
 [`.github/rulesets/main.json`](https://github.com/SchmiedmayerLab/Trove/blob/main/.github/rulesets/main.json) define the exact jobs,
 triggers and required checks.
 
