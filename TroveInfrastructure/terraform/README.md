@@ -10,6 +10,7 @@ Each directory provisions one cloud provider with that provider's resources dire
 
 | Directory | Provider | Guide |
 | --- | --- | --- |
+| [`aws`](aws) | Amazon EKS | [AWS deployment](../AWS.md) |
 | [`gke`](gke) | Google Kubernetes Engine | [Google Kubernetes Engine](../README.md#google-kubernetes-engine) |
 
 ## Shared Outputs

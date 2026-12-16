@@ -1,0 +1,54 @@
+#
+# This source file is part of the Trove open-source project
+#
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+#
+# SPDX-License-Identifier: MIT
+#
+
+variable "environment" {
+  description = "Environment name. Every name starts with trove-<environment>-, matching the account setup."
+  type        = string
+  default     = "dev"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9]{1,15}$", var.environment))
+    error_message = "The environment is 2 to 16 lowercase letters and digits, starting with a letter."
+  }
+}
+
+variable "region" {
+  description = "AWS region of every resource. The account setup permits one region."
+  type        = string
+  default     = "us-west-2"
+}
+
+variable "kubernetes_version" {
+  description = "EKS Kubernetes version. CloudNativePG image volumes need 1.35 or later."
+  type        = string
+  default     = "1.35"
+
+  validation {
+    condition = (
+      can(regex("^1\\.[0-9]+$", var.kubernetes_version)) &&
+      try(tonumber(split(".", var.kubernetes_version)[1]) >= 35, false)
+    )
+    error_message = "The Kubernetes version is 1.35 or later, written as major.minor."
+  }
+}
+
+variable "api_allowed_cidrs" {
+  description = "IPv4 ranges that reach the public Kubernetes API endpoint."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for cidr in var.api_allowed_cidrs : can(cidrnetmask(cidr)) && cidr != "0.0.0.0/0"])
+    error_message = "Each entry is an IPv4 CIDR block other than 0.0.0.0/0."
+  }
+
+  validation {
+    condition     = length(var.api_allowed_cidrs) > 0
+    error_message = "The public endpoint needs at least one allowed CIDR block."
+  }
+}

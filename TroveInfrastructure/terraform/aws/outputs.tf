@@ -1,0 +1,71 @@
+#
+# This source file is part of the Trove open-source project
+#
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+#
+# SPDX-License-Identifier: MIT
+#
+
+# Shared outputs, see ../README.md.
+
+output "cluster_name" {
+  description = "EKS cluster name."
+  value       = aws_eks_cluster.this.name
+}
+
+output "cluster_endpoint" {
+  description = "EKS Kubernetes API endpoint."
+  value       = aws_eks_cluster.this.endpoint
+}
+
+output "load_balancer_addresses" {
+  description = "Elastic IP addresses of the load balancer, in public subnet order."
+  value       = aws_eip.load_balancer[*].public_ip
+}
+
+output "credentials_command" {
+  description = "Writes the cluster credentials to the local kubeconfig."
+  value       = "aws eks update-kubeconfig --region ${var.region} --name ${aws_eks_cluster.this.name} --alias ${aws_eks_cluster.this.name}"
+}
+
+# AWS outputs for the site values in ../../AWS.md.
+
+output "region" {
+  description = "Region of the cluster, bucket and secrets."
+  value       = var.region
+}
+
+output "vpc_id" {
+  description = "VPC of the cluster, for the AWS Load Balancer Controller."
+  value       = aws_vpc.this.id
+}
+
+output "kubernetes_service_ip" {
+  description = "Address of the kubernetes.default Service."
+  value       = cidrhost(local.service_cidr, 1)
+}
+
+output "kubernetes_api_private_ips" {
+  description = "Private addresses of the EKS API in the cluster subnets. Empty until the first plan after the cluster exists."
+  value       = sort([for interface in data.aws_network_interface.api : interface.private_ip])
+}
+
+output "storage_endpoint_ips" {
+  description = "Private addresses of the S3 and STS interface endpoints."
+  value       = sort([for interface in data.aws_network_interface.storage_endpoint : interface.private_ip])
+}
+
+output "load_balancer_subnet_ids" {
+  description = "Public subnet IDs for the load balancer, in the order of the allocation IDs."
+  value       = aws_subnet.public[*].id
+}
+
+output "load_balancer_allocation_ids" {
+  description = "Elastic IP allocation IDs for the load balancer, in public subnet order."
+  value       = aws_eip.load_balancer[*].allocation_id
+}
+
+output "load_balancer_controller_role_arn" {
+  description = "Role of the AWS Load Balancer Controller service account."
+  value       = aws_iam_role.workload["load-balancer-controller"].arn
+}
