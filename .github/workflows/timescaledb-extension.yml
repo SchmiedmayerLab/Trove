@@ -140,7 +140,7 @@ jobs:
           set -euo pipefail
           environment="repos/$GITHUB_REPOSITORY/environments/image-publication"
           gh api "$environment" > "$RUNNER_TEMP/publication-environment.json"
-          gh api "$environment/deployment-branch-policies" > "$RUNNER_TEMP/publication-branches.json"
+          gh api "$environment/deployment-branch-policies?per_page=100" > "$RUNNER_TEMP/publication-branches.json"
           python3 -B scripts/release-artifact.py approval --name image-publication \
             --environment "$RUNNER_TEMP/publication-environment.json" \
             --branch-policies "$RUNNER_TEMP/publication-branches.json"

@@ -22,6 +22,8 @@ COMPONENTS = ("server", "web")
 ARCHITECTURES = ("amd64", "arm64")
 CANDIDATE_COMPONENTS = (*COMPONENTS, "timescaledb-oss")
 PUBLICATION_ENVIRONMENTS = ("candidate-publication", "image-publication")
+# Release tags for the extension; the repository's tag ruleset limits who may create them.
+EXTENSION_TAG_POLICY = "timescaledb-extension-*.*.*"
 EVIDENCE = ("result.json", "vulnerabilities.json", "sbom.cdx.json", "database.json")
 
 
@@ -211,14 +213,20 @@ def identified_reviewer(entry: object) -> bool:
     return (isinstance(identity, int) and not isinstance(identity, bool)) or (isinstance(name, str) and name.strip() != "")
 
 
-def exact_branches(path: Path | None) -> bool:
-    # A custom policy restricts publication only if every entry names one branch without a pattern.
+def restricting_policies(path: Path | None) -> bool:
+    # A custom policy restricts publication only if it is complete and every entry names one
+    # branch without a pattern or is the extension release tag pattern.
     if path is None:
         return False
-    policies = object_file(path).get("branch_policies")
-    return isinstance(policies, list) and len(policies) > 0 and all(
-        isinstance(policy, dict) and policy.get("type") == "branch" and isinstance(policy.get("name"), str)
-        and re.fullmatch(r"[A-Za-z0-9._/-]+", policy["name"]) is not None
+    listing = object_file(path)
+    policies = listing.get("branch_policies")
+    if not isinstance(policies, list) or len(policies) == 0 or type(listing.get("total_count")) is not int \
+            or listing["total_count"] != len(policies):
+        return False
+    return all(
+        isinstance(policy, dict) and isinstance(policy.get("name"), str) and (
+            (policy.get("type") == "branch" and re.fullmatch(r"[A-Za-z0-9._/-]+", policy["name"]) is not None)
+            or (policy.get("type") == "tag" and policy["name"] == EXTENSION_TAG_POLICY))
         for policy in policies
     )
 
@@ -238,9 +246,9 @@ def approval_environment(path: Path, name: str, branch_policies: Path | None = N
     policy = environment.get("deployment_branch_policy")
     if not isinstance(policy, dict) or not (
         policy.get("protected_branches") is True
-        or (policy.get("custom_branch_policies") is True and exact_branches(branch_policies))
+        or (policy.get("custom_branch_policies") is True and restricting_policies(branch_policies))
     ):
-        raise ValueError("Publication must be restricted to protected or named branches")
+        raise ValueError("Publication must be restricted to protected or named refs")
 
 
 def registry_result(plan: Path, directory: Path, components: tuple[str, ...] = COMPONENTS) -> dict[str, object]:

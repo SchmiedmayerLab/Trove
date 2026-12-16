@@ -311,7 +311,7 @@ class ReleaseArtifactTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 RELEASE.approval_environment(path, "candidate-publication")
 
-    def test_image_publication_requires_review_and_exact_branch_policies(self) -> None:
+    def test_image_publication_requires_review_and_exact_ref_policies(self) -> None:
         path = self.root / "environment.json"
         policies = self.root / "policies.json"
         environment = {"name": "image-publication",
@@ -319,24 +319,35 @@ class ReleaseArtifactTests(unittest.TestCase):
                        "protection_rules": [{"type": "required_reviewers",
                                              "reviewers": [{"type": "User", "reviewer": {"id": 1}}]}]}
         self.write(path, environment)
-        self.write(policies, {"branch_policies": [{"type": "branch", "name": "main"},
-                                                  {"type": "branch", "name": "deployment/revision-endpoint"}]})
+        accepted = [{"type": "branch", "name": "main"}, {"type": "branch", "name": "deployment/revision-endpoint"},
+                    {"type": "tag", "name": "timescaledb-extension-*.*.*"}]
+        self.write(policies, {"total_count": 3, "branch_policies": accepted})
         RELEASE.approval_environment(path, "image-publication", policies)
+        self.write(policies, {"total_count": 1, "branch_policies": accepted[2:]})
+        RELEASE.approval_environment(path, "image-publication", policies)
+        for count in (4, None, "3", True):
+            self.write(policies, {"total_count": count, "branch_policies": accepted})
+            with self.subTest(count=count), self.assertRaises(ValueError):
+                RELEASE.approval_environment(path, "image-publication", policies)
+        self.write(policies, {"total_count": 3, "branch_policies": accepted})
         with self.assertRaises(ValueError):
             RELEASE.approval_environment(path, "image-publication")
         with self.assertRaises(ValueError):
             RELEASE.approval_environment(path, "candidate-publication", policies)
         with self.assertRaises(ValueError):
             RELEASE.approval_environment(path, "other", policies)
-        for entries in ([], None, [None], [{"type": "tag", "name": "main"}], [{"type": "branch", "name": "*"}],
+        for entries in ([], None, [None], [{"type": "tag", "name": "main"}], [{"type": "tag", "name": "*"}],
+                        [{"type": "tag", "name": "timescaledb-extension-*"}], [{"type": "branch", "name": "*"}],
+                        [{"type": "branch", "name": "timescaledb-extension-*.*.*"}],
                         [{"type": "branch", "name": "release/*"}], [{"type": "branch", "name": "main"},
                                                                      {"type": "branch", "name": "[a-z]*"}],
                         [{"type": "branch"}]):
-            self.write(policies, {"branch_policies": entries})
+            self.write(policies, {"total_count": len(entries) if isinstance(entries, list) else 0,
+                                  "branch_policies": entries})
             with self.subTest(entries=entries), self.assertRaises(ValueError):
                 RELEASE.approval_environment(path, "image-publication", policies)
         self.write(path, {**environment, "protection_rules": []})
-        self.write(policies, {"branch_policies": [{"type": "branch", "name": "main"}]})
+        self.write(policies, {"total_count": 1, "branch_policies": [{"type": "branch", "name": "main"}]})
         with self.assertRaises(ValueError):
             RELEASE.approval_environment(path, "image-publication", policies)
 
