@@ -109,12 +109,15 @@ struct AuthMiddleware: ServerMiddleware {
             delegationID = identifier
         }
 
+        // Authority beyond the participant role requires a session from the configured identity provider.
+        // Live checks of administrators and grantors start from this context, so they are bound as well.
+        let bound = clientPolicy.isBound(sessionIdentityProvider: payload.identityProvider)
         return AuthContext(
             issuer: payload.iss.value,
             subject: payload.sub.value,
             email: payload.email,
-            roles: payload.roles,
-            groups: payload.groups ?? [],
+            roles: bound ? payload.roles : payload.roles.filter { $0 == participantRole },
+            groups: bound ? (payload.groups ?? []) : [],
             researcherRole: researcherRole,
             participantRole: participantRole,
             auditConfiguration: auditConfiguration,

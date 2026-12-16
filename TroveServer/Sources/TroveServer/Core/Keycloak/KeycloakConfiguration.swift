@@ -39,7 +39,8 @@ public struct KeycloakConfiguration: Sendable {
         self.participantRole = Environment.Keycloak.participantRole
         self.clientPolicy = .configured(
             dashboardClientID: Environment.get("VITE_KEYCLOAK_CLIENT_ID") ?? KeycloakClientPolicy.defaultDashboardClientID,
-            development: Environment.appEnvironment == .development
+            development: Environment.appEnvironment == .development,
+            identityProvider: Environment.get("KEYCLOAK_IDENTITY_PROVIDER")
         )
     }
 

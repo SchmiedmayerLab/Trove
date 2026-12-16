@@ -21,8 +21,17 @@ struct KeycloakClientPolicy: Sendable {
 
     let clients: [String: Access]
     let dashboardClientID: String
+    /// With an identity provider, only a session that signed in through it holds researcher, team
+    /// and administrator authority. Other sessions keep the participant role alone.
+    let identityProvider: String?
 
-    static func configured(dashboardClientID: String = defaultDashboardClientID, development: Bool = false) -> Self {
+    static func configured(
+        dashboardClientID: String = defaultDashboardClientID, development: Bool = false, identityProvider: String? = nil
+    ) -> Self {
+        precondition(
+            identityProvider.map { !$0.isEmpty && !$0.contains(where: { $0.isWhitespace }) } ?? true,
+            "KEYCLOAK_IDENTITY_PROVIDER must name the alias of the identity provider"
+        )
         var clients: [String: Access] = [
             "trove-app": .interactive, "trove-cli": .interactive, "trove-draft-editor": .delegatedDraft
         ]
@@ -33,8 +42,9 @@ struct KeycloakClientPolicy: Sendable {
             "VITE_KEYCLOAK_CLIENT_ID must name a distinct dashboard client"
         )
         clients[dashboardClientID] = .interactive
-        return Self(clients: clients, dashboardClientID: dashboardClientID)
+        return Self(clients: clients, dashboardClientID: dashboardClientID, identityProvider: identityProvider)
     }
+
 
     /// Deny by default, including new operations and tokens carrying unrelated roles.
     static func draftPermission(for operationID: String) -> DraftPermission? {
@@ -74,5 +84,13 @@ struct KeycloakClientPolicy: Sendable {
 
     func permitsDelegation(to clientID: String) -> Bool {
         clients[clientID] == .delegatedDraft
+    }
+
+    /// Whether the session that a token belongs to signed in through the configured identity provider.
+    func isBound(sessionIdentityProvider: String?) -> Bool {
+        guard let identityProvider else {
+            return true
+        }
+        return sessionIdentityProvider.map { $0.utf8.elementsEqual(identityProvider.utf8) } ?? false
     }
 }
