@@ -27,6 +27,9 @@ IDENTITY = "sha256:" + "7" * 64
 # Keeps the root Application in a JSON file. Standing in for the controller, a
 # spec patch starts an operation with the patched source when "start_on_spec" is
 # set, and a terminating status patch does so when "start_on_terminate" is set.
+# Child Applications in "children" are listed by selector; the root gives them
+# the revision in "child_revision" from the list call "children_updated_after" on,
+# and a terminated child operation ends as Failed.
 FAKE_KUBECTL = textwrap.dedent("""\
     #!{python}
     import copy, json, os, sys
@@ -44,8 +47,25 @@ FAKE_KUBECTL = textwrap.dedent("""\
     if state.get("fail"):
         print(state["fail"], file=sys.stderr)
         sys.exit(1)
-    if sys.argv[1] == "get":
+    children = state.setdefault("children", {{}})
+    if sys.argv[1:3] == ["get", "applications"]:
+        state["lists"] = state.get("lists", 0) + 1
+        if state["lists"] > state.get("children_updated_after", 0):
+            for child in children.values():
+                for source in child["spec"].get("sources") or [child["spec"]["source"]]:
+                    if source["repoURL"] == "https://github.com/SchmiedmayerLab/Trove.git":
+                        source["targetRevision"] = state["child_revision"]
+        print(json.dumps({{"items": list(children.values())}}))
+        json.dump(state, open(path, "w"))
+    elif sys.argv[1] == "get":
         print(json.dumps(state["app"]))
+    elif sys.argv[3] in children:
+        child = children[sys.argv[3]]
+        body = json.loads(sys.argv[sys.argv.index("--patch") + 1])
+        assert body["metadata"]["resourceVersion"] == child["metadata"]["resourceVersion"]
+        child.pop("operation")
+        child["status"]["operationState"]["phase"] = "Failed"
+        json.dump(state, open(path, "w"))
     else:
         body = json.loads(sys.argv[sys.argv.index("--patch") + 1])
         merge(state["app"], body)
@@ -78,6 +98,11 @@ def application(revision="1" * 40, running=None):
     return app
 
 
+def root_calls(calls):
+    """The calls on root-aws, without the listing of its children."""
+    return [call for call in calls if call[:2] != ["get", "applications"]]
+
+
 def arguments(**overrides):
     values = {"revision": REVISION, **{f"{name}-digest": value for name, value in DIGESTS.items()},
               "fhir-validator-identity": IDENTITY, **overrides}
@@ -107,7 +132,7 @@ class SetRevisionTests(unittest.TestCase):
         self.assertIn(f"Argo CD started a sync of {REVISION}", result.stdout)
         get, patch = calls[:2]
         self.assertEqual(get[:5], ["get", "application", "root-aws", "--namespace", "argocd"])
-        self.assertEqual([call[0] for call in calls[2:]], ["get", "get"])
+        self.assertEqual([call[0] for call in root_calls(calls)[2:]], ["get", "get"])
         self.assertEqual(patch[:7], ["patch", "application", "root-aws", "--namespace", "argocd", "--type", "merge"])
         self.assertIn("--field-manager=trove-deployment", patch)
         body = json.loads(patch[patch.index("--patch") + 1])
@@ -143,7 +168,7 @@ class SetRevisionTests(unittest.TestCase):
             "app": application(REVISION, running=running), "start_on_terminate": True})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Terminated the running operation", result.stdout)
-        self.assertEqual([call[0] for call in calls], ["get", "patch", "get", "patch", "get"])
+        self.assertEqual([call[0] for call in root_calls(calls)], ["get", "patch", "get", "patch", "get"])
 
         # Not terminated, an operation with the old digests is no success.
         result, _ = self.run_script(*arguments(), "--wait-seconds", "0", state={
@@ -158,7 +183,7 @@ class SetRevisionTests(unittest.TestCase):
         result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={
             "app": application(REVISION, running=wanted)})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([call[0] for call in calls], ["get", "patch", "get", "get"])
+        self.assertEqual([call[0] for call in root_calls(calls)], ["get", "patch", "get", "get"])
 
     def wanted(self):
         source_ = source(REVISION, identity=IDENTITY)
@@ -175,7 +200,7 @@ class SetRevisionTests(unittest.TestCase):
         result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={"app": app})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Started a new sync", result.stdout)
-        self.assertEqual([call[0] for call in calls], ["get", "patch", "get", "get", "patch", "get"])
+        self.assertEqual([call[0] for call in root_calls(calls)], ["get", "patch", "get", "get", "patch", "get"])
         start = json.loads(calls[4][calls[4].index("--patch") + 1])
         self.assertEqual(start, {"metadata": {"resourceVersion": "7"}, "operation": {
             "sync": {"source": self.wanted(), "prune": True, "syncOptions": ["ServerSideApply=true"]},
@@ -185,7 +210,7 @@ class SetRevisionTests(unittest.TestCase):
         app["status"]["operationState"]["phase"] = "Succeeded"
         result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={"app": app})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([call[0] for call in calls], ["get", "patch", "get", "get"])
+        self.assertEqual([call[0] for call in root_calls(calls)], ["get", "patch", "get", "get"])
 
     def test_keeps_an_operation_whose_source_matches_or_is_unknown(self):
         # Argo CD's copy drops empty values that the stored spec may hold.
@@ -196,7 +221,7 @@ class SetRevisionTests(unittest.TestCase):
         app["status"]["operationState"] = {"phase": "Running", "operation": app["operation"]}
         result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={"app": app})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([call[0] for call in calls], ["get", "patch", "get", "get"])
+        self.assertEqual([call[0] for call in root_calls(calls)], ["get", "patch", "get", "get"])
 
         # A manual sync names no source in the operation; its sync result shows it uses the spec.
         app = application(REVISION)
@@ -206,7 +231,7 @@ class SetRevisionTests(unittest.TestCase):
                                            "syncResult": {"source": self.wanted()}}
         result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={"app": app})
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual([call[0] for call in calls], ["get", "patch", "get", "get"])
+        self.assertEqual([call[0] for call in root_calls(calls)], ["get", "patch", "get", "get"])
 
         # A manual sync of another commit is stale although its sync result names the spec's source.
         app["operation"] = {"sync": {"revision": "1" * 40}}
@@ -221,7 +246,56 @@ class SetRevisionTests(unittest.TestCase):
         app["status"]["operationState"].pop("syncResult")
         result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={"app": app})
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual([call[0] for call in calls], ["get", "patch", "get", "get"])
+        self.assertEqual([call[0] for call in root_calls(calls)], ["get", "patch", "get", "get"])
+
+    def child(self, name, pinned, multiple=False, operation=True):
+        repository = {"repoURL": "https://github.com/SchmiedmayerLab/Trove.git", "path": f"TroveInfrastructure/{name}",
+                      "targetRevision": "1" * 40}
+        chart = {"repoURL": "https://traefik.github.io/charts", "chart": "traefik", "targetRevision": "42.4.0"}
+        spec = {"sources": [chart, repository]} if multiple else {"source": repository}
+        app = {"metadata": {"name": name, "resourceVersion": "3"}, "spec": spec, "status": {}}
+        if operation:
+            sync = {}
+            if pinned:
+                pinned_sources = [{**chart}, {**repository, "targetRevision": pinned}]
+                sync = {"sources": pinned_sources} if multiple else {"source": pinned_sources[1]}
+            app["operation"] = {"sync": sync}
+            app["status"]["operationState"] = {"phase": "Running", "operation": app["operation"]}
+        return app
+
+    def run_with_children(self, children, wait="0", **state):
+        return self.run_script(*arguments(), "--wait-seconds", wait, state={
+            "app": application(), "start_on_spec": True, "child_revision": REVISION,
+            "children": {child["metadata"]["name"]: child for child in children}, **state})
+
+    def test_ends_stale_child_operations_once_the_root_gives_the_children_the_new_revision(self):
+        children = [self.child("infrastructure", "1" * 40), self.child("traefik", "1" * 40, multiple=True),
+                    self.child("apps", REVISION), self.child("unknown", None), self.child("idle", None, operation=False)]
+        result, calls = self.run_with_children(children)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        ended = [call[2] for call in calls if call[0] == "patch" and call[2] != "root-aws"]
+        self.assertEqual(sorted(ended), ["infrastructure", "traefik"])
+        self.assertIn(f"infrastructure: ended the running operation of {'1' * 40}; Argo CD syncs {REVISION}", result.stdout)
+        self.assertIn(f"apps: left alone: the running operation uses {REVISION}", result.stdout)
+        self.assertIn("unknown: left alone: the running operation names no source", result.stdout)
+        self.assertIn("idle: no running operation", result.stdout)
+        selector = next(call for call in calls if call[:2] == ["get", "applications"])
+        self.assertEqual(selector[selector.index("--selector") + 1],
+                         "troveplatform.org/revision-source in (single,multiple)")
+
+    def test_judges_a_child_only_after_the_root_has_updated_it_and_within_the_wait(self):
+        # The root has not yet given the child the new revision: its operation is not ended.
+        result, calls = self.run_with_children([self.child("infrastructure", "1" * 40)], children_updated_after=99)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"infrastructure: the root has not yet given it {REVISION}", result.stdout)
+        self.assertFalse([call for call in calls if call[0] == "patch" and call[2] == "infrastructure"])
+
+        # Once the root updates it, the stale operation is ended.
+        result, calls = self.run_with_children([self.child("infrastructure", "1" * 40)], wait="30",
+                                               children_updated_after=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len([call for call in calls if call[:2] == ["get", "applications"]]), 2)
+        self.assertTrue([call for call in calls if call[0] == "patch" and call[2] == "infrastructure"])
 
     def test_names_the_placeholder_digest(self):
         result, calls = self.run_script(*arguments(**{"web-digest": ZERO}))
