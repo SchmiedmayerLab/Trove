@@ -127,7 +127,8 @@ class CIPathTests(unittest.TestCase):
                     for runner in job.get("strategy", {}).get("matrix", {}).get("include", []):
                         self.assertTrue(runner["runner"].startswith("ubuntu-"))
                     checkouts = [step for step in job["steps"] if step.get("uses", "").startswith("actions/checkout@")]
-                    self.assertEqual([step["with"]["ref"] for step in checkouts], ["${{ inputs.revision }}"])
+                    self.assertEqual([step["with"] for step in checkouts],
+                                     [{"ref": "${{ inputs.revision }}", "persist-credentials": False}])
         for name in ("ios", "ios-ui"):
             self.assertEqual(jobs[name]["if"], f"needs.changes.outputs.{name.replace('-', '_')} == 'true'")
         self.assertTrue(" ".join(jobs["api-macos"]["if"].split()).startswith("!inputs.revision && "))
