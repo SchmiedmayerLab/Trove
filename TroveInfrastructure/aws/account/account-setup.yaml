@@ -8,7 +8,7 @@
 
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
-  Trove account setup for one environment: operator user, deployment role with
+  Trove account setup for one environment: operator user, provisioning role with
   guardrails, GitHub deployment role, budgets, staged spend limit and cost
   anomaly alerts. Deployed by setup-account.sh, which inserts spend_limit.py as
   the function source. Deleting the stack removes everything it created except
@@ -34,7 +34,7 @@ Parameters:
   SourceCidr:
     Type: String
     Default: ''
-    Description: Address range the deployment role may be assumed from. Empty for any.
+    Description: Address range the provisioning role may be assumed from. Empty for any.
   DnsZone:
     Type: String
     Default: ''
@@ -125,11 +125,11 @@ Resources:
         - !Ref DeployerAccess
 
   # The services a Trove deployment uses, and the guardrails. Attached to the
-  # deployment role and required as the permission boundary of every role the
-  # deployment role creates, so those roles, including the role of the deploy
+  # provisioning role and required as the permission boundary of every role the
+  # provisioning role creates, so those roles, including the role of the deploy
   # function and the roles of workloads in the cluster, can never do more than
   # this. It allows no IAM changes and no Lambda, and it denies assuming a
-  # role, so neither the deployment role nor a role it created can move on to
+  # role, so neither the provisioning role nor a role it created can move on to
   # another role. Workloads receive their roles through the cluster's identity
   # provider, which this does not affect.
   #
@@ -138,7 +138,7 @@ Resources:
   # principal outside the account may assume. That principal can then do what
   # this policy allows: use the listed services in the one region. It cannot
   # change IAM, touch what the stack created, or lift a spend stop for the
-  # deployment role.
+  # provisioning role.
   Boundary:
     Type: AWS::IAM::ManagedPolicy
     Properties:
@@ -432,7 +432,7 @@ Resources:
                   - '*.??xlarge'
                   - '*.???xlarge'
 
-  # What only the deployment role may do, on top of the boundary: manage roles
+  # What only the provisioning role may do, on top of the boundary: manage roles
   # and policies named trove-<environment>-, cluster identity providers, and
   # the one function that GitHub invokes. IAM cannot restrict the trust policy
   # of a role, so such a role can name any principal; the boundary limits what
@@ -544,7 +544,7 @@ Resources:
             Condition:
               StringLike:
                 ssm:resourceTag/aws:ssmmessages:session-id: '${aws:userid}'
-          # The function runs with a role the deployment role passes to it,
+          # The function runs with a role the provisioning role passes to it,
           # which can only be a role that carries the boundary. No permission
           # to let other principals invoke it or on any other function, and
           # none to change its concurrency: the function's OpenTofu resource
@@ -565,7 +565,7 @@ Resources:
               - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:trove-${Environment}-deploy
               - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:trove-${Environment}-deploy:*
 
-  # Attached to the deployment role by the spend limit function. Reading and
+  # Attached to the provisioning role by the spend limit function. Reading and
   # removing stay possible, so a deployment can still be inspected and
   # destroyed. The actions that are not reads or removals are what a destroy
   # with OpenTofu calls: s3:PutObject for its state, the S3 bucket settings

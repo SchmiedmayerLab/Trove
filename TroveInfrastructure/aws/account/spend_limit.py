@@ -7,7 +7,7 @@
 Triggered by AWS Budgets through two SNS topics, one per stage, in the region
 the function runs in.
 
-Stage 1 attaches the stop policy to the deployment role, sets the reserved
+Stage 1 attaches the stop policy to the provisioning role, sets the reserved
 concurrency of the deploy function to zero, sets every EKS managed
 node group and every other Auto Scaling group to zero, and stops the remaining
 running EC2 instances. Stage 2 does the same and then deletes NAT gateways,

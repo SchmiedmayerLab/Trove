@@ -6,7 +6,7 @@
 #
 # SPDX-License-Identifier: MIT
 #
-# Runs one command as the deployment role: ./aws-operator.sh COMMAND [ARGUMENT ...]
+# Runs one command as the provisioning role: ./aws-operator.sh COMMAND [ARGUMENT ...]
 # The environment is taken from TROVE_ENVIRONMENT (default dev).
 #
 # Reads the operator's access key from the Keychain, assumes the role for one
@@ -45,6 +45,6 @@ IFS=$'\n' read -r -d '' AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKE
     --role-arn "$ROLE_ARN" --role-session-name "$USER_NAME" --duration-seconds 3600 \
     --query 'Credentials.[AccessKeyId, SecretAccessKey, SessionToken]' --output text | tr '\t' '\n') || true
 unset KEY_ID KEY_SECRET
-[ -n "$AWS_SESSION_TOKEN" ] || { echo "The deployment role could not be assumed." >&2; exit 1; }
+[ -n "$AWS_SESSION_TOKEN" ] || { echo "The provisioning role could not be assumed." >&2; exit 1; }
 export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
 exec "$@"

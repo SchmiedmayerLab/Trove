@@ -953,7 +953,7 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual((self.work / "keychain/trove-aws-transfer-key").read_text(), stored)
         shown = self.setup("--alert-email", "a@example.org", answer="n\n")
         self.assertIn("Stopped; nothing changed.", shown.stdout)
-        self.assertIn(f"Transfer key:      {fingerprint}\n", shown.stdout)
+        self.assertIn(f"Transfer key:           {fingerprint}\n", shown.stdout)
         self.assertIn(fingerprint, second.stdout)
 
     def test_transfer_key_that_the_keychain_garbles_is_removed(self):
@@ -1089,8 +1089,8 @@ class ScriptTest(unittest.TestCase):
         kept = self.setup("--alert-email", "a@example.org", BUCKETS=bucket)
         self.assertEqual(kept.returncode, 0, kept.stderr)
         self.assertEqual(self.parameters()["StateBucketExists"], "true")
-        self.assertIn(f"State bucket:      {bucket}, the existing bucket is used", kept.stdout)
-        self.assertIn(f"State bucket:     {bucket}, for the OpenTofu S3 backend", kept.stdout)
+        self.assertIn(f"State bucket:           {bucket}, the existing bucket is used", kept.stdout)
+        self.assertIn(f"State bucket:           {bucket}, for the OpenTofu S3 backend", kept.stdout)
         # A bucket the stack holds stays with the stack.
         (self.work / "run/trove-dev-aws-credentials.pem").unlink()
         stack = json.dumps({"Stacks": [{"StackStatus": "UPDATE_COMPLETE", "Parameters": [
@@ -1201,7 +1201,7 @@ class ScriptTest(unittest.TestCase):
         common = dict(STACK_JSON=stack, ROLES="trove-dev-deployer")
         kept = self.setup(OLD_KEYS="AKIAOLD", **common)
         self.assertEqual(kept.returncode, 0, kept.stderr)
-        self.assertIn("Transfer key:      not given\n", kept.stdout)
+        self.assertIn("Transfer key:           not given\n", kept.stdout)
         self.assertIn("already has an access key", kept.stdout)
         rotated = self.setup("--new-key", OLD_KEYS="AKIAOLD", **common)
         self.assertIn("--transfer-certificate FILE", rotated.stderr)

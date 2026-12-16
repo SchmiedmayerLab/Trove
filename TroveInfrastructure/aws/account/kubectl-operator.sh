@@ -6,7 +6,7 @@
 #
 # SPDX-License-Identifier: MIT
 #
-# Runs a command (kubectl, helm ...) as the deployment role against the cluster
+# Runs a command (kubectl, helm ...) as the provisioning role against the cluster
 # of a kubeconfig: ./kubectl-operator.sh KUBECONFIG kubectl get nodes
 # The kubeconfig holds no credential. Its user runs `aws eks get-token`, which
 # makes the token from the temporary credentials in the environment. Write it with

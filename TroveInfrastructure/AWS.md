@@ -26,23 +26,23 @@ Every name starts with `trove-ENVIRONMENT-`.
 
 | Identity | Access |
 | --- | --- |
-| `-operator` IAM user | Can only assume the deployment role. The setup script creates its access key outside the stack and encrypts it for the operator. |
-| `-deployer` role | Provisions and operates the deployment in one-hour sessions, limited to the chosen region and the services the deployment uses. IAM, STS, Route 53, Budgets and Cost Explorer are exempt from the region limit. Roles it creates must carry the boundary. It cannot change its own permissions, the resources of the stack or the budget controls. `--source-cidr` limits the addresses it can be assumed from. |
-| `-boundary` policy | Permission boundary of every role the deployment role creates. |
-| `-github-deploy` role | Assumed through OpenID Connect by GitHub Actions jobs of `--github-repository` that run in the GitHub environment named like the environment. It can only invoke the function `-deploy`. |
+| `-operator` IAM user | Can only assume the provisioning role. The setup script creates its access key outside the stack and encrypts it for the operator. |
+| `-deployer` provisioning role | Provisions and operates the deployment in one-hour sessions, limited to the chosen region and the services the deployment uses. IAM, STS, Route 53, Budgets and Cost Explorer are exempt from the region limit. Roles it creates must carry the boundary. It cannot change its own permissions, the resources of the stack or the budget controls. `--source-cidr` limits the addresses it can be assumed from. |
+| `-boundary` policy | Permission boundary of every role the provisioning role creates. |
+| `-github-deploy` GitHub deployment role | Assumed through OpenID Connect by GitHub Actions jobs of `--github-repository` that run in the GitHub environment named like the environment. It can only invoke the function `-deploy`. |
 
-Store the ARN of the GitHub role as a secret of that GitHub environment, which keeps the account number out of public logs.
+Store the ARN of the GitHub deployment role as a secret of that GitHub environment, which keeps the account number out of public logs.
 Protect the GitHub environment with a branch rule or required reviewers: any workflow in the repository that names an unprotected environment obtains the role.
-OpenTofu creates the deploy function with the deployment role.
+OpenTofu creates the deploy function with the provisioning role.
 Its resource must not set a reserved concurrency, because the spend limit uses it to block the function.
 
 With `--dns-zone`, the stack creates a public Route 53 hosted zone of that name or uses the existing one, and the script prints its name servers for the delegation by the parent zone's administrators.
 The zone is kept when the stack is deleted, so its name servers stay the same across rebuilds.
-The deployment role can change only records in it.
+The provisioning role can change only records in it.
 The stack also creates the OpenTofu state bucket `trove-ENVIRONMENT-tofu-state-ACCOUNT` for the S3 backend with lock files.
 It is versioned and encrypted, blocks public access, and is kept when the stack is deleted; a later setup uses it again.
 Its bucket policy refuses connections without TLS and leaves deleting the bucket and changing its policy, versioning, encryption, lifecycle and public access to the account administrators.
-The deployment role reads, writes and deletes state objects, also during a spend stop.
+The provisioning role reads, writes and deletes state objects, also during a spend stop.
 
 ### Budget Controls
 
@@ -56,7 +56,7 @@ Two stages on actual spend run the function `trove-ENVIRONMENT-spend-limit` in t
 
 | Stage | Threshold | Action | Keeps billing |
 | --- | --- | --- | --- |
-| 1 | 80 percent | EKS managed node groups and Auto Scaling groups scale to zero and other running instances stop. The stop policy limits the deployment role to reading and removing, and the deploy function's reserved concurrency is set to zero. | EKS control plane, NAT gateways, load balancers, interface endpoints, Elastic IPs, EBS volumes, buckets, secrets and the hosted zone. |
+| 1 | 80 percent | EKS managed node groups and Auto Scaling groups scale to zero and other running instances stop. The stop policy limits the provisioning role to reading and removing, and the deploy function's reserved concurrency is set to zero. | EKS control plane, NAT gateways, load balancers, interface endpoints, Elastic IPs, EBS volumes, buckets, secrets and the hosted zone. |
 | 2 | 90 percent | Stage 1, then NAT gateways, load balancers and interface endpoints are deleted and unassociated Elastic IPs are released. | EKS control plane, EBS volumes, buckets, secrets and the hosted zone. |
 
 Neither stage deletes clusters, volumes, snapshots, buckets, secrets or hosted zones; data on the nodes themselves is lost.
@@ -66,7 +66,7 @@ When a stage is reached early in a month, the remaining resources keep billing u
 
 Each run sends a report to the alert address once the address has confirmed its subscription.
 A report marked incomplete names what is still running.
-The deployment role cannot change the budgets, the alerts or the function.
+The provisioning role cannot change the budgets, the alerts or the function.
 
 To recover, an account administrator runs `setup-account.sh` again with `--resume` or a higher `--budget`.
 This detaches the stop policy and unblocks the deploy function; the operator then scales the node groups up.
@@ -100,7 +100,7 @@ A real run uses `{"stage": 1}` or `{"stage": 2}` with `--invocation-type Event`,
    The run writes `trove-ENVIRONMENT-aws-credentials.pem`, which only the transfer key can decrypt; send it to the operator.
    Request the delegation to the printed name servers and confirm the subscription email at the alert address.
 3. On the operator Mac, `./import-credentials.sh trove-ENVIRONMENT-aws-credentials.pem` stores the access key in the Keychain as `trove-ENVIRONMENT-aws-operator-key`.
-   `./verify-credentials.sh` assumes the deployment role, reads the account and confirms that two calls are refused.
+   `./verify-credentials.sh` assumes the provisioning role, reads the account and confirms that two calls are refused.
 4. The administrator rehearses the spend limit with the dry run.
    A real stage 1 while nothing is deployed, lifted with `--resume`, confirms the function's permissions and the report email.
 
@@ -108,7 +108,7 @@ A real run uses `{"stage": 1}` or `{"stage": 2}` with `--invocation-type Event`,
 
 ### Operator Access
 
-[`aws-operator.sh`](aws/account/aws-operator.sh) runs one command with one-hour credentials of the deployment role in its environment.
+[`aws-operator.sh`](aws/account/aws-operator.sh) runs one command with one-hour credentials of the provisioning role in its environment.
 It ignores the caller's AWS configuration, credentials files and `AWS_` variables except `AWS_CA_BUNDLE`.
 [`tofu-operator.sh`](aws/account/tofu-operator.sh) and [`kubectl-operator.sh`](aws/account/kubectl-operator.sh) run OpenTofu, kubectl or Helm through it, for example `./tofu-operator.sh DIRECTORY plan` or `./kubectl-operator.sh KUBECONFIG kubectl get nodes`.
 The operator scripts use the environment `dev` unless `TROVE_ENVIRONMENT` names another one.
@@ -116,16 +116,16 @@ The operator scripts use the environment `dev` unless `TROVE_ENVIRONMENT` names 
 ### Limits
 
 - IAM cannot restrict the instance types of an EKS managed node group, or spot capacity that a node group or Auto Scaling group launches. The account's service quotas and the spend limit bound them.
-- IAM cannot restrict the trust policy of a role. The deployment role can create a role that another principal may assume; the boundary limits what that role can do.
-- The stop binds the deployment role. Roles it created carry the boundary and are not stopped.
-- The deployment role can start Session Manager port forwarding to instances in the region. Such a session can reach instance metadata and the credentials of instance roles.
+- IAM cannot restrict the trust policy of a role. The provisioning role can create a role that another principal may assume; the boundary limits what that role can do.
+- The stop binds the provisioning role. Roles it created carry the boundary and are not stopped.
+- The provisioning role can start Session Manager port forwarding to instances in the region. Such a session can reach instance metadata and the credentials of instance roles.
 - A cluster autoscaler that still runs can scale a node group up again within its maximum.
 - After a stage, controllers in the cluster no longer run. Finalizers of load balancer Services and volume claims cannot complete, so `tofu destroy` may need the node groups scaled up first, which needs `--resume`.
 
 ### Removal
 
 1. Destroy the deployment with OpenTofu. Resources and roles it created are not part of the stack.
-2. The administrator detaches `trove-ENVIRONMENT-spend-stop` from the deployment role if the spend limit acted, deletes the operator's access keys and deletes the stack.
+2. The administrator detaches `trove-ENVIRONMENT-spend-stop` from the provisioning role if the spend limit acted, deletes the operator's access keys and deletes the stack.
    The hosted zone stays with its records and delegation, and a later setup with the same `--dns-zone` uses it again.
 3. On the operator Mac, delete the Keychain item `trove-ENVIRONMENT-aws-operator-key`, and `trove-aws-transfer-key` once no environment needs it.
 
