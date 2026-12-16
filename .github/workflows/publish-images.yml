@@ -15,7 +15,7 @@ jobs:
       vars.TROVE_CANDIDATE_PUBLICATION_ENABLED == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    environment: candidate-publication
+    environment: image-publication
     permissions:
       contents: read
       actions: read
@@ -29,7 +29,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/environments/candidate-publication" > "$RUNNER_TEMP/publication-environment.json"
+          gh api "repos/$GITHUB_REPOSITORY/environments/image-publication" > "$RUNNER_TEMP/publication-environment.json"
           python3 -B scripts/release-artifact.py approval --environment "$RUNNER_TEMP/publication-environment.json"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -59,8 +59,8 @@ jobs:
           plan="$RUNNER_TEMP/publication-plan.json"
           tag="$(jq -r .tag "$plan")"
           mkdir "$RUNNER_TEMP/registry-evidence"
-          for component in server web; do
-            repository="ghcr.io/schmiedmayerlab/trove-$component"
+          for component in $(jq -r '.images | keys[]' "$plan"); do
+            repository="$(jq -r --arg c "$component" '.repositories[$c]' "$plan")"
             for architecture in amd64 arm64; do
               identity="$(jq -r --arg c "$component" --arg a "$architecture" '.images[$c][$a]' "$plan")"
               docker image load --input "$RUNNER_TEMP/candidates/$architecture/$component/image.tar"

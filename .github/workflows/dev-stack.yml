@@ -32,6 +32,7 @@ jobs:
     env:
       COMPOSE_FILE: docker-compose.yml:../validator/compose.yaml:../authoring/compose.yaml
       AUTHORING_WORKER_IMAGE: trove-authoring-worker:ci
+      SOURCE_REVISION: ${{ github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,8 +54,6 @@ jobs:
       # Dockerfiles the deployment uses keeps the local stack and production in step,
       # and means this job fails if either Dockerfile breaks.
       - name: Build the server and web images
-        env:
-          SOURCE_REVISION: ${{ github.sha }}
         run: |
           set -euo pipefail
           docker build --provenance=mode=max --sbom=true --label "org.opencontainers.image.revision=$SOURCE_REVISION" \
@@ -78,6 +77,7 @@ jobs:
           # Only the runtime base needs the network; the validator build adds verified assets offline.
           docker build -t trove-fhir-validator-runtime:ci TroveInfrastructure/validator/runtime
           docker build --network=none --build-arg RUNTIME_IMAGE=trove-fhir-validator-runtime:ci \
+            --provenance=mode=max --sbom=true --label "org.opencontainers.image.revision=$SOURCE_REVISION" \
             -t trove-fhir-validator:ci "$RUNNER_TEMP/validator-context"
           echo "FHIR_VALIDATOR_IMAGE=$(docker image inspect trove-fhir-validator:ci --format '{{.Id}}')" >> "$GITHUB_ENV"
           echo "FHIR_VALIDATOR_IDENTITY=sha256:$(sha256sum "$manifest" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
@@ -193,9 +193,12 @@ jobs:
           TARGET_ARCHITECTURE: ${{ matrix.architecture }}
         run: |
           set -euo pipefail
-          for component in server web; do
-            python3 -B scripts/release-artifact.py package --component "$component" \
-              --architecture "$TARGET_ARCHITECTURE" --image "ghcr.io/schmiedmayerlab/trove-$component:main" \
+          for component in server web validator authoring; do
+            image="ghcr.io/schmiedmayerlab/trove-$component:main"
+            if [ "$component" = validator ]; then image=trove-fhir-validator:ci; fi
+            if [ "$component" = authoring ]; then image="$AUTHORING_WORKER_IMAGE"; fi
+            python3 -B scripts/release-artifact.py package --source "$GITHUB_WORKSPACE" --revision "$SOURCE_REVISION" \
+              --component "$component" --architecture "$TARGET_ARCHITECTURE" --image "$image" \
               --scans "$RUNNER_TEMP/trove-image-scans/$component" --output "$RUNNER_TEMP/trove-candidates/$component"
           done
       - name: Retain tested image candidates
