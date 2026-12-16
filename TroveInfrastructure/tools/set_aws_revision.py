@@ -14,6 +14,23 @@ evidence of a candidate:
       --candidate Trove-Published-Candidate/candidate.json
 
 or with --revision and the four --*-digest options in its place.
+
+An automated sync keeps the source it started with, and while it runs Argo CD
+does not start a sync of a changed spec. After the patch, the command therefore
+ends a running operation of the root that uses another revision, the way
+`argocd app terminate-op` does, and waits until a sync of the new revision has
+started. The deployment function performs the same calls:
+
+1. GET the Application; note .operation.sync.revision and
+   .status.operationState.phase.
+2. Merge-patch spec.source.targetRevision and the five annotations.
+3. If .operation exists, the phase is Running and .operation.sync.revision is
+   not the new revision: merge-patch status.operationState.phase to
+   Terminating, with metadata.resourceVersion from a fresh GET so a concurrent
+   change fails with a conflict and is retried. The Application CRD has no
+   status subresource, so this is a patch of the Application itself.
+4. Poll the Application until .operation.sync.revision or
+   .status.operationState.operation.sync.revision is the new revision.
 """
 
 import argparse
@@ -21,6 +38,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 
 APPLICATION = ("application", "root-aws", "--namespace", "argocd")
 FIELD_MANAGER = "trove-deployment"
@@ -73,6 +91,48 @@ def patch(revision: str, digests: dict[str, str]) -> dict:
     return {"spec": {"source": {"targetRevision": revision, "kustomize": {"commonAnnotations": annotations}}}}
 
 
+def kubectl(*arguments: str) -> str:
+    result = subprocess.run(["kubectl", *arguments], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"kubectl {arguments[0]} failed: {result.stderr.strip()}")
+    return result.stdout
+
+
+def root() -> dict:
+    return json.loads(kubectl("get", *APPLICATION, "--output", "json"))
+
+
+def operation_revision(application: dict) -> str | None:
+    """Revision of the current operation, or of the last one once it has finished."""
+    for operation in (application.get("operation"), application.get("status", {}).get("operationState", {}).get("operation")):
+        revision = (operation or {}).get("sync", {}).get("revision")
+        if revision:
+            return revision
+    return None
+
+
+def terminate_stale_operation(revision: str) -> bool:
+    """End a running operation that syncs another revision, as argocd app terminate-op does."""
+    for _ in range(10):
+        application = root()
+        state = application.get("status", {}).get("operationState") or {}
+        operation = application.get("operation")
+        if not operation or state.get("phase") != "Running":
+            return False
+        if (operation.get("sync") or {}).get("revision") == revision:
+            return False
+        body = {"metadata": {"resourceVersion": application["metadata"]["resourceVersion"]},
+                "status": {"operationState": {"phase": "Terminating"}}}
+        try:
+            kubectl("patch", *APPLICATION, "--type", "merge", f"--field-manager={FIELD_MANAGER}",
+                    "--patch", json.dumps(body))
+            return True
+        except RuntimeError as error:
+            if "conflict" not in str(error).lower() and "modified" not in str(error).lower():
+                raise
+    raise RuntimeError("could not terminate the running operation: too many conflicts")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--candidate", help="candidate.json from a published candidate's Trove-Published-Candidate artifact")
@@ -80,6 +140,8 @@ def main() -> None:
     for name in DIGESTS:
         parser.add_argument(f"--{name}-digest", type=digest)
     parser.add_argument("--dry-run", action="store_true", help="print the patch without applying it")
+    parser.add_argument("--wait-seconds", type=int, default=300,
+                        help="how long to wait for a sync of the new revision to start (default 300)")
     arguments = parser.parse_args()
     explicit = [arguments.revision] + [getattr(arguments, f"{name.replace('-', '_')}_digest") for name in DIGESTS]
     if arguments.candidate:
@@ -97,20 +159,25 @@ def main() -> None:
     if arguments.dry_run:
         print(json.dumps(body, indent=2))
         return
-    previous = subprocess.run(
-        ["kubectl", "get", *APPLICATION, "--output", "jsonpath={.spec.source.targetRevision}"],
-        capture_output=True, text=True, check=True,
-    ).stdout
-    subprocess.run(
-        ["kubectl", "patch", *APPLICATION, "--type", "merge", f"--field-manager={FIELD_MANAGER}",
-         "--patch", json.dumps(body)],
-        check=True,
-    )
+    previous = root()["spec"]["source"].get("targetRevision")
+    kubectl("patch", *APPLICATION, "--type", "merge", f"--field-manager={FIELD_MANAGER}", "--patch", json.dumps(body))
     print(f"root-aws revision: {previous} -> {revision}")
+    if terminate_stale_operation(revision):
+        print("Terminated the running operation of the previous revision.")
+    deadline = time.monotonic() + arguments.wait_seconds
+    while True:
+        if operation_revision(root()) == revision:
+            print(f"Argo CD started a sync of {revision}.")
+            return
+        if time.monotonic() >= deadline:
+            sys.exit(f"No sync of {revision} started within {arguments.wait_seconds} seconds; "
+                     "check kubectl get application root-aws -n argocd.")
+        time.sleep(5)
+        terminate_stale_operation(revision)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except subprocess.CalledProcessError as error:
+    except RuntimeError as error:
         sys.exit(f"Failed: {error}")

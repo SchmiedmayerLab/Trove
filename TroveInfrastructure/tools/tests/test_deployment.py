@@ -731,6 +731,18 @@ class DeploymentContractTests(unittest.TestCase):
                     else:
                         self.assertIn(item["metadata"].get("namespace", namespace), destinations)
 
+    @unittest.skipUnless(os.environ.get("TROVE_TEST_CHART_RENDERS"),
+                         "set TROVE_TEST_CHART_RENDERS to the output of tools/render_charts.py argocd-apps/aws")
+    def test_aws_argocd_bounds_each_sync(self):
+        documents = [item for item in yaml.safe_load_all(
+            (Path(os.environ["TROVE_TEST_CHART_RENDERS"]) / "argocd.yaml").read_text()) if item]
+        parameters = named(documents, "ConfigMap", "argocd-cmd-params-cm")["data"]
+        self.assertGreater(int(parameters["controller.sync.timeout.seconds"]), 0)
+        controller = named(documents, "StatefulSet", "argocd-application-controller")["spec"]["template"]["spec"]
+        environment = {entry["name"]: entry for entry in controller["containers"][0]["env"]}
+        self.assertEqual(environment["ARGOCD_APPLICATION_CONTROLLER_SYNC_TIMEOUT"]["valueFrom"]["configMapKeyRef"],
+                         {"name": "argocd-cmd-params-cm", "key": "controller.sync.timeout.seconds", "optional": True})
+
     def test_source_keyring_is_restricted_to_serving_and_never_seeded_in_production(self):
         for environment in ("dev", "prod"):
             with self.subTest(environment=environment):

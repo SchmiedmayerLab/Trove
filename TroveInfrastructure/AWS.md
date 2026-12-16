@@ -326,6 +326,8 @@ From `TroveInfrastructure/aws/account`, with the kubeconfig from the `credential
 ```
 
 The command reads the commit and the four index digests from the publication evidence, checks the image repositories, patches only these fields of `root-aws` and prints the previous and new revision.
+An automated sync keeps the revision it started with, so the command then ends a running operation of the root that uses another revision, as `argocd app terminate-op` does, and waits until a sync of the new revision has started; it fails if none starts within `--wait-seconds`.
+The Argo CD values also end any sync after 30 minutes, so a child that stays unhealthy does not hold the root's operation indefinitely.
 `--revision` with `--server-digest`, `--web-digest`, `--fhir-validator-digest` and `--document-extractor-digest` replaces `--candidate`.
 Argo CD then synchronizes the root and its children; follow it with `kubectl get applications -n argocd`.
 Access Argo CD through a port forward to the `argocd-server` Service in the `argocd` namespace at `/argo`.

@@ -23,14 +23,47 @@ REVISION = "0123456789abcdef0123456789abcdef01234567"
 DIGESTS = {name: f"sha256:{digit * 64}" for name, digit in
            (("server", "1"), ("web", "2"), ("fhir-validator", "3"), ("document-extractor", "4"))}
 
+# Keeps the root Application in a JSON file. A spec patch merges "after_spec" and a
+# terminating status patch merges "after_terminate", standing in for the controller.
 FAKE_KUBECTL = textwrap.dedent("""\
     #!{python}
     import json, os, sys
+    def merge(base, change):
+        for key, value in change.items():
+            base[key] = merge(base.get(key, {{}}), value) if isinstance(value, dict) else value
+        return base
     with open(os.environ["FAKE_KUBECTL_LOG"], "a") as log:
         log.write(json.dumps(sys.argv[1:]) + "\\n")
+    path = os.environ["FAKE_KUBECTL_STATE"]
+    state = json.load(open(path))
+    if state.get("fail"):
+        print(state["fail"], file=sys.stderr)
+        sys.exit(1)
     if sys.argv[1] == "get":
-        print("1111111111111111111111111111111111111111", end="")
+        print(json.dumps(state["app"]))
+    else:
+        body = json.loads(sys.argv[sys.argv.index("--patch") + 1])
+        merge(state["app"], body)
+        if "spec" in body:
+            merge(state["app"], state.get("after_spec", {{}}))
+        if body.get("status", {{}}).get("operationState", {{}}).get("phase") == "Terminating":
+            merge(state["app"], state.get("after_terminate", {{}}))
+        json.dump(state, open(path, "w"))
     """)
+
+
+def application(revision="1" * 40, running=None):
+    app = {"metadata": {"name": "root-aws", "resourceVersion": "7"}, "spec": {"source": {"targetRevision": revision}},
+           "status": {}}
+    if running:
+        app["operation"] = {"sync": {"revision": running}}
+        app["status"]["operationState"] = {"phase": "Running", "operation": app["operation"]}
+    return app
+
+
+def operation(revision):
+    return {"operation": {"sync": {"revision": revision}},
+            "status": {"operationState": {"phase": "Running", "operation": {"sync": {"revision": revision}}}}}
 
 
 def arguments(**overrides):
@@ -39,14 +72,17 @@ def arguments(**overrides):
 
 
 class SetRevisionTests(unittest.TestCase):
-    def run_script(self, *extra):
+    def run_script(self, *extra, state=None):
+        state = state or {"app": application(), "after_spec": operation(REVISION)}
         with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "state").write_text(json.dumps(state))
             kubectl = Path(directory) / "kubectl"
             kubectl.write_text(FAKE_KUBECTL.format(python=sys.executable))
             kubectl.chmod(0o755)
             log = Path(directory) / "log"
             log.touch()
-            environment = {**os.environ, "PATH": f"{directory}:{os.environ['PATH']}", "FAKE_KUBECTL_LOG": str(log)}
+            environment = {**os.environ, "PATH": f"{directory}:{os.environ['PATH']}", "FAKE_KUBECTL_LOG": str(log),
+                           "FAKE_KUBECTL_STATE": str(Path(directory) / "state")}
             result = subprocess.run([sys.executable, str(SCRIPT), *extra], capture_output=True, text=True,
                                     env=environment, timeout=30)
             return result, [json.loads(line) for line in log.read_text().splitlines()]
@@ -55,8 +91,10 @@ class SetRevisionTests(unittest.TestCase):
         result, calls = self.run_script(*arguments())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"1111111111111111111111111111111111111111 -> {REVISION}", result.stdout)
-        get, patch = calls
+        self.assertIn(f"Argo CD started a sync of {REVISION}", result.stdout)
+        get, patch = calls[:2]
         self.assertEqual(get[:5], ["get", "application", "root-aws", "--namespace", "argocd"])
+        self.assertEqual([call[0] for call in calls[2:]], ["get", "get"])
         self.assertEqual(patch[:7], ["patch", "application", "root-aws", "--namespace", "argocd", "--type", "merge"])
         self.assertIn("--field-manager=trove-deployment", patch)
         body = json.loads(patch[patch.index("--patch") + 1])
@@ -68,6 +106,31 @@ class SetRevisionTests(unittest.TestCase):
         # The overlay reads exactly these annotations.
         overlay = yaml.safe_load((ROOT / "argocd-apps/aws/kustomization.yaml").read_text())
         self.assertEqual(set(overlay["commonAnnotations"]), set(annotations))
+
+    def test_terminates_a_running_operation_of_the_previous_revision(self):
+        stale = "1" * 40
+        result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={
+            "app": application(running=stale), "after_terminate": operation(REVISION)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Terminated the running operation", result.stdout)
+        terminate = json.loads(calls[3][calls[3].index("--patch") + 1])
+        self.assertEqual(terminate, {"metadata": {"resourceVersion": "7"},
+                                     "status": {"operationState": {"phase": "Terminating"}}})
+
+        # A running sync of the new revision is left alone.
+        result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={"app": application(running=REVISION)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([call[0] for call in calls], ["get", "patch", "get", "get"])
+
+        # Without a sync of the new revision the command fails after the wait.
+        result, _ = self.run_script(*arguments(), "--wait-seconds", "0", state={"app": application()})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"No sync of {REVISION} started", result.stderr)
+
+    def test_reports_the_error_of_a_failed_kubectl_call(self):
+        result, _ = self.run_script(*arguments(), state={"fail": "Error from server (Forbidden): denied"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Error from server (Forbidden): denied", result.stderr)
 
     def candidate(self, directory, **changes):
         images = {component: {"repository": f"ghcr.io/schmiedmayerlab/trove-{package}", "digest": DIGESTS[name],
