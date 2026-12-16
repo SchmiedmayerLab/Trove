@@ -50,6 +50,41 @@ class OpenTofuContractTests(unittest.TestCase):
             with self.subTest(configuration=directory.name):
                 self.assertTrue((directory / ".terraform.lock.hcl").is_file())
 
+    def test_aws_and_gke_create_the_same_secret_names(self):
+        def names(configuration):
+            source = (TERRAFORM / configuration / "secrets.tf").read_text()
+            return set(re.findall(r'^    "([a-z-]+)",$', source, re.MULTILINE))
+
+        self.assertEqual(len(names("aws")), 6)
+        self.assertEqual(names("aws"), names("gke"))
+
+    def test_aws_configuration_avoids_what_the_account_denies_or_cannot_bound(self):
+        source = "\n".join(path.read_text() for path in sorted((TERRAFORM / "aws").glob("*.tf")))
+        for forbidden in (
+            'resource "aws_iam_user"',
+            'resource "aws_iam_policy"',
+            'resource "aws_route53_zone"',
+            'resource "aws_eks_fargate_profile"',
+            'resource "aws_lambda_provisioned_concurrency_config"',
+            'resource "aws_s3_bucket_object_lock_configuration"',
+            'resource "aws_s3_bucket_versioning"',
+            'resource "aws_secretsmanager_secret_version"',
+            "reserved_concurrent_executions",
+            "compute_config",
+            "secret_string",
+            "SPOT",
+        ):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, source)
+        roles = re.findall(r'^resource "aws_iam_role" "[a-z_]+" \{\n(.*?)^\}', source, re.MULTILINE | re.DOTALL)
+        self.assertEqual(len(roles), 4)
+        for role in roles:
+            self.assertIn("permissions_boundary = local.permissions_boundary", role)
+            self.assertRegex(role, r'name\s+= "\$\{local\.name\}-')
+
+    def test_aws_guardrail_tests_exist(self):
+        self.assertTrue(list((TERRAFORM / "aws" / "tests").glob("*.tftest.hcl")))
+
 
 if __name__ == "__main__":
     unittest.main()

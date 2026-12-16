@@ -123,7 +123,7 @@ class VerificationInputTests(unittest.TestCase):
     def test_dependency_updates_point_at_manifests(self):
         source = (ROOT / ".github/dependabot.yml").read_text()
         updates = re.findall(r'package-ecosystem: "([^"]+)"\s+directory: "([^"]+)"', source)
-        self.assertEqual(len(updates), 16)
+        self.assertEqual(len(updates), 17)
         self.assertIn(("docker-compose", "/TroveServer/Benchmarks"), updates)
         for directory in ("infrastructure/base/keycloak", "infrastructure/dev", "database-operator", "argocd-apps/dev"):
             self.assertIn(("docker", "/TroveInfrastructure/" + directory), updates)
@@ -323,8 +323,9 @@ class VerificationInputTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/infrastructure.yml").read_text()
         self.assertIn("tofu init -backend=false -lockfile=readonly", workflow)
         self.assertRegex(workflow, r"setup-opentofu@[0-9a-f]{40} # v[0-9.]+\n\s+with:\n\s+tofu_version: \d+\.\d+\.\d+\n")
-        lock = (ROOT / "TroveInfrastructure/terraform/gke/.terraform.lock.hcl").read_text()
-        for provider in ("hashicorp/google", "hashicorp/google-beta"):
+        for configuration, provider in (("gke", "hashicorp/google"), ("gke", "hashicorp/google-beta"),
+                                        ("aws", "hashicorp/aws")):
+            lock = (ROOT / f"TroveInfrastructure/terraform/{configuration}/.terraform.lock.hcl").read_text()
             block = lock.split(f'provider "registry.opentofu.org/{provider}"', 1)[1].split("\n}\n", 1)[0]
             self.assertRegex(block, r'version\s+= "\d+\.\d+\.\d+"')
             self.assertIn('"h1:', block)

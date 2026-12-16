@@ -89,6 +89,9 @@ jobs:
         run: tofu init -backend=false -lockfile=readonly
       - name: Validate
         run: tofu validate
+      - name: Test
+        # Tests use mocked providers and create nothing.
+        run: tofu test
 
   kind-smoke-test:
     name: KIND Smoke Test

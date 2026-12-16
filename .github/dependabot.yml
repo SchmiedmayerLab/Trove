@@ -171,6 +171,16 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
   - package-ecosystem: "terraform"
+    directory: "/TroveInfrastructure/terraform/aws"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      compatible-updates:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "terraform"
     directory: "/TroveInfrastructure/terraform/gke"
     schedule:
       interval: "weekly"
