@@ -654,16 +654,23 @@ aws s3 rm "s3://$(tofu output -raw artifact_bucket)" --recursive
 ```
 
 The backup bucket is versioned, so `aws s3 rm` leaves its versions.
-Only the provisioning role may delete versions; it removes every version and delete marker, 1,000 at a time:
+Only the provisioning role may delete versions.
+It removes every version and delete marker in batches of at most 1,000, the limit of `delete-objects`, and stops at the first failed listing or deletion, whose errors it prints:
 
 ```bash
+set -o pipefail
 bucket=$(tofu output -raw backup_bucket)
 while aws s3api list-object-versions --bucket "$bucket" --max-items 1000 --output json \
-    --query '{Objects: [Versions, DeleteMarkers][][].{Key: Key, VersionId: VersionId}, Quiet: `true`}' > versions.json &&
+    --query '{Objects: [Versions, DeleteMarkers][][].{Key: Key, VersionId: VersionId}}' |
+  jq '{Objects: (.Objects // [])[:1000], Quiet: true}' > versions.json &&
   jq -e '.Objects | length > 0' versions.json > /dev/null; do
-  aws s3api delete-objects --bucket "$bucket" --delete file://versions.json > /dev/null
+  if ! aws s3api delete-objects --bucket "$bucket" --delete file://versions.json --output json > result.json ||
+    ! jq -s -e '(.[0].Errors // []) | length == 0' result.json > /dev/null; then
+    cat result.json
+    break
+  fi
 done
-rm versions.json
+rm -f versions.json result.json
 ```
 
 Deleting the volumes and emptying the buckets remove study data, artifacts and their backups; copy what must be kept, and the source identity keyring, first.
