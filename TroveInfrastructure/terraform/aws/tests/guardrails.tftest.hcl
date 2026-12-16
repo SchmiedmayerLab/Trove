@@ -19,6 +19,9 @@ mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{}" }
   }
+  mock_data "aws_lambda_function" {
+    defaults = { reserved_concurrent_executions = -1 }
+  }
   mock_data "aws_route53_zone" {
     defaults = { zone_id = "Z0123456789EXAMPLE", arn = "arn:aws:route53:::hostedzone/Z0123456789EXAMPLE" }
   }
@@ -109,6 +112,15 @@ run "deploy_function" {
     )
     error_message = "The function reaches HTTPS only, and the cluster admits it to the Kubernetes API."
   }
+}
+
+run "plan_shows_a_blocked_deploy_function" {
+  override_data {
+    target = data.aws_lambda_function.deploy
+    values = { reserved_concurrent_executions = 0 }
+  }
+
+  expect_failures = [check.deploy_function_not_blocked]
 }
 
 run "development" {

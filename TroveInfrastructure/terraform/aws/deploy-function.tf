@@ -159,3 +159,17 @@ resource "aws_eks_access_entry" "deploy_function" {
   kubernetes_groups = [local.deployment_group]
   type              = "STANDARD"
 }
+
+# A spend stop is otherwise invisible in a plan: the configuration ignores
+# the concurrency that the first budget stage sets to zero. Before the
+# function exists, the lookup fails, which a check reports as a warning only.
+check "deploy_function_not_blocked" {
+  data "aws_lambda_function" "deploy" {
+    function_name = local.deploy_function
+  }
+
+  assert {
+    condition     = data.aws_lambda_function.deploy.reserved_concurrent_executions != 0
+    error_message = "The spend limit has blocked the deployment function; an account administrator lifts it with setup-account.sh --resume."
+  }
+}
