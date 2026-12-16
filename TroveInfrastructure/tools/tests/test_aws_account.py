@@ -1148,6 +1148,14 @@ class ScriptTest(unittest.TestCase):
                 self.assertNotIn("Continue?", result.stdout)
                 self.assertEqual(self.calls("cloudformation deploy") + self.calls("iam create-access-key")
                                  + self.calls("iam delete-access-key"), [])
+        # A link that points nowhere is not written through.
+        target = self.work / "elsewhere.pem"
+        output.symlink_to(target)
+        linked = self.setup("--alert-email", "a@example.org")
+        self.assertEqual(linked.returncode, 1)
+        self.assertIn("already exists; move it away first", linked.stderr)
+        self.assertFalse(target.exists())
+        output.unlink()
         # With a key in place, neither is needed.
         output.write_text("earlier file\n")
         kept = self.setup(STACK_JSON=stack, OLD_KEYS="AKIAOLD", HISTORY="enabled", ROLES="trove-dev-deployer")

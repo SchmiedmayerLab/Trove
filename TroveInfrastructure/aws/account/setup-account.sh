@@ -302,7 +302,7 @@ certificate_is_given() {
 }
 # Checks what a new access key needs.
 key_can_be_created() {
-  if [ -e "$OUTPUT" ]; then
+  if [ -e "$OUTPUT" ] || [ -L "$OUTPUT" ]; then
     echo "$OUTPUT already exists; move it away first" >&2
     return 1
   fi
