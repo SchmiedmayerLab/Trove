@@ -10,6 +10,10 @@ on:
         description: GitHub environment and Trove environment, such as dev. The environment's deployment branch policy decides which refs may deploy.
         required: true
         type: string
+      evidence-artifact-id:
+        description: Artifact ID of the Trove-Published-Candidate evidence that this run published.
+        required: true
+        type: string
       revision:
         description: Source commit of the candidate that this run published; defaults to the workflow's revision.
         required: false
@@ -43,7 +47,9 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: Trove-Published-Candidate
+          # By ID, so only the evidence that this run's publication job uploaded is read.
+          artifact-ids: ${{ inputs.evidence-artifact-id }}
+          merge-multiple: true
           path: ${{ runner.temp }}/candidate
       - name: Compare with the deployed commit
         id: plan

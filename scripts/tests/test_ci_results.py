@@ -213,7 +213,8 @@ class CIResultTests(unittest.TestCase):
                          "vars.TROVE_DEPLOYMENT_ENABLED == 'true' && "
                          "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy))")
         self.assertEqual(deploy["uses"], "./.github/workflows/deploy.yml")
-        self.assertEqual(deploy["with"], {"environment": "dev", "revision": "${{ needs.changes.outputs.revision }}"})
+        self.assertEqual(deploy["with"], {"environment": "dev", "revision": "${{ needs.changes.outputs.revision }}",
+                                          "evidence-artifact-id": "${{ needs.publish-images.outputs.evidence-artifact-id }}"})
         self.assertEqual(deploy["permissions"], {"contents": "read", "id-token": "write"})
 
         source = (workflows / "deploy.yml").read_text()
@@ -223,6 +224,9 @@ class CIResultTests(unittest.TestCase):
         self.assertEqual(job["permissions"], {"contents": "read", "id-token": "write"})
         self.assertNotIn("if", job)
         self.assertTrue(job["runs-on"].startswith("ubuntu-"))
+        evidence = next(step for step in job["steps"] if "download-artifact" in step.get("uses", ""))
+        self.assertEqual(evidence["with"]["artifact-ids"], "${{ inputs.evidence-artifact-id }}")
+        self.assertNotIn("name", evidence["with"])
         credentials = next(step for step in job["steps"] if "configure-aws-credentials" in step.get("uses", ""))
         self.assertRegex(credentials["uses"], r"@[0-9a-f]{40}$")
         self.assertEqual(credentials["with"]["role-to-assume"], "${{ secrets.AWS_DEPLOY_ROLE_ARN }}")

@@ -499,6 +499,7 @@ jobs:
       id-token: write
     with:
       environment: dev
+      evidence-artifact-id: ${{ needs.publish-images.outputs.evidence-artifact-id }}
       revision: ${{ needs.changes.outputs.revision }}
 
   native-line-coverage:

@@ -586,7 +586,7 @@ The first stage of the [budget controls](#budget-controls) sets the function's r
 
 A deployment runs these steps:
 
-1. Read `candidate.json` from the run's `Trove-Published-Candidate` artifact and require its commit to be the run's commit.
+1. Read `candidate.json` from the `Trove-Published-Candidate` artifact that the run's publication job uploaded, by its artifact ID, and require its commit to be the run's commit.
 2. Request the revision endpoint `https://HOSTNAME/api/v0/revision`, which answers without authentication with `{"revision": "COMMIT"}`. If it does not answer within about a minute, stop and use the operator command under [Revision and Image Digests](#revision-and-image-digests); this is also how the first commit of an instance is deployed.
 3. If the instance serves the commit, skip to the smoke check. Stop if the commit is an ancestor of the deployed commit; returning to an earlier commit is the operator command. Stop if `TroveServer/Sources/TroveServer/Migrations` or `TroveInfrastructure/database-operator` differ between the deployed commit and the commit, as described under [Development Database Reset](#development-database-reset).
 4. Assume the GitHub deployment role through OpenID Connect and invoke the function once.
