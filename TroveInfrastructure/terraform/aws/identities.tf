@@ -55,9 +55,11 @@ locals {
   # The roles that may write the backup bucket.
   backup_workloads = ["trove-db-backup", "keycloak-db-backup", "artifact-backup"]
 
-  # Each database cluster archives under databases/CLUSTER/ in the backup
-  # bucket and has no access to the artifact bucket. Barman Cloud checks the
-  # bucket with HeadBucket, which needs s3:ListBucket on the bucket.
+  # Each database cluster archives under databases/SERVER/ in the backup
+  # bucket, where SERVER is the cluster name, or the cluster name with a
+  # suffix after a recovery (AWS.md), and has no access to the artifact
+  # bucket. Barman Cloud checks the bucket with HeadBucket, which needs
+  # s3:ListBucket without a prefix condition.
   database_backup_policies = {
     for cluster in ["trove-db", "keycloak-db"] : "${cluster}-backup" => jsonencode({
       Version = "2012-10-17"
@@ -70,7 +72,7 @@ locals {
         {
           Effect   = "Allow"
           Action   = ["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
-          Resource = "${aws_s3_bucket.backups.arn}/databases/${cluster}/*"
+          Resource = "${aws_s3_bucket.backups.arn}/databases/${cluster}*"
         },
       ]
     })
@@ -98,8 +100,10 @@ locals {
       ]
     })
 
-    # Reads the artifact bucket and adds copies under artifacts/ in the backup
-    # bucket; it cannot change or delete artifacts or earlier copies.
+    # Reads the artifact bucket, writes copies under artifacts/ and keyring
+    # version records under keyring-versions/ in the backup bucket, and reads
+    # the keyring secret's metadata, not its value. It cannot change or delete
+    # artifacts; an overwritten copy stays as a noncurrent version.
     artifact-backup = jsonencode({
       Version = "2012-10-17"
       Statement = [
@@ -116,7 +120,12 @@ locals {
         {
           Effect   = "Allow"
           Action   = ["s3:PutObject", "s3:AbortMultipartUpload"]
-          Resource = "${aws_s3_bucket.backups.arn}/artifacts/*"
+          Resource = ["${aws_s3_bucket.backups.arn}/artifacts/*", "${aws_s3_bucket.backups.arn}/keyring-versions/*"]
+        },
+        {
+          Effect   = "Allow"
+          Action   = "secretsmanager:DescribeSecret"
+          Resource = aws_secretsmanager_secret.deployment["source-identity-keyring"].arn
         },
       ]
     })

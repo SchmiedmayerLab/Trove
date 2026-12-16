@@ -5,8 +5,10 @@
 # Backups to the backup bucket (terraform/aws/storage.tf). Both database
 # clusters archive their WAL continuously and take a base backup every day
 # through the Barman Cloud plugin, under databases/CLUSTER/; a daily job copies
-# new artifacts under artifacts/. The bucket name and the role ARNs are site
-# values; kustomization.yaml connects the clusters to this object store.
+# new artifacts under artifacts/ and records the version of the source
+# identity keyring under keyring-versions/. The bucket name and the role ARNs
+# are site values; kustomization.yaml connects the clusters to this object
+# store.
 apiVersion: barmancloud.cnpg.io/v1
 kind: ObjectStore
 metadata:
@@ -71,8 +73,10 @@ spec:
   pluginConfiguration:
     name: barman-cloud.cloudnative-pg.io
 ---
-# Copies the artifacts that the backup bucket does not hold yet. It never
-# deletes: an artifact that the server deletes stays in the backup bucket.
+# Copies the artifacts that the backup bucket does not hold yet, then records
+# the version IDs and staging labels of the keyring secret, not its value. It
+# never deletes: an artifact that the server deletes stays in the backup
+# bucket.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -124,22 +128,27 @@ spec:
                 sizeLimit: 64Mi
           containers:
             - name: copy
-              image: docker.io/amazon/aws-cli:2.42.4@sha256:4a1a668837d5f97ced202e03827da1bc0b48cda946be89909cd7a02023f62921
-              args:
-                - s3
-                - sync
-                - s3://$(ARTIFACT_BUCKET)
-                - s3://$(BACKUP_BUCKET)/artifacts
-                # Copies the object metadata within S3 and no tags, which the role may not read.
-                - --copy-props
-                - metadata-directive
-                - --no-progress
-                - --only-show-errors
+              image: public.ecr.aws/aws-cli/aws-cli:2.42.4@sha256:4a1a668837d5f97ced202e03827da1bc0b48cda946be89909cd7a02023f62921
+              # --copy-props metadata-directive copies the object metadata within
+              # S3 and no tags, which the role may not read.
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -eu
+                  aws s3 sync "s3://$ARTIFACT_BUCKET" "s3://$BACKUP_BUCKET/artifacts" \
+                    --copy-props metadata-directive --no-progress --only-show-errors
+                  aws secretsmanager describe-secret --secret-id "$KEYRING_SECRET" \
+                    --query '{Name: Name, VersionIdsToStages: VersionIdsToStages}' --output json > /tmp/keyring-versions.json
+                  aws s3 cp /tmp/keyring-versions.json \
+                    "s3://$BACKUP_BUCKET/keyring-versions/$(date -u +%Y-%m-%dT%H%M%SZ).json" --only-show-errors
               env:
                 - name: ARTIFACT_BUCKET
                   value: trove-artifacts-replace-me
                 - name: BACKUP_BUCKET
                   value: trove-backups-replace-me
+                - name: KEYRING_SECRET
+                  value: source-identity-keyring
                 - name: HOME
                   value: /tmp
               securityContext:
@@ -177,6 +186,27 @@ spec:
         - ipBlock: {cidr: 203.0.113.11/32}
         - ipBlock: {cidr: 203.0.113.12/32}
         - ipBlock: {cidr: 203.0.113.13/32}
+      ports:
+        - protocol: TCP
+          port: 443
+---
+# The artifact copy reads the keyring secret's metadata through the Secrets
+# Manager interface endpoint.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-artifact-backup-to-secrets-manager
+  namespace: trove
+spec:
+  podSelector:
+    matchLabels:
+      app: trove-artifact-backup
+  policyTypes: [Egress]
+  egress:
+    - to:
+        # Secrets Manager interface endpoint addresses.
+        - ipBlock: {cidr: 203.0.113.20/32}
+        - ipBlock: {cidr: 203.0.113.21/32}
       ports:
         - protocol: TCP
           port: 443

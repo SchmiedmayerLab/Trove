@@ -73,7 +73,7 @@ class OpenTofuContractTests(unittest.TestCase):
             'resource "aws_eks_fargate_profile"',
             'resource "aws_lambda_provisioned_concurrency_config"',
             'resource "aws_s3_bucket_object_lock_configuration"',
-            'resource "aws_s3_bucket_versioning"',
+            'resource "aws_s3_bucket_versioning" "artifacts"',
             'resource "aws_secretsmanager_secret_version"',
             "reserved_concurrent_executions",
             "compute_config",
@@ -82,6 +82,9 @@ class OpenTofuContractTests(unittest.TestCase):
         ):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, source)
+        # The server refuses a versioned artifact bucket; only the backup bucket is versioned.
+        self.assertEqual(re.findall(r'^resource "aws_s3_bucket_versioning" "[a-z_]+" \{\n\s+bucket = (\S+)', source, re.MULTILINE),
+                         ["aws_s3_bucket.backups.id"])
         roles = re.findall(r'^resource "aws_iam_role" "[a-z_]+" \{\n(.*?)^\}', source, re.MULTILINE | re.DOTALL)
         self.assertEqual(len(roles), 4)
         for role in roles:

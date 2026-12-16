@@ -145,6 +145,14 @@
                 - op: replace
                   path: /spec/egress/0/to
                   value: ${storage_endpoint_peers}
+            # Secrets Manager interface endpoint addresses.
+            - target:
+                kind: NetworkPolicy
+                name: allow-artifact-backup-to-secrets-manager
+              patch: |
+                - op: replace
+                  path: /spec/egress/0/to
+                  value: ${secrets_manager_peers}
             # The backup bucket and the roles of the backups.
             - target:
                 kind: ObjectStore
@@ -201,6 +209,8 @@
                                   value: "${artifact_bucket}"
                                 - name: BACKUP_BUCKET
                                   value: "${backup_bucket}"
+                                - name: KEYRING_SECRET
+                                  value: "${keyring_secret}"
 - target:
     kind: Application
     name: apps
