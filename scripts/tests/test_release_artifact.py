@@ -294,6 +294,10 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.write(path, {**environment, "protection_rules": [{"type": "required_reviewers", "prevent_self_review": False,
                                                                "reviewers": [{"type": "Team", "reviewer": {"slug": "maintainers"}}]}]})
         RELEASE.approval_environment(path)
+        # The environment may admit selected branches instead of protected branches.
+        self.write(path, {**environment, "deployment_branch_policy": {"protected_branches": False,
+                                                                      "custom_branch_policies": True}})
+        RELEASE.approval_environment(path)
         for reviewer in ({"type": "User", "reviewer": {"id": 1}}, {"type": "Team", "reviewer": {"id": 2, "slug": ""}}):
             self.write(path, {**environment, "protection_rules": [{"type": "required_reviewers", "reviewers": [reviewer]}]})
             RELEASE.approval_environment(path)
@@ -315,7 +319,9 @@ class ReleaseArtifactTests(unittest.TestCase):
                        {"protection_rules": [{"type": "required_reviewers", "reviewers": [None]}]},
                        {"protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User"}]}]},
                        {"protection_rules": [{"type": "branch_policy", "reviewers": [{"type": "User"}]}]},
-                       {"deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}):
+                       {"deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": False}},
+                       {"deployment_branch_policy": {}}, {"deployment_branch_policy": []},
+                       {"deployment_branch_policy": {"protected_branches": "true", "custom_branch_policies": 1}}):
             self.write(path, {**environment, **change})
             with self.assertRaises(ValueError):
                 RELEASE.approval_environment(path)

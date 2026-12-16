@@ -102,7 +102,8 @@ scan and dependency scan jobs check out the requested commit, and the macOS, iOS
 coverage jobs are skipped. The workflows, the verification gate and the scan and
 packaging scripts come from `main`. The publication job runs the scripts of `main`,
 verifies the tested archives and pushes them; it never checks out the requested
-commit. Runs from other branches cannot publish.
+commit. The deployment branch policy and required reviewers of the
+`image-publication` environment decide which branches may publish.
 
 Every publication waits for approval in the `image-publication` environment. A
 development deployment of a candidate applies the images and source commit recorded

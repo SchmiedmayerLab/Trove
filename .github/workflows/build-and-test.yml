@@ -20,7 +20,7 @@ on:
         type: string
         default: ''
       publish:
-        description: Publish the verified images as a development candidate (main only, requires approval)
+        description: Publish the verified images as a development candidate; the image-publication environment decides which branches may publish and who approves
         required: false
         type: boolean
         default: false
@@ -61,13 +61,8 @@ jobs:
         id: source
         env:
           REQUESTED_REVISION: ${{ inputs.revision }}
-          PUBLISH: ${{ inputs.publish }}
         run: |
           set -euo pipefail
-          if [[ "$PUBLISH" == true && "$GITHUB_REF" != refs/heads/main ]]; then
-            echo "Development candidates are published only from runs of main." >&2
-            exit 1
-          fi
           if [[ -z "$REQUESTED_REVISION" ]]; then
             echo "candidate=false" >> "$GITHUB_OUTPUT"
           elif [[ "$REQUESTED_REVISION" =~ ^[0-9a-f]{40}$ ]]; then
@@ -457,12 +452,12 @@ jobs:
     needs: [changes, verification, dev-stack]
     # Required Verification runs with always() above, so the implicit success() check would
     # also see the components it skipped; require the two direct results explicitly instead.
-    # A manual run from main publishes a development candidate when its publish input is set.
+    # Pushes run only for main. A manual run publishes a development candidate when its publish
+    # input is set; the image-publication environment decides which branches may publish.
     if: >-
       !cancelled() &&
       needs.verification.result == 'success' &&
       needs.dev-stack.result == 'success' &&
-      github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish))
     uses: ./.github/workflows/publish-images.yml
     permissions:

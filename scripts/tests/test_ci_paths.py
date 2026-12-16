@@ -91,7 +91,7 @@ class CIPathTests(unittest.TestCase):
         self.assertEqual(step["if"], "github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'")
         condition = " ".join(workflow["jobs"]["publish-images"]["if"].split())
         self.assertEqual(condition, "!cancelled() && needs.verification.result == 'success' && "
-                         "needs.dev-stack.result == 'success' && github.ref == 'refs/heads/main' && "
+                         "needs.dev-stack.result == 'success' && "
                          "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish))")
 
     def test_requested_revision_is_built_only_by_hosted_jobs_and_never_by_publication(self) -> None:
@@ -100,7 +100,9 @@ class CIPathTests(unittest.TestCase):
         jobs = workflow["jobs"]
         source = next(step for step in jobs["changes"]["steps"] if step.get("id") == "source")
         self.assertEqual(jobs["changes"]["steps"][0], source)
-        self.assertIn('"$PUBLISH" == true && "$GITHUB_REF" != refs/heads/main', source["run"])
+        # Which branches may publish is decided by the environment, not by the workflow.
+        self.assertNotIn("refs/heads/main", (workflows / "build-and-test.yml").read_text())
+        self.assertNotIn("refs/heads/main", (workflows / "publish-images.yml").read_text())
         self.assertIn("^[0-9a-f]{40}$", source["run"])
         self.assertIn("inputs.revision", workflow["concurrency"]["group"])
         hosted = {"api": "swift-package.yml", "server": "swift-package.yml", "web": "web.yml",
@@ -134,8 +136,7 @@ class CIPathTests(unittest.TestCase):
 
         publication = yaml.safe_load((workflows / "publish-images.yml").read_text())["jobs"]["publish"]
         self.assertEqual(publication["runs-on"], "ubuntu-24.04")
-        self.assertEqual(" ".join(publication["if"].split()), "github.ref == 'refs/heads/main' && "
-                         "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && "
+        self.assertEqual(" ".join(publication["if"].split()), "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && "
                          "github.event.inputs.publish == 'true')) && vars.TROVE_CANDIDATE_PUBLICATION_ENABLED == 'true'")
         checkouts = [step for step in publication["steps"] if step.get("uses", "").startswith("actions/checkout@")]
         self.assertEqual([step["with"] for step in checkouts], [{"ref": "${{ github.sha }}", "persist-credentials": False}])

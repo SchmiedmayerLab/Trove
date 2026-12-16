@@ -18,8 +18,8 @@ jobs:
     name: Publish the Verified Candidate
     # This job holds the package credential. It runs only the workflow revision's scripts and
     # never checks out or executes the requested source commit; it loads the verified archives.
+    # Branch admission and approval belong to the image-publication environment.
     if: >-
-      github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish == 'true')) &&
       vars.TROVE_CANDIDATE_PUBLICATION_ENABLED == 'true'
     runs-on: ubuntu-24.04
