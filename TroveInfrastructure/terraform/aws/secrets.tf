@@ -14,6 +14,8 @@ locals {
     "keycloak-admin-credentials",
     "server-credentials",
     "source-identity-keyring",
+    # Read only with an identity provider (infrastructure/components/identity-provider).
+    "identity-provider-credentials",
   ])
 }
 

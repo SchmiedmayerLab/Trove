@@ -61,8 +61,9 @@ class OpenTofuContractTests(unittest.TestCase):
             source = (TERRAFORM / configuration / "secrets.tf").read_text()
             return set(re.findall(r'^    "([a-z-]+)",$', source, re.MULTILINE))
 
-        self.assertEqual(len(names("aws")), 6)
-        self.assertEqual(names("aws"), names("gke"))
+        # Only the AWS identity provider component reads identity-provider-credentials.
+        self.assertEqual(len(names("gke")), 6)
+        self.assertEqual(names("aws"), names("gke") | {"identity-provider-credentials"})
 
     def test_aws_configuration_avoids_what_the_account_denies_or_cannot_bound(self):
         source = "\n".join(path.read_text() for path in sorted((TERRAFORM / "aws").glob("*.tf")))
