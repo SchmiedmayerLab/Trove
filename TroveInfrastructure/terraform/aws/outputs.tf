@@ -99,3 +99,18 @@ output "cert_manager_role_arn" {
   description = "Role of the cert-manager service account for DNS validation."
   value       = aws_iam_role.workload["cert-manager"].arn
 }
+
+output "session_manager_instance_id" {
+  description = "Instance for the Kubernetes API port forward in the production setting, otherwise null."
+  value       = one(aws_instance.session_manager[*].id)
+}
+
+output "port_forward_command" {
+  description = "Forwards local port 8443 to the private Kubernetes API in the production setting, otherwise null."
+  value = local.session_manager == 1 ? join(" ", [
+    "aws ssm start-session --region ${var.region}",
+    "--target ${aws_instance.session_manager[0].id}",
+    "--document-name AWS-StartPortForwardingSessionToRemoteHost",
+    "--parameters host=${trimprefix(aws_eks_cluster.this.endpoint, "https://")},portNumber=443,localPortNumber=8443",
+  ]) : null
+}

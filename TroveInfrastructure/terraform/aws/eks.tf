@@ -72,10 +72,12 @@ resource "aws_eks_cluster" "this" {
   }
 
   vpc_config {
-    subnet_ids              = aws_subnet.private[*].id
+    subnet_ids = aws_subnet.private[*].id
+    # Private access in both settings: nodes, pods and the deployment
+    # function in the private subnets use it.
     endpoint_private_access = true
-    endpoint_public_access  = true
-    public_access_cidrs     = var.api_allowed_cidrs
+    endpoint_public_access  = local.public_api
+    public_access_cidrs     = local.public_api ? var.api_allowed_cidrs : null
   }
 
   depends_on = [aws_iam_role_policy_attachment.cluster]

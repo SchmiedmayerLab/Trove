@@ -37,8 +37,19 @@ variable "kubernetes_version" {
   }
 }
 
+variable "api_access" {
+  description = "Kubernetes API endpoint access: development (private, plus a public endpoint for listed addresses) or production (private only, reached through a Session Manager instance)."
+  type        = string
+  default     = "development"
+
+  validation {
+    condition     = contains(["development", "production"], var.api_access)
+    error_message = "The API access is development or production."
+  }
+}
+
 variable "api_allowed_cidrs" {
-  description = "IPv4 ranges that reach the public Kubernetes API endpoint."
+  description = "IPv4 ranges that reach the public Kubernetes API endpoint in the development setting."
   type        = list(string)
   default     = []
 
@@ -48,8 +59,8 @@ variable "api_allowed_cidrs" {
   }
 
   validation {
-    condition     = length(var.api_allowed_cidrs) > 0
-    error_message = "The public endpoint needs at least one allowed CIDR block."
+    condition     = var.api_access != "development" || length(var.api_allowed_cidrs) > 0
+    error_message = "The development setting needs at least one allowed CIDR block."
   }
 }
 
