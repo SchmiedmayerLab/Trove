@@ -648,7 +648,10 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertTrue(copy["image"].startswith("public.ecr.aws/aws-cli/aws-cli:"))
         script = copy["command"][2]
         self.assertEqual(copy["command"][:2], ["/bin/sh", "-c"])
-        self.assertTrue(script.startswith("set -eu\n"))
+        # Both steps run, and the job fails if either does.
+        self.assertTrue(script.startswith("set -u\nstatus=0\n"))
+        self.assertEqual(len(re.findall(r"\|\|\s+status=1\n", script)), 2)
+        self.assertTrue(script.endswith('exit "$status"\n'))
         self.assertIn('aws s3 sync "s3://$ARTIFACT_BUCKET" "s3://$BACKUP_BUCKET/artifacts"', script)
         self.assertNotIn("--delete", script)
         # The keyring's version IDs and staging labels are recorded, never its value.
