@@ -18,7 +18,7 @@ The GitOps deployment layer: manages deployment of the [TroveServer](../TroveSer
 
 - **Local development.** Start the backing services with [Docker Compose](docker/README.md) or run the full GitOps stack on [local Kubernetes](#local-kubernetes).
 - **Google Cloud.** Use the [GKE deployment configuration](#google-kubernetes-engine) and the production `make prod-*` targets.
-- **AWS.** Follow the [AWS deployment guide](AWS.md) to run the production overlays on an existing EKS cluster.
+- **AWS.** Follow the [AWS deployment guide](AWS.md) to set up the account and run the production overlays on an EKS cluster.
 
 ## Prerequisites
 
