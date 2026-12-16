@@ -96,7 +96,9 @@ final class TroveUITests: XCTestCase {
         study.tap()
 
         let enroll = app.buttons["Enroll"]
-        XCTAssertTrue(enroll.waitForExistence(timeout: 10), "The published study did not offer enrollment.")
+        revealStudyElement(enroll, in: app)
+        XCTAssertTrue(enroll.wait(for: \.isHittable, toEqual: true, timeout: 10),
+                      "The enrollment action was not reachable in the study details.")
         enroll.tap()
         let activeStatus = app.staticTexts.matching(
             NSPredicate(format: "label CONTAINS %@", "Status, Active")
@@ -111,14 +113,17 @@ final class TroveUITests: XCTestCase {
         try await reviewAndAdoptRevision(app)
         verifyHealthDataSetup(app, create: false)
 
-        if !app.buttons["Withdraw from Study"].isHittable { app.swipeUp() }
-        app.buttons["Withdraw from Study"].tap()
+        let withdraw = app.buttons["Withdraw from Study"]
+        revealStudyElement(withdraw, in: app)
+        XCTAssertTrue(withdraw.isHittable, "The withdrawal action was not reachable in the study details.")
+        withdraw.tap()
         let confirmWithdrawal = app.buttons["Withdraw"]
         XCTAssertTrue(confirmWithdrawal.waitForExistence(timeout: 5), "The withdrawal confirmation was not shown.")
         confirmWithdrawal.tap()
         let withdrawnStatus = app.staticTexts.matching(
             NSPredicate(format: "label CONTAINS %@", "Status, Withdrawn")
         ).firstMatch
+        revealStudyElement(withdrawnStatus, in: app, towardTop: true)
         XCTAssertTrue(withdrawnStatus.waitForExistence(timeout: 20), "Withdrawal was not reflected by the server.")
 
         verifyRestoredWithdrawal(app)
@@ -200,10 +205,23 @@ final class TroveUITests: XCTestCase {
     }
 
     @MainActor
+    private func revealStudyElement(_ element: XCUIElement, in app: XCUIApplication, towardTop: Bool = false) {
+        let studyDetails = app.collectionViews.firstMatch
+        for _ in 0..<6 where !element.isHittable {
+            if towardTop {
+                studyDetails.swipeDown()
+            } else {
+                studyDetails.swipeUp()
+            }
+        }
+    }
+
+    @MainActor
     private func reviewAndSubmitConsent(_ app: XCUIApplication, revision: Int = 1) {
         let review = app.buttons[revision == 1 ? "Review Consent" : "Review Revision \(revision)"]
-        if !review.isHittable { app.swipeUp() }
-        XCTAssertTrue(review.waitForExistence(timeout: 10))
+        revealStudyElement(review, in: app)
+        XCTAssertTrue(review.wait(for: \.isHittable, toEqual: true, timeout: 10),
+                      "The consent review action was not reachable in the study details.")
         review.tap()
         let agree = app.switches["ConsentForm:agree"]
         XCTAssertTrue(agree.waitForExistence(timeout: 20), "The exact consent presentation did not load.")
@@ -232,24 +250,26 @@ final class TroveUITests: XCTestCase {
         try await StudyRevisionFixture.publishSecondRevision(studyTitle: Self.studyTitle)
         reopenStudy(app)
         let currentRevision = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Current revision, 1")).firstMatch
+        revealStudyElement(currentRevision, in: app)
         XCTAssertTrue(currentRevision.waitForExistence(timeout: 10), "Publication must not automatically advance enrollment.")
         let review = app.buttons["Review Revision 2"]
-        if !review.isHittable { app.swipeUp() }
+        revealStudyElement(review, in: app)
         XCTAssertTrue(review.waitForExistence(timeout: 10))
         review.tap()
         XCTAssertTrue(app.staticTexts["Study Consent — Revision 2"].waitForExistence(timeout: 20))
         XCTAssertTrue(app.staticTexts["Submitting this consent will update your enrollment to revision 2."].exists)
         app.buttons["Done"].tap()
-        if !currentRevision.exists { app.swipeDown() }
+        revealStudyElement(currentRevision, in: app, towardTop: true)
         XCTAssertTrue(currentRevision.exists, "Dismissing a review must not adopt its revision.")
         // A restart before submission keeps the acknowledged revision and offers the newer one again.
         reopenStudy(app)
+        revealStudyElement(currentRevision, in: app)
         XCTAssertTrue(currentRevision.waitForExistence(timeout: 10), "Restart must restore the acknowledged revision.")
-        if !review.isHittable { app.swipeUp() }
+        revealStudyElement(review, in: app)
         XCTAssertTrue(review.waitForExistence(timeout: 10), "Restart must restore the server's revision offer.")
         reviewAndSubmitConsent(app, revision: 2)
         let adoptedRevision = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Current revision, 2")).firstMatch
-        if !adoptedRevision.exists { app.swipeDown() }
+        revealStudyElement(adoptedRevision, in: app, towardTop: true)
         XCTAssertTrue(adoptedRevision.waitForExistence(timeout: 20), "Accepted consent did not advance the displayed enrollment revision.")
         XCTAssertFalse(app.buttons["Review Revision 2"].exists, "An adopted revision must no longer be offered as an update.")
     }
@@ -272,11 +292,13 @@ final class TroveUITests: XCTestCase {
         let withdrawnStatus = app.staticTexts.matching(
             NSPredicate(format: "label CONTAINS %@", "Status, Withdrawn")
         ).firstMatch
+        revealStudyElement(withdrawnStatus, in: app)
         XCTAssertTrue(withdrawnStatus.waitForExistence(timeout: 20), "Restart did not restore the server's withdrawn enrollment state.")
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Current revision, 2")).firstMatch.exists)
+        let currentRevision = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Current revision, 2")).firstMatch
+        revealStudyElement(currentRevision, in: app)
+        XCTAssertTrue(currentRevision.exists)
         let review = app.buttons["Review Consent"]
-        // Form rows below the viewport are materialized when scrolled into view.
-        if !review.isHittable { app.swipeUp() }
+        revealStudyElement(review, in: app)
         XCTAssertTrue(review.waitForExistence(timeout: 10))
         review.tap()
         XCTAssertTrue(
@@ -286,7 +308,7 @@ final class TroveUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Submit Consent"].exists, "A historical receipt must not create a new consent submission.")
         XCTAssertTrue(app.staticTexts["Revision 2"].exists, "Restoration must identify the adopted revision's receipt.")
         app.buttons["Done"].tap()
-        if !withdrawnStatus.exists { app.swipeDown() }
+        revealStudyElement(withdrawnStatus, in: app, towardTop: true)
         XCTAssertTrue(withdrawnStatus.exists, "Restoring a receipt must not reactivate enrollment.")
     }
 }

@@ -9,6 +9,7 @@
 
 # Runs the real-stack participant journey with the bilingual Questionnaire on a new
 # iPhone 18 Pro simulator with iOS 27.2, then removes the simulator and the stack.
+# Set TROVE_UI_TEST_LARGE_TEXT=1 to run at the largest accessibility text size.
 
 set -euo pipefail
 
@@ -65,6 +66,17 @@ simulator="$(xcrun simctl create "Trove-Bilingual-UI-$$" \
     com.apple.CoreSimulator.SimRuntime.iOS-27-2)"
 xcrun simctl boot "$simulator"
 xcrun simctl bootstatus "$simulator" -b
+
+if [[ "${TROVE_UI_TEST_LARGE_TEXT:-0}" == 1 ]]; then
+    content_size=accessibility-extra-extra-extra-large
+    xcrun simctl ui "$simulator" content_size "$content_size"
+    observed_content_size="$(xcrun simctl ui "$simulator" content_size)"
+    if [[ "$observed_content_size" != "$content_size" ]]; then
+        echo "Expected simulator text size $content_size, got $observed_content_size." >&2
+        exit 1
+    fi
+    echo "Simulator text size: $observed_content_size"
+fi
 
 (
     cd TroveiOS
