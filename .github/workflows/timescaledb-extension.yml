@@ -141,8 +141,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Manual runs on a tag ref must pass the same checks as tag pushes.
       - name: Require a signed annotated tag on the verified commit
-        if: github.event_name == 'push'
+        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -154,6 +155,7 @@ jobs:
             > "$RUNNER_TEMP/release-tag.json"
           jq -e --arg name "$GITHUB_REF_NAME" --arg commit "$GITHUB_SHA" '
             .tag == $name and .object.type == "commit" and .object.sha == $commit and .verification.verified == true
+            and .verification.reason == "valid"
           ' "$RUNNER_TEMP/release-tag.json"
       - name: Require the configured approval boundary
         env:
@@ -232,7 +234,7 @@ jobs:
                 and (.Name | startswith("timescaledb-")) and (.Name | endswith("-postgresql-" + $major)))
             ' "$RUNNER_TEMP/candidates/$architecture/timescaledb-oss/scan/vulnerabilities.json"
           done
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             release="${GITHUB_REF_NAME#"timescaledb-extension-$timescaledb-$postgresql."}"
             [[ "$release" =~ ^[0-9]+$ ]]
           fi

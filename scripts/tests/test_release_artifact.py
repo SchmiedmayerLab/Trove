@@ -399,6 +399,15 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertIn("inputs.publish", retain["if"])
         self.assertIn(tag_push, retain["if"])
         self.assertIn(".verification.verified == true", commands)
+        self.assertIn('.verification.reason == "valid"', commands)
+        self.assertIn('if [[ "$GITHUB_REF" == refs/tags/* ]]; then', commands)
+        self.assertNotIn("GITHUB_EVENT_NAME", commands)
+        names = [step.get("name", step.get("uses", "")) for step in job["steps"]]
+        tag_check = names.index("Require a signed annotated tag on the verified commit")
+        self.assertEqual(job["steps"][tag_check]["if"], "startsWith(github.ref, 'refs/tags/')")
+        login = next(index for index, step in enumerate(job["steps"])
+                     if step.get("uses", "").startswith("docker/login-action@"))
+        self.assertLess(tag_check, login)
         self.assertLess(commands.index(".object.sha == $commit"), commands.index("docker image push"))
 
     def test_publication_consumes_both_tested_architectures_without_build_or_deployment(self) -> None:
