@@ -37,7 +37,8 @@ class OpenTofuContractTests(unittest.TestCase):
                 self.assertLessEqual(SHARED_OUTPUTS, outputs(directory))
 
     def test_shared_outputs_are_documented(self):
-        documented = set(re.findall(r"^\| `([a-z_]+)` \|", (TERRAFORM / "README.md").read_text(), re.MULTILINE))
+        table = (TERRAFORM / "README.md").read_text().split("| Output | Value |\n", 1)[1].split("\n\n", 1)[0]
+        documented = set(re.findall(r"^\| `([a-z_]+)` \|", table, re.MULTILINE))
         self.assertEqual(documented, SHARED_OUTPUTS)
 
     def test_every_configuration_is_validated_and_has_a_committed_lock(self):

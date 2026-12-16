@@ -11,63 +11,6 @@ The AWS overlays reuse the production Traefik routes, database and schema provis
 The deployment uses a public TCP Network Load Balancer (NLB), Amazon EBS for the two databases, AWS Secrets Manager for bootstrap secrets, and Amazon S3 for artifacts.
 The [OpenTofu configuration](terraform/aws) creates the network, cluster, identities, bucket, secret containers and hostname record that the sections below describe.
 
-## Provisioning
-
-The configuration runs in an account prepared by the account setup, which provides the provisioning role `trove-<environment>-deployer`, the permission boundary `trove-<environment>-boundary`, the public hosted zone and the state bucket `trove-<environment>-tofu-state-<account id>`.
-Every role the configuration creates is named `trove-<environment>-...` and carries that boundary.
-All resources carry the tags `Project=Trove` and `Environment=<environment>`.
-
-From `TroveInfrastructure/terraform/aws`, with credentials of the provisioning role:
-
-1. Copy `backend.hcl.example` to `backend.hcl` and `terraform.tfvars.example` to `terraform.tfvars`, and set the state bucket, hosted zone name and allowed API addresses. Git ignores both files.
-2. Run `tofu init -backend-config=backend.hcl`, then `tofu plan -out=deployment.tfplan`, review the plan, and run `tofu apply deployment.tfplan`.
-3. Run `tofu apply -refresh-only` once after the first apply. EKS creates its private API interfaces with the cluster, and the refresh records their addresses in the `kubernetes_api_private_ips` output.
-4. Write the secret values with `python3 ../../tools/write_aws_secrets.py --region "$(tofu output -raw region)"`.
-5. Run the command in the `credentials_command` output to write the kubeconfig.
-
-The script generates the six values listed under [Identity and Storage](#identity-and-storage) and passes each to the AWS CLI on standard input, so no value appears in the OpenTofu state, files, command arguments or output.
-A rerun keeps existing values.
-`--replace NAME` replaces one named secret; the consuming component must then pick up the new value, for example a database password through its database.
-The source identity keyring is never replaced, because retained data needs it.
-
-The node group runs two on-demand `t3.large` amd64 nodes.
-IAM cannot restrict the instance types of a managed node group, so the configuration fixes the instance type, capacity type and maximum size and refuses other values.
-Changing the sizing requires a reviewed change to `eks.tf`.
-
-### Kubernetes API Access
-
-The `api_access` variable selects one of two settings.
-Both keep private access for nodes, pods and other clients in the private subnets, and both give the provisioning role an EKS access entry with cluster administration.
-
-| Setting | Access from outside the VPC |
-| --- | --- |
-| `development` | Public endpoint restricted to the CIDR blocks in `api_allowed_cidrs`. |
-| `production` | No public endpoint. A `t3.micro` instance in a private subnet with no inbound access forwards a local port through AWS Systems Manager Session Manager. |
-
-Switching between the settings changes the cluster in place and adds or removes the instance and its role, profile and security group.
-In the production setting, run the `port_forward_command` output, which forwards local port 8443 to the API, and direct kubectl to it in another shell:
-
-```bash
-endpoint=$(tofu output -raw cluster_endpoint)
-kubectl --server=https://127.0.0.1:8443 --tls-server-name="${endpoint#https://}" get nodes
-```
-
-The Session Manager plugin for the AWS CLI must be installed.
-
-### Cluster Add-ons
-
-OpenTofu provisions what must exist before Argo CD can run: the cluster, the node group, the managed VPC CNI, kube-proxy, CoreDNS and EBS CSI driver add-ons, and the IAM roles for the remaining controllers.
-Argo CD installs the Kubernetes resources on top of them:
-
-| Component | OpenTofu provides | The Argo CD layer installs |
-| --- | --- | --- |
-| Amazon VPC CNI | Managed add-on with native network policy disabled, `ANNOTATE_POD_IP=true` and the `trove-<environment>-vpc-cni` role. | |
-| Calico | | The Tigera operator with an `Installation` using `kubernetesProvider: EKS`, `cni.type: AmazonVPC` and BGP disabled. |
-| EBS CSI driver | Managed add-on with the `trove-<environment>-ebs-csi` role; volumes it creates carry the deployment tags. | The `trove-ebs` StorageClass. |
-| AWS Load Balancer Controller | Role `load_balancer_controller_role_arn` and the `vpc_id` and `region` outputs, which the controller needs because pods cannot reach instance metadata. | The controller with Shield, WAF and WAFv2 integration disabled, which the account boundary denies, and the deployment tags as default tags. |
-| cert-manager | Role `cert_manager_role_arn`, limited to the TXT record `_acme-challenge.<hostname>` in the hosted zone `hosted_zone_id`. | cert-manager and its DNS-01 issuer. |
-| External Secrets | Role `secret_reader_identity` and the six empty secrets. | The operator and the cluster secret store. |
-
 ## Account Setup
 
 Each environment uses a dedicated AWS account.
@@ -180,9 +123,9 @@ The operator scripts use the environment `dev` unless `TROVE_ENVIRONMENT` names 
 - A cluster autoscaler that still runs can scale a node group up again within its maximum.
 - After a stage, controllers in the cluster no longer run. Finalizers of load balancer Services and volume claims cannot complete, so `tofu destroy` may need the node groups scaled up first, which needs `--resume`.
 
-### Removal
+### Account Removal
 
-1. Destroy the deployment with OpenTofu. Resources and roles it created are not part of the stack.
+1. Remove the deployment as described under [Deployment Removal](#deployment-removal). Resources and roles it created are not part of the stack.
 2. The administrator detaches the stop policy if the spend limit acted, deletes the operator's access keys and deletes the stack:
 
    ```sh
@@ -200,6 +143,65 @@ The operator scripts use the environment `dev` unless `TROVE_ENVIRONMENT` names 
    security delete-generic-password -a trove-aws -s trove-ENVIRONMENT-aws-operator-key
    security delete-generic-password -a trove-aws -s trove-aws-transfer-key
    ```
+
+## Provisioning
+
+The configuration runs in an account prepared by the [account setup](#account-setup), which provides the provisioning role `trove-ENVIRONMENT-deployer`, the permission boundary `trove-ENVIRONMENT-boundary`, the public hosted zone and the state bucket `trove-ENVIRONMENT-tofu-state-ACCOUNT`.
+Every role the configuration creates is named `trove-ENVIRONMENT-...` and carries that boundary.
+All resources carry the tags `Project=Trove` and `Environment=ENVIRONMENT`.
+
+From `TroveInfrastructure/terraform/aws`, with credentials of the provisioning role:
+
+1. Copy `backend.hcl.example` to `backend.hcl` and `terraform.tfvars.example` to `terraform.tfvars`, and set the state bucket, hosted zone name and allowed API addresses. Git ignores both files.
+2. Run `tofu init -backend-config=backend.hcl`, then `tofu plan -out=deployment.tfplan`, review the plan, and run `tofu apply deployment.tfplan`.
+3. Run `tofu apply -refresh-only` once after the first apply. EKS creates its private API interfaces with the cluster, and the refresh records their addresses in the `kubernetes_api_private_ips` output.
+4. Write the secret values with `python3 ../../tools/write_aws_secrets.py --region "$(tofu output -raw region)"`.
+5. Run the command in the `credentials_command` output to write the kubeconfig.
+
+The script generates the six values listed under [Identity and Storage](#identity-and-storage) and passes each to the AWS CLI on standard input, so no value appears in the OpenTofu state, files, command arguments or output.
+A rerun keeps existing values.
+`--replace NAME` replaces one named secret; the consuming component must then pick up the new value, for example a database password through its database.
+The source identity keyring is never replaced, because retained data needs it.
+
+The node group runs two on-demand `t3.large` amd64 nodes.
+IAM cannot restrict the instance types of a managed node group, so `eks.tf` fixes the instance type, capacity type and size, and the apply fails when EKS reports other values.
+The dev environment deletes its secrets at once on destroy, so it can be rebuilt the same day; other environments keep deleted secrets recoverable for seven days.
+`secret_recovery_window_days` overrides either default.
+
+### Kubernetes API Access
+
+The `api_access` variable selects one of two settings.
+Both keep private access for nodes, pods and other clients in the private subnets, and both give the provisioning role an EKS access entry with cluster administration.
+
+| Setting | Access from outside the VPC |
+| --- | --- |
+| `development` | Public endpoint restricted to the CIDR blocks in `api_allowed_cidrs`. |
+| `production` | No public endpoint. A `t3.micro` instance in a private subnet with no inbound access forwards a local port through AWS Systems Manager Session Manager. |
+
+The production setting also sends the control plane's `audit` and `authenticator` logs to the CloudWatch log group `/aws/eks/trove-ENVIRONMENT/cluster`, kept for seven days. The development setting keeps no control plane logs.
+Switching between the settings changes the cluster in place and adds or removes the instance, its role, profile and security group, and the log group.
+The instance keeps no state; an apply after a new Amazon Linux image is published replaces it with one on that image.
+In the production setting, run the `port_forward_command` output, which forwards local port 8443 to the API, and direct kubectl to it in another shell:
+
+```bash
+endpoint=$(tofu output -raw cluster_endpoint)
+kubectl --server=https://127.0.0.1:8443 --tls-server-name="${endpoint#https://}" get nodes
+```
+
+The Session Manager plugin for the AWS CLI must be installed.
+
+### Cluster Prerequisites
+
+The configuration creates the cluster with its node group, the managed add-ons for the Amazon VPC CNI, kube-proxy, CoreDNS and the EBS CSI driver, and the IAM roles below.
+The VPC CNI runs with native network policy enforcement disabled and `ANNOTATE_POD_IP=true`.
+Volumes that the EBS CSI driver creates carry the deployment tags.
+
+Before the AWS overlays work, the cluster also needs:
+
+- Calico in policy-only mode, with an `Installation` using `kubernetesProvider: EKS`, `cni.type: AmazonVPC` and BGP disabled. See [Cluster and Network](#cluster-and-network).
+- The `trove-ebs` StorageClass described under [Cluster and Network](#cluster-and-network).
+- The AWS Load Balancer Controller in `kube-system` with the service account `aws-load-balancer-controller`, the role from `load_balancer_controller_role_arn`, and the `region` and `vpc_id` outputs as settings, because pods cannot reach instance metadata. Its Shield, WAF and WAFv2 integrations must be disabled, because the account boundary denies them. Setting the deployment tags as its default tags tags the load balancer.
+- External Secrets with the role from `secret_reader_identity`, as described under [Identity and Storage](#identity-and-storage).
 
 ## Cluster and Network
 
@@ -326,7 +328,7 @@ EKS reconciliation, TLS, workload identity and data operations require verificat
 
 ## Cost Estimate
 
-Estimated cost of the development sizing in `us-west-2`, from the on-demand list prices on the AWS pricing pages for [EKS](https://aws.amazon.com/eks/pricing/), [EC2](https://aws.amazon.com/ec2/pricing/on-demand/), [EBS](https://aws.amazon.com/ebs/pricing/), [VPC, NAT gateway and public IPv4 addresses](https://aws.amazon.com/vpc/pricing/), [PrivateLink](https://aws.amazon.com/privatelink/pricing/), [Elastic Load Balancing](https://aws.amazon.com/elasticloadbalancing/pricing/) and [Secrets Manager](https://aws.amazon.com/secrets-manager/pricing/).
+Estimated cost of the development sizing in `us-west-2`, from the on-demand list prices on the AWS pricing pages for [EKS](https://aws.amazon.com/eks/pricing/), [EC2](https://aws.amazon.com/ec2/pricing/on-demand/), [EBS](https://aws.amazon.com/ebs/pricing/), [VPC, NAT gateway and public IPv4 addresses](https://aws.amazon.com/vpc/pricing/), [PrivateLink](https://aws.amazon.com/privatelink/pricing/), [Elastic Load Balancing](https://aws.amazon.com/elasticloadbalancing/pricing/), [Secrets Manager](https://aws.amazon.com/secrets-manager/pricing/), [CloudWatch](https://aws.amazon.com/cloudwatch/pricing/) and [Route 53](https://aws.amazon.com/route53/pricing/).
 Usage charges, such as data processed by the NAT gateway and endpoints, data transfer, S3 storage and requests, and Route 53 queries, are small for a development deployment and not included.
 Confirm the prices on those pages before relying on the figures.
 
@@ -343,9 +345,18 @@ Confirm the prices on those pages before relying on the figures.
 | Total | | | 10.40 | 316.48 |
 
 A month has 730 hours.
-The production API setting adds a `t3.micro` instance at 0.0104 USD per hour and its 8 GiB volume, about 0.27 USD per day.
+The account setup bills the hosted zone at 0.50 USD per month and the state bucket's storage, a few cents per month.
 
-## Removal
+The production API setting adds:
+
+| Service | Resources | Assumed price | Per day (USD) | Per month (USD) |
+| --- | --- | --- | ---: | ---: |
+| EC2 and EBS | One `t3.micro` with standard credits and an 8 GiB gp3 volume | 0.0104 per hour and 0.08 per GiB-month | 0.27 | 8.23 |
+| CloudWatch Logs | Audit and authenticator logs, assuming 0.5 GB per day | 0.50 per GB ingested, storage for seven days | 0.25 | 7.70 |
+
+The log volume depends on the API traffic; check the log group's ingestion in the first days.
+
+## Deployment Removal
 
 `tofu destroy` removes every resource in the OpenTofu state and leaves the account setup, the hosted zone and the state bucket.
 Kubernetes controllers create the load balancer, its security groups and the database volumes outside the state.
@@ -363,6 +374,12 @@ aws s3 rm "s3://$(tofu output -raw artifact_bucket)" --recursive
 
 Deleting the volumes and emptying the bucket remove study data and artifacts; keep backups and the source identity keyring first.
 The bucket is not deleted while it holds objects.
-Secrets Manager keeps the deleted secrets for `secret_recovery_window_days`; a new apply within that time needs them restored with `aws secretsmanager restore-secret` and imported, or the window set to 0 before the destroy.
+Outside the dev environment, Secrets Manager keeps deleted secrets recoverable for seven days, and a new apply within that time needs them restored with `aws secretsmanager restore-secret` and imported.
 If a spend limit stage has stopped the cluster's controllers, scale the node group up after the account setup's resume step before removing these resources.
+
+After the destroy, these keep billing:
+
+- The hosted zone and the state bucket, which belong to the account setup.
+- EBS volumes, snapshots and objects that were not deleted with the commands above.
+- The artifact bucket while it holds objects; the destroy then stops with an error and leaves it.
 

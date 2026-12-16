@@ -59,6 +59,7 @@ must supply real values through Secret Manager before synchronization.
 ### Google Kubernetes Engine
 
 Use the [OpenTofu configuration](terraform/gke/) for GKE and `make prod-bootstrap` on the intended GKE context.
+The configuration keeps local state in `terraform/gke`; move an existing `terraform.tfstate` and `terraform.tfvars` from `terraform/` into that directory before running OpenTofu there.
 New clusters use GKE Regular channel version `1.36.4-gke.1469000` or later and create the managed node pool directly.
 Supply the production TLS Secret and the six values named in [the Secret Manager inventory](terraform/gke/secrets.tf).
 The External Secrets Operator's Google service account reads those six secrets through Workload Identity.
