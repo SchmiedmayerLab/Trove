@@ -52,6 +52,32 @@ def undigested_images(value):
     return found
 
 
+def copy_tree(directory):
+    copy = Path(directory) / "TroveInfrastructure"
+    shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".terraform", "*.tfstate*"))
+    return copy
+
+
+def render_source(tree, source):
+    """Render an Application source in a copied tree the way Argo CD's kustomize support does.
+
+    Argo CD runs `kustomize edit add annotation --force` for commonAnnotations, which
+    overwrites existing keys, `kustomize edit set image` for images and appends patches.
+    """
+    path = tree / Path(source["path"]).relative_to("TroveInfrastructure")
+    options = source.get("kustomize", {})
+    kustomization = yaml.safe_load((path / "kustomization.yaml").read_text())
+    if "commonAnnotations" in options:
+        kustomization.setdefault("commonAnnotations", {}).update(options["commonAnnotations"])
+    for image in options.get("images", []):
+        name, digest = image.split("@")
+        entries = [entry for entry in kustomization.get("images", []) if entry["name"] != name]
+        kustomization["images"] = entries + [{"name": name, "digest": digest}]
+    kustomization["patches"] = kustomization.get("patches", []) + options.get("patches", [])
+    (path / "kustomization.yaml").write_text(yaml.safe_dump(kustomization))
+    return render(path)
+
+
 def secrets(container):
     return {entry["valueFrom"]["secretKeyRef"]["name"] for entry in container.get("env", [])
             if "secretKeyRef" in entry.get("valueFrom", {})}
@@ -500,6 +526,43 @@ class DeploymentContractTests(unittest.TestCase):
         # AWS.md states the sum with the controllers and add-ons on two t3.large nodes.
         self.assertLessEqual(requests["cpu"], 0.5)
         self.assertLessEqual(requests["memory"], 1.5 * 2 ** 30)
+
+    def test_aws_revision_and_digests_reach_every_source_of_this_repository(self):
+        root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())["spec"]["source"]
+
+        def deploy(revision, digit):
+            annotations = {"troveplatform.org/revision": revision}
+            annotations.update({f"troveplatform.org/{name}-digest": f"sha256:{digit * 64}"
+                                for name in ("server", "web", "fhir-validator", "document-extractor")})
+            with tempfile.TemporaryDirectory() as directory:
+                return render_source(copy_tree(directory), {**root, "kustomize": {"commonAnnotations": annotations}})
+
+        first, second = deploy("1" * 40, "a"), deploy("2" * 40, "b")
+        self.assertEqual([item["metadata"]["name"] for item in first], [item["metadata"]["name"] for item in second])
+        for before, after in zip(first, second):
+            name = before["metadata"]["name"]
+            with self.subTest(application=name):
+                spec = after["spec"]
+                if before["metadata"].get("labels", {}).get("troveplatform.org/revision-source") == "single":
+                    self.assertEqual(before["spec"]["source"]["targetRevision"], "1" * 40)
+                    self.assertEqual(spec["source"]["targetRevision"], "2" * 40)
+                    self.assertEqual(spec["source"]["repoURL"], root["repoURL"])
+                    spec["source"]["targetRevision"] = "1" * 40
+                if name == "traefik":
+                    self.assertEqual(spec["sources"][1]["targetRevision"], "2" * 40)
+                    self.assertEqual(spec["sources"][1]["repoURL"], root["repoURL"])
+                    spec["sources"][1]["targetRevision"] = "1" * 40
+                if name == "apps":
+                    images = spec["source"]["kustomize"]["images"]
+                    self.assertEqual([image.split("@")[1] for image in images], [f"sha256:{'b' * 64}"] * 4)
+                    spec["source"]["kustomize"]["images"] = [image.replace("b" * 64, "a" * 64) for image in images]
+                    self.assertEqual([image.split("@")[0] for image in images], [
+                        "ghcr.io/schmiedmayerlab/trove-server", "ghcr.io/schmiedmayerlab/trove-web",
+                        "ghcr.io/schmiedmayerlab/trove-fhir-validator",
+                        "ghcr.io/schmiedmayerlab/trove-authoring-worker"])
+                after["metadata"]["annotations"] = before["metadata"]["annotations"]
+                # Only revisions and digests differ; chart versions stay as committed.
+                self.assertEqual(after, before)
 
     def test_source_keyring_is_restricted_to_serving_and_never_seeded_in_production(self):
         for environment in ("dev", "prod"):
