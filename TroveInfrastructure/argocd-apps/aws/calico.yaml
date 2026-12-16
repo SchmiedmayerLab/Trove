@@ -19,6 +19,11 @@ spec:
     targetRevision: v3.33.1
     helm:
       valuesObject:
+        # The chart forms the image as registry/image:version, so a tag@digest
+        # version pins the operator. The operator selects the Calico component
+        # images that its release names.
+        tigeraOperator:
+          version: v1.44.1@sha256:6ab9a5d52aa88bda4279605c40c6fd4b722007f10d683cd8324fd9fbe1b68969
         installation:
           kubernetesProvider: EKS
           cni:
