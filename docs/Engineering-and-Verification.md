@@ -114,6 +114,7 @@ fails verification, because the archives are bound to the run attempt that built
 them. Development candidates are not release evidence.
 
 The environment must exist with required reviewers and a deployment branch policy
+that admits protected branches or names specific branch patterns, not only `*`,
 before this workflow reaches `main` while `TROVE_CANDIDATE_PUBLICATION_ENABLED` is
 set; otherwise a push creates the environment without protection and the
 publication job stops at its approval check. The first publication creates the

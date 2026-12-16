@@ -29,15 +29,20 @@ client for the same calls:
 2. GET the Application. The source an operation uses is .operation.sync.source
    while it runs (Argo CD copies spec.source into it for an automated sync),
    then .status.operationState.operation.sync.source or, failing that,
-   .status.operationState.syncResult.source.
+   .status.operationState.syncResult.source. Argo CD drops empty values when
+   it copies the source, so both sides are compared without them.
 3. If .operation exists, .status.operationState.phase is Running and its
-   source differs from .spec.source: merge-patch status.operationState.phase
-   to Terminating, with metadata.resourceVersion from that GET so a concurrent
-   change fails with a conflict and is retried. The Application CRD has no
-   status subresource, so this is a patch of the Application itself.
-4. Poll until the source of the current or last operation equals .spec.source.
-   Argo CD's automated sync retries a terminated revision only when the
-   source differs from the last sync result, which a patch always makes true.
+   source is known and differs from .spec.source: merge-patch
+   status.operationState.phase to Terminating, with metadata.resourceVersion
+   from that GET so a concurrent change fails with a conflict and is retried.
+   The Application CRD has no status subresource, so this is a patch of the
+   Application itself.
+4. Poll until an operation of .spec.source runs or has succeeded. Argo CD's
+   automated sync starts one after a patch, because the source differs from
+   the last sync result. It does not retry a failed or errored operation of
+   the same source; for one, merge-patch .operation with a sync of
+   .spec.source and the root's retry policy, with metadata.resourceVersion,
+   as `argocd app sync` does.
 """
 
 import argparse
@@ -137,12 +142,34 @@ class Kubectl:
             raise
 
 
+def without_empty(value):
+    """Drop empty values recursively, as Argo CD's serialization of a copied source does."""
+    if isinstance(value, dict):
+        value = {key: without_empty(item) for key, item in value.items()}
+        return {key: item for key, item in value.items() if item not in (None, "", False, {}, [])}
+    if isinstance(value, list):
+        return [without_empty(item) for item in value]
+    return value
+
+
 def operation_source(application: dict) -> dict | None:
-    """Source of the running operation, or of the last one once it has finished."""
-    if application.get("operation"):
-        return (application["operation"].get("sync") or {}).get("source")
+    """Source of the running operation, or of the last one once it has finished; None when unknown."""
     state = application.get("status", {}).get("operationState") or {}
-    return ((state.get("operation") or {}).get("sync") or {}).get("source") or (state.get("syncResult") or {}).get("source")
+    operation = application.get("operation") or state.get("operation") or {}
+    source = (operation.get("sync") or {}).get("source") or (state.get("syncResult") or {}).get("source")
+    return without_empty(source) if source else None
+
+
+def uses_spec(application: dict) -> bool:
+    return operation_source(application) == without_empty(application["spec"]["source"])
+
+
+def restart(application: dict) -> dict:
+    """The merge patch that starts a sync of the spec's source after a failed one, as argocd app sync does."""
+    policy = application["spec"].get("syncPolicy") or {}
+    sync = {"source": application["spec"]["source"], "prune": True, "syncOptions": policy.get("syncOptions", [])}
+    operation = {"sync": sync, "initiatedBy": {"username": FIELD_MANAGER}, "retry": policy.get("retry", {})}
+    return {"metadata": {"resourceVersion": application["metadata"]["resourceVersion"]}, "operation": operation}
 
 
 def terminate_stale_operation(root) -> bool:
@@ -152,7 +179,7 @@ def terminate_stale_operation(root) -> bool:
         state = application.get("status", {}).get("operationState") or {}
         if not application.get("operation") or state.get("phase") != "Running":
             return False
-        if operation_source(application) == application["spec"]["source"]:
+        if operation_source(application) is None or uses_spec(application):
             return False
         try:
             root.patch(terminate(application["metadata"]["resourceVersion"]))
@@ -168,13 +195,28 @@ def terminate(resource_version: str) -> dict:
 
 
 def wait_for_operation(root, revision: str, wait_seconds: float) -> None:
-    """Wait until an operation with the spec's source has started, ending stale operations meanwhile."""
+    """Wait until an operation of the spec's source runs or has succeeded.
+
+    Ends stale operations meanwhile and starts one new sync after a failed
+    sync of the same source, which Argo CD does not retry.
+    """
     deadline = time.monotonic() + wait_seconds
+    restarted = False
     while True:
         application = root.get()
-        if operation_source(application) == application["spec"]["source"]:
-            print(f"Argo CD started a sync of {revision} with these digests and validator identity.")
-            return
+        phase = (application.get("status", {}).get("operationState") or {}).get("phase")
+        if uses_spec(application):
+            if application.get("operation") or phase in ("Running", "Succeeded"):
+                print(f"Argo CD started a sync of {revision} with these digests and validator identity.")
+                return
+            if phase in ("Failed", "Error") and not restarted:
+                try:
+                    root.patch(restart(application))
+                except Conflict:
+                    continue
+                restarted = True
+                print("Started a new sync after the failed sync of this source.")
+                continue
         if time.monotonic() >= deadline:
             raise RuntimeError(f"No sync of {revision} started within {wait_seconds:g} seconds; "
                                "check kubectl get application root-aws -n argocd.")

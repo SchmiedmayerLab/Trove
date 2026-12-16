@@ -74,5 +74,12 @@ resource "kubernetes_manifest" "root" {
     name = "opentofu"
   }
 
+  lifecycle {
+    precondition {
+      condition     = local.site_patches != null
+      error_message = "The site values do not render into valid Kustomize patches."
+    }
+  }
+
   depends_on = [kubernetes_manifest.project, terraform_data.site_values]
 }

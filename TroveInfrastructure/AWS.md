@@ -535,7 +535,8 @@ Without the delegation, Let's Encrypt cannot validate the DNS-01 challenge, so t
 
 The command reads the commit, the four index digests and the validator identity from the publication evidence, checks the image repositories, patches only these fields of `root-aws` and prints the previous and new revision.
 An automated sync keeps the source it started with, revision and annotations included, so the command then ends a running operation of the root whose source differs from the patched one, as `argocd app terminate-op` does, and waits until an operation with the patched source has started; it fails if none starts within `--wait-seconds`.
-The Argo CD values also end any sync after 30 minutes, so a child that stays unhealthy does not hold the root's operation indefinitely.
+A sync has no time limit, so on a first deployment the root waits for the zone delegation and the certificate as long as they take.
+When a sync of the same commit, digests and validator identity has failed, for example after its retries, Argo CD does not retry it, and the command starts a new sync; it succeeds once a sync of the patched source runs or has succeeded.
 `--revision` with `--server-digest`, `--web-digest`, `--fhir-validator-digest`, `--document-extractor-digest` and `--fhir-validator-identity` replaces `--candidate`.
 Argo CD then synchronizes the root and its children; follow it with `kubectl get applications -n argocd`.
 Access Argo CD through a port forward to the `argocd-server` Service in the `argocd` namespace at `/argo`.
@@ -564,7 +565,7 @@ It accepts exactly the commit, the four images and the validator identity of a c
 It refuses other fields, other repositories, malformed values and the all-zero placeholder digest and identity.
 The validator identity is not part of the image, so it is checked only for its format; the publication approval covers it.
 For each digest it reads the image index from GitHub Container Registry anonymously, checks the digest of every document it reads, requires a `linux/amd64` image, and requires the `org.opencontainers.image.revision` label of every platform image to name the commit.
-It then performs the calls of the operator command under [Revision and Image Digests](#revision-and-image-digests), ending a running operation of another source and waiting up to 150 seconds for the new sync to start, and returns the previous and the new revision.
+It then performs the calls of the operator command under [Revision and Image Digests](#revision-and-image-digests), ending a running operation of another source, starting a new sync after a failed sync of the same source, and waiting up to 150 seconds for a sync of the new source to run, and returns the previous and the new revision.
 It does not check that a commit is on `main`.
 
 The function runs in the private subnets with a security group that allows outbound HTTPS only.
@@ -578,7 +579,7 @@ Its Kubernetes token is a presigned STS `GetCallerIdentity` request, made like `
 | `trove-deployment` Role in `argocd` | `get` and `patch` on the Application `root-aws`, created by the [cluster configuration](terraform/aws-cluster/deployment.tf). |
 
 Kubernetes RBAC cannot limit which fields a patch writes.
-The function's client sends only the patch of the revision and the six annotations of the request and the patch that ends a running operation, and refuses every other body; the [function tests](tools/tests/test_deploy_function.py) confirm it.
+The function's client sends only three bodies: the patch of the revision and the six annotations of the request, the patch that ends a running operation, and the `.operation` patch that starts a new sync of the root's source after a failed one, whose source must carry the request's revision and annotations. It refuses every other body; the [function tests](tools/tests/test_deploy_function.py) confirm it.
 The first stage of the [budget controls](#budget-controls) sets the function's reserved concurrency to zero, so invocations are refused until an administrator runs the recovery step.
 
 ### Deploy Workflow
@@ -589,7 +590,7 @@ A deployment runs these steps:
 2. Request the revision endpoint `https://HOSTNAME/api/v0/revision`, which answers without authentication with `{"revision": "COMMIT"}`. If it does not answer within about a minute, stop and use the operator command under [Revision and Image Digests](#revision-and-image-digests); this is also how the first commit of an instance is deployed.
 3. If the instance serves the commit, skip to the smoke check. Stop if the commit is an ancestor of the deployed commit; returning to an earlier commit is the operator command. Stop if `TroveServer/Sources/TroveServer/Migrations` or `TroveInfrastructure/database-operator` differ between the deployed commit and the commit, as described under [Development Database Reset](#development-database-reset).
 4. Assume the GitHub deployment role through OpenID Connect and invoke the function once.
-5. Poll the revision endpoint for up to 30 minutes until the instance serves the commit.
+5. Poll the revision endpoint for up to 30 minutes until the instance serves the commit. A sync of the root itself has no time limit.
 6. Smoke check: the revision endpoint, the dashboard at `https://HOSTNAME/` and the OpenID configuration of the `trove` realm at `https://HOSTNAME/auth/realms/trove/.well-known/openid-configuration` each answer 200 over TLS with a certificate valid for the hostname.
 
 One deployment runs at a time per environment, and a running deployment is never cancelled: Build and Test runs each push in its own concurrency group without cancellation, so a later push to `main` does not cancel the earlier commit's deployment; its own deployment waits for the running one.
@@ -690,8 +691,7 @@ High availability and egress for additional integrations require site configurat
 Local renders establish configuration shape.
 EKS reconciliation, TLS, workload identity and data operations require verification on the target cluster.
 
-In a trial on EKS, `external-secrets-operator` stayed Progressing for more than five minutes with CustomResourceDefinitions as the cause, although every CRD reported `NamesAccepted` and `Established`, and a refresh made it Healthy at once; the cause in Argo CD is not determined.
-If an Application stays Progressing that way, refresh it with `kubectl annotate application -n argocd NAME argocd.argoproj.io/refresh=normal`.
+If an Application's health looks stale, for example Progressing while every resource it names is ready, refresh it with `kubectl annotate application -n argocd NAME argocd.argoproj.io/refresh=normal`.
 
 ## Cost Estimate
 

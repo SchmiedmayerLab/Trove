@@ -113,7 +113,9 @@ class FakeKubernetes:
             raise http_error(request.full_url, 409, b'{"message": "the object has been modified"}')
         merge(self.app, body)
         self.app["metadata"]["resourceVersion"] = str(int(self.app["metadata"]["resourceVersion"]) + 1)
-        if "spec" in body and "operation" not in self.app:
+        if "operation" in body:
+            self.app["status"]["operationState"] = {"phase": "Running", "operation": body["operation"]}
+        elif "spec" in body and "operation" not in self.app and not getattr(self, "restart_on_operation", False):
             self.app["operation"] = {"sync": {"source": copy.deepcopy(self.app["spec"]["source"])}}
         if body.get("status", {}).get("operationState", {}).get("phase") == "Terminating":
             self.app.pop("operation")
@@ -216,6 +218,12 @@ class DeployFunctionTests(unittest.TestCase):
             {"metadata": {"resourceVersion": "7", "name": "x"}, "status": {"operationState": {"phase": "Terminating"}}},
             {"metadata": {"resourceVersion": 7}, "status": {"operationState": {"phase": "Terminating"}}},
             {"operation": None},
+            restart_body(deployment, revision=OTHER),
+            restart_body(deployment, digest="sha256:" + "2" * 64),
+            restart_body(deployment, extra={"syncStrategy": {"apply": {"force": True}}}),
+            restart_body(deployment, username="admin"),
+            restart_body(deployment, prune=False),
+            {**restart_body(deployment), "spec": {"source": {"targetRevision": REVISION}}},
         ):
             with self.subTest(body=body):
                 with self.assertRaises(deploy_function.Refused):
@@ -223,7 +231,26 @@ class DeployFunctionTests(unittest.TestCase):
         self.assertEqual(opener.requests, [])
         client.patch(deployment)
         client.patch(set_aws_revision.terminate("8"))
-        self.assertEqual(len(opener.requests), 2)
+        client.patch(restart_body(deployment, version="9"))
+        self.assertEqual(len(opener.requests), 3)
+
+    def test_restarts_a_failed_sync_of_the_same_source(self):
+        registry = FakeRegistry()
+        request = event(registry)
+        kubernetes = FakeKubernetes()
+        digests = {name: registry.digests[component] for name, (component, _) in set_aws_revision.CANDIDATE.items()}
+        kubernetes.app["spec"]["source"] = merge(kubernetes.app["spec"]["source"], copy.deepcopy(
+            set_aws_revision.patch(REVISION, digests, IDENTITY)["spec"]["source"]))
+        kubernetes.app["spec"]["syncPolicy"] = {"retry": {"limit": 5}, "syncOptions": ["ServerSideApply=true"]}
+        kubernetes.app["status"]["operationState"] = {
+            "phase": "Failed", "operation": {"sync": {"source": copy.deepcopy(kubernetes.app["spec"]["source"])}}}
+        kubernetes.restart_on_operation = True
+        result, opener = self.run_function(request, registry, kubernetes)
+        self.assertEqual(result["revision"], REVISION)
+        patches = [json.loads(request.data) for request in opener.kubernetes_requests() if request.get_method() == "PATCH"]
+        self.assertEqual(len(patches), 2)
+        self.assertEqual(set(patches[1]), {"metadata", "operation"})
+        self.assertEqual(patches[1]["operation"]["sync"]["source"]["targetRevision"], REVISION)
 
     def test_rejects_malformed_requests_before_any_call(self):
         registry = FakeRegistry()
@@ -331,6 +358,19 @@ class DeployFunctionTests(unittest.TestCase):
         self.assertEqual(calls["endpoint"], "https://sts.eu-central-1.amazonaws.com")
         self.assertTrue(token.startswith("k8s-aws-v1."))
         self.assertNotIn("=", token)
+
+
+def restart_body(deployment, revision=None, digest=None, extra=None, username="trove-deployment", prune=True,
+                 version="8"):
+    source = copy.deepcopy(deployment["spec"]["source"])
+    source["repoURL"] = "https://github.com/SchmiedmayerLab/Trove.git"
+    if revision:
+        source["targetRevision"] = revision
+    if digest:
+        source["kustomize"]["commonAnnotations"]["troveplatform.org/web-digest"] = digest
+    sync = {"source": source, "prune": prune, "syncOptions": ["ServerSideApply=true"], **(extra or {})}
+    return {"metadata": {"resourceVersion": version},
+            "operation": {"sync": sync, "initiatedBy": {"username": username}, "retry": {"limit": 5}}}
 
 
 def changed_digest(request, component, digest):

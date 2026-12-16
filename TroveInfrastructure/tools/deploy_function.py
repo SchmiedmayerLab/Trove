@@ -24,8 +24,9 @@ started. It returns the previous and the new revision.
 
 Its Kubernetes identity may get and patch the root Application and nothing
 else. RBAC cannot restrict which fields a patch writes, so Kubernetes.patch()
-sends only the deployment patch of this request or the patch that ends a
-running operation, and refuses every other body.
+sends only three bodies and refuses every other: the deployment patch of this
+request, the patch that ends a running operation, and the patch that starts a
+new sync of this request's revision and annotations after a failed one.
 """
 
 import base64
@@ -194,6 +195,28 @@ def is_termination(body: object) -> bool:
             and body == set_aws_revision.terminate(body["metadata"]["resourceVersion"]))
 
 
+def is_restart(body: object, deployment: dict) -> bool:
+    """Whether the body is exactly a restart patch of set_aws_revision.restart() for this deployment's source."""
+    if not isinstance(body, dict) or set(body) != {"metadata", "operation"}:
+        return False
+    metadata, operation = body["metadata"], body["operation"]
+    if not isinstance(metadata, dict) or set(metadata) != {"resourceVersion"} or not isinstance(metadata["resourceVersion"], str):
+        return False
+    if not isinstance(operation, dict) or set(operation) != {"sync", "initiatedBy", "retry"}:
+        return False
+    sync = operation["sync"]
+    if (not isinstance(sync, dict) or set(sync) != {"source", "prune", "syncOptions"} or sync["prune"] is not True
+            or not isinstance(sync["syncOptions"], list) or not all(isinstance(item, str) for item in sync["syncOptions"])
+            or operation["initiatedBy"] != {"username": set_aws_revision.FIELD_MANAGER}
+            or not isinstance(operation["retry"], dict)):
+        return False
+    # The source is the root's spec; its revision and annotations must be this deployment's.
+    source, wanted = sync["source"], deployment["spec"]["source"]
+    annotations = ((source.get("kustomize") or {}).get("commonAnnotations") or {}) if isinstance(source, dict) else {}
+    return (isinstance(source, dict) and source.get("targetRevision") == wanted["targetRevision"]
+            and annotations == wanted["kustomize"]["commonAnnotations"])
+
+
 class Kubernetes:
     """GET and merge PATCH of the root Application, limited to the fields a deployment writes."""
 
@@ -229,8 +252,9 @@ class Kubernetes:
         return self.send("GET", self.url)
 
     def patch(self, body: dict) -> None:
-        if body != self.deployment and not is_termination(body):
-            raise Refused("Only the revision, the six annotations and the end of a running operation are written.")
+        if body != self.deployment and not is_termination(body) and not is_restart(body, self.deployment):
+            raise Refused("Only the revision, the six annotations, the end of a running operation and a new sync "
+                          "of this deployment are written.")
         query = urllib.parse.urlencode({"fieldManager": set_aws_revision.FIELD_MANAGER})
         self.send("PATCH", f"{self.url}?{query}", body)
 

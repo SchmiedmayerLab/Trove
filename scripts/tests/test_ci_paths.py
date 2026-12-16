@@ -111,10 +111,7 @@ class CIPathTests(unittest.TestCase):
         self.assertEqual(steps.index(reachable), 2)
         self.assertEqual(reachable["if"], "steps.source.outputs.candidate == 'true'")
         self.assertEqual(reachable["env"], {"REQUESTED_REVISION": "${{ steps.source.outputs.revision }}"})
-        # Only branch heads are fetched; fetching the requested SHA would admit fork commits.
-        self.assertIn("git fetch --no-tags --unshallow origin '+refs/heads/*:refs/remotes/origin/*'", reachable["run"])
-        self.assertIn('git branch --remotes --contains "$REQUESTED_REVISION"', reachable["run"])
-        self.assertNotIn("${{", reachable["run"])
+        self.assertEqual(reachable["run"], "python3 -B scripts/check-requested-revision.py")
         self.assertIn("inputs.revision", workflow["concurrency"]["group"])
         # A later push must not cancel an earlier push's deployment; pull requests still cancel.
         self.assertIn("github.event_name == 'push' && github.sha || github.ref", workflow["concurrency"]["group"])
