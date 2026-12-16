@@ -15,12 +15,16 @@ struct InferenceConnectionServiceTests {
     final class Fixture: Sendable {
         static let teamID = UUID()
         private let startCount = Mutex(0)
+        private let ownerID: UUID
+        private let teamPath: String
         let revokeOnSecondSend: Bool
 
         var starts: Int { startCount.withLock { $0 } }
 
-        init(revokeOnSecondSend: Bool) {
+        init(revokeOnSecondSend: Bool, ownerID: UUID = Fixture.teamID, teamPath: String = "/Inference") {
             self.revokeOnSecondSend = revokeOnSecondSend
+            self.ownerID = ownerID
+            self.teamPath = teamPath
         }
 
         func fetch(_ actor: AuditActor) -> GrantorAuthority {
@@ -30,8 +34,8 @@ struct InferenceConnectionServiceTests {
                 subject: actor.subject,
                 enabled: true,
                 roles: [TestApp.researcherRole],
-                groupMemberships: (revoked ? ["/Inference/researcher"] : ["/Inference/admin", "/Inference/principal-investigator"])
-                    .map { .init(path: $0, parentID: Self.teamID) }
+                groupMemberships: (revoked ? ["researcher"] : ["admin", "principal-investigator"])
+                    .map { .init(path: "\(teamPath)/\($0)", parentID: ownerID) }
             )
         }
 
@@ -276,6 +280,10 @@ struct InferenceConnectionServiceTests {
 }
 
 extension InferenceConnectionServiceTests {
+    struct CredentialTransport: Sendable {
+        let prepare: ManagedInferenceCredentialStore.PrepareTransport
+    }
+
     private static func verifyNewGeneration(
         _ service: InferenceConnectionService, database: any Database, group: UUID, connection: UUID, previous: UUID
     ) async throws {
@@ -421,6 +429,7 @@ extension InferenceConnectionServiceTests {
         _ fixture: Fixture,
         database: any Database,
         ownerGroupID: UUID? = nil,
+        credentialTransport: CredentialTransport? = nil,
         platformCredentialVault: InferenceConnectionService.Route.PlatformCredentialVault? = nil
     ) async throws -> InferenceConnectionService {
         let sql = try #require(database as? any SQLDatabase)
@@ -431,7 +440,12 @@ extension InferenceConnectionServiceTests {
             """)
             .run()
         let service = try configuredService(
-            fixture, database: database, generation: 1, ownerGroupID: ownerGroupID, platformCredentialVault: platformCredentialVault
+            fixture,
+            database: database,
+            generation: 1,
+            ownerGroupID: ownerGroupID,
+            platformCredentialVault: platformCredentialVault,
+            credentialTransport: credentialTransport
         )
         try await service.validateRouteRegistrations()
         return service
@@ -447,6 +461,7 @@ extension InferenceConnectionServiceTests {
         evidence: String = String(repeating: "a", count: 64),
         secretID: String = "synthetic",
         platformCredentialVault: InferenceConnectionService.Route.PlatformCredentialVault? = nil,
+        credentialTransport: CredentialTransport? = nil,
         beforeAuthority: @escaping @Sendable () async throws -> Void = {},
         beforePrepare: @escaping @Sendable () async throws -> Void = {}
     ) throws -> InferenceConnectionService {
@@ -467,8 +482,11 @@ extension InferenceConnectionServiceTests {
                     platformTeams: platformTeams,
                     platformCredentialVault: platformCredentialVault
                 ) { _, _ in
-                    ManagedInferenceCredentialStore(resource: resource, encryption: encryption) { _, _, _ in
+                    ManagedInferenceCredentialStore(resource: resource, encryption: encryption) { method, url, body in
                         try await beforePrepare()
+                        if let credentialTransport {
+                            return try await credentialTransport.prepare(method, url, body)
+                        }
                         return .write { fixture.startCredential(resource: resource.name) }
                     }
                 }
