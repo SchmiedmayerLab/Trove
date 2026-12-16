@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPONENTS = ("server", "web")
 ARCHITECTURES = ("amd64", "arm64")
 CANDIDATE_COMPONENTS = (*COMPONENTS, "timescaledb-oss")
+PUBLICATION_ENVIRONMENTS = ("candidate-publication", "image-publication")
 EVIDENCE = ("result.json", "vulnerabilities.json", "sbom.cdx.json", "database.json")
 
 
@@ -184,16 +185,19 @@ def verify(directory: Path, component: str, architecture: str, revision: str, ru
     return artifact
 
 
-def verify_set(root: Path, revision: str, run: str, attempt: str) -> dict[str, object]:
+def verify_set(root: Path, revision: str, run: str, attempt: str,
+               components: tuple[str, ...] = COMPONENTS) -> dict[str, object]:
     if re.fullmatch(r"[0-9a-f]{40}", revision) is None or not run.isdecimal() or not attempt.isdecimal():
         raise ValueError("Invalid expected workflow identity")
-    artifacts = [verify(root / arch / component, component, arch, revision, run, attempt)
-                 for arch in ARCHITECTURES for component in COMPONENTS]
-    if len({json.dumps(artifact["source"], sort_keys=True) for artifact in artifacts}) != 1:
+    artifacts = {component: {arch: verify(root / arch / component, component, arch, revision, run, attempt)
+                             for arch in ARCHITECTURES} for component in components}
+    sources = {json.dumps(artifact["source"], sort_keys=True)
+               for platforms in artifacts.values() for artifact in platforms.values()}
+    if len(sources) != 1:
         raise ValueError("Architectures were built from different source trees")
     return {"sourceRevision": revision, "tag": f"sha-{revision}-{run}-{attempt}",
-            "images": {component: {arch: artifacts[index * 2 + COMPONENTS.index(component)]["image"]
-                                    for index, arch in enumerate(ARCHITECTURES)} for component in COMPONENTS}}
+            "images": {component: {arch: artifact["image"] for arch, artifact in platforms.items()}
+                       for component, platforms in artifacts.items()}}
 
 
 def identified_reviewer(entry: object) -> bool:
@@ -207,9 +211,21 @@ def identified_reviewer(entry: object) -> bool:
     return (isinstance(identity, int) and not isinstance(identity, bool)) or (isinstance(name, str) and name.strip() != "")
 
 
-def approval_environment(path: Path) -> None:
+def exact_branches(path: Path | None) -> bool:
+    # A custom policy restricts publication only if every entry names one branch without a pattern.
+    if path is None:
+        return False
+    policies = object_file(path).get("branch_policies")
+    return isinstance(policies, list) and len(policies) > 0 and all(
+        isinstance(policy, dict) and policy.get("type") == "branch" and isinstance(policy.get("name"), str)
+        and re.fullmatch(r"[A-Za-z0-9._/-]+", policy["name"]) is not None
+        for policy in policies
+    )
+
+
+def approval_environment(path: Path, name: str, branch_policies: Path | None = None) -> None:
     environment = object_file(path)
-    if environment.get("name") != "candidate-publication":
+    if name not in PUBLICATION_ENVIRONMENTS or environment.get("name") != name:
         raise ValueError("Unexpected publication environment")
     rules = environment.get("protection_rules")
     if not isinstance(rules, list) or not any(
@@ -220,20 +236,23 @@ def approval_environment(path: Path) -> None:
     ):
         raise ValueError("Environment review must be configured")
     policy = environment.get("deployment_branch_policy")
-    if not isinstance(policy, dict) or policy.get("protected_branches") is not True:
-        raise ValueError("Publication must be restricted to protected branches")
+    if not isinstance(policy, dict) or not (
+        policy.get("protected_branches") is True
+        or (policy.get("custom_branch_policies") is True and exact_branches(branch_policies))
+    ):
+        raise ValueError("Publication must be restricted to protected or named branches")
 
 
-def registry_result(plan: Path, directory: Path) -> dict[str, object]:
+def registry_result(plan: Path, directory: Path, components: tuple[str, ...] = COMPONENTS) -> dict[str, object]:
     verified = object_file(plan)
     revision = verified.get("sourceRevision")
     if not isinstance(revision, str) or re.fullmatch(r"[0-9a-f]{40}", revision) is None:
         raise ValueError("Invalid verified source revision")
     images = verified.get("images")
-    if not isinstance(images, dict) or set(images) != set(COMPONENTS):
+    if not isinstance(images, dict) or set(images) != set(components):
         raise ValueError("Missing verified image plan")
     digests: dict[str, str] = {}
-    for component in COMPONENTS:
+    for component in components:
         platforms = images[component]
         if not isinstance(platforms, dict) or set(platforms) != set(ARCHITECTURES):
             raise ValueError("Missing verified image architecture")
@@ -286,6 +305,7 @@ def main() -> int:
     check.add_argument("--run", required=True)
     check.add_argument("--attempt", required=True)
     check.add_argument("--output", type=Path, required=True)
+    check.add_argument("--component", choices=CANDIDATE_COMPONENTS, action="append", dest="components")
     single = subcommands.add_parser("verify-component")
     single.add_argument("--artifact", type=Path, required=True)
     single.add_argument("--component", choices=CANDIDATE_COMPONENTS, required=True)
@@ -296,23 +316,29 @@ def main() -> int:
     single.add_argument("--output", type=Path, required=True)
     approval = subcommands.add_parser("approval")
     approval.add_argument("--environment", type=Path, required=True)
+    approval.add_argument("--name", choices=PUBLICATION_ENVIRONMENTS, required=True)
+    approval.add_argument("--branch-policies", type=Path)
     registry = subcommands.add_parser("registry")
     registry.add_argument("--plan", type=Path, required=True)
     registry.add_argument("--directory", type=Path, required=True)
     registry.add_argument("--output", type=Path, required=True)
+    registry.add_argument("--component", choices=CANDIDATE_COMPONENTS, action="append", dest="components")
     args = parser.parse_args()
     try:
         if args.mode == "package":
             package(ROOT.resolve(), args.component, args.architecture, args.image, args.scans.resolve(), args.output.resolve())
         elif args.mode == "approval":
-            approval_environment(args.environment.resolve())
+            approval_environment(args.environment.resolve(), args.name,
+                                 args.branch_policies.resolve() if args.branch_policies else None)
         else:
             if args.mode == "verify-component":
                 result = verify(args.artifact.resolve(), args.component, args.architecture, args.revision, args.run, args.attempt)
             elif args.mode == "verify":
-                result = verify_set(args.artifacts.resolve(), args.revision, args.run, args.attempt)
+                result = verify_set(args.artifacts.resolve(), args.revision, args.run, args.attempt,
+                                    tuple(dict.fromkeys(args.components or COMPONENTS)))
             else:
-                result = registry_result(args.plan.resolve(), args.directory.resolve())
+                result = registry_result(args.plan.resolve(), args.directory.resolve(),
+                                         tuple(dict.fromkeys(args.components or COMPONENTS)))
             # Refuse to overwrite an earlier plan; callers must stop on failure.
             with args.output.open("x") as stream:
                 json.dump(result, stream, indent=2)

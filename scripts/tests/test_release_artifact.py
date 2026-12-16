@@ -195,6 +195,16 @@ class ReleaseArtifactTests(unittest.TestCase):
                 combined.extend(descriptors)
             self.write(self.root / f"{component}.json", {"digest": IDENTITY, "manifests": combined})
         self.assertEqual(RELEASE.registry_result(plan, self.root)["sourceRevision"], REVISION)
+        with self.assertRaises(ValueError):
+            RELEASE.registry_result(plan, self.root, ("timescaledb-oss",))
+        extension = self.root / "extension"
+        extension.mkdir()
+        self.write(extension / "plan.json", {"sourceRevision": REVISION, "images": {
+            "timescaledb-oss": {architecture: IDENTITY for architecture in RELEASE.ARCHITECTURES}}})
+        for name in ("timescaledb-oss-amd64.json", "timescaledb-oss-arm64.json", "timescaledb-oss.json"):
+            (extension / name).write_bytes((self.root / name.replace("timescaledb-oss", "web")).read_bytes())
+        self.assertEqual(RELEASE.registry_result(extension / "plan.json", extension, ("timescaledb-oss",)),
+                         {"sourceRevision": REVISION, "images": {"timescaledb-oss": IDENTITY}})
         path = self.root / "web.json"
         original = RELEASE.object_file(path)
         for descriptors in ([], original["manifests"][:-1], [*original["manifests"], {}]):
@@ -271,13 +281,13 @@ class ReleaseArtifactTests(unittest.TestCase):
                        "protection_rules": [{"type": "required_reviewers", "prevent_self_review": True,
                                              "reviewers": [{"type": "User", "reviewer": {"login": "reviewer"}}]}]}
         self.write(path, environment)
-        RELEASE.approval_environment(path)
+        RELEASE.approval_environment(path, "candidate-publication")
         self.write(path, {**environment, "protection_rules": [{"type": "required_reviewers", "prevent_self_review": False,
                                                                "reviewers": [{"type": "Team", "reviewer": {"slug": "maintainers"}}]}]})
-        RELEASE.approval_environment(path)
+        RELEASE.approval_environment(path, "candidate-publication")
         for reviewer in ({"type": "User", "reviewer": {"id": 1}}, {"type": "Team", "reviewer": {"id": 2, "slug": ""}}):
             self.write(path, {**environment, "protection_rules": [{"type": "required_reviewers", "reviewers": [reviewer]}]})
-            RELEASE.approval_environment(path)
+            RELEASE.approval_environment(path, "candidate-publication")
         unidentified = ({"type": "User", "reviewer": {}}, {"type": "User", "reviewer": {"login": ""}},
                         {"type": "User", "reviewer": {"login": " "}}, {"type": "User", "reviewer": {"slug": "maintainers"}},
                         {"type": "Team", "reviewer": {"login": "reviewer"}}, {"type": "Team", "reviewer": {"slug": None}},
@@ -287,7 +297,7 @@ class ReleaseArtifactTests(unittest.TestCase):
             self.write(path, {**environment, "protection_rules": [{"type": "required_reviewers", "reviewers": [
                 {"type": "User", "reviewer": {"login": "reviewer"}}, reviewer]}]})
             with self.assertRaises(ValueError):
-                RELEASE.approval_environment(path)
+                RELEASE.approval_environment(path, "candidate-publication")
         for change in ({"name": "other"}, {"protection_rules": []}, {"deployment_branch_policy": None},
                        {"protection_rules": [{"type": "required_reviewers", "prevent_self_review": False, "reviewers": []}]},
                        {"protection_rules": [{"type": "required_reviewers"}]},
@@ -299,7 +309,81 @@ class ReleaseArtifactTests(unittest.TestCase):
                        {"deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}):
             self.write(path, {**environment, **change})
             with self.assertRaises(ValueError):
-                RELEASE.approval_environment(path)
+                RELEASE.approval_environment(path, "candidate-publication")
+
+    def test_image_publication_requires_review_and_exact_branch_policies(self) -> None:
+        path = self.root / "environment.json"
+        policies = self.root / "policies.json"
+        environment = {"name": "image-publication",
+                       "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
+                       "protection_rules": [{"type": "required_reviewers",
+                                             "reviewers": [{"type": "User", "reviewer": {"id": 1}}]}]}
+        self.write(path, environment)
+        self.write(policies, {"branch_policies": [{"type": "branch", "name": "main"},
+                                                  {"type": "branch", "name": "deployment/revision-endpoint"}]})
+        RELEASE.approval_environment(path, "image-publication", policies)
+        with self.assertRaises(ValueError):
+            RELEASE.approval_environment(path, "image-publication")
+        with self.assertRaises(ValueError):
+            RELEASE.approval_environment(path, "candidate-publication", policies)
+        with self.assertRaises(ValueError):
+            RELEASE.approval_environment(path, "other", policies)
+        for entries in ([], None, [None], [{"type": "tag", "name": "main"}], [{"type": "branch", "name": "*"}],
+                        [{"type": "branch", "name": "release/*"}], [{"type": "branch", "name": "main"},
+                                                                     {"type": "branch", "name": "[a-z]*"}],
+                        [{"type": "branch"}]):
+            self.write(policies, {"branch_policies": entries})
+            with self.subTest(entries=entries), self.assertRaises(ValueError):
+                RELEASE.approval_environment(path, "image-publication", policies)
+        self.write(path, {**environment, "protection_rules": []})
+        self.write(policies, {"branch_policies": [{"type": "branch", "name": "main"}]})
+        with self.assertRaises(ValueError):
+            RELEASE.approval_environment(path, "image-publication", policies)
+
+    def test_extension_set_requires_both_architectures_from_one_source(self) -> None:
+        self.candidate(component="timescaledb-oss")
+        with self.assertRaises(ValueError):
+            RELEASE.verify_set(self.root, REVISION, "123", "1", ("timescaledb-oss",))
+        self.candidate("arm64", "timescaledb-oss")
+        result = RELEASE.verify_set(self.root, REVISION, "123", "1", ("timescaledb-oss",))
+        self.assertEqual(result, {"sourceRevision": REVISION, "tag": f"sha-{REVISION}-123-1",
+                                  "images": {"timescaledb-oss": {"amd64": IDENTITY, "arm64": IDENTITY}}})
+        with self.assertRaises(ValueError):
+            RELEASE.verify_set(self.root, REVISION, "123", "1")
+        path = self.root / "arm64/timescaledb-oss/artifact.json"
+        altered = RELEASE.object_file(path)
+        altered["source"]["treeSHA256"] = "d" * 64
+        self.write(path, altered)
+        with self.assertRaises(ValueError):
+            RELEASE.verify_set(self.root, REVISION, "123", "1", ("timescaledb-oss",))
+
+    def test_extension_publication_pushes_verified_archives_after_both_architectures(self) -> None:
+        workflow = yaml.safe_load((ROOT / ".github/workflows/timescaledb-extension.yml").read_text())
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        self.assertNotIn("packages", workflow["jobs"]["verify"].get("permissions", {}))
+        job = workflow["jobs"]["publish"]
+        self.assertEqual(job["needs"], "verify")
+        self.assertEqual(job["if"], "github.event_name == 'workflow_dispatch' && inputs.publish")
+        self.assertEqual(job["environment"], "image-publication")
+        self.assertEqual(job["runs-on"], "ubuntu-24.04")
+        self.assertEqual(job["permissions"], {"contents": "read", "actions": "read", "packages": "write"})
+        checkout = job["steps"][0]
+        self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
+        self.assertEqual(checkout["with"], {"persist-credentials": False})
+        commands = "\n".join(step.get("run", "") for step in job["steps"])
+        for forbidden in ("docker build ", "buildx build", "kubectl", ":latest"):
+            self.assertNotIn(forbidden, commands)
+        self.assertIn("approval --name image-publication", commands)
+        self.assertLess(commands.index("release-artifact.py approval"), commands.index("release-artifact.py verify"))
+        self.assertLess(commands.index("release-artifact.py verify"), commands.index("docker image push"))
+        self.assertLess(commands.index("docker image push"), commands.index("release-artifact.py registry"))
+        downloads = [step["with"]["name"] for step in job["steps"]
+                     if step.get("uses", "").startswith("actions/download-artifact@")]
+        self.assertEqual(downloads, [f"Trove-TimescaleDB-Extension-{architecture}-${{{{ github.run_attempt }}}}"
+                                     for architecture in RELEASE.ARCHITECTURES])
+        retain = workflow["jobs"]["verify"]["steps"][-1]
+        self.assertEqual(retain["with"]["name"], "Trove-TimescaleDB-Extension-${{ matrix.architecture }}-${{ github.run_attempt }}")
+        self.assertIn("inputs.publish", retain["if"])
 
     def test_publication_consumes_both_tested_architectures_without_build_or_deployment(self) -> None:
         workflow = yaml.safe_load((ROOT / ".github/workflows/publish-images.yml").read_text())
