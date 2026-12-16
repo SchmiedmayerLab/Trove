@@ -6,7 +6,7 @@
 #
 # SPDX-License-Identifier: MIT
 #
-# Runs OpenTofu in a working copy as the deployment role of TROVE_ENVIRONMENT (default dev):
+# Runs OpenTofu in a working copy as the provisioning role of TROVE_ENVIRONMENT (default dev):
 #   ./tofu-operator.sh DIRECTORY plan|apply|destroy|output ...
 # The session lasts one hour.
 

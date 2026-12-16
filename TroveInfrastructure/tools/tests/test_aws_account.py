@@ -381,7 +381,7 @@ def render(parameters):
         if kind in ("AWS::IAM::ManagedPolicy", "AWS::IAM::OIDCProvider", "AWS::SNS::Topic"):
             return attribute(name)
         properties = resolve(resource["Properties"])
-        return next((properties[key] for key in ("RoleName", "UserName", "FunctionName") if key in properties), name + "-id")
+        return next((properties[key] for key in ("RoleName", "UserName", "FunctionName", "BucketName") if key in properties), name + "-id")
 
     def attribute(name):
         resource = document["Resources"][name]
@@ -460,8 +460,8 @@ class TemplateTest(unittest.TestCase):
         return next(s for s in self.statements(name) if s.get("Sid") == sid)
 
     def test_template_with_function_fits_a_direct_deployment(self):
-        # CloudFormation accepts 51,200 bytes without an S3 bucket.
-        self.assertLess(len(merged_template().encode()), 46000)
+        # CloudFormation accepts 51,200 bytes without an S3 bucket; keep a margin below that.
+        self.assertLess(len(merged_template().encode()), 48000)
         self.assertEqual((HERE / "account-setup.yaml").read_text().count("          # SPEND_LIMIT_SOURCE\n"), 1)
         source = self.resources["SpendLimit"]["Properties"]["Code"]["ZipFile"]
         compile(source, "index.py", "exec")
@@ -616,6 +616,49 @@ class TemplateTest(unittest.TestCase):
         self.assertNotIn("Zone", without)
         self.assertFalse(any(s.get("Sid") == "RecordsInOneZone"
                              for s in without["Boundary"]["Properties"]["PolicyDocument"]["Statement"]))
+
+    def test_state_bucket_is_kept_encrypted_and_changed_by_administrators_only(self):
+        name = f"trove-staging-tofu-state-{ACCOUNT}"
+        bucket = self.resources["StateBucket"]
+        self.assertEqual((bucket["DeletionPolicy"], bucket["UpdateReplacePolicy"]), ("Retain", "Retain"))
+        properties = bucket["Properties"]
+        self.assertEqual(properties["BucketName"], name)
+        self.assertEqual(properties["VersioningConfiguration"], {"Status": "Enabled"})
+        self.assertEqual(properties["BucketEncryption"]["ServerSideEncryptionConfiguration"],
+                         [{"ServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}, "BucketKeyEnabled": False}])
+        self.assertEqual(set(properties["PublicAccessBlockConfiguration"].values()), {True})
+        self.assertEqual(len(properties["PublicAccessBlockConfiguration"]), 4)
+
+        policy = self.resources["StateBucketPolicy"]["Properties"]
+        self.assertEqual(policy["Bucket"], name)
+        statements = {s["Sid"]: s for s in policy["PolicyDocument"]["Statement"]}
+        transport = statements["SecureTransport"]
+        self.assertEqual((transport["Effect"], transport["Principal"], transport["Action"]), ("Deny", "*", "s3:*"))
+        self.assertEqual(transport["Resource"], [f"arn:aws:s3:::{name}", f"arn:aws:s3:::{name}/*"])
+        self.assertEqual(transport["Condition"], {"Bool": {"aws:SecureTransport": "false"}})
+        settings = statements["BucketSettingsByAdministrators"]
+        self.assertEqual((settings["Effect"], settings["Principal"], settings["Resource"]), ("Deny", "*", f"arn:aws:s3:::{name}"))
+        for action in ("s3:DeleteBucket", "s3:PutBucketPolicy", "s3:DeleteBucketPolicy", "s3:PutBucketVersioning",
+                       "s3:PutBucketPublicAccessBlock"):
+            self.assertIn(action, settings["Action"])
+        # The roles the provisioning role may create share the name pattern of its own role.
+        principals = settings["Condition"]["ArnLike"]["aws:PrincipalArn"]
+        self.assertEqual(principals, [f"{IAM}role/trove-staging-*", f"{IAM}user/trove-staging-operator"])
+        created = self.statement("DeployerAccess", "RolesWithBoundary")["Resource"]
+        self.assertTrue(fnmatch.fnmatchcase(created, principals[0]))
+        for role in ("Deployer", "GitHubDeploy", "SpendLimitRole"):
+            self.assertTrue(fnmatch.fnmatchcase(f"{IAM}role/{self.resources[role]['Properties']['RoleName']}", principals[0]))
+
+        # The OpenTofu S3 backend with lock files keeps working during a spend stop.
+        stop = self.statement("StopPolicy", "OnlyReadAndRemove")
+        for action in ("s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"):
+            self.assertTrue(permits(self.statement("Boundary", "Services")["Action"], action), action)
+            self.assertTrue(permits(stop["NotAction"], action), action)
+            self.assertFalse(permits(settings["Action"], action), action)
+
+        kept = render(dict(self.parameters, StateBucketExists="true"))
+        self.assertNotIn("StateBucket", kept)
+        self.assertEqual(kept["StateBucketPolicy"]["Properties"]["Bucket"], name)
 
     def test_deployer_manages_only_bounded_roles_and_the_one_function(self):
         boundary = f"{IAM}policy/trove-staging-boundary"
@@ -810,6 +853,11 @@ case "$1 $2" in
   "eks list-clusters") echo '[]' ;;
   "ce get-anomaly-monitors") echo "None" ;;
   "iam list-roles") echo "$ROLES" ;;
+  "s3api head-bucket")
+    case " $BUCKETS " in
+      *" $4 "*) echo '{"BucketRegion": "us-west-2"}' ;;
+      *) echo "An error occurred (${BUCKET_ERROR:-404}) when calling the HeadBucket operation: Not Found" >&2; exit 254 ;;
+    esac ;;
   "iam list-open-id-connect-providers") echo "$PROVIDER" ;;
   "iam get-open-id-connect-provider") echo "sts.amazonaws.com" ;;
   "route53 list-hosted-zones-by-name") echo "$ZONES" ;;
@@ -905,7 +953,7 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual((self.work / "keychain/trove-aws-transfer-key").read_text(), stored)
         shown = self.setup("--alert-email", "a@example.org", answer="n\n")
         self.assertIn("Stopped; nothing changed.", shown.stdout)
-        self.assertIn(f"Transfer key:      {fingerprint}\n", shown.stdout)
+        self.assertIn(f"Transfer key:           {fingerprint}\n", shown.stdout)
         self.assertIn(fingerprint, second.stdout)
 
     def test_transfer_key_that_the_keychain_garbles_is_removed(self):
@@ -915,6 +963,19 @@ class ScriptTest(unittest.TestCase):
         self.assertFalse((self.work / "keychain/trove-aws-transfer-key").exists())
         self.assertFalse(self.certificate.exists())
         self.assertIn("Usage: create-transfer-key.sh FILE", self.run_script("create-transfer-key.sh").stderr)
+
+    def test_transfer_key_keeps_a_file_that_is_no_certificate(self):
+        self.certificate.write_text("notes\n")
+        result = self.run_script("create-transfer-key.sh", str(self.certificate))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("is not a certificate", result.stderr)
+        self.assertEqual(self.certificate.read_text(), "notes\n")
+        self.assertFalse((self.work / "keychain/trove-aws-transfer-key").exists())
+        self.certificate.unlink()
+        first = self.create_transfer_key()
+        second = self.create_transfer_key()
+        fingerprint = re.search(r"SHA-256 [0-9a-f]{64}", first.stdout).group(0)
+        self.assertIn(fingerprint, second.stdout)
 
     def test_setup_refuses_before_any_change(self):
         self.assertIn("--transfer-certificate FILE", self.setup("--alert-email", "a@example.org").stderr)
@@ -966,7 +1027,7 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(self.parameters(), {
             "Environment": "dev", "Budget": "500", "DailyAlert": "25", "AlertEmail": "a@example.org", "SourceCidr": "",
             "DnsZone": "", "DnsZoneId": "", "GitHubRepository": "SchmiedmayerLab/Trove", "GitHubProviderArn": "",
-            "AnomalyMonitorArn": ""})
+            "AnomalyMonitorArn": "", "StateBucketExists": "false"})
         self.assertIn("deploy --stack-name trove-dev-account-setup", " ".join(self.calls("cloudformation deploy")))
         self.assertIn("stage 1 at 400 USD, stage 2 at 450 USD", result.stdout)
         self.assertIn("./import-credentials.sh trove-dev-aws-credentials.pem", result.stdout)
@@ -1022,6 +1083,27 @@ class ScriptTest(unittest.TestCase):
                              ("trove.example.org", "Z0KEPT", "500"))
             self.assertIn("the existing zone Z0KEPT is used", result.stdout)
 
+    def test_kept_state_bucket_is_used_again(self):
+        self.create_transfer_key()
+        bucket = f"trove-dev-tofu-state-{ACCOUNT}"
+        kept = self.setup("--alert-email", "a@example.org", BUCKETS=bucket)
+        self.assertEqual(kept.returncode, 0, kept.stderr)
+        self.assertEqual(self.parameters()["StateBucketExists"], "true")
+        self.assertIn(f"State bucket:           {bucket}, the existing bucket is used", kept.stdout)
+        self.assertIn(f"State bucket:           {bucket}, for the OpenTofu S3 backend", kept.stdout)
+        # A bucket the stack holds stays with the stack.
+        (self.work / "run/trove-dev-aws-credentials.pem").unlink()
+        stack = json.dumps({"Stacks": [{"StackStatus": "UPDATE_COMPLETE", "Parameters": [
+            {"ParameterKey": "AlertEmail", "ParameterValue": "a@example.org"}]}]})
+        held = self.setup(STACK_JSON=stack, STACK_OWNS=bucket, BUCKETS=bucket, OLD_KEYS="AKIAOLD", ROLES="trove-dev-deployer")
+        self.assertEqual(held.returncode, 0, held.stderr)
+        self.assertEqual(self.parameters()["StateBucketExists"], "false")
+        (self.work / "run/aws.log").unlink()
+        foreign = self.setup("--alert-email", "a@example.org", BUCKET_ERROR="403")
+        self.assertEqual(foreign.returncode, 1)
+        self.assertIn(f"Refused: reading the state bucket {bucket}", foreign.stderr)
+        self.assertEqual(self.calls("cloudformation deploy"), [])
+
     def test_rerun_keeps_previous_values_and_resumes_on_a_higher_budget(self):
         self.create_transfer_key()
         stack = json.dumps({"Stacks": [{"StackStatus": "UPDATE_COMPLETE", "Parameters": [
@@ -1035,7 +1117,8 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(self.parameters(), {
             "Environment": "dev", "Budget": "500", "DailyAlert": "40", "AlertEmail": "a@example.org",
             "SourceCidr": "203.0.113.7/32", "DnsZone": "trove.example.org", "DnsZoneId": "",
-            "GitHubRepository": "Example/Fork", "GitHubProviderArn": "", "AnomalyMonitorArn": ""})
+            "GitHubRepository": "Example/Fork", "GitHubProviderArn": "", "AnomalyMonitorArn": "",
+            "StateBucketExists": "false"})
         self.assertIn("THE SPEND LIMIT HAS ACTED", same.stdout)
         self.assertIn("already has an access key", same.stdout)
         self.assertEqual(self.calls("iam detach") + self.calls("lambda delete") + self.calls("iam create-access-key"), [])
@@ -1118,7 +1201,7 @@ class ScriptTest(unittest.TestCase):
         common = dict(STACK_JSON=stack, ROLES="trove-dev-deployer")
         kept = self.setup(OLD_KEYS="AKIAOLD", **common)
         self.assertEqual(kept.returncode, 0, kept.stderr)
-        self.assertIn("Transfer key:      not given\n", kept.stdout)
+        self.assertIn("Transfer key:           not given\n", kept.stdout)
         self.assertIn("already has an access key", kept.stdout)
         rotated = self.setup("--new-key", OLD_KEYS="AKIAOLD", **common)
         self.assertIn("--transfer-certificate FILE", rotated.stderr)
@@ -1126,7 +1209,9 @@ class ScriptTest(unittest.TestCase):
         missing = self.setup(**common)
         self.assertEqual(missing.returncode, 1)
         self.assertIn("--transfer-certificate FILE", missing.stderr)
-        self.assertEqual(self.calls("iam create-access-key") + self.calls("iam delete-access-key"), [])
+        self.assertNotIn("Continue?", missing.stdout)
+        self.assertEqual(self.calls("cloudformation deploy") + self.calls("iam create-access-key")
+                         + self.calls("iam delete-access-key"), [])
         self.assertFalse((self.work / "run/trove-dev-aws-credentials.pem").exists())
 
     def test_operator_wrapper_passes_secrets_through_the_environment_only(self):
@@ -1140,7 +1225,7 @@ class ScriptTest(unittest.TestCase):
                  'echo "key=$AWS_ACCESS_KEY_ID secret=$AWS_SECRET_ACCESS_KEY token=${AWS_SESSION_TOKEN:-none} '
                  'config=$AWS_CONFIG_FILE shared=$AWS_SHARED_CREDENTIALS_FILE profile=${AWS_PROFILE:-none} '
                  'endpoint=${AWS_ENDPOINT_URL:-none}${AWS_ENDPOINT_URL_STS:-none} bundle=$AWS_CA_BUNDLE" >> "$RUN/seen"\n'
-                 'printf "ASIATEMPORARY\\ttemporary/secret+1=\\tsession/token+with=characters\\n"\n')
+                 'printf "ASIATEMPORARY\\ttemporary/secret+1=x\\tsession/token+with=characters\\n"\n')
         show = ("import json, os; print(json.dumps({k: v for k, v in os.environ.items() "
                 "if k.startswith(('AWS_', 'TROVE_'))}))")
         inherited = dict(TROVE_ENVIRONMENT="staging", AWS_PROFILE="personal", AWS_ACCESS_KEY_ID="inherited",
@@ -1149,7 +1234,7 @@ class ScriptTest(unittest.TestCase):
         result = self.run_script("aws-operator.sh", sys.executable, "-c", show, **inherited)
         self.assertEqual(result.stderr, "")
         self.assertEqual(json.loads(result.stdout), {
-            "AWS_ACCESS_KEY_ID": "ASIATEMPORARY", "AWS_SECRET_ACCESS_KEY": "temporary/secret+1=",
+            "AWS_ACCESS_KEY_ID": "ASIATEMPORARY", "AWS_SECRET_ACCESS_KEY": "temporary/secret+1=x",
             "AWS_SESSION_TOKEN": "session/token+with=characters", "AWS_REGION": REGION, "AWS_DEFAULT_REGION": REGION,
             "AWS_CONFIG_FILE": "/dev/null", "AWS_SHARED_CREDENTIALS_FILE": "/dev/null", "AWS_PAGER": "",
             "AWS_CA_BUNDLE": "/etc/bundle.pem", "TROVE_ENVIRONMENT": "staging"})

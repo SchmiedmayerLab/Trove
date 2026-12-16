@@ -17,23 +17,26 @@
 #
 # It deploys one CloudFormation stack, trove-ENVIRONMENT-account-setup. Every
 # name in it starts with trove-ENVIRONMENT-:
-#   - the IAM user -operator, which may only assume the deployment role;
-#   - the deployment role -deployer with one-hour sessions, limited to one
+#   - the IAM user -operator, which may only assume the provisioning role;
+#   - the provisioning role -deployer with one-hour sessions, limited to one
 #     region and to the services a Trove deployment uses;
 #   - the permission boundary -boundary for every role that role creates;
-#   - the role -github-deploy, which GitHub Actions jobs of one repository and
-#     GitHub environment receive through OpenID Connect, and which can only
-#     invoke the function -deploy that OpenTofu creates later;
+#   - the GitHub deployment role -github-deploy, which GitHub Actions jobs of
+#     one repository and GitHub environment receive through OpenID Connect, and
+#     which can only invoke the function -deploy that OpenTofu creates later;
 #   - a monthly budget with email alerts at 25, 50, 80 and 100 percent and at a
 #     forecast of 100 percent, a daily alert, and a cost anomaly subscription;
 #   - the spend limit function -spend-limit and its report topic.
+# It also creates the versioned, encrypted OpenTofu state bucket
+# trove-ENVIRONMENT-tofu-state-ACCOUNT, which is kept when the stack is deleted
+# and used again by a later stack, like the hosted zone.
 #
 # AWS has no hard spending cap. The spend limit reacts to budget notifications,
 # and cost data arrives 8 to 24 hours late, so each stage follows its threshold
 # with that delay and the month can end above the budget.
 #   Stage 1, at 80 percent: every EKS managed node group and Auto Scaling group
-#     goes to zero, other running instances are stopped, and the deployment role
-#     can only read and remove. Data on the nodes themselves is lost. The
+#     goes to zero, other running instances are stopped, and the provisioning
+#     role can only read and remove. Data on the nodes themselves is lost. The
 #     cluster, NAT gateways, load balancers, VPC endpoints, addresses and
 #     volumes keep costing, about 6 USD a day for one small deployment
 #     (estimate: cluster 2.40, NAT gateway 1.08, load balancer 0.54, two
@@ -44,12 +47,12 @@
 #     addresses change when OpenTofu creates them again. The cluster, volumes,
 #     buckets and secrets keep costing, about 3 USD a day (estimate). A cluster
 #     with extended support would cost 14.40 USD a day in place of 2.40; the
-#     deployment role cannot create one.
+#     provisioning role cannot create one.
 # Clusters, volumes, snapshots, buckets, secrets and hosted zones are never deleted.
 #
 # Usage:
 #   ./setup-account.sh --account ACCOUNT_NUMBER --alert-email ADDRESS
-#                      --transfer-certificate FILE
+#                      [--transfer-certificate FILE]
 #                      [--environment dev] [--region us-west-2] [--budget 500]
 #                      [--daily-alert 25] [--source-cidr CIDR] [--dns-zone NAME]
 #                      [--github-repository SchmiedmayerLab/Trove] [--resume] [--new-key]
@@ -65,12 +68,12 @@
 #                        confirm the subscription to the spend limit reports.
 #   --environment        Name of the environment (default dev). It is part of
 #                        every resource name and of the GitHub environment name.
-#   --region             Region the deployment role is limited to (default
+#   --region             Region the provisioning role is limited to (default
 #                        us-west-2). It cannot be changed while the stack exists.
 #   --budget             Monthly spend limit in USD for the whole account (default 500).
 #   --daily-alert        Daily cost in USD above which an email is sent (default 25).
 #                        An account holds one environment.
-#   --source-cidr        Address range the deployment role may be assumed from
+#   --source-cidr        Address range the provisioning role may be assumed from
 #                        (default: any). Pass '' to remove the restriction again.
 #   --dns-zone           Public Route 53 hosted zone for the deployment. An
 #                        existing zone of this name is used; otherwise it is
@@ -78,7 +81,7 @@
 #                        request. The zone is kept when the stack is deleted.
 #   --github-repository  Repository whose GitHub Actions jobs may deploy
 #                        (default SchmiedmayerLab/Trove).
-#   --resume             Let the deployment role create and change resources again
+#   --resume             Let the provisioning role create and change resources again
 #                        after the spend limit acted. A higher --budget does the same.
 #   --new-key            Replace the operator's access key: create a new one and
 #                        delete the existing ones. Without it, an existing key is
@@ -146,6 +149,7 @@ USER_NAME="$PREFIX-operator"
 ROLE_NAME="$PREFIX-deployer"
 STOP_POLICY="$PREFIX-spend-stop"
 OUTPUT="$PREFIX-aws-credentials.pem"
+STATE_BUCKET="$PREFIX-tofu-state-$ACCOUNT"
 ROLE_ARN="arn:aws:iam::$ACCOUNT:role/$ROLE_NAME"
 STOP_ARN="arn:aws:iam::$ACCOUNT:policy/$STOP_POLICY"
 GITHUB_PROVIDER_ARN="arn:aws:iam::$ACCOUNT:oidc-provider/token.actions.githubusercontent.com"
@@ -239,7 +243,7 @@ case "$STACK_STATUS" in
     echo "The stack $STACK is changing ($STACK_STATUS). Run this script again when that has finished." >&2
     exit 1 ;;
 esac
-# An account holds one environment, and IAM names are global. A deployment role
+# An account holds one environment, and IAM names are global. A provisioning role
 # of another environment, or this environment's role without a stack in this
 # region, means the account is already set up differently.
 if [ -z "$STACK_STATUS" ] && [ -z "$EMPTY_STACK" ] && [ "$REFUSED" = "no" ]; then
@@ -299,6 +303,17 @@ certificate_is_given() {
 if [ "$NEW_KEY" = "yes" ] || [ -z "$STACK_STATUS" ]; then
   certificate_is_given || exit 1
   history_is_off || exit 1
+fi
+# A rerun creates a key when the operator has none. Ask for the certificate
+# before anything is changed.
+if [ -n "$STACK_STATUS" ] && [ -z "$FINGERPRINT" ]; then
+  if ! OPERATOR_KEYS=$(aws iam list-access-keys --user-name "$USER_NAME" \
+      --query 'AccessKeyMetadata[].AccessKeyId' --output text 2>"$WORK/probe.err"); then
+    echo "Refused: listing the access keys of $USER_NAME" >&2
+    sed 's/^/  /' "$WORK/probe.err" >&2
+    exit 1
+  fi
+  [ -n "$OPERATOR_KEYS" ] || certificate_is_given || exit 1
 fi
 PREVIOUS_BUDGET=$(previous Budget)
 BUDGET=${BUDGET:-${PREVIOUS_BUDGET:-500}}
@@ -374,41 +389,58 @@ if [ -n "$DNS_ZONE" ]; then
   owned Zone
   [ -z "$ZONE_ID" ] || [ "$OWNED" != "$ZONE_ID" ] || ZONE_ID=""
 fi
+# The state bucket outlives the stack like the zone. One that the stack does
+# not hold is passed to the stack to be used.
+STATE_BUCKET_EXISTS="false"
+if aws s3api head-bucket --bucket "$STATE_BUCKET" >/dev/null 2>"$WORK/probe.err"; then
+  STATE_BUCKET_EXISTS="true"
+elif ! grep -q "(404)" "$WORK/probe.err"; then
+  REFUSED="yes"
+  echo "Refused: reading the state bucket $STATE_BUCKET" >&2
+  sed 's/^/  /' "$WORK/probe.err" >&2
+fi
+owned StateBucket
+[ "$OWNED" != "$STATE_BUCKET" ] || STATE_BUCKET_EXISTS="false"
 if [ "$REFUSED" = "yes" ]; then
   echo "The account refuses calls the setup needs; report the messages above. Nothing was changed." >&2
   exit 1
 fi
 
 if [ -n "$FINGERPRINT" ]; then
-  echo "Transfer key:      $FINGERPRINT"
-  echo "                   compare with the output of create-transfer-key.sh"
+  echo "Transfer key:           $FINGERPRINT"
+  echo "                        compare with the output of create-transfer-key.sh"
 else
-  echo "Transfer key:      not given"
+  echo "Transfer key:           not given"
 fi
-echo "Signed in as:      $CALLER"
-echo "Account:           $ACCOUNT"
-echo "Environment:       $ENVIRONMENT"
-echo "Region:            $REGION"
-echo "Stack:             $STACK (${STACK_STATUS:-will be created})"
-[ -z "$EMPTY_STACK" ] || echo "                   the empty stack left in $EMPTY_STACK is deleted first"
+echo "Signed in as:           $CALLER"
+echo "Account:                $ACCOUNT"
+echo "Environment:            $ENVIRONMENT"
+echo "Region:                 $REGION"
+echo "Stack:                  $STACK (${STACK_STATUS:-will be created})"
+[ -z "$EMPTY_STACK" ] || echo "                        the empty stack left in $EMPTY_STACK is deleted first"
 # The spend limit acts on everything in the region, so show what is there.
-echo "Running instances: $INSTANCES"
-echo "EKS clusters:      $CLUSTERS"
-echo "Operator user:     $USER_NAME"
-echo "Deployment role:   $ROLE_NAME, assumable from ${SOURCE_CIDR:-any address}"
-echo "GitHub role:       $PREFIX-github-deploy, for $REPOSITORY in the GitHub environment $ENVIRONMENT"
-[ -z "$GITHUB_PROVIDER" ] || echo "                   the existing OIDC provider for GitHub Actions is used"
-echo "Spend limit:       $BUDGET USD per month; stage 1 at $((BUDGET * 80 / 100)) USD, stage 2 at $((BUDGET * 90 / 100)) USD"
-echo "Alert emails:      $ALERT_EMAIL; daily alert above $DAILY_ALERT USD"
+echo "Running instances:      $INSTANCES"
+echo "EKS clusters:           $CLUSTERS"
+echo "Operator user:          $USER_NAME"
+echo "Provisioning role:      $ROLE_NAME, assumable from ${SOURCE_CIDR:-any address}"
+echo "GitHub deployment role: $PREFIX-github-deploy, for $REPOSITORY in the GitHub environment $ENVIRONMENT"
+[ -z "$GITHUB_PROVIDER" ] || echo "                        the existing OIDC provider for GitHub Actions is used"
+echo "Spend limit:            $BUDGET USD per month; stage 1 at $((BUDGET * 80 / 100)) USD, stage 2 at $((BUDGET * 90 / 100)) USD"
+echo "Alert emails:           $ALERT_EMAIL; daily alert above $DAILY_ALERT USD"
 if [ -z "$DNS_ZONE" ]; then
-  echo "Hosted zone:       none"
+  echo "Hosted zone:            none"
 elif [ -n "$ZONE_ID" ]; then
-  echo "Hosted zone:       $DNS_ZONE, the existing zone $ZONE_ID is used"
+  echo "Hosted zone:            $DNS_ZONE, the existing zone $ZONE_ID is used"
 else
-  echo "Hosted zone:       $DNS_ZONE, created or kept by the stack"
+  echo "Hosted zone:            $DNS_ZONE, created or kept by the stack"
 fi
-[ -z "$ANOMALY_MONITOR" ] || echo "Anomaly monitor:   the existing service monitor is used"
-[ "$RESUME" = "no" ] || echo "Resume:            the deployment role may create and change resources again"
+if [ "$STATE_BUCKET_EXISTS" = "true" ]; then
+  echo "State bucket:           $STATE_BUCKET, the existing bucket is used"
+else
+  echo "State bucket:           $STATE_BUCKET, created or kept by the stack"
+fi
+[ -z "$ANOMALY_MONITOR" ] || echo "Anomaly monitor:        the existing service monitor is used"
+[ "$RESUME" = "no" ] || echo "Resume:                 the provisioning role may create and change resources again"
 printf "Continue? [y/N] "
 read -r ANSWER
 [ "$ANSWER" = "y" ] || { echo "Stopped; nothing changed."; exit 0; }
@@ -422,7 +454,7 @@ fi
 python3 - "$HERE/account-setup.yaml" "$HERE/spend_limit.py" "$WORK" \
   "Environment=$ENVIRONMENT" "Budget=$BUDGET" "DailyAlert=$DAILY_ALERT" "AlertEmail=$ALERT_EMAIL" \
   "SourceCidr=$SOURCE_CIDR" "DnsZone=$DNS_ZONE" "DnsZoneId=$ZONE_ID" "GitHubRepository=$REPOSITORY" \
-  "GitHubProviderArn=$GITHUB_PROVIDER" "AnomalyMonitorArn=$ANOMALY_MONITOR" <<'PY'
+  "GitHubProviderArn=$GITHUB_PROVIDER" "AnomalyMonitorArn=$ANOMALY_MONITOR" "StateBucketExists=$STATE_BUCKET_EXISTS" <<'PY'
 import json, sys
 template, source = (open(path).read() for path in sys.argv[1:3])
 marker = "          # SPEND_LIMIT_SOURCE\n"
@@ -462,7 +494,7 @@ if [ -n "$STOPPED" ] && [ "$RESUME" = "yes" ]; then
   echo "Detached $STOP_POLICY from $ROLE_NAME. Node groups stay at zero until they are scaled up."
 fi
 # The spend limit also set the deploy function's reserved concurrency to zero.
-# Nothing else sets one: the deployment role is denied concurrency changes, so
+# Nothing else sets one: the provisioning role is denied concurrency changes, so
 # the function's OpenTofu resource does not manage a reserved concurrency.
 if [ "$RESUME" = "yes" ] && [ "$(aws lambda get-function-concurrency --function-name "$PREFIX-deploy" \
     --query ReservedConcurrentExecutions --output text 2>/dev/null)" = "0" ]; then
@@ -474,22 +506,23 @@ fi
 finish() {
   echo
   echo "Account $ACCOUNT, environment $ENVIRONMENT, region $REGION, stack $STACK:"
-  echo "  Operator user:    $USER_NAME, may only assume the deployment role"
-  echo "  Deployment role:  $ROLE_ARN"
-  echo "  GitHub role:      arn:aws:iam::$ACCOUNT:role/$PREFIX-github-deploy"
-  echo "                    for $REPOSITORY, GitHub environment $ENVIRONMENT; invokes the function $PREFIX-deploy"
-  echo "  Budget:           $BUDGET USD per month, alerts to $ALERT_EMAIL"
-  echo "  Spend limit:      stage 1 at $((BUDGET * 80 / 100)) USD, stage 2 at $((BUDGET * 90 / 100)) USD, function $PREFIX-spend-limit"
-  echo "                    $ALERT_EMAIL must confirm the subscription to its reports once"
+  echo "  Operator user:          $USER_NAME, may only assume the provisioning role"
+  echo "  Provisioning role:      $ROLE_ARN"
+  echo "  GitHub deployment role: arn:aws:iam::$ACCOUNT:role/$PREFIX-github-deploy"
+  echo "                          for $REPOSITORY, GitHub environment $ENVIRONMENT; invokes the function $PREFIX-deploy"
+  echo "  Budget:                 $BUDGET USD per month, alerts to $ALERT_EMAIL"
+  echo "  Spend limit:            stage 1 at $((BUDGET * 80 / 100)) USD, stage 2 at $((BUDGET * 90 / 100)) USD, function $PREFIX-spend-limit"
+  echo "                          $ALERT_EMAIL must confirm the subscription to its reports once"
+  echo "  State bucket:           $STATE_BUCKET, for the OpenTofu S3 backend with lock files"
   if [ -n "$DNS_ZONE" ]; then
     ZONE_ID=$(aws cloudformation describe-stacks --stack-name "$STACK" --output text \
       --query "Stacks[0].Outputs[?OutputKey=='ZoneId'].OutputValue")
-    echo "  Hosted zone:      $DNS_ZONE ($ZONE_ID); request a delegation to these name servers:"
+    echo "  Hosted zone:            $DNS_ZONE ($ZONE_ID); request a delegation to these name servers:"
     aws route53 get-hosted-zone --id "$ZONE_ID" --query DelegationSet.NameServers --output text |
-      tr '\t' '\n' | sed 's/^/                    /'
+      tr '\t' '\n' | sed 's/^/                          /'
   fi
   if [ -n "$STOPPED" ]; then
-    echo "  THE SPEND LIMIT HAS ACTED: the deployment role can only read and remove."
+    echo "  THE SPEND LIMIT HAS ACTED: the provisioning role can only read and remove."
     echo "  Run again with --resume or a higher --budget to lift that."
   fi
   exit 0

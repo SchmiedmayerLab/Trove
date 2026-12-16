@@ -7,7 +7,7 @@
 # SPDX-License-Identifier: MIT
 #
 # Checks that the operator's access key in the Keychain works: assumes the
-# deployment role, reads the identity, the clusters, the networks and the
+# provisioning role, reads the identity, the clusters, the networks and the
 # budgets, and confirms that two calls the role must not make are refused.
 # Read-only. Prints no secret. The environment is taken from TROVE_ENVIRONMENT
 # (default dev).

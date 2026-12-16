@@ -8,7 +8,7 @@
 
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
-  Trove account setup for one environment: operator user, deployment role with
+  Trove account setup for one environment: operator user, provisioning role with
   guardrails, GitHub deployment role, budgets, staged spend limit and cost
   anomaly alerts. Deployed by setup-account.sh, which inserts spend_limit.py as
   the function source. Deleting the stack removes everything it created except
@@ -34,7 +34,7 @@ Parameters:
   SourceCidr:
     Type: String
     Default: ''
-    Description: Address range the deployment role may be assumed from. Empty for any.
+    Description: Address range the provisioning role may be assumed from. Empty for any.
   DnsZone:
     Type: String
     Default: ''
@@ -53,6 +53,12 @@ Parameters:
     Description: >-
       Existing IAM OIDC provider for GitHub Actions. An account can have only
       one, so the stack creates it only when this is empty.
+  # Whether the OpenTofu state bucket exists outside the stack, kept from an
+  # earlier stack. The stack creates it when this is false.
+  StateBucketExists:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
   AnomalyMonitorArn:
     Type: String
     Default: ''
@@ -65,6 +71,7 @@ Conditions:
   HasDnsZone: !Not [!Equals [!Ref DnsZone, '']]
   CreateZone: !And [!Condition HasDnsZone, !Equals [!Ref DnsZoneId, '']]
   CreateGitHubProvider: !Equals [!Ref GitHubProviderArn, '']
+  CreateStateBucket: !Equals [!Ref StateBucketExists, 'false']
   CreateAnomalyMonitor: !Equals [!Ref AnomalyMonitorArn, '']
 
 Resources:
@@ -118,11 +125,11 @@ Resources:
         - !Ref DeployerAccess
 
   # The services a Trove deployment uses, and the guardrails. Attached to the
-  # deployment role and required as the permission boundary of every role the
-  # deployment role creates, so those roles, including the role of the deploy
+  # provisioning role and required as the permission boundary of every role the
+  # provisioning role creates, so those roles, including the role of the deploy
   # function and the roles of workloads in the cluster, can never do more than
   # this. It allows no IAM changes and no Lambda, and it denies assuming a
-  # role, so neither the deployment role nor a role it created can move on to
+  # role, so neither the provisioning role nor a role it created can move on to
   # another role. Workloads receive their roles through the cluster's identity
   # provider, which this does not affect.
   #
@@ -131,7 +138,7 @@ Resources:
   # principal outside the account may assume. That principal can then do what
   # this policy allows: use the listed services in the one region. It cannot
   # change IAM, touch what the stack created, or lift a spend stop for the
-  # deployment role.
+  # provisioning role.
   Boundary:
     Type: AWS::IAM::ManagedPolicy
     Properties:
@@ -425,7 +432,7 @@ Resources:
                   - '*.??xlarge'
                   - '*.???xlarge'
 
-  # What only the deployment role may do, on top of the boundary: manage roles
+  # What only the provisioning role may do, on top of the boundary: manage roles
   # and policies named trove-<environment>-, cluster identity providers, and
   # the one function that GitHub invokes. IAM cannot restrict the trust policy
   # of a role, so such a role can name any principal; the boundary limits what
@@ -537,7 +544,7 @@ Resources:
             Condition:
               StringLike:
                 ssm:resourceTag/aws:ssmmessages:session-id: '${aws:userid}'
-          # The function runs with a role the deployment role passes to it,
+          # The function runs with a role the provisioning role passes to it,
           # which can only be a role that carries the boundary. No permission
           # to let other principals invoke it or on any other function, and
           # none to change its concurrency: the function's OpenTofu resource
@@ -558,7 +565,7 @@ Resources:
               - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:trove-${Environment}-deploy
               - !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:trove-${Environment}-deploy:*
 
-  # Attached to the deployment role by the spend limit function. Reading and
+  # Attached to the provisioning role by the spend limit function. Reading and
   # removing stay possible, so a deployment can still be inspected and
   # destroyed. The actions that are not reads or removals are what a destroy
   # with OpenTofu calls: s3:PutObject for its state, the S3 bucket settings
@@ -705,6 +712,57 @@ Resources:
       HostedZoneTags:
         - Key: trove-environment
           Value: !Ref Environment
+
+  # OpenTofu state of the deployment. Kept when the stack is deleted, like the
+  # zone; the setup script passes an existing bucket of this name as
+  # StateBucketExists, so a later stack uses it again. The provisioning role
+  # reads, writes and deletes state objects and lock files, also during a
+  # spend stop.
+  StateBucket:
+    Type: AWS::S3::Bucket
+    Condition: CreateStateBucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub trove-${Environment}-tofu-state-${AWS::AccountId}
+      VersioningConfiguration: {Status: Enabled}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - {ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}, BucketKeyEnabled: false}
+      PublicAccessBlockConfiguration:
+        {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      OwnershipControls: {Rules: [{ObjectOwnership: BucketOwnerEnforced}]}
+
+  # The provisioning role can create roles named trove-<environment>- only,
+  # so these names cover it, every role it creates, the GitHub deployment role
+  # and the operator. Account administrators keep control of the bucket. The
+  # policy applies to a kept bucket as well and is removed with the stack.
+  StateBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !If [CreateStateBucket, !Ref StateBucket, !Sub 'trove-${Environment}-tofu-state-${AWS::AccountId}']
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: SecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !Sub arn:aws:s3:::trove-${Environment}-tofu-state-${AWS::AccountId}
+              - !Sub arn:aws:s3:::trove-${Environment}-tofu-state-${AWS::AccountId}/*
+            Condition: {Bool: {aws:SecureTransport: 'false'}}
+          - Sid: BucketSettingsByAdministrators
+            Effect: Deny
+            Principal: '*'
+            Action: [s3:DeleteBucket, s3:PutBucketPolicy, s3:DeleteBucketPolicy, s3:PutBucketVersioning,
+                     s3:PutBucketPublicAccessBlock, s3:PutEncryptionConfiguration, s3:PutLifecycleConfiguration]
+            Resource: !Sub arn:aws:s3:::trove-${Environment}-tofu-state-${AWS::AccountId}
+            Condition:
+              ArnLike:
+                aws:PrincipalArn:
+                  - !Sub arn:aws:iam::${AWS::AccountId}:role/trove-${Environment}-*
+                  - !Sub arn:aws:iam::${AWS::AccountId}:user/trove-${Environment}-operator
 
   # AWS Budgets allows five notifications per budget, so the alerts and the
   # two stop thresholds use separate budgets. Credits and refunds are left out,
@@ -984,6 +1042,8 @@ Outputs:
     Value: !GetAtt Deployer.Arn
   GitHubRoleArn:
     Value: !GetAtt GitHubDeploy.Arn
+  StateBucket:
+    Value: !Sub trove-${Environment}-tofu-state-${AWS::AccountId}
   ZoneId:
     Condition: HasDnsZone
     Value: !If [CreateZone, !Ref Zone, !Ref DnsZoneId]
