@@ -136,6 +136,13 @@ The operator scripts use the environment `dev` unless `TROVE_ENVIRONMENT` names 
    ```
 
    The hosted zone and the state bucket stay, and a later setup in the account uses them again.
+   The bucket policy is deleted with the stack, so the kept bucket has none until the next setup run.
+   To remove the bucket, the administrator deletes every object version and delete marker, for example in the S3 console with Empty, and then deletes the bucket:
+
+   ```sh
+   aws s3api delete-bucket --region REGION --bucket trove-ENVIRONMENT-tofu-state-ACCOUNT
+   ```
+
 3. On the operator Mac, delete the operator's access key, and the transfer key once no environment needs it:
 
    ```sh
