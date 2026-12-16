@@ -264,11 +264,11 @@ validator assets, participant data or application credentials.
 
 The verifier owns a randomly named two-node cluster and explicit kubeconfig;
 it never uses the current kubectl context. It checks listener reachability before
-applying the rendered production policies, then requires two passing matrices of
+applying the rendered AWS policies, which extend the production policies, then requires two passing matrices of
 allowed and denied connections through both pod and Service addresses, including
 the dashboard's port-80-to-8080 translation. Cases include database separation,
-dashboard isolation, rejected plaintext identity routing and matching labels from
-another namespace. Fresh connections prevent existing sessions from hiding policy
+dashboard isolation, rejected plaintext identity routing, validator isolation and
+matching labels from another namespace. Fresh connections prevent existing sessions from hiding policy
 changes. The cluster is removed on success or failure and results remain locally.
 
 This verifies the local policy implementation and selected pod/Service paths, not

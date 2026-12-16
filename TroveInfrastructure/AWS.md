@@ -17,7 +17,7 @@ A deployment follows these steps:
 1. An account administrator prepares the account, as described under [Account Setup](#account-setup).
 2. The operator provisions the infrastructure and writes the secret values, as described under [Provisioning](#provisioning).
 3. The operator installs Argo CD with the site values, as described under [Argo CD and Site Values](#argo-cd-and-site-values).
-4. The operator sets the commit and image digests to deploy, as described under [Revision and Image Digests](#revision-and-image-digests), and Argo CD synchronizes the cluster.
+4. The operator sets the commit, image digests and validator identity to deploy, as described under [Revision and Image Digests](#revision-and-image-digests), and Argo CD synchronizes the cluster.
 
 ## Account Setup
 
@@ -292,6 +292,35 @@ It uses the Let's Encrypt production endpoint, because the server and the realm 
 Let's Encrypt issues at most five certificates for the same hostname in seven days, which limits how often a deployment can be rebuilt; see [Let's Encrypt rate limits](https://letsencrypt.org/docs/rate-limits/).
 See [Production Transport](README.md#production-transport) for the shared trust and renewal behavior.
 
+## FHIR Validator and Document Extractor
+
+The [application overlay](apps/aws) runs the pinned FHIR validator and the document extractor from the images `trove-fhir-validator` and `trove-authoring-worker`, by the digests that the deployment sets (see [Revision and Image Digests](#revision-and-image-digests)).
+
+The validator runs in its own pod, `trove-fhir-validator`, behind the Service of the same name.
+The worker serves plain HTTP on port 8080, and the server accepts only HTTPS validator URLs outside development, so a [ghostunnel](https://github.com/ghostunnel/ghostunnel) TLS proxy in the same pod serves port 8443 with a certificate for `trove-fhir-validator.trove.svc`.
+cert-manager issues that certificate from a private CA in the `trove` namespace, defined in [`internal-tls.yaml`](infrastructure/aws/internal-tls.yaml).
+The server sets `FHIR_VALIDATOR_URL` to `https://trove-fhir-validator.trove.svc:8443/validate`.
+Its `TLS_CA_FILE` names a file that an init container writes at pod start from the database CA and the private CA's certificate, because the server reads one CA file.
+The CA certificate is valid for ten years; the proxy reloads the renewed validator certificate every hour.
+The server reads `FHIR_VALIDATOR_IDENTITY` from its pod annotation `troveplatform.org/fhir-validator-identity`, which the deployment sets from the candidate's `validatorIdentity`, the SHA-256 of [`validator/manifest.json`](validator/manifest.json) at the deployed commit.
+
+The server reaches the extractor only through the Unix socket `/run/trove-authoring/worker.sock`, so the extractor runs as the container `document-extractor` in the server pod and shares the socket directory through a memory-backed volume, which the server mounts read-only.
+A separate pod cannot share a Unix socket with the server.
+
+Both run as the users of their Compose services with a read-only root file system, all capabilities dropped, privilege escalation disabled, the runtime's default seccomp profile, the Compose CPU and memory limits, a memory-backed `/tmp` of the Compose size, no environment from the server and no service account token.
+The NetworkPolicies in [`validation-network.yaml`](infrastructure/aws/validation-network.yaml) admit only the server to the validator on port 8443 and give the validator no egress; it is also excluded from the shared DNS egress rule, and its pod resolves names only through the loopback address, so lookups fail inside the pod.
+
+The Compose restrictions that Kubernetes cannot express as written:
+
+| Compose restriction | On Kubernetes |
+| --- | --- |
+| Extractor `network_mode: none` | The sidecar shares the server pod's network namespace. It has no listener, and the pod annotation `eks.amazonaws.com/skip-containers` keeps the web identity token and role out of it, so it holds no database, identity provider or storage credentials. It can open connections to the destinations that the server's NetworkPolicies allow, without credentials. Accepted. |
+| Validator on an internal network | Its own pod with the NetworkPolicies above. The validator's port 8080 stays plain HTTP inside the pod; the NetworkPolicy admits only port 8443. |
+| `pids_limit` of both services (validator 128, extractor 16) | Kubernetes has no per-container process limit, and the node group sets no pod process limit. The CPU and memory limits bound a process flood to the container. The extractor runs each document in one child process with CPU time, file size and memory limits. Accepted. |
+| Validator `ulimits` `fsize` and `nofile` | The container command sets both limits with Python's `resource` module and then runs the image's entrypoint. |
+| `noexec`, `nosuid` and `nodev` on `/tmp` | An `emptyDir` volume has no mount options. Without capabilities or privilege escalation, `nosuid` and `nodev` change nothing; files written to `/tmp` can be executed. Accepted. |
+| Compose health checks | The validator has a startup probe on `/health` and no liveness or readiness probe, because its single worker would delay probes behind a long validation. The extractor has no probe, so an extractor outage leaves a retryable extraction lease and the server stays in service. |
+
 ## Argo CD and Site Values
 
 The [cluster configuration](terraform/aws-cluster) installs Argo CD with the chart version pinned in [the bootstrap script](tools/setup.py), the [shared](bootstrap/helm-values/base.yaml) and [AWS](bootstrap/helm-values/aws.yaml) values, the [`trove` project](argocd-apps/aws/project.yaml) and the [`root-aws` Application](argocd-apps/aws/root-app.yaml) with automated sync.
@@ -322,8 +351,8 @@ The apply changes only the site values.
 
 ## Revision and Image Digests
 
-The root's `spec.source.targetRevision` and five annotations in its `spec.source.kustomize.commonAnnotations` select what runs: `troveplatform.org/revision` with the commit, and `troveplatform.org/server-digest`, `troveplatform.org/web-digest`, `troveplatform.org/fhir-validator-digest` and `troveplatform.org/document-extractor-digest` with the image digests.
-Committed replacements in the [AWS Argo CD overlay](argocd-apps/aws/kustomization.yaml) copy them into every child that reads this repository, the Traefik values source and the image digests of the `apps` Application; chart versions stay as committed.
+The root's `spec.source.targetRevision` and six annotations in its `spec.source.kustomize.commonAnnotations` select what runs: `troveplatform.org/revision` with the commit, `troveplatform.org/server-digest`, `troveplatform.org/web-digest`, `troveplatform.org/fhir-validator-digest` and `troveplatform.org/document-extractor-digest` with the image digests, and `troveplatform.org/fhir-validator-identity` with the validator identity that the server expects.
+Committed replacements in the [AWS Argo CD overlay](argocd-apps/aws/kustomization.yaml) copy them into every child that reads this repository, the Traefik values source, and the image digests and the pod annotation with the validator identity of the `apps` Application; chart versions stay as committed.
 
 A deployment writes only these fields and OpenTofu never writes them.
 The cluster configuration sets the revision only when it creates the root and treats both fields as computed afterwards, so a plan reads them from the cluster and reports no change after a deployment.
@@ -339,24 +368,25 @@ From `TroveInfrastructure/aws/account`, with the kubeconfig from the `credential
 Before the first deployment, confirm that the parent zone delegates the hosted zone: `dig +short NS ZONE` must print the name servers that `setup-account.sh` printed.
 Without the delegation, Let's Encrypt cannot validate the DNS-01 challenge, so the certificate, the `infrastructure` and `apps` Applications and the root stay progressing, and the hostname does not resolve.
 
-The command reads the commit and the four index digests from the publication evidence, checks the image repositories, patches only these fields of `root-aws` and prints the previous and new revision.
+The command reads the commit, the four index digests and the validator identity from the publication evidence, checks the image repositories, patches only these fields of `root-aws` and prints the previous and new revision.
 An automated sync keeps the source it started with, revision and annotations included, so the command then ends a running operation of the root whose source differs from the patched one, as `argocd app terminate-op` does, and waits until an operation with the patched source has started; it fails if none starts within `--wait-seconds`.
 The Argo CD values also end any sync after 30 minutes, so a child that stays unhealthy does not hold the root's operation indefinitely.
-`--revision` with `--server-digest`, `--web-digest`, `--fhir-validator-digest` and `--document-extractor-digest` replaces `--candidate`.
+`--revision` with `--server-digest`, `--web-digest`, `--fhir-validator-digest`, `--document-extractor-digest` and `--fhir-validator-identity` replaces `--candidate`.
 Argo CD then synchronizes the root and its children; follow it with `kubectl get applications -n argocd`.
 Access Argo CD through a port forward to the `argocd-server` Service in the `argocd` namespace at `/argo`.
 
 ## Development Sizing
 
-The `aws-dev` overlays, [`apps/aws-dev`](apps/aws-dev/kustomization.yaml) and [`infrastructure/aws-dev`](infrastructure/aws-dev/kustomization.yaml), change only sizing: one server and one web replica without disruption budgets, 10 GiB database volumes, and requests of 100m CPU and 256 MiB for the server and each database and 250m CPU and 768 MiB for Keycloak.
+The `aws-dev` overlays, [`apps/aws-dev`](apps/aws-dev/kustomization.yaml) and [`infrastructure/aws-dev`](infrastructure/aws-dev/kustomization.yaml), change only sizing: one server and one web replica without disruption budgets, 10 GiB database volumes, and requests of 100m CPU and 256 MiB for the server and each database, 250m CPU and 768 MiB for Keycloak and 100m CPU and 2 GiB for the FHIR validator.
 `apps/dev` and `infrastructure/dev` are the local kind overlays.
 
 The two `t3.large` nodes provide about 3.8 CPUs and 14 GiB of allocatable memory.
-The declared requests add up to about 1.4 CPUs and 3 GiB:
+The declared requests add up to about 1.6 CPUs and 5.1 GiB:
 
 | Pods | CPU | Memory |
 | --- | ---: | ---: |
 | Server, web and Keycloak in the `aws-dev` overlays | 400m | 1,152 MiB |
+| FHIR validator with its TLS proxy, and the document extractor | 120m | 2,144 MiB |
 | The two database instances | 200m | 512 MiB |
 | Schema Job while it runs | 100m | 256 MiB |
 | AWS Load Balancer Controller, two replicas | 100m | 256 MiB |

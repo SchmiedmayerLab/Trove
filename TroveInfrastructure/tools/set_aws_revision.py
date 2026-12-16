@@ -4,8 +4,9 @@
 
 """Set the deployed commit and image digests on the AWS root Application.
 
-Patches only the root's spec.source.targetRevision and the five
-troveplatform.org annotations in spec.source.kustomize.commonAnnotations.
+Patches only the root's spec.source.targetRevision and the six
+troveplatform.org annotations in spec.source.kustomize.commonAnnotations:
+the commit, the four image digests and the FHIR validator identity.
 OpenTofu never writes these fields. Run it with cluster administration, for
 example through aws/account/kubectl-operator.sh, with the publication
 evidence of a candidate:
@@ -13,7 +14,8 @@ evidence of a candidate:
     ./kubectl-operator.sh KUBECONFIG python3 ../../tools/set_aws_revision.py \\
       --candidate Trove-Published-Candidate/candidate.json
 
-or with --revision and the four --*-digest options in its place.
+or with --revision, the four --*-digest options and --fhir-validator-identity
+in its place.
 
 An automated sync keeps a copy of the source it started with, revision and
 annotations included, and while it runs Argo CD does not start a sync of a
@@ -22,7 +24,7 @@ whose source differs from the patched spec, the way `argocd app terminate-op`
 does, and waits until an operation with the patched source has started. The
 deployment function performs the same calls:
 
-1. Merge-patch spec.source.targetRevision and the five annotations.
+1. Merge-patch spec.source.targetRevision and the six annotations.
 2. GET the Application. The source an operation uses is .operation.sync.source
    while it runs (Argo CD copies spec.source into it for an automated sync),
    then .status.operationState.operation.sync.source or, failing that,
@@ -70,8 +72,16 @@ def digest(value: str) -> str:
     return value
 
 
-def candidate(path: str) -> tuple[str, dict[str, str]]:
-    """Read the revision and the four index digests from a published candidate's candidate.json."""
+def identity(value: str) -> str:
+    if re.fullmatch(r"sha256:[0-9a-f]{64}", value) is None:
+        raise argparse.ArgumentTypeError("expected a validator identity sha256:<64 lowercase hex digits>")
+    if value == "sha256:" + "0" * 64:
+        raise argparse.ArgumentTypeError("the all-zero placeholder identity of the overlay is refused")
+    return value
+
+
+def candidate(path: str) -> tuple[str, dict[str, str], str]:
+    """Read the revision, the four index digests and the validator identity from a published candidate's candidate.json."""
     with open(path) as file:
         evidence = json.load(file)
     if not isinstance(evidence, dict) or evidence.get("schemaVersion") != 1 or not isinstance(evidence.get("images"), dict):
@@ -85,15 +95,17 @@ def candidate(path: str) -> tuple[str, dict[str, str]]:
         if not isinstance(image, dict) or image.get("repository") != repository:
             raise ValueError(f"the candidate's {component} image is not {repository}")
         digests[name] = digest(str(image.get("digest")))
-    return revision, digests
+    # The SHA-256 of the validator manifest that the image was built from (scripts/release-artifact.py).
+    return revision, digests, identity(str(evidence.get("validatorIdentity")))
 
 
-def patch(revision: str, digests: dict[str, str]) -> dict:
-    """The merge patch: the revision and the five annotations, nothing else."""
+def patch(revision: str, digests: dict[str, str], validator_identity: str) -> dict:
+    """The merge patch: the revision and the six annotations, nothing else."""
     if set(digests) != set(DIGESTS):
         raise ValueError("expected exactly the four image digests")
     annotations = {"troveplatform.org/revision": revision}
     annotations.update({f"troveplatform.org/{name}-digest": digests[name] for name in DIGESTS})
+    annotations["troveplatform.org/fhir-validator-identity"] = validator_identity
     return {"spec": {"source": {"targetRevision": revision, "kustomize": {"commonAnnotations": annotations}}}}
 
 
@@ -143,23 +155,26 @@ def main() -> None:
     parser.add_argument("--revision", type=commit)
     for name in DIGESTS:
         parser.add_argument(f"--{name}-digest", type=digest)
+    parser.add_argument("--fhir-validator-identity", type=identity,
+                        help="sha256: and the SHA-256 of validator/manifest.json at the revision")
     parser.add_argument("--dry-run", action="store_true", help="print the patch without applying it")
     parser.add_argument("--wait-seconds", type=int, default=300,
                         help="how long to wait for a sync of the new revision to start (default 300)")
     arguments = parser.parse_args()
     explicit = [arguments.revision] + [getattr(arguments, f"{name.replace('-', '_')}_digest") for name in DIGESTS]
+    explicit.append(arguments.fhir_validator_identity)
     if arguments.candidate:
         if any(value is not None for value in explicit):
-            parser.error("give either --candidate or the revision and the four digests")
+            parser.error("give either --candidate or the revision, the four digests and the validator identity")
         try:
-            revision, digests = candidate(arguments.candidate)
+            revision, digests, validator_identity = candidate(arguments.candidate)
         except (OSError, ValueError, argparse.ArgumentTypeError) as error:
             parser.error(str(error))
     elif all(value is not None for value in explicit):
-        revision, digests = explicit[0], dict(zip(DIGESTS, explicit[1:]))
+        revision, digests, validator_identity = explicit[0], dict(zip(DIGESTS, explicit[1:-1])), explicit[-1]
     else:
-        parser.error("give --candidate, or --revision and all four digests")
-    body = patch(revision, digests)
+        parser.error("give --candidate, or --revision, all four digests and --fhir-validator-identity")
+    body = patch(revision, digests, validator_identity)
     if arguments.dry_run:
         print(json.dumps(body, indent=2))
         return
@@ -172,7 +187,7 @@ def main() -> None:
     while True:
         application = root()
         if operation_source(application) == application["spec"]["source"]:
-            print(f"Argo CD started a sync of {revision} with these digests.")
+            print(f"Argo CD started a sync of {revision} with these digests and validator identity.")
             return
         if time.monotonic() >= deadline:
             sys.exit(f"No sync of {revision} started within {arguments.wait_seconds} seconds; "

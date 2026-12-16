@@ -443,11 +443,109 @@ class DeploymentContractTests(unittest.TestCase):
             with self.subTest(layer=layer):
                 self.assertEqual(undigested_images(self.rendered[layer, "aws"]), [])
         pinned = set(re.findall(r"ghcr\.io/schmiedmayerlab/(trove-[a-z-]+)@sha256:", json.dumps(self.rendered["apps", "aws"])))
-        self.assertLessEqual({"trove-server", "trove-web"}, pinned)
+        self.assertEqual({"trove-server", "trove-web", "trove-fhir-validator", "trove-authoring-worker"}, pinned)
         pod = {"spec": {"containers": [{"image": "ghcr.io/schmiedmayerlab/trove-server:main"}],
                         "initContainers": [{"image": "busybox@sha256:" + "0" * 64}]}}
         self.assertEqual(undigested_images([pod, {"imageName": "postgres:18"}, {"reference": "registry/name"}]),
                          ["ghcr.io/schmiedmayerlab/trove-server:main", "postgres:18", "registry/name"])
+
+    def test_aws_validator_and_extractor_keep_the_compose_restrictions(self):
+        apps, infrastructure = self.rendered["apps", "aws"], self.rendered["infrastructure", "aws"]
+        compose = {**yaml.safe_load((ROOT / "validator/compose.yaml").read_text())["services"],
+                   **yaml.safe_load((ROOT / "authoring/compose.yaml").read_text())["services"]}
+
+        def restricted(container, service):
+            context = container["securityContext"]
+            self.assertEqual(f"{context['runAsUser']}:{context['runAsGroup']}", compose[service]["user"])
+            self.assertIs(context["readOnlyRootFilesystem"], True)
+            self.assertIs(context["allowPrivilegeEscalation"], False)
+            self.assertEqual(context["capabilities"], {"drop": ["ALL"]})
+            limits = container["resources"]["limits"]
+            self.assertEqual(limits["cpu"], str(compose[service]["cpus"]))
+            self.assertEqual(limits["memory"], compose[service]["mem_limit"].replace("g", "Gi").replace("m", "Mi"))
+            self.assertNotIn("env", container)
+            self.assertNotIn("envFrom", container)
+            tmpfs, = compose[service]["tmpfs"]
+            size = re.search(r"size=(\d+[gm])", tmpfs).group(1).replace("g", "Gi").replace("m", "Mi")
+            return {mount["mountPath"]: mount["name"] for mount in container["volumeMounts"]}, size
+
+        # The validator runs in its own pod, without credentials, names or a service account token.
+        validator = named(apps, "Deployment", "trove-fhir-validator")["spec"]["template"]["spec"]
+        self.assertIs(validator["automountServiceAccountToken"], False)
+        self.assertEqual(validator["securityContext"]["seccompProfile"], {"type": "RuntimeDefault"})
+        self.assertEqual((validator["dnsPolicy"], validator["dnsConfig"]), ("None", {"nameservers": ["127.0.0.1"]}))
+        worker, proxy = validator["containers"]
+        mounts, size = restricted(worker, "fhir-validator")
+        volumes = {volume["name"]: volume for volume in validator["volumes"]}
+        self.assertEqual(volumes[mounts["/tmp"]]["emptyDir"], {"medium": "Memory", "sizeLimit": size})
+        self.assertEqual(validator["terminationGracePeriodSeconds"], int(compose["fhir-validator"]["stop_grace_period"][:-1]))
+        # The command sets the Compose ulimits and then runs the image's entrypoint.
+        script = worker["command"][2]
+        limits = compose["fhir-validator"]["ulimits"]
+        self.assertIn(f"resource.RLIMIT_FSIZE, ({limits['fsize']}, {limits['fsize']})", script)
+        self.assertIn(f"resource.RLIMIT_NOFILE, ({limits['nofile']}, {limits['nofile']})", script)
+        entrypoint = json.loads(re.search(r"^ENTRYPOINT (.+)$", (ROOT / "validator/Dockerfile").read_text(), re.MULTILINE).group(1))
+        self.assertTrue(script.endswith(f'os.execvp("{entrypoint[0]}", {json.dumps(entrypoint)})'))
+        self.assertEqual(worker["command"][:2], ["python3", "-c"])
+        self.assertEqual(proxy["securityContext"]["capabilities"], {"drop": ["ALL"]})
+        self.assertIs(proxy["securityContext"]["readOnlyRootFilesystem"], True)
+        self.assertIn("--target=127.0.0.1:8080", proxy["args"])
+
+        # The server reaches it over TLS through its Service, trusting the internal CA.
+        config = named(apps, "ConfigMap", "trove-server-config")["data"]
+        url = re.fullmatch(r"https://([a-z-]+)\.([a-z-]+)\.svc:(\d+)/validate", config["FHIR_VALIDATOR_URL"])
+        service = named(apps, "Service", url.group(1))
+        self.assertEqual(service["metadata"]["namespace"], url.group(2))
+        self.assertEqual(service["spec"]["selector"], {"app": "trove-fhir-validator"})
+        port, = service["spec"]["ports"]
+        self.assertEqual((port["port"], port["targetPort"]), (int(url.group(3)), int(url.group(3))))
+        self.assertIn(f"--listen=0.0.0.0:{url.group(3)}", proxy["args"])
+        certificate = named(infrastructure, "Certificate", "trove-fhir-validator-tls")["spec"]
+        self.assertEqual(certificate["dnsNames"], [f"{url.group(1)}.{url.group(2)}.svc"])
+        self.assertEqual(volumes["serving-identity"]["secret"]["secretName"], certificate["secretName"])
+        authority = named(infrastructure, "Certificate", "trove-internal-ca")["spec"]
+        self.assertEqual(named(infrastructure, "Issuer", certificate["issuerRef"]["name"])["spec"],
+                         {"ca": {"secretName": authority["secretName"]}})
+
+        pod = named(apps, "Deployment", "trove-server")["spec"]["template"]
+        server, extractor = pod["spec"]["containers"]
+        bundle, = pod["spec"]["initContainers"]
+        server_mounts = {mount["mountPath"]: mount for mount in server["volumeMounts"]}
+        self.assertTrue(config["TLS_CA_FILE"].startswith(server_mounts["/run/secrets/trust"]["mountPath"] + "/"))
+        sources = {volume["name"]: volume for volume in pod["spec"]["volumes"]}
+        self.assertEqual(sources["internal-ca"]["secret"], {"secretName": authority["secretName"],
+                                                            "items": [{"key": "ca.crt", "path": "ca.crt"}]})
+        self.assertEqual(sources["database-ca"]["secret"]["items"], [{"key": "ca.crt", "path": "ca.crt"}])
+        self.assertEqual({mount["name"] for mount in bundle["volumeMounts"]}, {"database-ca", "internal-ca", "trust-bundle"})
+
+        # The extractor shares only its socket with the server and receives no web identity.
+        mounts, size = restricted(extractor, "authoring-worker")
+        self.assertEqual(extractor["securityContext"]["seccompProfile"], {"type": "RuntimeDefault"})
+        self.assertEqual(sources[mounts["/tmp"]]["emptyDir"], {"medium": "Memory", "sizeLimit": size})
+        socket = re.search(r'static let socket = "(.+)/worker\.sock"', (ROOT.parent / "TroveServer/Sources/TroveServer/"
+                           "Modules/Authoring/AuthoringExtractor.swift").read_text()).group(1)
+        self.assertEqual(set(mounts), {socket, "/tmp"})
+        self.assertEqual(server_mounts[socket]["name"], mounts[socket])
+        self.assertIs(server_mounts[socket]["readOnly"], True)
+        self.assertEqual(set(pod["metadata"]["annotations"]["eks.amazonaws.com/skip-containers"].split(",")),
+                         {extractor["name"], bundle["name"]})
+
+        # Only the server reaches the validator, and the validator reaches nothing, not even DNS.
+        isolation = named(infrastructure, "NetworkPolicy", "isolate-fhir-validator")["spec"]
+        self.assertEqual(isolation["podSelector"], {"matchLabels": {"app": "trove-fhir-validator"}})
+        self.assertEqual(isolation["policyTypes"], ["Ingress", "Egress"])
+        self.assertEqual(isolation["ingress"], [{"from": [{"podSelector": {"matchLabels": {"app": "trove-server"}}}],
+                                                 "ports": [{"protocol": "TCP", "port": port["targetPort"]}]}])
+        self.assertEqual(isolation["egress"], [])
+        for policy in infrastructure:
+            if policy["kind"] == "NetworkPolicy" and "Egress" in policy["spec"].get("policyTypes", []):
+                with self.subTest(policy=policy["metadata"]["name"]):
+                    selector = policy["spec"]["podSelector"]
+                    selects = selector.get("matchLabels", {}).get("app") == "trove-fhir-validator" or selector == {} or any(
+                        item["key"] == "app" and item["operator"] == "NotIn" and "trove-fhir-validator" not in item["values"]
+                        for item in selector.get("matchExpressions", []))
+                    if selects:
+                        self.assertEqual(policy["spec"].get("egress", []), [])
 
     def test_aws_gitops_uses_the_deployment_revision_for_all_trove_sources(self):
         root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())["spec"]["source"]
@@ -577,14 +675,15 @@ class DeploymentContractTests(unittest.TestCase):
                             for resource, value in container.get("resources", {}).get("requests", {}).items():
                                 requests[resource] += replicas * quantity(value)
         # AWS.md states the sum with the controllers and add-ons on two t3.large nodes.
-        self.assertLessEqual(requests["cpu"], 0.6)
-        self.assertLessEqual(requests["memory"], 1.7 * 2 ** 30)
+        self.assertLessEqual(requests["cpu"], 0.75)
+        self.assertLessEqual(requests["memory"], 3.75 * 2 ** 30)
 
     def test_aws_revision_and_digests_reach_every_source_of_this_repository(self):
         root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())["spec"]["source"]
 
         def deploy(revision, digit):
-            annotations = {"troveplatform.org/revision": revision}
+            annotations = {"troveplatform.org/revision": revision,
+                           "troveplatform.org/fhir-validator-identity": f"sha256:{digit * 64}"}
             annotations.update({f"troveplatform.org/{name}-digest": f"sha256:{digit * 64}"
                                 for name in ("server", "web", "fhir-validator", "document-extractor")})
             with tempfile.TemporaryDirectory() as directory:
@@ -618,6 +717,9 @@ class DeploymentContractTests(unittest.TestCase):
                         "ghcr.io/schmiedmayerlab/trove-server", "ghcr.io/schmiedmayerlab/trove-web",
                         "ghcr.io/schmiedmayerlab/trove-fhir-validator",
                         "ghcr.io/schmiedmayerlab/trove-authoring-worker"])
+                    identity = spec["source"]["kustomize"]["commonAnnotations"]
+                    self.assertEqual(identity, {"troveplatform.org/fhir-validator-identity": f"sha256:{'b' * 64}"})
+                    identity["troveplatform.org/fhir-validator-identity"] = f"sha256:{'a' * 64}"
                 after["metadata"]["annotations"] = before["metadata"]["annotations"]
                 # Only revisions and digests differ; chart versions stay as committed.
                 self.assertEqual(after, before)
@@ -630,7 +732,7 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(supplied, set(SITE_VALUES))
 
         revision = "0123456789abcdef0123456789abcdef01234567"
-        annotations = {"troveplatform.org/revision": revision}
+        annotations = {"troveplatform.org/revision": revision, "troveplatform.org/fhir-validator-identity": f"sha256:{'c' * 64}"}
         annotations.update({f"troveplatform.org/{name}-digest": f"sha256:{'a' * 64}"
                             for name in ("server", "web", "fhir-validator", "document-extractor")})
         root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())
@@ -670,8 +772,13 @@ class DeploymentContractTests(unittest.TestCase):
                          {"dns01": {"route53": {"region": "eu-central-1", "hostedZoneID": "Z0123456789EXAMPLE"}}})
         self.assertEqual(named(apps, "ConfigMap", "trove-server-config")["data"]["KEYCLOAK_ISSUER"],
                          f"https://{host}/auth/realms/trove")
-        server = named(apps, "Deployment", "trove-server")["spec"]["template"]["spec"]["containers"][0]
+        pod = named(apps, "Deployment", "trove-server")["spec"]["template"]
+        server = pod["spec"]["containers"][0]
         self.assertEqual(server["image"], f"ghcr.io/schmiedmayerlab/trove-server@sha256:{'a' * 64}")
+        # The server reads the candidate's validator identity from its pod annotation.
+        identity = next(entry for entry in server["env"] if entry["name"] == "FHIR_VALIDATOR_IDENTITY")
+        key = re.fullmatch(r"metadata\.annotations\['(.+)'\]", identity["valueFrom"]["fieldRef"]["fieldPath"]).group(1)
+        self.assertEqual(pod["metadata"]["annotations"][key], f"sha256:{'c' * 64}")
         peers = {name: named(infrastructure, "NetworkPolicy", name)["spec"]["egress"][index]["to"] for name, index in (
             ("allow-cnpg-to-k8s-api", 0), ("allow-traefik-egress", 2), ("allow-server-to-keycloak-egress", 0),
             ("allow-config-cli-to-keycloak-egress", 0), ("allow-server-to-aws-storage", 0))}

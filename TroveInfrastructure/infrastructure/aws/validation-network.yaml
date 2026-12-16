@@ -1,0 +1,48 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# Only the server reaches the validator, on its TLS port, and the validator
+# reaches nothing: the empty egress list and its exclusion from
+# allow-dns-egress (kustomization.yaml) leave it no destination.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: isolate-fhir-validator
+  namespace: trove
+spec:
+  podSelector:
+    matchLabels:
+      app: trove-fhir-validator
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: trove-server
+      ports:
+        - protocol: TCP
+          port: 8443
+  egress: []
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-server-to-validator-egress
+  namespace: trove
+spec:
+  podSelector:
+    matchLabels:
+      app: trove-server
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: trove-fhir-validator
+      ports:
+        - protocol: TCP
+          port: 8443

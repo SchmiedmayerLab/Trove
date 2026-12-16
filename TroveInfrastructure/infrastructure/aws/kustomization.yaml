@@ -10,6 +10,8 @@ resources:
   - external-secrets-token.yaml
   - storage-class.yaml
   - certificate.yaml
+  - internal-tls.yaml
+  - validation-network.yaml
 patches:
   - path: secret-store.yaml
   - path: network.yaml
@@ -20,6 +22,18 @@ patches:
       - op: add
         path: /spec/storage/storageClass
         value: trove-ebs
+  # The validator resolves no names (../../apps/aws/fhir-validator.yaml).
+  - target:
+      kind: NetworkPolicy
+      name: allow-dns-egress
+    patch: |
+      - op: replace
+        path: /spec/podSelector
+        value:
+          matchExpressions:
+            - key: app
+              operator: NotIn
+              values: [trove-fhir-validator]
   - target:
       kind: IngressRoute
       name: trove-ingress

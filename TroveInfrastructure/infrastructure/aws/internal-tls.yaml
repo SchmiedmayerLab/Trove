@@ -1,0 +1,68 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# A private CA for TLS inside the cluster. The validator's TLS proxy presents a
+# certificate of this CA, and the server trusts the CA's certificate in
+# addition to the database CA. The CA certificate stays valid for ten years,
+# so the server, which reads its trust at startup, keeps trusting renewed
+# validator certificates.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: trove-internal-root
+  namespace: trove
+  annotations:
+    argocd.argoproj.io/sync-wave: "-3"
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: trove-internal-ca
+  namespace: trove
+  annotations:
+    argocd.argoproj.io/sync-wave: "-3"
+spec:
+  isCA: true
+  commonName: Trove internal CA
+  secretName: trove-internal-ca
+  duration: 87600h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: trove-internal-root
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: trove-internal-ca
+  namespace: trove
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  ca:
+    secretName: trove-internal-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: trove-fhir-validator-tls
+  namespace: trove
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  secretName: trove-fhir-validator-tls
+  dnsNames:
+    - trove-fhir-validator.trove.svc
+  usages:
+    - server auth
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: trove-internal-ca
+    kind: Issuer

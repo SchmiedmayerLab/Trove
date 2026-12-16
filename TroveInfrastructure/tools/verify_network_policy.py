@@ -1,4 +1,6 @@
-"""Exercise rendered production NetworkPolicies in an owned, disposable KIND cluster.
+"""Exercise the rendered AWS NetworkPolicies in an owned, disposable KIND cluster.
+
+The AWS overlay extends the production policies with the validator's isolation.
 
 Synthetic TCP listeners prove pod-selector/port isolation through pod and Service
 addresses, not application TLS, external routing, DNS policy, or the production CNI.
@@ -86,6 +88,7 @@ ROLES = (
     Role("identity", {"app": "keycloak"}),
     Role("identity-db", {"cnpg.io/cluster": "keycloak-db"}, worker=False),
     Role("importer", {"app": "keycloak-config-cli"}),
+    Role("validator", {"app": "trove-fhir-validator"}),
     Role("untrusted", {"app": "untrusted"}),
     Role("outside-gateway", {"app.kubernetes.io/name": "traefik"}, "policy-outsider", False),
     Role("db-operator", {"app": "cnpg-operator"}, "cnpg-system"),
@@ -103,6 +106,11 @@ CASES = (
     Case("clinical-db", "api", 8080, False), Case("untrusted", "api", 8080, False),
     Case("untrusted", "clinical-db", 5432, False), Case("untrusted", "clinical-db", 8000, False),
     Case("outside-gateway", "api", 8080, False), Case("outside-gateway", "clinical-db", 5432, False),
+    # Only the server reaches the validator, on its TLS port; the validator reaches nothing.
+    Case("api", "validator", 8443, True), Case("api", "validator", 8080, False),
+    Case("web", "validator", 8443, False), Case("gateway", "validator", 8443, False),
+    Case("untrusted", "validator", 8443, False), Case("validator", "api", 8080, False),
+    Case("validator", "clinical-db", 5432, False), Case("validator", "web", 8080, False),
 )
 
 
@@ -111,13 +119,13 @@ def run(command: list[str], *, content: str | None = None, timeout: int = 120) -
 
 
 def rendered_policies() -> list[dict]:
-    documents = yaml.safe_load_all(run(["kubectl", "kustomize", str(ROOT / "infrastructure/prod")]))
+    documents = yaml.safe_load_all(run(["kubectl", "kustomize", str(ROOT / "infrastructure/aws")]))
     policies = [document for document in documents if document["kind"] == "NetworkPolicy"]
     names = [policy["metadata"]["name"] for policy in policies]
     if len(names) != len(set(names)) or not {"default-deny-ingress", "default-deny-egress"}.issubset(names):
-        raise ValueError("Production policy set is missing default denies or has duplicate names")
+        raise ValueError("Policy set is missing default denies or has duplicate names")
     if any(policy["metadata"].get("namespace") != "trove" for policy in policies):
-        raise ValueError("Unexpected production policy namespace")
+        raise ValueError("Unexpected policy namespace")
     return policies
 
 
@@ -200,7 +208,7 @@ def exercise(kind: str, image: str) -> None:
                 if matches == 2:
                     break
             if matches != 2:
-                raise RuntimeError("Production policy matrix did not pass twice within the bounded convergence window")
+                raise RuntimeError("Policy matrix did not pass twice within the bounded convergence window")
         summary.update(passed=True, baselineReachable=True, consecutivePassingMatrices=matches)
     finally:
         try:
