@@ -144,6 +144,12 @@ resource "aws_lambda_function" "deploy" {
     log_group  = aws_cloudwatch_log_group.deploy_function.name
   }
 
+  # Set by the spend limit and removed by the account setup; the provisioning
+  # role may not change it, so a plan during a spend stop must not either.
+  lifecycle {
+    ignore_changes = [reserved_concurrent_executions]
+  }
+
   depends_on = [aws_iam_role_policy.deploy_function]
 }
 

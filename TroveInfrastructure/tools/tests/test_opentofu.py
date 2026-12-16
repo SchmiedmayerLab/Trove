@@ -75,13 +75,15 @@ class OpenTofuContractTests(unittest.TestCase):
             'resource "aws_s3_bucket_object_lock_configuration"',
             'resource "aws_s3_bucket_versioning" "artifacts"',
             'resource "aws_secretsmanager_secret_version"',
-            "reserved_concurrent_executions",
             "compute_config",
             "secret_string",
             "SPOT",
         ):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, source)
+        # The spend limit owns the deploy function's reserved concurrency; OpenTofu only ignores it.
+        self.assertNotRegex(source, r"reserved_concurrent_executions\s*=")
+        self.assertIn("ignore_changes = [reserved_concurrent_executions]", source)
         # The server refuses a versioned artifact bucket; only the backup bucket is versioned.
         self.assertEqual(re.findall(r'^resource "aws_s3_bucket_versioning" "[a-z_]+" \{\n\s+bucket = (\S+)', source, re.MULTILINE),
                          ["aws_s3_bucket.backups.id"])
