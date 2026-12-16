@@ -294,10 +294,25 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.write(path, {**environment, "protection_rules": [{"type": "required_reviewers", "prevent_self_review": False,
                                                                "reviewers": [{"type": "Team", "reviewer": {"slug": "maintainers"}}]}]})
         RELEASE.approval_environment(path)
-        # The environment may admit selected branches instead of protected branches.
+        # The environment may admit selected branches instead of protected branches, if it names them.
         self.write(path, {**environment, "deployment_branch_policy": {"protected_branches": False,
                                                                       "custom_branch_policies": True}})
-        RELEASE.approval_environment(path)
+        policies = self.root / "policies.json"
+        for patterns in ([{"name": "main", "type": "branch"}],
+                         [{"name": "main", "type": "branch"}, {"name": "deployment/*", "type": "branch"}]):
+            self.write(policies, patterns)
+            RELEASE.approval_environment(path, policies)
+        with self.assertRaises(ValueError):
+            RELEASE.approval_environment(path)
+        for patterns in ([], [{"name": "*", "type": "branch"}], [{"name": "main", "type": "branch"}, {"name": "**"}],
+                         [{"name": "*/*", "type": "branch"}], [{"name": "", "type": "branch"}],
+                         [{"name": "main", "type": "other"}], [{"name": None, "type": "branch"}], [None], {}):
+            self.write(policies, patterns)
+            with self.subTest(patterns=patterns), self.assertRaises(ValueError):
+                RELEASE.approval_environment(path, policies)
+        self.write(path, environment)
+        self.write(policies, [{"name": "*", "type": "branch"}])
+        RELEASE.approval_environment(path, policies)
         for reviewer in ({"type": "User", "reviewer": {"id": 1}}, {"type": "Team", "reviewer": {"id": 2, "slug": ""}}):
             self.write(path, {**environment, "protection_rules": [{"type": "required_reviewers", "reviewers": [reviewer]}]})
             RELEASE.approval_environment(path)
@@ -333,6 +348,14 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertEqual(job["environment"], "image-publication")
         commands = "\n".join(step.get("run", "") for step in job["steps"])
         self.assertIn("environments/image-publication", commands)
+        self.assertIn("environments/image-publication/deployment-branch-policies", commands)
+        # A later deployment downloads the evidence by artifact ID.
+        evidence = next(step for step in job["steps"] if step.get("id") == "evidence")
+        self.assertEqual(evidence["with"]["name"], "Trove-Published-Candidate")
+        self.assertEqual(job["outputs"], {"evidence-artifact-id": "${{ steps.evidence.outputs.artifact-id }}"})
+        self.assertEqual(workflow[True]["workflow_call"]["outputs"]["evidence-artifact-id"]["value"],
+                         "${{ jobs.publish.outputs.evidence-artifact-id }}")
+        self.assertIn('--environment "$environment" "${policies[@]}"', commands)
         self.assertIn(".repositories[$c]", commands)
         self.assertNotIn("docker build ", commands)
         self.assertNotIn("buildx build", commands)
