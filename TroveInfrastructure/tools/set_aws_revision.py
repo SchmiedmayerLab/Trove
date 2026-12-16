@@ -132,6 +132,12 @@ def operation_source(application: dict) -> dict | None:
 
 
 def uses_spec(application: dict) -> bool:
+    """Whether the running or last operation uses the spec's source, and its revision when it names one."""
+    state = application.get("status", {}).get("operationState") or {}
+    operation = application.get("operation") or state.get("operation") or {}
+    revision = (operation.get("sync") or {}).get("revision")
+    if revision and revision != application["spec"]["source"].get("targetRevision"):
+        return False
     return operation_source(application) == without_empty(application["spec"]["source"])
 
 
