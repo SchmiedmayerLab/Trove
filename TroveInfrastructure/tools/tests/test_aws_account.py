@@ -965,12 +965,25 @@ class ScriptTest(unittest.TestCase):
         self.assertIn("Usage: create-transfer-key.sh FILE", self.run_script("create-transfer-key.sh").stderr)
 
     def test_transfer_key_keeps_a_file_that_is_no_certificate(self):
-        self.certificate.write_text("notes\n")
+        other = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "-",
+                                "-subj", "/CN=other", "-days", "1"], capture_output=True, text=True, check=True).stdout
+        key, certificate = other.split("-----BEGIN CERTIFICATE-----")
+        transfer = subprocess.run(["openssl", "req", "-x509", "-key", "/dev/stdin", "-subj", "/CN=trove-aws-credential-transfer",
+                                   "-days", "1"], input=key, capture_output=True, text=True, check=True).stdout
+        for content in ("notes\n", "-----BEGIN CERTIFICATE-----" + certificate, transfer + key, key + transfer):
+            self.certificate.write_text(content)
+            result = self.run_script("create-transfer-key.sh", str(self.certificate))
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("is not a transfer certificate", result.stderr)
+            self.assertEqual(self.certificate.read_text(), content)
+            self.assertFalse((self.work / "keychain/trove-aws-transfer-key").exists())
+        self.certificate.unlink()
+        target = self.work / "elsewhere.pem"
+        self.certificate.symlink_to(target)
         result = self.run_script("create-transfer-key.sh", str(self.certificate))
         self.assertEqual(result.returncode, 1)
-        self.assertIn("is not a certificate", result.stderr)
-        self.assertEqual(self.certificate.read_text(), "notes\n")
-        self.assertFalse((self.work / "keychain/trove-aws-transfer-key").exists())
+        self.assertIn("is a symbolic link", result.stderr)
+        self.assertFalse(target.exists())
         self.certificate.unlink()
         first = self.create_transfer_key()
         second = self.create_transfer_key()
