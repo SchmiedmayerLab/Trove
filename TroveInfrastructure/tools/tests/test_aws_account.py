@@ -1139,7 +1139,9 @@ class ScriptTest(unittest.TestCase):
         missing = self.setup(**common)
         self.assertEqual(missing.returncode, 1)
         self.assertIn("--transfer-certificate FILE", missing.stderr)
-        self.assertEqual(self.calls("iam create-access-key") + self.calls("iam delete-access-key"), [])
+        self.assertNotIn("Continue?", missing.stdout)
+        self.assertEqual(self.calls("cloudformation deploy") + self.calls("iam create-access-key")
+                         + self.calls("iam delete-access-key"), [])
         self.assertFalse((self.work / "run/trove-dev-aws-credentials.pem").exists())
 
     def test_operator_wrapper_passes_secrets_through_the_environment_only(self):

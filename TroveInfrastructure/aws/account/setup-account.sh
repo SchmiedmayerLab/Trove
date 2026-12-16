@@ -49,7 +49,7 @@
 #
 # Usage:
 #   ./setup-account.sh --account ACCOUNT_NUMBER --alert-email ADDRESS
-#                      --transfer-certificate FILE
+#                      [--transfer-certificate FILE]
 #                      [--environment dev] [--region us-west-2] [--budget 500]
 #                      [--daily-alert 25] [--source-cidr CIDR] [--dns-zone NAME]
 #                      [--github-repository SchmiedmayerLab/Trove] [--resume] [--new-key]
@@ -299,6 +299,17 @@ certificate_is_given() {
 if [ "$NEW_KEY" = "yes" ] || [ -z "$STACK_STATUS" ]; then
   certificate_is_given || exit 1
   history_is_off || exit 1
+fi
+# A rerun creates a key when the operator has none. Ask for the certificate
+# before anything is changed.
+if [ -n "$STACK_STATUS" ] && [ -z "$FINGERPRINT" ]; then
+  if ! OPERATOR_KEYS=$(aws iam list-access-keys --user-name "$USER_NAME" \
+      --query 'AccessKeyMetadata[].AccessKeyId' --output text 2>"$WORK/probe.err"); then
+    echo "Refused: listing the access keys of $USER_NAME" >&2
+    sed 's/^/  /' "$WORK/probe.err" >&2
+    exit 1
+  fi
+  [ -n "$OPERATOR_KEYS" ] || certificate_is_given || exit 1
 fi
 PREVIOUS_BUDGET=$(previous Budget)
 BUDGET=${BUDGET:-${PREVIOUS_BUDGET:-500}}
