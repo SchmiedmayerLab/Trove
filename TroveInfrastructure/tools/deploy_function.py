@@ -42,6 +42,9 @@ import urllib.request
 import set_aws_revision
 
 APPLICATION_PATH = "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications/root-aws"
+# The root's source in argocd-apps/aws/root-app.yaml; a restart syncs only this repository and overlay.
+ROOT_REPOSITORY = "https://github.com/SchmiedmayerLab/Trove.git"
+ROOT_PATH = "TroveInfrastructure/argocd-apps/aws"
 REGISTRY = "ghcr.io"
 REVISION_LABEL = "org.opencontainers.image.revision"
 MANIFEST_TYPES = ", ".join((
@@ -213,7 +216,8 @@ def is_restart(body: object, deployment: dict) -> bool:
     # The source is the root's spec; its revision and annotations must be this deployment's.
     source, wanted = sync["source"], deployment["spec"]["source"]
     annotations = ((source.get("kustomize") or {}).get("commonAnnotations") or {}) if isinstance(source, dict) else {}
-    return (isinstance(source, dict) and source.get("targetRevision") == wanted["targetRevision"]
+    return (isinstance(source, dict) and source.get("repoURL") == ROOT_REPOSITORY and source.get("path") == ROOT_PATH
+            and source.get("targetRevision") == wanted["targetRevision"]
             and annotations == wanted["kustomize"]["commonAnnotations"])
 
 
