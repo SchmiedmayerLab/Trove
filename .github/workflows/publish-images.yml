@@ -30,7 +30,8 @@ jobs:
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/environments/candidate-publication" > "$RUNNER_TEMP/publication-environment.json"
-          python3 -B scripts/release-artifact.py approval --environment "$RUNNER_TEMP/publication-environment.json"
+          python3 -B scripts/release-artifact.py approval --name candidate-publication \
+            --environment "$RUNNER_TEMP/publication-environment.json"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: Trove-Candidates-amd64
