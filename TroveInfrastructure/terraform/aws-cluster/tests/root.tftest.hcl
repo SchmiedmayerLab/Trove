@@ -187,3 +187,99 @@ run "refuses_unknown_overlays" {
 
   expect_failures = [var.overlay]
 }
+
+run "local_accounts_without_an_identity_provider" {
+  assert {
+    condition = (
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "components: []") &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "value: {}") &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "data: {}") &&
+      !strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "INFERENCE_PLATFORM_ADMIN_ROLE")
+    )
+    error_message = "Without an identity provider the root adds no component, no realm settings and no administrator role."
+  }
+}
+
+run "identity_provider_reaches_the_realm_import" {
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile", "groups"]
+      groups_claim      = "groups"
+      identity_claim    = "preferred_username"
+      researcher_groups = ["example:researchers", "example:lab.members"]
+      administrators    = ["admin1", "admin2"]
+      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
+    }
+  }
+
+  assert {
+    condition = (
+      jsondecode(terraform_data.site_values.input.infrastructure_components) == ["../components/identity-provider"] &&
+      jsondecode(terraform_data.site_values.input.server_settings) == { INFERENCE_PLATFORM_ADMIN_ROLE = "trove-platform-admin" } &&
+      keys(jsondecode(terraform_data.site_values.input.identity_provider_settings)) == [
+        "AUTHENTICATION_FLOWS", "AUTHENTICATOR_CONFIG", "IDENTITY_PROVIDERS", "IDENTITY_PROVIDER_MAPPERS", "RESEARCHER_SIGN_IN_FLOW",
+      ]
+    )
+    error_message = "With an identity provider the root adds the component, the realm settings and the administrator role."
+  }
+
+  assert {
+    condition = (
+      jsondecode(local.identity_provider_settings.IDENTITY_PROVIDERS)[0].config.clientSecret == "$(env:IDENTITY_PROVIDER_CLIENT_SECRET)" &&
+      jsondecode(local.identity_provider_settings.IDENTITY_PROVIDERS)[0].config.defaultScope == "openid email profile groups" &&
+      jsondecode(local.identity_provider_settings.IDENTITY_PROVIDERS)[0].config.pkceMethod == "S256" &&
+      jsondecode(local.identity_provider_settings.IDENTITY_PROVIDERS)[0].hideOnLogin &&
+      jsondecode(local.identity_provider_settings.AUTHENTICATOR_CONFIG)[0].config.defaultProvider == "institution"
+    )
+    error_message = "The identity provider takes its client secret from the import's environment and is reached only through the researcher sign-in."
+  }
+
+  assert {
+    condition = [
+      for mapper in jsondecode(local.identity_provider_settings.IDENTITY_PROVIDER_MAPPERS) :
+      [mapper.name, mapper.config.syncMode, jsondecode(mapper.config.claims)[0].key, jsondecode(mapper.config.claims)[0].value]
+      ] == [
+      ["researcher role", "FORCE", "groups", "^(?:example:researchers|example:lab\\.members)$"],
+      ["platform administrators", "FORCE", "preferred_username", "^(?:admin1|admin2)$"],
+      ["group /Example Lab/admin", "FORCE", "groups", "^(?:example:lab-admins)$"],
+    ]
+    error_message = "One mapper per role or group matches the listed values literally at every sign-in."
+  }
+
+  assert {
+    condition     = !strcontains(jsonencode(kubernetes_manifest.root.manifest), "REPLACE_")
+    error_message = "The root carries no placeholder."
+  }
+}
+
+run "identity_provider_requires_openid_and_an_administrator" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "http://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["email"]
+      groups_claim      = "groups"
+      identity_claim    = "preferred_username"
+      researcher_groups = ["example:researchers"]
+      administrators    = []
+    }
+  }
+
+  expect_failures = [var.identity_provider]
+}
