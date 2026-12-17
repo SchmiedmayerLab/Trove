@@ -108,13 +108,11 @@ struct PublicationSnapshotIntegrationTests {
         })
         do {
             let authority = GrantorAuthorityProvider { actor in
-                .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: ["/Test Group/admin"])
+                .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [])
             }
             let keys = try await TestApp.configureTesting(app, storageProvider: storage, validator: validator, grantorAuthority: authority)
             let study = try await Self.delegatedValidationStudy(studyID, grantID: grantID, on: app)
-            let token = try await TestApp.signToken(
-                keys: keys, subject: "grantor", roles: [TestApp.researcherRole], groups: [], clientID: "trove-draft-editor"
-            )
+            let token = try await TestApp.signToken(keys: keys, subject: "grantor", roles: [], clientID: "trove-draft-editor")
             let response = try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(studyID)/draft/validations", beforeRequest: { request in
                 request.bearerAuth(token)
                 request.headers.replaceOrAdd(name: "If-Match", value: "\"\(study.draftRevision)\"")
@@ -431,6 +429,8 @@ extension PublicationSnapshotIntegrationTests {
         let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId(), id: studyID)
         try await ComponentFixtures.createQuestionnaireComponent(on: app.db, studyId: studyID)
         try await StudyFixtures.approveAdministrationLanguages(studyID: studyID, on: app.db)
+        // The grantor administers the study's team before delegating; the delegated token acts with that membership.
+        try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "grantor")
         let grant = DelegationGrant(
             id: grantID,
             studyID: studyID,

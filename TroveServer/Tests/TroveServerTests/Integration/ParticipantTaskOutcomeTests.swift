@@ -272,9 +272,8 @@ extension ParticipantTaskOutcomeTests {
         issuer: TestApp.researcherIssuer,
         subject: "researcher-test-user",
         email: "test@example.test",
-        roles: [TestApp.researcherRole],
-        groups: ["/Test Group/researcher", "/Test Group/data-reader"],
-        researcherRole: TestApp.researcherRole,
+        roles: [],
+        realm: .researcher,
         participantRole: TestApp.participantRole
     )
 
@@ -350,9 +349,7 @@ extension ParticipantTaskOutcomeTests {
             let session = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 try await Fixture.start(task, on: app)
             }
-            let outsider = try await Fixture.token(
-                subject: "researcher-test-user", roles: [TestApp.researcherRole], groups: ["/Test Group/researcher"]
-            )
+            let outsider = try await Fixture.token(subject: "member-without-data-access", roles: [], groups: ["/Test Group/researcher"])
             #expect(try await Self.excuse(task, study: assignment.study, version: task.version, bearer: outsider, on: app).status == .forbidden)
             #expect(try await Self.excuse(task, study: UUID(), version: task.version, bearer: reader, on: app).status == .notFound)
             let stale = try await Self.excuse(task, study: assignment.study, version: task.version + 1, bearer: reader, on: app)

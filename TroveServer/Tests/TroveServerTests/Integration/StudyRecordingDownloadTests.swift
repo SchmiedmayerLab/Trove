@@ -86,8 +86,10 @@ struct StudyRecordingDownloadTests {
         ) { app, token in
             let fixture = try await StudyRecordingFixture.prepare(on: app, token: token)
             try await Self.prepareFailure(reason, fixture: fixture, storage: storage, app: app)
+            // The grants are stored before the short token lifetime starts.
+            try await TeamFixtures.assign(["/Test Group/researcher", "/Test Group/data-reader"], to: "researcher-test-user")
             let readerToken = try await StudyRecordingFixture.readerToken(
-                expiration: Date().addingTimeInterval(reason == "expired-token" ? 2 : 3600)
+                groups: [], expiration: Date().addingTimeInterval(reason == "expired-token" ? 2 : 3600)
             )
             let location = StudyRecordingLocation.path(studyID: fixture.source.studyIDs[0], grantID: fixture.grantID, versions: .current)
             try await app.test(.GET, location, beforeRequest: { $0.bearerAuth(readerToken) }) {

@@ -124,7 +124,7 @@ struct SourceBindingTests {
     func missingRoleOrProfileCannotRegister(hasParticipantRole: Bool) async throws {
         try await TestApp.withApp { app, _ in
             let service = SourceBindingService(database: app.db)
-            let context = Self.context(roles: hasParticipantRole ? [TestApp.participantRole] : [TestApp.researcherRole])
+            let context = hasParticipantRole ? Self.context() : Self.context(issuer: TestApp.researcherIssuer, roles: [])
             await AuthContext.$current.withValue(context) {
                 await #expect { try await service.registerSource(registrationID: UUID()) } throws: {
                     ($0 as? ServerError)?.status.code == (hasParticipantRole ? 404 : 403)
@@ -235,8 +235,7 @@ extension SourceBindingTests {
             subject: "test-participant",
             email: "test@example.test",
             roles: roles,
-            groups: [],
-            researcherRole: TestApp.researcherRole,
+            realm: issuer == TestApp.researcherIssuer ? .researcher : .participant,
             participantRole: TestApp.participantRole
         )
     }

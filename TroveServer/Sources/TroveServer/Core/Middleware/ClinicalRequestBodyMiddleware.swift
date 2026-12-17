@@ -97,14 +97,14 @@ struct ClinicalRequestBodyMiddleware: ServerMiddleware {
 
     private func authoringBody(_ body: HTTPBody?, operationID: String) async throws -> HTTPBody {
         let context = try AuthContext.requireCurrent()
-        guard context.roles.contains(context.researcherRole) else { throw ServerError.forbidden }
+        guard context.isTeamMember else { throw ServerError.forbidden }
         // Leave room for a base64 document envelope or a proposal with citations and scenarios.
         let limit = operationID == Operations.CreateAuthoringJob.id ? 352 * 1024 : 2 * 1024 * 1024
         return HTTPBody(try await collect(body, upTo: limit, participantOnly: false))
     }
 
     private func exportBody(_ body: HTTPBody?) async throws -> HTTPBody {
-        _ = try AuthContext.checkIsResearcher()
+        guard try AuthContext.checkIsResearcher().isTeamMember else { throw ServerError.forbidden }
         let bytes = try await collect(body, upTo: Self.exportBytes, participantOnly: false)
         do {
             _ = try JSONDecoder().decode(ExportScopePresence.self, from: bytes)

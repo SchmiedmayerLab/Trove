@@ -25,19 +25,26 @@ struct StudyExportDisclosureAuthorityTests {
     private actor Authority {
         private var loss: AuthorityLoss?
 
+        static func apply(_ loss: AuthorityLoss, on database: any Database) async throws {
+            let lost = switch loss {
+            case .principalInvestigator: "principal-investigator"
+            case .dataReader: "data-reader"
+            case .providerUnavailable: ""
+            }
+            let paths = PublicationWorkflowFixtures.researcherPaths.filter { !$0.hasSuffix("/" + lost) || lost.isEmpty }
+            try await TeamFixtures.synchronize(subject: TeamFixtures.researcherSubject, paths: paths, on: database)
+        }
+
         func revoke(_ loss: AuthorityLoss) {
             self.loss = loss
         }
 
+        /// A lost grant is revoked in the database, as a team administrator would; an unavailable provider fails the read.
         func fetch(_ actor: AuditActor) async throws -> GrantorAuthority {
-            var groups = ["/Test Group/admin", "/Test Group/principal-investigator", "/Test Group/data-reader"]
-            switch loss {
-            case .principalInvestigator: groups.removeAll { $0.hasSuffix("/principal-investigator") }
-            case .dataReader: groups.removeAll { $0.hasSuffix("/data-reader") }
-            case .providerUnavailable: return try await GrantorAuthorityProvider.unavailable.fetch(actor)
-            case nil: break
+            if loss == .providerUnavailable {
+                return try await GrantorAuthorityProvider.unavailable.fetch(actor)
             }
-            return .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: groups)
+            return .init(issuer: actor.issuer, subject: actor.subject, enabled: true)
         }
     }
 
@@ -82,6 +89,7 @@ struct StudyExportDisclosureAuthorityTests {
 
             await storage.reset()
             await authority.revoke(loss)
+            try await Authority.apply(loss, on: app.db)
 
             let paths = [
                 path, path + "/records", path + "/download", path + "/records?offset=9999",
@@ -119,6 +127,7 @@ struct StudyExportDisclosureAuthorityTests {
             switch scenario {
             case .authorityLossInEmptyExport:
                 await authority.revoke(.dataReader)
+                try await Authority.apply(.dataReader, on: app.db)
                 status = .forbidden
             case .authorityUnavailableInClinicalExport:
                 await authority.revoke(.providerUnavailable)
@@ -362,9 +371,8 @@ extension StudyExportDisclosureAuthorityTests {
             issuer: TestApp.researcherIssuer,
             subject: "researcher-test-user",
             email: "researcher@example.test",
-            roles: [TestApp.researcherRole],
-            groups: ["/Test Group/admin", "/Test Group/principal-investigator", "/Test Group/data-reader"],
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole,
             executingClientID: KeycloakClientPolicy.defaultDashboardClientID,
             tokenExpiresAt: Date().addingTimeInterval(60),
@@ -374,7 +382,6 @@ extension StudyExportDisclosureAuthorityTests {
             database: app.db,
             configuration: .init(
                 identity: .init(
-                    researcherRole: TestApp.researcherRole,
                     participantRole: TestApp.participantRole,
                     clientPolicy: .production,
                     auditConfiguration: .init(applicationRevision: "test-revision")
@@ -414,6 +421,7 @@ extension StudyExportDisclosureAuthorityTests {
             try #require(first?.count == 512)
 
             await authority.revoke(.dataReader)
+            try await Authority.apply(.dataReader, on: app.db)
 
             await #expect {
                 _ = try await segments.next()

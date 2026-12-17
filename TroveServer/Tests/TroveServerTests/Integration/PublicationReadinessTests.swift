@@ -20,7 +20,7 @@ import VaporTesting
 struct PublicationReadinessTests {
     private static var authority: GrantorAuthorityProvider {
         .init { actor in
-            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: ["/Test Group/admin"])
+            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [])
         }
     }
 
@@ -241,7 +241,7 @@ struct PublicationReadinessTests {
     @Test
     func researchersWithoutAdministratorAuthorityCannotApprove() async throws {
         let authority = GrantorAuthorityProvider { actor in
-            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: ["/Test Group/researcher"])
+            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [])
         }
         try await TestApp.withApp(
             token: .researcher(groups: ["/Test Group/researcher"]), validator: QuestionnaireWorkerReply.validator(), grantorAuthority: authority

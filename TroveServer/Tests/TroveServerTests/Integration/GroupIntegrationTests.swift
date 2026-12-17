@@ -75,10 +75,10 @@ struct GroupIntegrationTests {
     }
 
     @Test
-    func roleIsTheHigherRoleOfTheGroupPaths() async throws {
-        let groups = ["/Test Group/researcher", "/Test Group/admin", "/Test Group/data-reader"]
-        try await TestApp.withApp(token: .researcher(groups: groups)) { app, token in
+    func roleIsTheStoredMembershipRole() async throws {
+        try await TestApp.withApp(token: .researcher(groups: ["/Test Group/researcher"])) { app, token in
             let group = try await GroupFixtures.createGroup(on: app.db).requireId()
+            try await TeamFixtures.changeRole(in: group, to: .admin, on: app.db)
             let response = try await app.sendRequest(.GET, "\(apiBasePath)/groups/\(group)") { $0.bearerAuth(token) }
             #expect(response.status == .ok)
             #expect(try response.content.decode(Components.Schemas.GroupResponse.self).role == .admin)

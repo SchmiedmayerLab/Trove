@@ -38,7 +38,7 @@ struct AuthIntegrationTests {
 
             let expiredToken = try await TestApp.signToken(
                 keys: keys,
-                roles: [TestApp.researcherRole],
+                roles: [],
                 groups: ["/Test Group/admin"],
                 expiration: Date().addingTimeInterval(-60)
             )
@@ -59,7 +59,7 @@ struct AuthIntegrationTests {
 
             let badToken = try await TestApp.signToken(
                 keys: wrongKeys,
-                roles: [TestApp.researcherRole],
+                roles: [],
                 groups: ["/Test Group/admin"]
             )
 

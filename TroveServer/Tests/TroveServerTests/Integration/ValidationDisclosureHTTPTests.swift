@@ -101,8 +101,8 @@ struct ValidationDisclosureHTTPTests {
         let port = try #require(app.http.server.shared.localAddress?.port)
         let studyURL = try #require(URL(string: "http://127.0.0.1:\(port)/\(apiBasePath)/studies/\(studyID)"))
         let groups = ["/Test Group/admin"]
-        let owner = try await TestApp.signToken(keys: keys, roles: [TestApp.researcherRole], groups: groups)
-        let delegated = try await TestApp.signToken(keys: keys, roles: [TestApp.researcherRole], groups: groups, clientID: "trove-draft-editor")
+        let owner = try await TestApp.signToken(keys: keys, roles: [], groups: groups)
+        let delegated = try await TestApp.signToken(keys: keys, roles: [], groups: groups, clientID: "trove-draft-editor")
         let grantID = try await grant(at: studyURL, token: owner)
         let tag = "\"\(study.draftRevision.uuidString)\""
         var mutation: URLRequest
@@ -138,7 +138,7 @@ struct ValidationDisclosureHTTPTests {
         let app = try await TestApp.makeApplication()
         do {
             let authority = GrantorAuthorityProvider { actor in
-                .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: ["/Test Group/admin"])
+                .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [])
             }
             let keys = try await TestApp.configureTesting(app, validator: worker.validator(for: route), grantorAuthority: authority)
             try await app.asyncBoot()

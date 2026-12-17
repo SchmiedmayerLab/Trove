@@ -101,8 +101,8 @@ struct SigningKeyRefreshTests {
             researcherKeys: keys,
             participantKeys: keys,
             tokenPolicy: try TestApp.tokenPolicy(),
-            researcherRole: TestApp.researcherRole,
             participantRole: TestApp.participantRole,
+            isTeamMember: { _ in false },
             logger: .init(label: "SigningKeyRefreshTests"),
             auditConfiguration: try .init(applicationRevision: nil)
         )

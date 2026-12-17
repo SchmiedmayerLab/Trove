@@ -109,12 +109,21 @@ extension InferenceConnectionCheckDispatchTests {
             issuer: "https://identity.example/realm",
             subject: "check-operator",
             email: "",
-            roles: [TestApp.researcherRole],
-            groups: ["/CheckA/admin", "/CheckB/admin"],
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: "participant",
             tokenExpiresAt: expiresAt
         )
+    }
+
+    /// The operator, the acting subject and the service test actors administer the team of the check.
+    private static func grantCheckTeam(_ group: UUID, actorSubject: String, on database: any Database) async throws {
+        let team = try #require(try await Group.find(group, on: database))
+        let operatorIdentity = actor().auditContext.actor
+        for subject in Set([operatorIdentity.subject, actorSubject]) {
+            try await TeamFixtures.grant(["/\(team.name)/admin"], on: database, to: subject, issuer: operatorIdentity.issuer)
+        }
+        try await InferenceConnectionServiceTests.grantActors(on: database, team: "/\(team.name)")
     }
 
     static func service(
@@ -170,10 +179,9 @@ extension InferenceConnectionCheckDispatchTests {
             platformCredentialVault: platformCredentialVault,
             credentialStore: credentials
         )
-        let team = try #require(try await Group.find(group, on: database))
-        let admin = GrantorAuthority.GroupMembership(path: "/\(team.name)/admin", parentID: group)
+        try await grantCheckTeam(group, actorSubject: actorSubject, on: database)
         let authority = GrantorAuthorityProvider { identity in
-            .init(issuer: identity.issuer, subject: identity.subject, enabled: true, roles: [TestApp.researcherRole], groupMemberships: [admin])
+            .init(issuer: identity.issuer, subject: identity.subject, enabled: true)
         }
         return InferenceConnectionService(
             database: database,

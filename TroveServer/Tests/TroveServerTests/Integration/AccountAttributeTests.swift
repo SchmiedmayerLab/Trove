@@ -233,19 +233,15 @@ struct AccountAttributeTests {
 
 
 extension AccountAttributeTests {
-    static let reader = accountAttributeReader(membership: "Test Group", dataReader: "Test Group")
-
-    static func accountAttributeReader(membership: String, dataReader: String) -> AuthContext {
-        AuthContext(
+    /// A researcher whose data-reader grant `acceptScope` writes.
+    static let reader = AuthContext(
             issuer: TestApp.researcherIssuer,
             subject: "reader",
             email: "reader@example.test",
-            roles: [TestApp.researcherRole],
-            groups: ["/\(membership)/researcher", "/\(dataReader)/data-reader"],
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole
         )
-    }
 
     static func settings(maximum: Int = AccountAttributeSettings.defaultMaximumObservations) throws -> AccountAttributeSettings {
         try AccountAttributeSettings(maximumObservations: maximum)
@@ -432,6 +428,7 @@ extension AccountAttributeTests {
     }
 
     static func acceptScope(fixture: ClinicalEventStoreTests.Fixture, on app: Application, observe: Bool = true) async throws {
+        try await TeamFixtures.grant(["/Test Group/researcher", "/Test Group/data-reader"], on: app.db, to: reader.subject)
         let study = fixture.studyIDs[0]
         let enrollment = fixture.enrollmentIDs[0]
         let consent = """

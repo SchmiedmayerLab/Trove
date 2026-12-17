@@ -56,10 +56,10 @@ extension StudyService {
     }
 
     private static func checkAccountAttributeDataAccess(_ study: Study, actor: AuthContext, on database: any Database) async throws {
-        guard let group = try await Group.find(study.$group.id, on: database) else {
-            throw ServerError.notFound("Study group not found")
+        guard actor.isResearcher,
+              try await TeamAuthority.studyGrants(of: actor.auditContext.actor, study: study, on: database).contains(.dataReader) else {
+            throw ServerError.forbidden
         }
-        try actor.checkExactDataAccess(groupName: group.name)
     }
 
     /// Links one current value to the accepted consent before disclosure.

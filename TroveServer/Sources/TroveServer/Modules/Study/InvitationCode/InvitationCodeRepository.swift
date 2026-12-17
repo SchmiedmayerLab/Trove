@@ -39,16 +39,14 @@ final class InvitationCodeRepository: Module, Sendable {
             .first()
     }
 
-    func create(_ codes: [InvitationCode]) async throws -> [InvitationCode] {
-        try await database.transaction { transaction in
-            for code in codes {
-                try await code.save(on: transaction)
-            }
+    func create(_ codes: [InvitationCode], on transaction: any Database) async throws -> [InvitationCode] {
+        for code in codes {
+            try await code.save(on: transaction)
         }
         return codes
     }
 
-    func delete(_ code: InvitationCode) async throws {
+    func delete(_ code: InvitationCode, on database: any Database) async throws {
         do {
             try await code.delete(on: database)
         } catch where (error as? any DatabaseError)?.isConstraintFailure == true {

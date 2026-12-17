@@ -31,7 +31,7 @@ struct AuthoringDocumentStackTests {
             .standardized
         let extractor = AuthoringExtractor(client: .shared, socket: socket)
         let authority = GrantorAuthorityProvider { actor in
-            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: Self.memberships)
+            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [])
         }
         try await TestApp.withApp(
             token: .researcher(groups: Self.memberships), grantorAuthority: authority, authoringExtractor: extractor

@@ -74,7 +74,7 @@ extension StudyService {
             try Task.checkCancellation()
             let current = refresh ? try await self.refreshHostedDraftAccess(access.draft, stage: .apply) : access.draft
             let actor = try await self.authorizationService.delegation.recheck(
-                current, stage: .apply, study: study, on: database, requireStableTeamIdentity: true
+                current, stage: .apply, study: study, on: database
             )
             guard try Self.authoringOwner(actor) == claim.binding.ownerKey else { throw ServerError.forbidden }
             return actor
@@ -103,7 +103,7 @@ extension StudyService {
                 try Task.checkCancellation()
                 let current = refresh ? try await self.refreshHostedDraftAccess(access, stage: .execution) : access
                 let actor = try await self.authorizationService.delegation.recheck(
-                    current, stage: .execution, study: study, on: database, requireStableTeamIdentity: true
+                    current, stage: .execution, study: study, on: database
                 )
                 guard try Self.authoringOwner(actor) == claim.binding.ownerKey else { throw ServerError.forbidden }
                 return actor

@@ -148,7 +148,7 @@ extension StudyService {
         return try await database.transaction { transaction in
             let study = try await self.repository.lockStudy(id: target.studyID, on: transaction)
             let actor = try await self.authorizationService.delegation.recheck(
-                access, stage: .admission, study: study, on: transaction, requireStableTeamIdentity: true
+                access, stage: .admission, study: study, on: transaction
             )
             let owner = try Self.authoringOwner(actor)
             try await Self.lockHostedAuthoringJob(target, owner: owner, on: transaction)
@@ -181,7 +181,7 @@ extension StudyService {
                 try Task.checkCancellation()
                 let current = refresh ? try await self.refreshHostedDraftAccess(access, stage: .admission) : access
                 let actor = try await self.authorizationService.delegation.recheck(
-                    current, stage: .admission, study: study, on: transaction, requireStableTeamIdentity: true
+                    current, stage: .admission, study: study, on: transaction
                 )
                 guard try Self.authoringOwner(actor) == binding.ownerKey else { throw ServerError.forbidden }
                 return actor

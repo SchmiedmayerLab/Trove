@@ -29,11 +29,13 @@ extension StudyService {
     /// Runs first in the render transaction; tests use it to cancel a render in progress.
     @TaskLocal static var renderTransactionBegan: @Sendable () async throws -> Void = {}
 
+    /// The grants an export of a study requires.
+    static let exportGrants: Set<AuthContext.StudyGrant> = [.dataReader, .principalInvestigator]
+
     private static func exportAuthority(_ study: Study, actor: AuthContext, on database: any Database) async throws {
-        guard let group = try await Group.find(study.$group.id, on: database),
-              actor.isExactPrincipalInvestigator(groupName: group.name) else { throw ServerError.forbidden }
-        try actor.checkExactDataAccess(groupName: group.name)
-        guard actor.tokenExpiresAt.map({ $0 > Date() }) ?? true else { throw ServerError.forbidden }
+        guard actor.isResearcher, actor.tokenExpiresAt.map({ $0 > Date() }) ?? true,
+              try await TeamAuthority.studyGrants(of: actor.auditContext.actor, study: study, on: database)
+                .isSuperset(of: exportGrants) else { throw ServerError.forbidden }
     }
 
     // swiftlint:disable:next function_parameter_count
@@ -71,27 +73,12 @@ extension StudyService {
         }
     }
 
+    /// Confirms that the account is still enabled, then the export grants on the given database.
     func liveExportActor(_ study: Study, actor: AuthContext, on database: any Database) async throws -> AuthContext {
         let live = try await authorizationService.grantorAuthority.fetch(actor.auditContext.actor)
-        guard live.enabled, live.issuer.utf8.elementsEqual(actor.issuer.utf8), live.subject.utf8.elementsEqual(actor.subject.utf8),
-              live.roles.contains(actor.researcherRole) else { throw ServerError.forbidden }
-        let current = try AuthContext(
-            issuer: live.issuer,
-            subject: live.subject,
-            email: actor.email,
-            roles: live.roles,
-            groups: live.groups,
-            researcherRole: actor.researcherRole,
-            participantRole: actor.participantRole,
-            auditConfiguration: AuditConfiguration(applicationRevision: actor.auditContext.applicationRevision),
-            executingClientID: actor.executingClientID,
-            clientAccess: actor.clientAccess,
-            delegationID: actor.delegationID,
-            tokenExpiresAt: actor.tokenExpiresAt,
-            correlationID: actor.auditContext.correlationID
-        )
-        try await Self.exportAuthority(study, actor: current, on: database)
-        return current
+        guard live.isEnabledAccount(of: actor.auditContext.actor) else { throw ServerError.forbidden }
+        try await Self.exportAuthority(study, actor: actor, on: database)
+        return actor
     }
 
     /// Capture may prefetch objects after checking live authority and before taking the capture locks.

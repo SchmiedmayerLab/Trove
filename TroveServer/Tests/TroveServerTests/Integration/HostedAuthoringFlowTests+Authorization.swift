@@ -71,11 +71,11 @@ extension HostedAuthoringFlowTests {
 
         let keys = JWTKeyCollection()
         await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256, kid: "test-key")
-        let outsider = try await TestApp.signToken(keys: keys, subject: "outsider", roles: [TestApp.researcherRole], groups: ["/Other/admin"])
+        let outsider = try await TestApp.signToken(keys: keys, subject: "outsider", roles: [], groups: ["/Other/admin"])
         let participant = try await TestApp.signToken(
             keys: keys, realm: .participant, subject: "participant", roles: [TestApp.participantRole], groups: [], clientID: "trove-app"
         )
-        let teammate = try await TestApp.signToken(keys: keys, subject: "teammate", roles: [TestApp.researcherRole], groups: ["/Test Group/admin"])
+        let teammate = try await TestApp.signToken(keys: keys, subject: "teammate", roles: [], groups: ["/Test Group/admin"])
         for request in [requests.create] + requests.existing {
             try await request.expectStatus(.unauthorized, on: app, token: nil)
             try await request.expectStatus(.forbidden, on: app, token: outsider)
@@ -112,7 +112,11 @@ extension HostedAuthoringFlowTests {
         }
 
         func verifyRoleLoss(
-            _ request: AuthRouteRequest, app: Application, token: String?, allowanceID: String, setGranted: @escaping @Sendable (Bool) -> Void
+            _ request: AuthRouteRequest,
+            app: Application,
+            token: String?,
+            allowanceID: String,
+            setGranted: @escaping @Sendable (Bool, any Database) async throws -> Void
         ) async throws {
             let waiting = try await app.db.transaction { held in
                 let holder = try #require(held as? any SQLDatabase)
@@ -133,7 +137,8 @@ extension HostedAuthoringFlowTests {
                         """)
                     let waiter = try #require(try await blocked.first())
                     try #require(try waiter.decode(column: "query", as: String.self).contains(blockedQuery))
-                    setGranted(false)
+                    // The removal commits with the held transaction, before the request reads the membership.
+                    try await setGranted(false, held)
                 } catch {
                     waiting.cancel()
                     throw error
@@ -141,7 +146,7 @@ extension HostedAuthoringFlowTests {
                 return waiting
             }
             #expect(try await waiting.value == .forbidden)
-            setGranted(true)
+            try await setGranted(true, app.db)
             switch self {
             case .availableAllowance: break
             case .exhaustedAllowance: try await request.expectStatus(.tooManyRequests, on: app, token: token)
@@ -156,8 +161,7 @@ extension HostedAuthoringFlowTests {
         let fixture = Fixture(document: .init(bytes: document, format: .docx), proposal: proposal)
         let connections = Mutex<InferenceConnectionService?>(nil)
         let teamID = UUID()
-        let granted = Mutex(true)
-        let initial = Self.authority(teamID: teamID) { granted.withLock { $0 } }
+        let initial = Self.authority
         let override = Mutex<GrantorAuthorityProvider?>(nil)
         try await HostedAuthoringLoopback.withProvider(configure: { Self.configureProvider($0, fixture: fixture) }) { _, endpoint, policy in
             let route = Self.route(endpoint: endpoint, ownerGroupID: teamID)
@@ -178,8 +182,8 @@ extension HostedAuthoringFlowTests {
                 try #require(!setupAudits.isEmpty)
                 if let wait {
                     try await wait.prepare(route: route, service: #require(connections.withLock { $0 }))
-                    try await wait.verifyRoleLoss(request, app: app, token: token, allowanceID: route.upstreamAllowanceID) { value in
-                        granted.withLock { $0 = value }
+                    try await wait.verifyRoleLoss(request, app: app, token: token, allowanceID: route.upstreamAllowanceID) { granted, database in
+                        try await Self.setMembership(granted, in: teamID, on: database)
                     }
                 } else {
                     let id = try #require(UUID(uuidString: target.connectionID))
@@ -192,6 +196,15 @@ extension HostedAuthoringFlowTests {
                 }
                 try await Self.expectNoHostedDisclosure(fixture, since: setupAudits, on: app.db)
             }
+        }
+    }
+
+    /// Removes the researcher's membership while a request waits, or restores it afterwards.
+    private static func setMembership(_ granted: Bool, in team: UUID, on database: any Database) async throws {
+        if granted {
+            try await TeamFixtures.grant(memberships, on: database)
+        } else {
+            try await TeamFixtures.removeMembership(from: team, on: database)
         }
     }
 

@@ -17,9 +17,8 @@ extension DatabaseRuntimePrivilegesTests {
             issuer: TestApp.researcherIssuer,
             subject: "researcher-test-user",
             email: "",
-            roles: [TestApp.researcherRole],
-            groups: HostedAuthoringFlowTests.memberships,
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole,
             executingClientID: KeycloakClientPolicy.defaultDashboardClientID,
             tokenExpiresAt: .distantFuture
@@ -97,7 +96,7 @@ extension DatabaseRuntimePrivilegesTests {
                 storageProvider: InMemoryObjectStorageProvider(),
                 validator: QuestionnaireWorkerReply.validator(),
                 sourceKeyring: TestApp.sourceKeyring(),
-                grantorAuthority: HostedAuthoringFlowTests.authority(teamID: group),
+                grantorAuthority: HostedAuthoringFlowTests.authority,
                 authoringExtractor: .init { _, _ in .synthetic(try AuthoringJobTests.passages()) }
             )
             try await AuthContext.$current.withValue(Self.hostedActor) {

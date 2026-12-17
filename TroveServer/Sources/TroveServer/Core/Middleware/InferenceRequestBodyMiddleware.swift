@@ -95,7 +95,8 @@ struct InferenceRequestBodyMiddleware: ServerMiddleware {
             || operationID == Operations.SetPlatformInferenceDefaultEligibility.id {
             _ = try AuthContext.requireCurrent()
         } else {
-            _ = try AuthContext.checkIsResearcher()
+            // Team operations; an account without a membership is refused before its body is read.
+            guard try AuthContext.checkIsResearcher().isTeamMember else { throw ServerError.forbidden }
         }
         guard let body else {
             guard limit == 0 else { throw ServerError.invalidRequestBody }

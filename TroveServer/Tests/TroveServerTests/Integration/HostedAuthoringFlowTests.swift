@@ -66,14 +66,14 @@ struct HostedAuthoringFlowTests {
     static let routeID = "hosted-fixture"
     static let routeRevision = "reviewed-fixture"
     static let memberships = ["/Test Group/admin", "/Test Group/principal-investigator"]
-    static func authority(teamID: UUID, hasTeamRole: @escaping @Sendable () -> Bool = { true }) -> GrantorAuthorityProvider {
+    /// An enabled account. Team roles and grants are read from the database.
+    static var authority: GrantorAuthorityProvider {
         .init { actor in
             .init(
                 issuer: actor.issuer,
                 subject: actor.subject,
                 enabled: true,
-                roles: [TestApp.researcherRole],
-                groupMemberships: (hasTeamRole() ? memberships : []).map { .init(path: $0, parentID: teamID) }
+                roles: []
             )
         }
     }
@@ -169,7 +169,7 @@ struct HostedAuthoringFlowTests {
                 .run()
         }
         let service = InferenceConnectionService(
-            database: app.db, authorization: .init(grantorAuthority: authority(teamID: ownerGroupID)), routes: [Data(route.id.utf8): registration]
+            database: app.db, authorization: .init(grantorAuthority: authority), routes: [Data(route.id.utf8): registration]
         )
         return .init(service: service, authentication: key)
     }
@@ -251,7 +251,7 @@ struct HostedAuthoringFlowTests {
             try await TestApp.withApp(
                 token: .researcher(groups: Self.memberships),
                 validator: QuestionnaireWorkerReply.validator(),
-                grantorAuthority: Self.authority(teamID: ownerGroupID),
+                grantorAuthority: Self.authority,
                 authoringExtractor: extractor,
                 inferenceConnections: { app in
                     let runtime = try await Self.hostedRuntime(fixture.vault, app: app, route: route, policy: policy) {
@@ -417,9 +417,8 @@ extension HostedAuthoringFlowTests {
             issuer: TestApp.researcherIssuer,
             subject: "researcher-test-user",
             email: "",
-            roles: [TestApp.researcherRole],
-            groups: memberships,
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole,
             tokenExpiresAt: .distantFuture
         )

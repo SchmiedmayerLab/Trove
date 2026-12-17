@@ -24,7 +24,6 @@ struct PlatformInferenceAuthorizationTests {
 
     private static func token(
         roles: [String] = [role],
-        groups: [String] = [],
         access: KeycloakClientPolicy.Access = .interactive,
         delegationID: UUID? = nil,
         expiry: Date? = .distantFuture
@@ -34,8 +33,7 @@ struct PlatformInferenceAuthorizationTests {
             subject: subject,
             email: "",
             roles: roles,
-            groups: groups,
-            researcherRole: "researcher",
+            realm: .researcher,
             participantRole: "participant",
             executingClientID: "trove-cli",
             clientAccess: access,
@@ -50,7 +48,7 @@ struct PlatformInferenceAuthorizationTests {
         enabled: Bool = true,
         roles: [String] = [role]
     ) -> GrantorAuthority {
-        .init(issuer: issuer, subject: subject, enabled: enabled, roles: roles, groups: [])
+        .init(issuer: issuer, subject: subject, enabled: enabled, roles: roles)
     }
 
     @Test
@@ -94,7 +92,7 @@ struct PlatformInferenceAuthorizationTests {
 
     @Test(arguments: [
         token(roles: [equivalentRole]),
-        token(roles: ["researcher"], groups: ["/Team/admin"]),
+        token(roles: ["researcher"]),
         token(access: .delegatedDraft, delegationID: UUID()),
         token(access: .delegatedDraft),
         token(delegationID: UUID()),

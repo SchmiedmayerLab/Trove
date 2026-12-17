@@ -59,8 +59,8 @@ final class DelegationService: Module, @unchecked Sendable {
         return try await studyRepository.database.transaction { transaction in
             let study = try await self.studyRepository.lockStudy(id: studyID, on: transaction)
             let audit = try await self.authorizationService.delegation.recheck(access, stage: .disclosure, study: study, on: transaction)
-            let group = try await study.$group.get(on: transaction)
-            let owner = context.groupMemberships[group.name] == .admin ? nil : context.auditContext.actor
+            let role = try await TeamAuthority.role(of: context.auditContext.actor, in: study.$group.id, on: transaction)
+            let owner = role == .admin ? nil : context.auditContext.actor
             let page = try await DelegationRepository.list(studyID: studyID, owner: owner, before: before, limit: limit, on: transaction)
             try await AuditRepository.recordDisclosureIntent(.init(
                 context: audit,
@@ -78,10 +78,9 @@ final class DelegationService: Module, @unchecked Sendable {
         return try await studyRepository.database.transaction { transaction in
             let study = try await self.studyRepository.lockStudy(id: studyID, on: transaction)
             let audit = try await self.authorizationService.delegation.recheck(access, stage: .apply, study: study, on: transaction)
-            let group = try await study.$group.get(on: transaction)
+            let role = try await TeamAuthority.role(of: context.auditContext.actor, in: study.$group.id, on: transaction)
             guard let grant = try await DelegationRepository.find(id: delegationID, studyID: studyID, on: transaction),
-                  context.groupMemberships[group.name] == .admin
-                    || (grant.grantor.issuer == context.issuer && grant.grantor.subject == context.subject) else {
+                  role == .admin || (grant.grantor.issuer == context.issuer && grant.grantor.subject == context.subject) else {
                 throw ServerError.forbidden
             }
             // Preserve the original revocation time and audit receipt on exact retries.

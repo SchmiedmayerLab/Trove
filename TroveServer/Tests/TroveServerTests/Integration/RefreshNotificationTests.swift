@@ -308,8 +308,7 @@ extension RefreshNotificationTests {
             subject: subject,
             email: "owner@example.test",
             roles: [TestApp.participantRole],
-            groups: [],
-            researcherRole: TestApp.researcherRole,
+            realm: .participant,
             participantRole: TestApp.participantRole
         )
     }

@@ -199,8 +199,7 @@ extension SourceIdentityKeyStoreTests {
                 subject: "test-participant",
                 email: "participant@example.test",
                 roles: [TestApp.participantRole],
-                groups: [],
-                researcherRole: TestApp.researcherRole,
+                realm: .participant,
                 participantRole: TestApp.participantRole
             )
             let binding = try await AuthContext.$current.withValue(auth) {

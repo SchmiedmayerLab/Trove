@@ -26,7 +26,7 @@ struct HostedCandidateAdministrationTests {
             let route = Hosted.route(endpoint: providerURL, ownerGroupID: ownerGroupID)
             try await TestApp.withApp(
                 token: .researcher(groups: Hosted.memberships),
-                grantorAuthority: Hosted.authority(teamID: ownerGroupID),
+                grantorAuthority: Hosted.authority,
                 authoringExtractor: extractor,
                 inferenceConnections: { app in try await Hosted.hostedRuntime(fixture.vault, app: app, route: route, policy: policy) }
             ) { app, token in

@@ -29,8 +29,8 @@ struct AuditExecutionTests {
                 researcherKeys: provider,
                 participantKeys: provider,
                 tokenPolicy: try TestApp.tokenPolicy(),
-                researcherRole: TestApp.researcherRole,
                 participantRole: TestApp.participantRole,
+                isTeamMember: { _ in false },
                 logger: app.logger,
                 auditConfiguration: try .init(applicationRevision: "revision-123")
             )

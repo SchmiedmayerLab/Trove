@@ -24,6 +24,15 @@ struct HostedAuthoringHTTPTests {
                 try request.encodeJSONBody(input)
             })
             #expect(unauthenticated.status == .unauthorized)
+            // An account without a team membership is refused before its body is read.
+            let nonMember = try await app.sendRequest(.POST, endpoint, beforeRequest: { request in
+                request.bearerAuth(token)
+                request.headers.replaceOrAdd(name: "If-Match", value: reviewedRevision)
+                try request.encodeJSONBody(["requestId": String(repeating: "X", count: 4096)])
+            })
+            #expect(nonMember.status == .forbidden)
+            try await GroupFixtures.createGroup(on: app.db)
+            try await TeamFixtures.grant(["/Test Group/researcher"], on: app.db)
             let unconfigured = try await app.sendRequest(.POST, endpoint, beforeRequest: { request in
                 request.bearerAuth(token)
                 request.headers.replaceOrAdd(name: "If-Match", value: reviewedRevision)

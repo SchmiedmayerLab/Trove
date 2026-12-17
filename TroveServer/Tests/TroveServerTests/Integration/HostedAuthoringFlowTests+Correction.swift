@@ -70,7 +70,7 @@ extension HostedAuthoringFlowTests {
             storageProvider: InMemoryObjectStorageProvider(),
             validator: QuestionnaireWorkerReply.validator(),
             sourceKeyring: TestApp.sourceKeyring(),
-            grantorAuthority: authority(teamID: group)
+            grantorAuthority: authority
         )
         let runtime = try await hostedRuntime(fixture.vault, app: app, route: route, policy: policy, reopening: true)
         _ = try await TestApp.configureTransport(for: app, inferenceConnections: runtime)
@@ -118,7 +118,7 @@ extension HostedAuthoringFlowTests {
             try await TestApp.withApp(
                 token: .researcher(groups: Self.memberships),
                 validator: QuestionnaireWorkerReply.validator(),
-                grantorAuthority: Self.authority(teamID: group),
+                grantorAuthority: Self.authority,
                 authoringExtractor: extractor,
                 inferenceConnections: { try await Self.hostedRuntime(fixture.vault, app: $0, route: route, policy: policy) }
             ) { app, token in
@@ -207,7 +207,7 @@ extension HostedAuthoringFlowTests {
             try await TestApp.withApp(
                 token: .researcher(groups: Self.memberships),
                 validator: QuestionnaireWorkerReply.validator(),
-                grantorAuthority: Self.authority(teamID: group),
+                grantorAuthority: Self.authority,
                 authoringExtractor: AuthoringExtractor { _, _ in .synthetic(try AuthoringJobTests.passages()) },
                 inferenceConnections: { try await Self.hostedRuntime(fixture.vault, app: $0, route: route, policy: policy) }
             ) { app, token in
@@ -334,7 +334,7 @@ extension HostedAuthoringFlowTests {
             try await TestApp.withApp(
                 token: .researcher(groups: Self.memberships),
                 validator: QuestionnaireWorkerReply.validator(),
-                grantorAuthority: Self.authority(teamID: group),
+                grantorAuthority: Self.authority,
                 authoringExtractor: extractor,
                 inferenceConnections: { try await Self.hostedRuntime(fixture.vault, app: $0, route: route, policy: policy) }
             ) { app, token in

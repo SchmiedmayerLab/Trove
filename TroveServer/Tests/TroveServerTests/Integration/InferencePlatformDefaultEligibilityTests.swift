@@ -320,15 +320,14 @@ extension InferencePlatformDefaultEligibilityTests {
         hasLiveRole: @escaping @Sendable () -> Bool = { true }
     ) async throws -> (AuthorizationService, PlatformInferenceAccess) {
         let authorization = AuthorizationService(platformAuthority: .init { actor in
-            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: hasLiveRole() ? [Self.role] : [], groups: [])
+            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: hasLiveRole() ? [Self.role] : [])
         })
         let context = AuthContext(
             issuer: "https://identity.example",
             subject: "platform-operator",
             email: "",
             roles: [Self.role],
-            groups: [],
-            researcherRole: TestApp.researcherRole,
+            realm: .researcher,
             participantRole: TestApp.participantRole,
             executingClientID: "trove-cli",
             clientAccess: .interactive,

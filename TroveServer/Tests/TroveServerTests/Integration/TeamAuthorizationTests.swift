@@ -1,0 +1,170 @@
+//
+// This source file is part of the Trove open-source project
+//
+// SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+//
+// SPDX-License-Identifier: MIT
+//
+
+import Fluent
+import Foundation
+import JWTKit
+import SQLKit
+import Testing
+import TroveAPIServer
+@testable import TroveServer
+import VaporTesting
+
+
+/// Team roles and study grants come from the memberships that Trove stores, never from token claims.
+struct TeamAuthorizationTests {
+    /// A token that still carries the identity service's groups claim and a former researcher role.
+    private struct LegacyClaims: JWTPayload {
+        var iss = TestApp.researcherIssuer
+        var aud = KeycloakAudience(value: [TestApp.apiAudience])
+        var sub = "claims-only"
+        var exp = Date().addingTimeInterval(3600).timeIntervalSince1970
+        var email = "claims@example.test"
+        var roles = ["trove-researcher"]
+        var groups = ["/Test Group/admin", "/Test Group/data-reader", "/Test Group/principal-investigator"]
+        var azp = "trove-web"
+        var sid = UUID().uuidString
+
+        func verify(using algorithm: some JWTAlgorithm) async throws {}
+    }
+
+    /// A researcher token without a roles claim, as Keycloak issues for an account without realm roles.
+    private struct RolelessClaims: JWTPayload {
+        var iss = TestApp.researcherIssuer
+        var aud = KeycloakAudience(value: [TestApp.apiAudience])
+        var sub = "roleless"
+        var exp = Date().addingTimeInterval(3600).timeIntervalSince1970
+        var email = "roleless@example.test"
+        var azp = "trove-web"
+        var sid = UUID().uuidString
+
+        func verify(using algorithm: some JWTAlgorithm) async throws {}
+    }
+
+    private static func get(_ path: String, _ token: String?, on app: Application) async throws -> TestingHTTPResponse {
+        try await app.sendRequest(.GET, apiBasePath + path) { $0.bearerAuth(token) }
+    }
+
+    @Test
+    func groupsClaimAndRealmRolesGrantNoTeamAccess() async throws {
+        try await TestApp.withApp { app, _ in
+            let group = try await GroupFixtures.createGroup(on: app.db).requireId()
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: group).requireId()
+            let keys = JWTKeyCollection()
+            await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256, kid: "test-key")
+            let token = try await keys.sign(LegacyClaims(), kid: "test-key")
+            let teams = try await Self.get("/groups", token, on: app)
+            #expect(teams.status == .ok)
+            #expect(try teams.content.decode([Components.Schemas.GroupResponse].self).isEmpty)
+            for path in ["/groups/\(group)", "/groups/\(group)/studies", "/studies/\(study)", "/studies/\(study)/data"] {
+                #expect(try await Self.get(path, token, on: app).status == .forbidden, "\(path)")
+            }
+        }
+    }
+
+    @Test
+    func roleChangesAndRemovalApplyAtTheNextRequest() async throws {
+        try await TestApp.withApp(token: .researcher(groups: ["/Test Group/admin", "/Test Group/data-reader"])) { app, token in
+            let group = try await GroupFixtures.createGroup(on: app.db).requireId()
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: group).requireId()
+            #expect(try await Self.get("/groups/\(group)", token, on: app).content.decode(Components.Schemas.GroupResponse.self).role == .admin)
+            #expect(try await Self.get("/studies/\(study)/data", token, on: app).status == .ok)
+
+            try await TeamFixtures.changeRole(in: group, to: .researcher, on: app.db)
+            #expect(try await Self.get("/groups/\(group)", token, on: app).content.decode(Components.Schemas.GroupResponse.self).role == .researcher)
+
+            try await TeamFixtures.removeMembership(from: group, on: app.db)
+            #expect(try await Self.get("/groups/\(group)", token, on: app).status == .forbidden)
+            // Removing the member ends its study grants as well.
+            #expect(try await Self.get("/studies/\(study)/data", token, on: app).status == .forbidden)
+            #expect(try await Self.get("/groups", token, on: app).content.decode([Components.Schemas.GroupResponse].self).isEmpty)
+        }
+    }
+
+    @Test
+    func anActiveGrantOfARemovedMembershipGrantsNothing() async throws {
+        try await TestApp.withApp(token: .researcher(groups: ["/Test Group/researcher", "/Test Group/data-reader"])) { app, token in
+            let group = try await GroupFixtures.createGroup(on: app.db).requireId()
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: group).requireId()
+            #expect(try await Self.get("/studies/\(study)/data", token, on: app).status == .ok)
+            // Remove only the membership; its grant row stays unrevoked.
+            let sql = try #require(app.db as? any SQLDatabase)
+            try await sql.raw("""
+                UPDATE team_memberships SET removed_at = \(bind: Date()), removed_by_issuer = \(bind: TestApp.researcherIssuer),
+                    removed_by_subject = 'test-fixture'
+                WHERE group_id = \(bind: group) AND removed_at IS NULL
+                """)
+                .run()
+            #expect(try await Self.get("/studies/\(study)/data", token, on: app).status == .forbidden)
+        }
+    }
+
+    @Test
+    func studyGrantsApplyOnlyToTheirStudyAndAdministrationGrantsNone() async throws {
+        try await TestApp.withApp(token: .researcher(groups: ["/Test Group/admin", "/Test Group/data-reader"])) { app, token in
+            let group = try await GroupFixtures.createGroup(on: app.db).requireId()
+            let granted = try await StudyFixtures.createStudy(on: app.db, groupId: group, title: "Granted").requireId()
+            let other = try await StudyFixtures.createStudy(on: app.db, groupId: group, title: "Other").requireId()
+            let sql = try #require(app.db as? any SQLDatabase)
+            try await sql.raw("""
+                UPDATE study_grants SET revoked_at = \(bind: Date()), revoked_by_issuer = \(bind: TestApp.researcherIssuer),
+                    revoked_by_subject = 'test-fixture'
+                WHERE study_id = \(bind: other)
+                """)
+                .run()
+            #expect(try await Self.get("/studies/\(granted)/data", token, on: app).status == .ok)
+            #expect(try await Self.get("/studies/\(other)/data", token, on: app).status == .forbidden)
+            let listed = try await Self.get("/groups/\(group)/studies", token, on: app).content.decode([Components.Schemas.StudyListItem].self)
+            #expect(Dictionary(uniqueKeysWithValues: listed.map { ($0.title, $0.grants) }) == ["Granted": [.dataReader], "Other": []])
+        }
+    }
+
+    @Test
+    func aRenamedTeamKeepsItsMembers() async throws {
+        try await TestApp.withApp { app, token in
+            let team = try await GroupFixtures.createGroup(on: app.db)
+            team.name = "Renamed Team"
+            try await team.save(on: app.db)
+            let teams = try await Self.get("/groups", token, on: app).content.decode([Components.Schemas.GroupResponse].self)
+            #expect(teams.map(\.name) == ["Renamed Team"])
+            #expect(teams.map(\.role) == [.admin])
+        }
+    }
+
+    @Test
+    func researchersWithoutAMembershipAreRefusedBeforeTheBodyIsRead() async throws {
+        try await TestApp.withApp(token: .researcher(groups: [])) { app, token in
+            // Larger than the authoring body limit: a member receives 413, a researcher without a membership 403.
+            let send = {
+                try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(UUID())/authoring-jobs") { request in
+                    request.bearerAuth(token)
+                    request.headers.contentType = .json
+                    request.body = .init(data: Data(repeating: UInt8(ascii: " "), count: 400 * 1_024))
+                }
+            }
+            #expect(try await send().status == .forbidden)
+            try await GroupFixtures.createGroup(on: app.db)
+            try await TeamFixtures.grant(["/Test Group/researcher"], on: app.db)
+            #expect(try await send().status == .payloadTooLarge)
+        }
+    }
+
+    @Test
+    func aResearcherTokenWithoutARolesClaimIsAccepted() async throws {
+        try await TestApp.withApp { app, _ in
+            try await GroupFixtures.createGroup(on: app.db)
+            try await TeamFixtures.grant(["/Test Group/researcher"], on: app.db, to: "roleless")
+            let keys = JWTKeyCollection()
+            await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256, kid: "test-key")
+            let token = try await keys.sign(RolelessClaims(), kid: "test-key")
+            let teams = try await Self.get("/groups", token, on: app)
+            #expect(teams.status == .ok)
+            #expect(try teams.content.decode([Components.Schemas.GroupResponse].self).map(\.name) == ["Test Group"])
+        }
+    }
+}

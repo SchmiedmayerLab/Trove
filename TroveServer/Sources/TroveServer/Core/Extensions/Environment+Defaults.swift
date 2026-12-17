@@ -33,7 +33,6 @@ extension Environment {
         static var url: String { Environment.require("KEYCLOAK_URL") }
         static var clientId: String { Environment.require("KEYCLOAK_CLIENT_ID") }
         static var clientSecret: String { Environment.require("KEYCLOAK_CLIENT_SECRET") }
-        static var researcherRole: String { Environment.require("KEYCLOAK_RESEARCHER_ROLE") }
         static var participantRole: String { Environment.require("KEYCLOAK_PARTICIPANT_ROLE") }
     }
 

@@ -13,7 +13,6 @@ import VaporTesting
 
 private actor ExportAuthorityFixture {
     private var remainingChecks: Int?
-    private var hasResearcherRole = true
     private var unavailable = false
 
     func allowChecks(_ count: Int) {
@@ -25,15 +24,11 @@ private actor ExportAuthorityFixture {
         unavailable = false
     }
 
-    func dropResearcherRole() {
-        hasResearcherRole = false
-    }
-
     func makeUnavailable() {
         unavailable = true
     }
 
-    func authority(for actor: AuditActor, groups: [String]) throws -> GrantorAuthority {
+    func authority(for actor: AuditActor) throws -> GrantorAuthority {
         guard !unavailable else {
             throw ServerError(status: .serviceUnavailable, title: "Authorization Unavailable", detail: "Try again later")
         }
@@ -41,8 +36,7 @@ private actor ExportAuthorityFixture {
         if let count = remainingChecks {
             remainingChecks = max(0, count - 1)
         }
-        let roles = hasResearcherRole ? [TestApp.researcherRole] : []
-        return .init(issuer: actor.issuer, subject: actor.subject, enabled: enabled, roles: roles, groups: groups)
+        return .init(issuer: actor.issuer, subject: actor.subject, enabled: enabled)
     }
 }
 
@@ -52,7 +46,6 @@ struct StudyExportDispatchTests {
 
     private static func identity() throws -> StudyExportWorkerLoop.Identity {
         try .init(
-            researcherRole: TestApp.researcherRole,
             participantRole: TestApp.participantRole,
             clientPolicy: .production,
             auditConfiguration: AuditConfiguration(applicationRevision: nil)
@@ -105,7 +98,7 @@ struct StudyExportDispatchTests {
         let authority = ExportAuthorityFixture()
         try await TestApp.withApp(
             token: .researcher(groups: Self.groups),
-            grantorAuthority: .init { actor in try await authority.authority(for: actor, groups: Self.groups) }
+            grantorAuthority: .init { actor in try await authority.authority(for: actor) }
         ) { app, token in
             let job = try await Self.create(app: app, token: token)
             #expect(try await Self.submit(job.path, app: app, token: token).preparation == .queued)
@@ -144,7 +137,7 @@ struct StudyExportDispatchTests {
         let authority = ExportAuthorityFixture()
         try await TestApp.withApp(
             token: .researcher(groups: Self.groups),
-            grantorAuthority: .init { actor in try await authority.authority(for: actor, groups: Self.groups) }
+            grantorAuthority: .init { actor in try await authority.authority(for: actor) }
         ) { app, token in
             let job = try await Self.create(app: app, token: token)
             #expect(try await Self.submit(job.path, app: app, token: token).preparation == .queued)
@@ -188,7 +181,7 @@ struct StudyExportDispatchTests {
         let authority = ExportAuthorityFixture()
         try await TestApp.withApp(
             token: .researcher(groups: Self.groups),
-            grantorAuthority: .init { actor in try await authority.authority(for: actor, groups: Self.groups) }
+            grantorAuthority: .init { actor in try await authority.authority(for: actor) }
         ) { app, token in
             let job = try await Self.create(app: app, token: token)
             let sql = try #require(app.db as? any SQLDatabase)
@@ -214,7 +207,7 @@ struct StudyExportDispatchTests {
         let authority = ExportAuthorityFixture()
         try await TestApp.withApp(
             token: .researcher(groups: Self.groups),
-            grantorAuthority: .init { actor in try await authority.authority(for: actor, groups: Self.groups) }
+            grantorAuthority: .init { actor in try await authority.authority(for: actor) }
         ) { app, token in
             let job = try await Self.create(app: app, token: token)
             #expect(try await Self.submit(job.path, app: app, token: token).preparation == .queued)
@@ -234,11 +227,11 @@ struct StudyExportDispatchTests {
     }
 
     @Test(arguments: [false, true])
-    func staleTokenCannotSubmitOrDiscloseReadyExecution(alreadyReady: Bool) async throws {
+    func removedMemberCannotSubmitOrDiscloseReadyExecution(alreadyReady: Bool) async throws {
         let authority = ExportAuthorityFixture()
         try await TestApp.withApp(
             token: .researcher(groups: Self.groups),
-            grantorAuthority: .init { actor in try await authority.authority(for: actor, groups: Self.groups) }
+            grantorAuthority: .init { actor in try await authority.authority(for: actor) }
         ) { app, token in
             let job = try await Self.create(app: app, token: token)
             let sql = try #require(app.db as? any SQLDatabase)
@@ -250,7 +243,9 @@ struct StudyExportDispatchTests {
                 #expect(try FrozenStudyExportTests.manifest(ready).status == .ready)
             }
 
-            await authority.dropResearcherRole()
+            // swiftlint:disable:next first_where - Fluent query builder, not a Sequence
+            let team = try #require(try await Group.query(on: app.db).filter(\.$name == "Test Group").first()).requireId()
+            try await TeamFixtures.removeMembership(from: team, on: app.db)
             let disclosures = try await Self.disclosures(on: sql)
             for endpoint in alreadyReady ? [path, foreground] : [path] {
                 let response = try await app.sendRequest(.POST, endpoint) { $0.bearerAuth(token) }
@@ -289,7 +284,7 @@ struct StudyExportDispatchTests {
         let authority = ExportAuthorityFixture()
         try await TestApp.withApp(
             token: .researcher(groups: Self.groups),
-            grantorAuthority: .init { actor in try await authority.authority(for: actor, groups: Self.groups) }
+            grantorAuthority: .init { actor in try await authority.authority(for: actor) }
         ) { app, token in
             let job = try await Self.create(app: app, token: token)
             #expect(try await Self.submit(job.path, app: app, token: token).preparation == .queued)
