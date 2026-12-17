@@ -72,6 +72,79 @@ class ConnectionProbeTests(unittest.TestCase):
                 self.assertEqual(socket_probe.probe("trove-db-rw.trove.svc:5432"), result)
 
 
+# Stand in for the commands of tls-check.sh. FAKE_PHASE is the probe pods' phase,
+# and FAKE_FORWARD=fail makes every port forward exit with an error.
+FAKE_KUBECTL = """#!/bin/sh
+case "$1" in
+  get)
+    if [ "$2" = pod ]; then printf '%s' "${FAKE_PHASE:-Running}"; else printf 'revision=2 ready=True'; fi ;;
+  exec)
+    printf '200 verify=0 address=192.0.2.10\\nCertificate:\\n  Subject:CN = trove.example.org\\n'
+    printf '  Serial Number:0A:0B\\nCertificate:\\n  Serial Number:0C:0D\\n' ;;
+  port-forward)
+    if [ "$FAKE_FORWARD" = fail ]; then echo "error: unable to forward" >&2; exit 1; fi
+    case "$5" in :8443) port=4443 ;; *) port=4080 ;; esac
+    echo "Forwarding from 127.0.0.1:$port -> ${5#:}"
+    echo "Forwarding from [::1]:$port -> ${5#:}"
+    exec sleep 30 ;;
+esac
+"""
+FAKE_ROUTE_CURL = """#!/bin/sh
+printf '200 verify=0 address=198.51.100.1'
+"""
+# s_client names the address it reached; x509 turns that into the printed fields.
+FAKE_OPENSSL = """#!/bin/sh
+case "$1" in
+  s_client) echo "$3" ;;
+  x509) read -r address; echo "serial=$address"; echo "notAfter=Mar 17 00:00:00 2027 GMT" ;;
+esac
+"""
+
+
+class TLSCheckTests(unittest.TestCase):
+    def run_check(self, **environment):
+        with tempfile.TemporaryDirectory() as directory:
+            for name, script in (("kubectl", FAKE_KUBECTL), ("curl", FAKE_ROUTE_CURL), ("openssl", FAKE_OPENSSL)):
+                path = Path(directory) / name
+                path.write_text(script)
+                path.chmod(0o755)
+            result = subprocess.run(
+                ["bash", str(CHECKS / "tls-check.sh"), "trove.example.org"], capture_output=True, text=True, timeout=60,
+                env={**os.environ, **environment, "PATH": directory + os.pathsep + os.environ["PATH"]},
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.splitlines()
+
+    def test_reports_the_answer_and_first_serial_from_each_reachable_probe_pod(self):
+        lines = self.run_check()
+        inside = [line for line in lines if line.startswith("Inside ")]
+        self.assertEqual(len(inside), 8)
+        self.assertEqual(
+            inside[0], "Inside default/trove-network-check-outside /: 200 verify=0 address=192.0.2.10   Serial Number:0A:0B",
+        )
+        self.assertTrue(any(line.startswith("Inside trove/trove-network-check-server-label /auth/realms/trove-researchers/")
+                            for line in inside))
+        self.assertFalse(any("unlisted" in line for line in lines))
+
+    def test_skips_probe_pods_that_do_not_run(self):
+        lines = self.run_check(FAKE_PHASE="Succeeded")
+        self.assertFalse(any(line.startswith("Inside ") for line in lines))
+
+    def test_reads_each_backend_through_the_port_that_kubectl_chose(self):
+        lines = self.run_check()
+        self.assertIn("Backend deploy/trove-server:8080: serial=127.0.0.1:4080 notAfter=Mar 17 00:00:00 2027 GMT", lines)
+        self.assertIn("Backend deploy/trove-web:8080: serial=127.0.0.1:4080 notAfter=Mar 17 00:00:00 2027 GMT", lines)
+        self.assertIn("Backend deploy/keycloak:8443: serial=127.0.0.1:4443 notAfter=Mar 17 00:00:00 2027 GMT", lines)
+
+    def test_reports_a_failed_port_forward_without_waiting_for_the_limit(self):
+        lines = self.run_check(FAKE_FORWARD="fail")
+        self.assertEqual([line for line in lines if line.startswith("Backend ")], [
+            "Backend deploy/trove-server:8080: no port forward",
+            "Backend deploy/trove-web:8080: no port forward",
+            "Backend deploy/keycloak:8443: no port forward",
+        ])
+
+
 class ProbePodTests(unittest.TestCase):
     def setUp(self):
         self.pods = {pod["metadata"]["name"]: pod for pod in yaml.safe_load_all((CHECKS / "probe-pods.yaml").read_text())}

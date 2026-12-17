@@ -58,8 +58,11 @@ for backend in deploy/trove-server:8080 deploy/trove-web:8080 deploy/keycloak:84
   forward=$!
   port=
   for _ in {1..20}; do
+    # Read after the liveness check, so output written before an exit is seen.
+    running=true
+    kill -0 "$forward" 2>/dev/null || running=false
     port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$forwarded" | head -1)
-    [[ -n $port ]] && break
+    [[ -n $port || $running == false ]] && break
     sleep 1
   done
   if [[ -n $port ]]; then
