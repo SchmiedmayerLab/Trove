@@ -141,6 +141,68 @@ struct RealmSeparationTests {
     }
 
     @Test
+    func aSharedKeyIdentifierDoesNotLetOneRealmsKeyVerifyTheOthersToken() async throws {
+        // Both realms publish a key with the same identifier; only the signature tells them apart.
+        let researcherKeys = JWTKeyCollection()
+        await researcherKeys.add(hmac: HMACKey(from: Self.researcherSecret), digestAlgorithm: .sha256, kid: "shared-key")
+        let participantKeys = JWTKeyCollection()
+        await participantKeys.add(hmac: HMACKey(from: Self.participantSecret), digestAlgorithm: .sha256, kid: "shared-key")
+        let middleware = AuthMiddleware(
+            researcherKeys: FixedTokenKeys(collection: researcherKeys, identifiers: ["shared-key"]),
+            participantKeys: FixedTokenKeys(collection: participantKeys, identifiers: ["shared-key"]),
+            tokenPolicy: try TestApp.tokenPolicy(algorithm: "HS256"),
+            researcherRole: TestApp.researcherRole,
+            participantRole: TestApp.participantRole,
+            logger: .init(label: "RealmSeparationTests"),
+            auditConfiguration: try .init(applicationRevision: nil)
+        )
+        func request(_ token: String) -> HTTPRequest {
+            .init(method: .get, scheme: "https", authority: "api.example.test", path: "/protected", headerFields: [.authorization: "Bearer \(token)"])
+        }
+        // The researcher realm's own key verifies its token.
+        let genuine = try await researcherKeys.sign(Claims(iss: TestApp.researcherIssuer, azp: "trove-web"), kid: "shared-key")
+        let (response, _) = try await middleware.intercept(request(genuine), body: nil, metadata: .init(), operationID: "protected") { _, _, _ in
+            (.init(status: .noContent), nil)
+        }
+        #expect(response.status == .noContent)
+        let forged = try await participantKeys.sign(Claims(iss: TestApp.researcherIssuer, azp: "trove-web"), kid: "shared-key")
+        await #expect {
+            _ = try await middleware.intercept(request(forged), body: nil, metadata: .init(), operationID: "protected") { _, _, _ in
+                Issue.record("A participant realm key verified a researcher realm token")
+                return (.init(status: .noContent), nil)
+            }
+        } throws: { ($0 as? ServerError)?.status == .unauthorized }
+    }
+
+    @Test(arguments: [
+        ("trove-researchers", "trove", TestApp.researcherRole, TestApp.researcherRole),
+        ("trove", "trove", TestApp.researcherRole, TestApp.participantRole),
+        // Canonically equivalent spellings: a composed and a decomposed é.
+        ("trove-researchers", "trove", "r\u{E9}le", "re\u{301}le")
+    ])
+    func indistinguishableRealmsOrRolesAreRefusedAtConfiguration(
+        researcherRealm: String, participantRealm: String, researcherRole: String, participantRole: String
+    ) {
+        let configuration = KeycloakConfiguration(
+            researcherRealm: researcherRealm,
+            researcherIssuer: TestApp.researcherIssuer,
+            participantRealm: participantRealm,
+            participantIssuer: TestApp.participantIssuer,
+            apiAudience: TestApp.apiAudience,
+            url: "https://identity.example.test",
+            clientId: "trove-server",
+            clientSecret: "synthetic-secret",
+            researcherRole: researcherRole,
+            participantRole: participantRole
+        )
+        #expect(throws: (any Error).self) { try configuration.tokenPolicy }
+        var distinct = configuration
+        (distinct.researcherRealm, distinct.participantRealm) = ("trove-researchers", "trove")
+        (distinct.researcherRole, distinct.participantRole) = (TestApp.researcherRole, TestApp.participantRole)
+        #expect(throws: Never.self) { try distinct.tokenPolicy }
+    }
+
+    @Test
     func delegatedDraftEditorTokensComeFromTheResearcherRealm() async throws {
         let delegation = UUID()
         let context = try await context(

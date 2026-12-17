@@ -126,8 +126,9 @@ struct AuthMiddleware: ServerMiddleware {
         // Each realm holds one population: the participant role counts only from the participant realm,
         // and every other role and the groups only from the researcher realm.
         let roles = switch realm {
+        // Dropping by string comparison also drops a canonically equivalent spelling of the participant role.
         case .researcher: payload.roles.filter { $0 != participantRole }
-        case .participant: payload.roles.filter { $0 == participantRole }
+        case .participant: payload.roles.filter { $0.utf8.elementsEqual(participantRole.utf8) }
         }
         return AuthContext(
             issuer: payload.iss.value,

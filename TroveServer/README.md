@@ -222,11 +222,12 @@ realm that its issuer names. A participant realm token is accepted only from the
 participant app and holds only the participant role; a researcher realm token is
 accepted only from the dashboard and the researcher tools and never holds the
 participant role. The server's own client and its admin API reads belong to the
-researcher realm.
+researcher realm. The server does not start when the two realms, issuers or roles
+are equal.
 
 Successful JWKS refresh replaces the trusted set of a realm; an unknown `kid` never
-falls back to another key. Trust expires after five minutes, and refresh attempts share a 30-second
-cooldown. Failed refresh cannot extend that expiry. While Keycloak is unavailable,
+falls back to another key. Trust expires after five minutes, and refresh attempts
+share a 30-second cooldown. Failed refresh cannot extend that expiry. While Keycloak is unavailable,
 unexpired cached keys remain usable, but expired trust returns HTTP 503 rather
 than authorizing a request. Token issuer, audience and expiry are checked separately.
 
@@ -999,7 +1000,7 @@ process-crash, simulator acquisition and physical-device acceptance remain disti
 
 ## Bruno
 
-Request collections live in `tools/bruno/`, for the [Bruno](https://www.usebruno.com) API client. Select the **Trove** environment to load the variables. The **Seed** request bootstraps a working dataset: it logs in through Keycloak, fetches groups, creates a study, and adds sample components, passing IDs between requests through post-response scripts.
+Request collections live in `tools/bruno/`, for the [Bruno](https://www.usebruno.com) API client. Select the **Trove** environment to load the variables. The **Researcher** requests sign in to the realm `trove-researchers` through the dashboard client. The **Participant** requests sign in to the realm `trove` with the password grant of the development client `trove-dev-cli`, which only the Compose stack's realm has; enter the participant's password as the secret `participantPassword`. The **Seed** request bootstraps a working dataset: it logs in through Keycloak, fetches groups, creates a study, and adds sample components, passing IDs between requests through post-response scripts.
 
 ## Architecture
 

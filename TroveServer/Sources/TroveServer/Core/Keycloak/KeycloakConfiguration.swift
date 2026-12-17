@@ -23,9 +23,15 @@ public struct KeycloakConfiguration: Sendable {
     public var participantRole: String
     var clientPolicy: KeycloakClientPolicy
 
+    /// Refuses a configuration in which the two realms or their roles cannot be told apart.
     var tokenPolicy: KeycloakTokenPolicy {
         get throws {
-            try KeycloakTokenPolicy(researcherIssuer: researcherIssuer, participantIssuer: participantIssuer, apiAudience: apiAudience)
+            guard !researcherRealm.isEmpty, !participantRealm.isEmpty, !researcherRole.isEmpty, !participantRole.isEmpty,
+                  // String comparison treats canonically equivalent names as equal, like the role checks that read them.
+                  researcherRealm != participantRealm, researcherRole != participantRole else {
+                throw ServerError.internalServerError("Invalid token verification configuration")
+            }
+            return try KeycloakTokenPolicy(researcherIssuer: researcherIssuer, participantIssuer: participantIssuer, apiAudience: apiAudience)
         }
     }
 
