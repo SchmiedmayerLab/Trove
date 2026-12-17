@@ -31,10 +31,7 @@ initial_revision = "0123456789abcdef0123456789abcdef01234567"
 #   jwks_url          = "https://idp.example.edu/oauth2/jwks"
 #   user_info_url     = "https://idp.example.edu/oauth2/userinfo"
 #   client_id         = "CLIENT_ID"
-#   scopes            = ["openid", "email", "profile", "groups"]
-#   groups_claim      = "groups"
+#   scopes            = ["openid", "email", "profile"]
 #   identity_claim    = "preferred_username"
-#   researcher_groups = ["example:researchers"]
 #   administrators    = ["ACCOUNT_NAME"]
-#   groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
 # }

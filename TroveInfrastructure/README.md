@@ -346,7 +346,7 @@ The realm owns its identity providers and top-level authentication flows: an imp
 Without identity provider settings, the realm has none; on AWS, [Identity Provider](AWS.md#identity-provider) describes the settings.
 
 [`tools/verify_keycloak_realm.py`](tools/verify_keycloak_realm.py) imports the realm into a disposable Keycloak with the pinned `keycloak-config-cli`, first without and then with the identity provider settings of the [cluster configuration's tests](terraform/aws-cluster/tests/identity-provider-settings.json), and a second Keycloak as the provider.
-It checks that the researcher clients send the sign-in to the provider, the roles and the `identity_provider` claim in the tokens, the participant app's password sign-in, that Keycloak refuses `prompt=login` as another user of an existing session while a sign-out and a new sign-in succeed, and that an import without the settings removes the provider.
+It checks that the researcher clients send the sign-in to the provider, that an identity listed in `administrators` receives `trove-platform-admin` and an unlisted one does not, the `identity_provider` claim in the tokens, the participant app's password sign-in, that Keycloak refuses `prompt=login` as another user of an existing session while a sign-out and a new sign-in succeed, and that an import without the settings removes the provider.
 The infrastructure workflow runs it; locally it needs Docker and Python 3.
 
 ### Local Kubernetes
