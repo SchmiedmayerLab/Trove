@@ -17,6 +17,50 @@ spec:
     type: Recreate
   template:
     spec:
+      # Gives the seeded researchers their memberships in the team "Schmiedmayer Lab".
+      # The command exists only in the development environment and changes nothing when the memberships exist.
+      initContainers:
+        - name: seed-team-memberships
+          image: ghcr.io/schmiedmayerlab/trove-server:latest
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c"]
+          args:
+            - >-
+              ./TroveServer seed-team-membership --team "Schmiedmayer Lab" --account leland@example.com --role admin &&
+              ./TroveServer seed-team-membership --team "Schmiedmayer Lab" --account jane@example.com --role researcher
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 999
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              memory: 256Mi
+              cpu: 100m
+            limits:
+              memory: 512Mi
+              cpu: 500m
+          envFrom:
+            - configMapRef:
+                name: trove-server-config
+          env:
+            - name: DATABASE_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: trove-postgres-runtime-credentials
+                  key: username
+            - name: DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: trove-postgres-runtime-credentials
+                  key: password
+            - name: KEYCLOAK_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: trove-server-secret
+                  key: KEYCLOAK_CLIENT_SECRET
       containers:
         - name: trove-server-container
           imagePullPolicy: IfNotPresent

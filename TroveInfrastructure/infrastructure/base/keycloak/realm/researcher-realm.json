@@ -20,11 +20,6 @@
   "roles": {
     "realm": [
       {
-        "name": "trove-researcher",
-        "description": "Researchers authorized to manage studies",
-        "clientRole": false
-      },
-      {
         "name": "trove-platform-admin",
         "description": "Platform administrators of the deployment",
         "clientRole": false
@@ -119,6 +114,55 @@
           }
         }
       ]
+    },
+    {
+      "name": "trove-identity",
+      "description": "Subject, email address and realm roles in Trove tokens",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "realm roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "multivalued": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "roles",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "subject",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "consentRequired": false,
+          "config": {
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "email",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "email",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "email",
+            "jsonType.label": "String",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
     }
   ],
   "clients": [
@@ -140,7 +184,7 @@
       "attributes": { "pkce.code.challenge.method": "S256", "access.token.lifespan": "300" },
       "redirectUris": ["http://127.0.0.1:8765/oauth/callback"],
       "webOrigins": [],
-      "defaultClientScopes": ["profile", "email", "groups", "trove-api"],
+      "defaultClientScopes": ["profile", "email", "trove-identity", "trove-api"],
       "optionalClientScopes": []
     },
     {
@@ -155,7 +199,7 @@
       "attributes": { "pkce.code.challenge.method": "S256", "access.token.lifespan": "300" },
       "redirectUris": ["http://127.0.0.1:8765/oauth/callback"],
       "webOrigins": [],
-      "defaultClientScopes": ["profile", "email", "groups", "trove-api"],
+      "defaultClientScopes": ["profile", "email", "trove-identity", "trove-api"],
       "optionalClientScopes": []
     },
     {
@@ -184,7 +228,7 @@
       "redirectUris": ["$(env:WEB_URL)/*"],
       "webOrigins": ["$(env:WEB_URL)"],
       "protocol": "openid-connect",
-      "defaultClientScopes": ["web-origins", "acr", "profile", "email", "groups", "trove-api"],
+      "defaultClientScopes": ["web-origins", "acr", "profile", "email", "trove-identity", "trove-api"],
       "optionalClientScopes": ["address", "microprofile-jwt", "offline_access", "phone"],
       "protocolMappers": [
         {
@@ -213,7 +257,7 @@
       "standardFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "protocol": "openid-connect",
-      "defaultClientScopes": ["web-origins", "acr", "profile", "email", "groups", "kc-admin-api"],
+      "defaultClientScopes": ["web-origins", "acr", "profile", "email", "trove-identity", "kc-admin-api"],
       "optionalClientScopes": ["address", "microprofile-jwt", "offline_access", "phone"]
     }
   ],
@@ -249,7 +293,7 @@
       "enabled": true,
       "serviceAccountClientId": "trove-server",
       "clientRoles": {
-        "realm-management": ["query-groups", "view-users"]
+        "realm-management": ["view-users"]
       }
     }
   ]

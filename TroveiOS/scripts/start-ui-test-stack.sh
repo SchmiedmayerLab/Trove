@@ -50,14 +50,8 @@ jq --arg server_client_secret "$server_client_secret" '
         .clients[]
         | select(.clientId == "trove-server")
     ] as $server_clients
-    | [
-        .clientScopes[]?
-        | select(.name == "groups")
-    ] as $group_scopes
     | if ($server_clients | length) != 1 then
         error("Expected exactly one trove-server client")
-      elif ($group_scopes | length) != 1 then
-        error("Expected exactly one groups client scope")
       else
         (.clients[] | select(.clientId == "trove-server") | .secret) = $server_client_secret
       end
@@ -157,6 +151,8 @@ fi
     exec "${validator_environment[@]}" \
         APP_ENVIRONMENT=development \
         TROVE_UI_TEST_MODE=true \
+        TROVE_UI_TEST_TEAM="Schmiedmayer Lab" \
+        TROVE_UI_TEST_TEAM_ADMIN=leland@example.com \
         FHIR_VALIDATOR_IDENTITY="$validator_identity" \
         KEYCLOAK_URL=http://127.0.0.1:8180 \
         KEYCLOAK_RESEARCHER_REALM=trove-researchers \
@@ -166,7 +162,6 @@ fi
         KEYCLOAK_API_AUDIENCE=trove-api \
         KEYCLOAK_CLIENT_ID=trove-server \
         KEYCLOAK_CLIENT_SECRET="$server_client_secret" \
-        KEYCLOAK_RESEARCHER_ROLE=trove-researcher \
         KEYCLOAK_PARTICIPANT_ROLE=trove-participant \
         "${server_command[@]}" serve \
             --env testing \

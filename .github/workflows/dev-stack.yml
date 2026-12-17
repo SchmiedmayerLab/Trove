@@ -131,8 +131,8 @@ jobs:
         run: |
           docker builder prune --all --force
           df -h /
-      # The server syncs Keycloak groups on boot and exits if the schema is not there yet, so the
-      # migration has to run first. It starts the backing services it depends on.
+      # The seed command and the server need the migrated schema, so the migration has to run
+      # first. It starts the backing services it depends on.
       - name: Initialize the fresh keyring and apply migrations
         working-directory: TroveInfrastructure/docker
         run: |
@@ -162,19 +162,40 @@ jobs:
         env:
           TARGET_ARCHITECTURE: ${{ matrix.architecture }}
         run: |
-          docker run --rm --network host -v "$PWD:/source:ro" -w /source \
-            -e AUTHORING_EXTRACTOR_SHA256 -e TARGET_ARCHITECTURE \
-            -v "$RUNNER_TEMP/validator-context/assets:/validator-assets:ro" \
-            swift:6.4.2-noble@sha256:23d9b28ad97fb1cf1999edc3a0cb265ee915ed42299a9344e7173d5a6d2b05f4 \
+          image=swift:6.4.2-noble@sha256:23d9b28ad97fb1cf1999edc3a0cb265ee915ed42299a9344e7173d5a6d2b05f4
+          products="$RUNNER_TEMP/trove-cli"
+          mkdir -p "$products"
+          docker run --rm --network host -v "$PWD:/source:ro" -w /source -v "$products:/products" \
+            -e AUTHORING_EXTRACTOR_SHA256 "$image" \
             bash -euc '
               apt-get update && apt-get install --yes --no-install-recommends curl jq uuid-runtime python3 pkg-config libsqlite3-dev
               cp -R TroveAPI /tmp/TroveAPI
               swift build --package-path /tmp/TroveAPI --build-system native --force-resolved-versions --product trove
-              trove="$(swift build --package-path /tmp/TroveAPI --build-system native --show-bin-path)/trove"
-              bash TroveInfrastructure/authoring/verify-stack.sh "$trove"
-              if [[ "$TARGET_ARCHITECTURE" == amd64 ]]; then
-                python3 scripts/check-cli.py "$trove" --stack --validator-assets /validator-assets
-              fi
+              # Only the executable and its resource bundles, which must sit next to it, leave the container.
+              bin="$(swift build --package-path /tmp/TroveAPI --build-system native --show-bin-path)"
+              cp "$bin/trove" /products/
+              find "$bin" -maxdepth 1 -name "*.resources" -exec cp -R {} /products/ \;
+              bash TroveInfrastructure/authoring/verify-stack.sh /products/trove
+            '
+          if [[ "$TARGET_ARCHITECTURE" != amd64 ]]; then
+            exit 0
+          fi
+          # The CLI check grants its reader study access with the running server's development seed command,
+          # through the daemon of the current Docker context. The build above runs without access to it.
+          SERVER_CONTAINER="$(cd TroveInfrastructure/docker && docker compose ps -q server)"
+          [[ -n "$SERVER_CONTAINER" ]]
+          export SERVER_CONTAINER
+          docker_socket="$(docker context inspect --format '{{.Endpoints.docker.Host}}')"
+          docker_socket="${docker_socket#unix://}"
+          docker run --rm --network host -v "$PWD:/source:ro" -w /source -v "$products:/products:ro" \
+            -v "$docker_socket:/var/run/docker.sock" -v "$(command -v docker):/usr/local/bin/docker:ro" \
+            -e SERVER_CONTAINER \
+            -v "$RUNNER_TEMP/validator-context/assets:/validator-assets:ro" \
+            "$image" \
+            bash -euc '
+              apt-get update && apt-get install --yes --no-install-recommends python3 libsqlite3-0
+              python3 scripts/check-cli.py /products/trove --stack --validator-assets /validator-assets \
+                --seed-command "docker exec $SERVER_CONTAINER ./TroveServer seed-team-membership"
             '
       - name: Verify Legacy Upload Retirement
         working-directory: TroveInfrastructure/docker

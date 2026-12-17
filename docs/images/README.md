@@ -14,6 +14,8 @@ clinical deployment. Do not capture a running study or a personal Health library
 Use the repository's [native UI-test stack](https://github.com/SchmiedmayerLab/Trove/blob/main/TroveiOS/scripts/start-ui-test-stack.sh)
 with the Keycloak version and setup in [Build and Test](https://github.com/SchmiedmayerLab/Trove/blob/main/.github/workflows/build-and-test.yml).
 It binds Keycloak to port 8180 and a fresh in-memory development backend to port 8080.
+The script starts the backend with `TROVE_UI_TEST_TEAM` and `TROVE_UI_TEST_TEAM_ADMIN`, so it makes
+`leland@example.com` an administrator of "Schmiedmayer Lab" at start.
 The script refuses occupied ports. Keep its process IDs and stop only those processes
 when finished; never clear another developer's database or identity service.
 
@@ -45,7 +47,7 @@ by the SHA-256 of `TroveInfrastructure/validator/manifest.json`; publication bin
 that identity even when the study has no Questionnaires. This fixture does not
 exercise the remote FHIR validator.
 
-To preserve an existing local session, run a separate fresh in-memory backend and set
+To preserve an existing local session, run a separate fresh in-memory backend with the same two variables and set
 `TROVE_DOCUMENTATION_API_PORT` to its loopback port (default: 8080). Both the fixture
 and dashboard use that port; the empty-group safeguard still applies. Keycloak stays
 on 8180. Stop only the extra backend when capture finishes.

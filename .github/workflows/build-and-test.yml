@@ -307,6 +307,7 @@ jobs:
         run: |
           chmod +x TroveiOS/scripts/start-ui-test-stack.sh
           TroveiOS/scripts/start-ui-test-stack.sh
+      # The in-memory stack has no seed command, so the check skips the reader's data and audit reads.
       - name: Exercise the native CLI against the macOS test stack
         run: |
           swift build --package-path TroveAPI --force-resolved-versions --product trove

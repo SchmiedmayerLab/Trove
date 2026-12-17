@@ -218,17 +218,32 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(values["ports"]["web"]["nodePort"], 30080)
         self.assertEqual(values["ports"]["websecure"]["nodePort"], 30443)
 
-    def test_data_reader_capabilities_are_available_but_never_assigned_by_default(self):
-        for path in (ROOT / "docker/keycloak/researcher-realm.json", ROOT / "infrastructure/dev/realm/researcher-realm.json"):
+    def test_researcher_realms_hold_no_team_groups_or_researcher_role(self):
+        # Trove stores teams, memberships and study grants; the realms authenticate and grant no team access.
+        environment = {"WEB_URL": "https://example.org", "SERVER_CLIENT_SECRET": "x"}
+        for path in (ROOT / "docker/keycloak/researcher-realm.json", ROOT / "infrastructure/dev/realm/researcher-realm.json",
+                     ROOT / "infrastructure/base/keycloak/realm/researcher-realm.json"):
             with self.subTest(path=path):
-                realm = json.loads(path.read_text())
-                group = next(item for item in realm["groups"] if item["name"] == "Schmiedmayer Lab")
-                for capability in ("audit-reader", "data-reader", "principal-investigator"):
-                    readers = [item for item in group["subGroups"] if item["name"] == capability]
-                    self.assertEqual(readers, [{"name": capability, "subGroups": []}])
-                    for user in realm.get("users", []):
-                        self.assertFalse(any(value.endswith("/" + capability) for value in user.get("groups", [])))
-                    self.assertFalse(any(value.endswith("/" + capability) for value in realm.get("defaultGroups", [])))
+                realm = substituted(path.read_text(), environment)
+                self.assertEqual([group["name"] for group in realm.get("groups", [])], [] if "docker" in str(path) else ["ArgoCDAdmins"])
+                self.assertNotIn("trove-researcher", {role["name"] for role in realm.get("roles", {}).get("realm", [])})
+                for user in realm.get("users", []):
+                    self.assertNotIn("trove-researcher", user.get("realmRoles", []))
+                    self.assertFalse([group for group in user.get("groups", []) if group != "/ArgoCDAdmins"])
+                scopes = {scope["name"]: scope for scope in realm["clientScopes"]}
+                for client in realm["clients"]:
+                    if client["clientId"] != "argocd":
+                        self.assertNotIn("groups", client.get("defaultClientScopes", []), client["clientId"])
+                    if not client["clientId"].startswith("trove-"):
+                        continue
+                    # The server decodes sub, email and roles from every researcher token.
+                    mappers = client.get("protocolMappers", []) + [
+                        mapper for name in client.get("defaultClientScopes", []) if name in scopes
+                        for mapper in scopes[name].get("protocolMappers", [])]
+                    kinds = {mapper["protocolMapper"] for mapper in mappers}
+                    claims = {mapper.get("config", {}).get("claim.name") for mapper in mappers}
+                    self.assertIn("oidc-sub-mapper", kinds, client["clientId"])
+                    self.assertLessEqual({"email", "roles"}, claims, client["clientId"])
 
     def test_participants_and_researchers_sign_in_to_separate_realms(self):
         environment = {"WEB_URL": "https://example.org", "SERVER_CLIENT_SECRET": "x"}
@@ -258,9 +273,9 @@ class DeploymentContractTests(unittest.TestCase):
                 self.assertFalse(researcher["registrationAllowed"])
                 self.assertFalse(researcher["resetPasswordAllowed"])
                 self.assertEqual({client["clientId"] for client in researcher["clients"]}, researcher_clients | development)
-                roles = {role["name"] for role in researcher["roles"]["realm"]}
+                roles = {role["name"] for role in researcher.get("roles", {}).get("realm", [])}
                 self.assertNotIn("trove-participant", roles)
-                self.assertIn("trove-researcher", roles)
+                self.assertNotIn("trove-researcher", roles)
                 self.assertFalse([user for user in researcher.get("users", []) if "trove-participant" in user.get("realmRoles", [])])
                 # Keycloak's command line client issues no token for a password in the researcher realm.
                 admin_cli, = [client for client in researcher["clients"] if client["clientId"] == "admin-cli"]
@@ -310,7 +325,7 @@ class DeploymentContractTests(unittest.TestCase):
                 self.assertEqual(admin_clients, {"trove-server"})
                 account, = accounts
                 self.assertEqual(account["serviceAccountClientId"], "trove-server")
-                self.assertEqual(account["clientRoles"], {"realm-management": ["query-groups", "view-users"]})
+                self.assertEqual(account["clientRoles"], {"realm-management": ["view-users"]})
                 self.assertNotIn("realmRoles", account)
 
     def test_local_cluster_uses_the_verified_extension_compatible_node(self):
@@ -1313,7 +1328,13 @@ class DeploymentContractTests(unittest.TestCase):
             with self.subTest(environment=environment):
                 deployment = named(self.rendered["apps", environment], "Deployment", "trove-server")
                 pod = deployment["spec"]["template"]["spec"]
-                self.assertNotIn("initContainers", pod)
+                # The development overlay seeds the fixture memberships with the runtime credentials before serving.
+                for init in pod.get("initContainers", []):
+                    self.assertEqual(environment, "dev")
+                    self.assertEqual(init["name"], "seed-team-memberships")
+                    self.assertEqual(init["command"], ["/bin/sh", "-c"])
+                    self.assertEqual([part.split()[1] for part in init["args"][0].split("&&")], ["seed-team-membership"] * 2)
+                    self.assertIn(RUNTIME, secrets(init))
                 self.assertNotIn(OWNER, json.dumps(pod))
                 server = pod["containers"][0]
                 self.assertIn(RUNTIME, secrets(server))

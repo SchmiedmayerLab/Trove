@@ -142,7 +142,6 @@ services:
       KEYCLOAK_API_AUDIENCE: ${KEYCLOAK_API_AUDIENCE}
       KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID}
       KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET}
-      KEYCLOAK_RESEARCHER_ROLE: ${KEYCLOAK_RESEARCHER_ROLE}
       KEYCLOAK_PARTICIPANT_ROLE: ${KEYCLOAK_PARTICIPANT_ROLE}
       S3_ENDPOINT: http://seaweedfs:8333
       S3_ACCESS_KEY: ${S3_ACCESS_KEY}
@@ -152,6 +151,8 @@ services:
       TROVE_STUDY_CANONICAL_BASE: ${TROVE_STUDY_CANONICAL_BASE}
     depends_on:
       server-grants:
+        condition: service_completed_successfully
+      server-seed:
         condition: service_completed_successfully
       server-db:
         condition: service_healthy
@@ -164,6 +165,38 @@ services:
         condition: service_healthy
     ports:
       - '127.0.0.1:8080:8080'
+
+  # Gives the seeded researchers their memberships in the team "Schmiedmayer Lab". Development only.
+  server-seed:
+    image: ghcr.io/schmiedmayerlab/trove-server:main
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        ./TroveServer seed-team-membership --team "Schmiedmayer Lab" --account leland@example.com --role admin &&
+        ./TroveServer seed-team-membership --team "Schmiedmayer Lab" --account jane@example.com --role researcher
+    environment:
+      APP_ENVIRONMENT: ${APP_ENVIRONMENT}
+      LOG_LEVEL: ${LOG_LEVEL}
+      DATABASE_HOST: server-db
+      DATABASE_PORT: 5432
+      DATABASE_NAME: ${DATABASE_NAME}
+      DATABASE_USERNAME: ${DATABASE_USERNAME}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD}
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_RESEARCHER_REALM: ${KEYCLOAK_RESEARCHER_REALM}
+      KEYCLOAK_RESEARCHER_ISSUER: ${KEYCLOAK_RESEARCHER_ISSUER}
+      KEYCLOAK_PARTICIPANT_REALM: ${KEYCLOAK_PARTICIPANT_REALM}
+      KEYCLOAK_PARTICIPANT_ISSUER: ${KEYCLOAK_PARTICIPANT_ISSUER}
+      KEYCLOAK_API_AUDIENCE: ${KEYCLOAK_API_AUDIENCE}
+      KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID}
+      KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET}
+      KEYCLOAK_PARTICIPANT_ROLE: ${KEYCLOAK_PARTICIPANT_ROLE}
+    depends_on:
+      server-grants:
+        condition: service_completed_successfully
+      keycloak-config-cli:
+        condition: service_completed_successfully
+    restart: "no"
 
   server-migrate:
     image: ghcr.io/schmiedmayerlab/trove-server:main
