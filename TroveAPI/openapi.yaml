@@ -73,7 +73,9 @@ paths:
       tags:
         - Groups
       summary: List the caller's groups
-      description: Lists the groups the caller belongs to, with the caller's role in each.
+      description: >-
+        Lists the teams of the caller's active Trove memberships, with the caller's role in each. A researcher
+        without a membership receives an empty list.
       responses:
         '200':
           description: The caller's groups
@@ -404,7 +406,7 @@ paths:
       tags: [Studies]
       summary: Capture the membership of a frozen study export
       description: >
-        Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A repeated requestId with the same versions and normalized scope returns the same export. Reusing the ID with different versions or scope returns 409.
+        Requires the caller's data-reader and principal-investigator grants on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A repeated requestId with the same versions and normalized scope returns the same export. Reusing the ID with different versions or scope returns 409.
       parameters:
         - $ref: '#/components/parameters/StudyId'
       requestBody:
@@ -431,7 +433,7 @@ paths:
       tags: [Studies]
       summary: Read the manifest of a study export
       description: >
-        Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export.
+        Requires the caller's data-reader and principal-investigator grants on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - name: exportId
@@ -457,10 +459,10 @@ paths:
       tags: [Studies]
       summary: Prepare the archive of a captured study export
       description: >
-        Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group.
+        Requires the caller's data-reader and principal-investigator grants on the study.
         Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record,
-        a changed accepted result or a revoked role denies the whole export. Executing a ready export returns its manifest without
-        writing again. With background preparation the server commits the request and returns before archive creation. Read the
+        a changed accepted result, a revoked grant or an ended membership denies the whole export. Executing a ready export
+        returns its manifest without writing again. With background preparation the server commits the request and returns before archive creation. Read the
         export manifest for preparation status. The worker rechecks the requester's current authority on each attempt and before
         making the archive available.
       parameters:
@@ -492,7 +494,7 @@ paths:
       tags: [Studies]
       summary: Page the line index of a ready study export
       description: >
-        Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409.
+        Requires the caller's data-reader and principal-investigator grants on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A queued export receives 409.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - name: exportId
@@ -524,7 +526,7 @@ paths:
       tags: [Studies]
       summary: Download the tar archive of a ready study export
       description: >
-        Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409. The download streams a stored tar archive with typed NDJSON, study definitions, a codebook, and a manifest of file checksums. Each stored segment is verified before it is streamed.
+        Requires the caller's data-reader and principal-investigator grants on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A queued export receives 409. The download streams a stored tar archive with typed NDJSON, study definitions, a codebook, and a manifest of file checksums. Each stored segment is verified before it is streamed.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - name: exportId
@@ -698,9 +700,8 @@ paths:
       tags: [Studies]
       summary: Read an authorized page of derived study data
       description: >
-        Requires interactive researcher identity, researcher or admin membership,
-        and explicit data-reader membership in the study's group. Admin and
-        audit-reader membership alone do not authorize clinical data access.
+        Requires the caller's data-reader grant on the study, held through an active
+        membership in the study's team. No team role grants data access by itself.
         Selects each granted point output once, with current versions by default.
         History includes superseded versions with isCurrent false; neither mode
         includes withdrawn or retracted data. Enrollment end alone preserves history.
@@ -792,8 +793,7 @@ paths:
       tags: [Studies]
       summary: Download an authorized recording's original source bytes
       description: >
-        Requires the same interactive researcher membership and explicit data-reader
-        capability as study data pages. The grant identifier is an exact study grant
+        Requires the same data-reader grant on the study as study data pages. The grant identifier is an exact study grant
         from export Provenance, not an authorization token. Current and history
         selection exclude withdrawn and retracted data. The server checks authority
         before storage access and again after preparing the complete verified file,
@@ -851,8 +851,7 @@ paths:
       tags: [Studies]
       summary: Read the source records omitted from a study's data
       description: >
-        Requires the same interactive researcher membership and explicit data-reader
-        capability as study data pages. An omission states that collection refused a
+        Requires the same data-reader grant on the study as study data pages. An omission states that collection refused a
         source record it could not convert, or kept a record while a converter could not
         carry some of its fields. It names the source record, its stream, its measured
         interval and the registered reasons, never the record's clinical content.
@@ -896,8 +895,8 @@ paths:
       tags: [Studies]
       summary: Read a bounded page of study audit history
       description: >
-        Requires researcher identity plus both admin and audit-reader membership
-        in the study's group. Administration alone does not grant audit access.
+        Requires the caller's audit-reader grant on the study, held through an active
+        membership in the study's team. No team role grants audit access by itself.
         Includes only that study's group-scoped history, never participant/source history.
         Ordered by occurredAt and id descending. A cursor is an existing event ID in
         the same scope, not an authorization token. Each page requires committed
@@ -1157,7 +1156,7 @@ paths:
       tags: [Studies]
       summary: Read participant status for study operations
       description: >
-        Requires interactive researcher membership and data-reader access in the study group. Ordered by
+        Requires the caller's data-reader grant on the study. Ordered by
         enrollment ID. Pass nextAfter as after on the same study. Each page is a live, audited projection of
         task counts and collection delivery for the study. It reports only outputs, omissions and assignments
         of this study, and states no adherence judgment about collection.
@@ -2865,7 +2864,7 @@ paths:
       tags: [Studies]
       summary: Read current materialized questionnaire assignments for a study
       description: >
-        Requires interactive researcher membership and data-reader access in the study group.
+        Requires the caller's data-reader grant on the study.
         Returns assignments for active enrollments, ordered by occurrence ID. Each page
         reflects current assignments. Pass nextAfter as after on the same study.
       parameters:
@@ -2894,7 +2893,7 @@ paths:
       tags: [Studies]
       summary: Excuse an open or missed questionnaire assignment
       description: >
-        Requires interactive researcher membership and data-reader access in the study group. Cancels the
+        Requires the caller's data-reader grant on the study. Cancels the
         occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the
         participant's task stream. A completed, failed or already cancelled occurrence cannot be excused.
       parameters:
@@ -4468,8 +4467,8 @@ paths:
       tags: [Groups]
       summary: Approve the reviewed route policy for questionnaire authoring
       description: >
-        Requires an interactive researcher with current separate policy approval permission
-        for the named group. Draft delegation grants no inference connection authority.
+        Requires an interactive researcher who administers the named team. Draft delegation
+        grants no inference connection authority.
         The connection must belong to the group and be enabled. The server binds the exact
         principals, start time and expiry to the current registered route revision and
         evidence. If the reviewed revision or digest has changed, or an unexpired,
@@ -4501,8 +4500,8 @@ paths:
       tags: [Groups]
       summary: Revoke an inference connection policy approval
       description: >
-        Requires an interactive researcher with current policy approval permission
-        for the named group. Draft delegation grants no inference connection authority.
+        Requires an interactive researcher who administers the named team. Draft delegation
+        grants no inference connection authority.
         The approval must belong to the named connection in that group. Revocation
         blocks new admissions and queued dispatches under the approval.
       parameters:
@@ -7682,7 +7681,7 @@ components:
 
     GroupResponse:
       type: object
-      description: Group synced from Keycloak, with the caller's role. Name is unique.
+      description: A team the caller belongs to, with the caller's role. Team names are unique.
       required:
         - id
         - name
@@ -7692,21 +7691,22 @@ components:
         id:
           type: string
           format: uuid
-          description: Keycloak group ID
+          description: Team ID
         name:
           type: string
-          description: Unique group name (matches Keycloak group name)
+          description: Unique team name
         icon:
           type: string
-          description: Icon identifier (e.g. SF Symbol name, stored as Keycloak group attribute)
+          description: Icon identifier (e.g. SF Symbol name)
         role:
           $ref: '#/components/schemas/TeamRole'
 
     TeamRole:
       type: string
       description: >-
-        The caller's role in a group. `admin` administers the group and its studies; `researcher` works on
-        its studies. Neither role grants access to collected data or audit records; see StudyGrant.
+        The caller's role in a team, from the caller's active Trove membership. `admin` administers the team and
+        its studies; `researcher` works on its studies. Neither role grants access to collected data or audit
+        records; see StudyGrant.
       enum:
         - admin
         - researcher
@@ -7714,9 +7714,10 @@ components:
     StudyGrant:
       type: string
       description: >-
-        Access to one study in addition to the caller's role in its group. `data-reader` reads the data
-        collected in the study, and `audit-reader` reads the study's audit record. `principal-investigator`
-        names the study's principal investigator; creating an export of the study also requires `data-reader`.
+        Access to one study, granted to a member of the study's team and ended when that membership ends.
+        `data-reader` reads the data collected in the study, and `audit-reader` reads the study's audit record.
+        `principal-investigator` names the study's principal investigator; an export of the study needs both
+        `data-reader` and `principal-investigator`.
       enum:
         - data-reader
         - audit-reader

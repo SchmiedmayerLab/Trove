@@ -145,9 +145,9 @@ accept `--delegation`.
 ## Study Data
 
 `trove study data <study-id>` uses the same connection and credential options.
-It requires interactive researcher authority, membership in the study's group,
-and that group's explicit `data-reader` capability. Draft delegation and
-administrator membership alone do not authorize clinical data.
+It requires the caller's `data-reader` grant on the study, held through an
+active membership in the study's team. Draft delegation and team
+administration alone do not authorize clinical data.
 
 The command returns one `StudyDataPage` JSON document. `--limit` selects 1–100
 outputs (default 20); `--before <nextBefore>` continues the returned page in the
@@ -414,7 +414,7 @@ stops local waiting. Use the cancel command to request server-side cancellation.
 | Participant status | `study participants` | One page of enrollment status, default 10, at most 25, continued with `--after`. |
 | Omitted records | `study omissions` | One page, default 50 entries, with counts by stream, kind and reason. |
 | Study task assignments | `study tasks` | One page of current questionnaire assignments, default 50. |
-| Study audit history | `study audit` | One page, default 50 events. Requires study group administration and audit-reader access. |
+| Study audit history | `study audit` | One page, default 50 events. Requires the caller's `audit-reader` grant on the study. |
 | Recording | `study recording` | One file at an explicitly selected destination. |
 | Study lifecycle | `study lifecycle/transition` | Current state with its state tag, transitions, and a state change bound to that tag. |
 | Frozen study export | `export create/execute/get/page/download` | Captured membership, member index pages and a verified archive. |
@@ -534,7 +534,7 @@ Closing data collection and archiving cannot be undone.
 
 ## Frozen Study Exports
 
-Export operations require an interactive researcher with a study-group role and both the `data-reader` and `principal-investigator` capabilities in that group.
+Export operations require the caller's `data-reader` and `principal-investigator` grants on the study.
 Supply the normal connection options to each command.
 
 ```sh

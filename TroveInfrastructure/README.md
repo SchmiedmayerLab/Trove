@@ -420,13 +420,14 @@ For unpushed application code, build and run the local images with [Docker Compo
 
 ### Dev Test Users
 
-All dev users share the password `password123`. Researchers sign in to the realm `trove-researchers`, participants to the realm `trove`:
+All dev users share the password `password123`. Researchers sign in to the realm `trove-researchers`, participants to the realm `trove`.
+Before the server starts, its development-only command `seed-team-membership` adds the researchers to the team "Schmiedmayer Lab" in the server's database.
 
-| Username             | Realm               | Role                     |
-| -------------------- | ------------------- | ------------------------ |
-| `leland@example.com` | `trove-researchers` | Researcher, ArgoCD Admin |
-| `jane@example.com`   | `trove-researchers` | Researcher               |
-| `alice@example.com`  | `trove`             | Participant              |
+| Username             | Realm               | Role                                      |
+| -------------------- | ------------------- | ----------------------------------------- |
+| `leland@example.com` | `trove-researchers` | Team administrator, Argo CD administrator |
+| `jane@example.com`   | `trove-researchers` | Team researcher                           |
+| `alice@example.com`  | `trove`             | Participant                               |
 
 ## Docker Development
 

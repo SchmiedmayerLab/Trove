@@ -15,7 +15,7 @@ struct GetStudyRecording: AsyncParsableCommand {
         commandName: "recording",
         abstract: "Save one authorized recording as its original source bytes.",
         discussion: "Use the study and grant IDs from the recording attachment URL in a study data Bundle. "
-            + "Requires interactive researcher and group data-reader access. Existing files are never replaced."
+            + "Requires the caller's data-reader grant on the study. Existing files are never replaced."
     )
     @OptionGroup var connection: ConnectionOptions
     @Argument(transform: CLIInput.uuid) var study: UUID

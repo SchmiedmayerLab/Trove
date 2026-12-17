@@ -123,7 +123,7 @@ The printed evidence directory retains only local synthetic inputs, logs and res
 
 One or more participants consent to the same two studies. Each event contains a complete graph with
 one distinct heart-rate output derived using the pinned IG identity functions.
-Missing credentials, the researcher role and a different participant's source access
+Missing credentials, a researcher token and a different participant's source access
 are rejected before timing begins. The workload submits source-scoped requests in
 round-robin participant order, replays alternating requests for every participant and verifies
 source/event/payload/target commitments in every receipt. Exact event, point,
