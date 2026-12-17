@@ -69,7 +69,8 @@ struct PlatformTeamTests {
     }
 
     @Test(arguments: [
-        "", "   ", "Lab/admin", "Lab\u{0007}", "Lab\u{200B}", "Lab\u{202E}x", "Lab\u{2028}x", String(repeating: "x", count: 101)
+        "", "   ", "Lab/admin", "Lab\u{0007}", "Lab\u{200B}", "Lab\u{202E}x", "Lab\u{2028}x", String(repeating: "x", count: 101),
+        "Team\u{00A0}A", "Team  A", "Team\u{3164}A", "Lab\u{034F}", "Lab\u{FE0F}"
     ])
     func invalidNamesAreRefused(name: String) async throws {
         try await TeamFixtures.withApp { app in
@@ -126,8 +127,11 @@ struct PlatformTeamTests {
             try await GroupFixtures.createGroup(on: app.db, name: "Lab")
             for token in tokens {
                 #expect(try await Self.create(.init(name: "Other"), token: token, app: app).status == .forbidden)
-                let response = try await app.sendRequest(.GET, "\(apiBasePath)/platform/teams") { $0.bearerAuth(token) }
-                #expect(response.status == .forbidden)
+                // Paging is checked after the authorization.
+                for query in ["", "?limit=0", "?afterGroupId=invalid"] {
+                    let response = try await app.sendRequest(.GET, "\(apiBasePath)/platform/teams\(query)") { $0.bearerAuth(token) }
+                    #expect(response.status == .forbidden)
+                }
             }
             #expect(try await Group.query(on: app.db).count() == 1)
             #expect(try await TeamFixtures.auditRows(on: app.db).isEmpty)

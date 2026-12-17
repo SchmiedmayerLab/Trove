@@ -140,12 +140,13 @@ All passwords: `password123`
 | alice@example.com  | `trove`             | participant            |
 
 The service `server-seed` adds leland@example.com and jane@example.com to the team "Schmiedmayer Lab" with the server's development-only command `seed-team-membership`.
-Neither holds study access.
-admin@example.com holds the realm role `trove-platform-admin` and belongs to no team. It lists, creates and renames every team, without access to their studies or data. To read data or audit records of a study, grant it with the same command:
+Neither holds study access. To read data or audit records of a study, grant it with the same command:
 
 ```sh
 docker compose run --rm --no-deps server-seed "./TroveServer seed-team-membership --team 'Schmiedmayer Lab' --account jane@example.com --role researcher --study <study-id> --grants data-reader,audit-reader"
 ```
+
+admin@example.com holds the realm role `trove-platform-admin` and belongs to no team. It lists, creates and renames every team, without access to their studies or data.
 
 ## Keycloak Admin
 

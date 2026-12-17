@@ -34,7 +34,8 @@ struct TeamMembershipSeed: Sendable {
     let database: any Database
     let auditContext: AuditEvent.Context
 
-    /// Creates the team when no team has this name, then grants the role and the study grants that the member lacks.
+    /// Creates the team when no team has this name, under the name rules of `TeamSettings`, then grants the role and the
+    /// study grants that the member lacks.
     func seed(
         team name: String,
         member: AuditActor,
@@ -43,8 +44,10 @@ struct TeamMembershipSeed: Sendable {
         grants: Set<AuthContext.StudyGrant> = []
     ) async throws -> Outcome {
         guard study != nil || grants.isEmpty else { throw ServerError.badRequest("Study grants require a study") }
+        let name = try TeamSettings.name(name)
         return try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+            try await TeamRows.useReadCommitted(on: transaction)
             var outcome = Outcome()
             let now = Date()
             let group: UUID
@@ -52,12 +55,16 @@ struct TeamMembershipSeed: Sendable {
             if let existing = try await Group.query(on: transaction).filter(\.$name == name).first() {
                 group = try existing.requireId()
             } else {
-                let created = Group(name: name, icon: "tree-pine")
+                try await GroupRepository.lockNames(on: transaction)
+                try await GroupRepository.requireAvailable(name: name, on: transaction)
+                let created = Group(name: name, icon: TeamSettings.defaultIcon)
                 try await created.create(on: transaction)
                 group = try created.requireId()
                 outcome.teamCreated = true
                 try await record(.teamCreated, scope: .group(groupID: group), target: group, on: transaction)
             }
+            // Like every writer, lock the team row before reading or changing its memberships.
+            guard try await TeamRows.lock(group, on: transaction) != nil else { throw ServerError.unexpectedError }
             let membership: UUID
             (membership, outcome.membership) = try await grantMembership(group: group, member: member, role: role, now: now, sql: sql)
             switch outcome.membership {

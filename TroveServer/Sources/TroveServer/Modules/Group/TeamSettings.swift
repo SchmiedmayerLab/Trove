@@ -16,17 +16,24 @@ enum TeamSettings {
     /// Control and format characters and line and paragraph separators, which would let two names look the same.
     private static let invisibleCategories: Set<Unicode.GeneralCategory> = [.control, .format, .lineSeparator, .paragraphSeparator]
 
-    /// The name as Trove stores it: without surrounding white space and in Unicode NFC. Refuses an empty name, a name
-    /// of more than 100 Unicode scalars, a name with a slash or with a control character or a line or paragraph
-    /// separator, and input with a format character anywhere, also where trimming would remove it.
+    /// The name as Trove stores it: without surrounding white space and in Unicode NFC. Refuses an empty name and a
+    /// name of more than 100 Unicode scalars after trimming and normalization. Refuses a slash, a control character, a
+    /// line or paragraph separator, a space other than U+0020, and two spaces in a row. Refuses input with a format
+    /// character or a default ignorable code point anywhere, also where trimming would remove it, because such names
+    /// look like other names.
     static func name(_ input: String) throws -> String {
         let name = input.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
-        guard (1...100).contains(name.unicodeScalars.count),
-              !input.unicodeScalars.contains(where: { $0.properties.generalCategory == .format }),
-              !name.unicodeScalars.contains(where: { $0 == "/" || Self.invisibleCategories.contains($0.properties.generalCategory) }) else {
-            throw ServerError.badRequest("Team names have 1 to 100 characters without a slash or control characters")
+        guard (1...100).contains(name.unicodeScalars.count), !name.contains("  "),
+              !input.unicodeScalars.contains(where: { $0.properties.generalCategory == .format || $0.properties.isDefaultIgnorableCodePoint }),
+              !name.unicodeScalars.contains(where: Self.isRefused) else {
+            throw ServerError.badRequest("Team names have 1 to 100 visible characters, single spaces and no slash")
         }
         return name
+    }
+
+    private static func isRefused(_ scalar: Unicode.Scalar) -> Bool {
+        let category = scalar.properties.generalCategory
+        return scalar == "/" || invisibleCategories.contains(category) || (category == .spaceSeparator && scalar != " ")
     }
 
     /// An icon name of the dashboard's icon set: lowercase ASCII letters and digits in groups joined by single hyphens,

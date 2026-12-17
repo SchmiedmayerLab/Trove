@@ -6743,7 +6743,7 @@ extension Components {
                 case icon
             }
         }
-        /// A team name. The server removes surrounding white space and stores the name in Unicode NFC. It contains no slash and no control characters.
+        /// A team name. The server removes surrounding white space and stores the name in Unicode NFC, where it has 1 to 100 Unicode scalars. The name contains no slash, no control or format characters, no default ignorable code points, no spaces other than U+0020 and no two spaces in a row.
         ///
         /// - Remark: Generated from `#/components/schemas/TeamName`.
         public typealias TeamName = Swift.String

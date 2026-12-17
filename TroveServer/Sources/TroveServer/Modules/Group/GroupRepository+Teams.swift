@@ -28,7 +28,11 @@ extension GroupRepository {
 
     /// Refuses a name that equals the name of another team in Unicode NFC. Call after `lockNames`.
     static func requireAvailable(name: String, on transaction: any Database, except groupID: UUID? = nil) async throws {
-        let names = try await Group.query(on: transaction).all().filter { $0.id != groupID }.map(\.name)
+        var query = Group.query(on: transaction)
+        if let groupID {
+            query = query.filter(\.$id != groupID)
+        }
+        let names = try await query.all(\.$name)
         guard !names.contains(where: { TeamSettings.collide($0, name) }) else {
             throw ServerError.conflict("A team with this name exists")
         }

@@ -11,9 +11,12 @@ import Foundation
 
 
 extension GroupService {
-    /// A page of all teams in ascending ID order, for platform administrators.
-    func listPlatformTeams(after: UUID?, limit: Int) async throws -> (teams: [Group], next: UUID?) {
+    /// A page of all teams in ascending ID order, for platform administrators. The cursor and the page size are
+    /// checked after the authorization.
+    func listPlatformTeams(after cursor: String?, limit: Int) async throws -> (teams: [Group], next: UUID?) {
         let access = try await authorizationService.preparePlatformAdministration(role: authorizationService.platformAdminRole)
+        let after = try cursor.map { try $0.requireId() }
+        guard (1...100).contains(limit) else { throw ServerError.badRequest("Invalid team page size") }
         let page = try await repository.page(after: after, limit: limit)
         _ = try access.currentActor()
         return page

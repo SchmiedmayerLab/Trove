@@ -12,10 +12,7 @@ import TroveAPIServer
 
 extension Controller {
     func listPlatformTeams(_ input: Operations.ListPlatformTeams.Input) async throws -> Operations.ListPlatformTeams.Output {
-        let after = try input.query.afterGroupId.map { try $0.requireId() }
-        let limit = input.query.limit ?? 50
-        guard (1...100).contains(limit) else { throw ServerError.badRequest("Invalid team page size") }
-        let page = try await groupService.listPlatformTeams(after: after, limit: limit)
+        let page = try await groupService.listPlatformTeams(after: input.query.afterGroupId, limit: input.query.limit ?? 50)
         return .ok(.init(body: .json(.init(
             teams: try page.teams.map(Components.Schemas.Team.init), nextAfterGroupId: page.next?.uuidString
         ))))
