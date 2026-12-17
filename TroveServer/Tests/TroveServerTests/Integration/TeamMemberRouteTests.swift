@@ -76,7 +76,8 @@ struct TeamMemberRouteTests {
             let requests = Self.authRequests(group: team, membership: membership, study: study, grant: grant.id)
             for request in requests where request.method != .GET {
                 let response = try await request.send(on: app, token: token)
-                #expect(response.status.code >= 400, "\(request.method.rawValue) \(request.path) succeeded without its audit event")
+                // The change itself is authorized, so only the failed audit write refuses it.
+                #expect(response.status == .internalServerError, "\(request.method.rawValue) \(request.path) answered \(response.status.code)")
             }
             let sql = try #require(app.db as? any SQLDatabase)
             let row = try #require(try await sql.raw("SELECT role, removed_at FROM team_memberships WHERE id = \(bind: membership)").first())

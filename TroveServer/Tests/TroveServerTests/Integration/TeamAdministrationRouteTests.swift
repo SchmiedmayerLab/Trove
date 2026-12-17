@@ -81,7 +81,8 @@ struct TeamAdministrationRouteTests {
             let token = try await TeamFixtures.platformToken()
             for request in Self.authRequests(group: team) where request.method != .GET {
                 let response = try await request.send(on: app, token: token)
-                #expect(response.status.code >= 400, "\(request.method.rawValue) \(request.path) succeeded without its audit event")
+                // The change itself is authorized, so only the failed audit write refuses it.
+                #expect(response.status == .internalServerError, "\(request.method.rawValue) \(request.path) answered \(response.status.code)")
             }
             let stored = try #require(try await Group.find(team, on: app.db))
             #expect(stored.icon == "tree-pine")
