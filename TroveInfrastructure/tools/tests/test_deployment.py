@@ -1543,6 +1543,31 @@ class DeploymentContractTests(unittest.TestCase):
         dev = named(self.rendered["infrastructure", "dev"], "Service", "keycloak")
         self.assertEqual(dev["spec"]["ports"][0]["targetPort"], 8080)
 
+    def test_renewed_serving_certificates_reach_running_pods(self):
+        # Only a Secret volume mounted without subPath receives renewals; the processes
+        # then read the files again without a restart.
+        renewed = {"trove-main-tls-secret", "trove-fhir-validator-tls"}
+        for layer in ("apps", "infrastructure"):
+            for environment in ("prod", "aws"):
+                mounted = set()
+                for document in self.rendered[layer, environment]:
+                    if document["kind"] not in ("Deployment", "StatefulSet"):
+                        continue
+                    pod = document["spec"]["template"]["spec"]
+                    volumes = {volume["name"] for volume in pod.get("volumes", [])
+                               if volume.get("secret", {}).get("secretName") in renewed}
+                    for container in pod.get("initContainers", []) + pod["containers"]:
+                        for mount in container.get("volumeMounts", []):
+                            if mount["name"] in volumes:
+                                with self.subTest(layer=layer, environment=environment, workload=document["metadata"]["name"]):
+                                    self.assertNotIn("subPath", mount)
+                                    self.assertNotIn("subPathExpr", mount)
+                                mounted.add(document["metadata"]["name"])
+                expected = {"apps": {"trove-server", "trove-web"}, "infrastructure": {"keycloak"}}[layer]
+                if layer == "apps" and environment == "aws":
+                    expected = expected | {"trove-fhir-validator"}
+                self.assertEqual(mounted, expected, (layer, environment))
+
     def test_application_https_identity_is_only_mounted_in_production_serving_pods(self):
         documents = self.rendered["apps", "prod"]
         pod = named(documents, "Deployment", "trove-server")["spec"]["template"]["spec"]
