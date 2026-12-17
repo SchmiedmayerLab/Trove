@@ -7,16 +7,13 @@ auth {
 }
 
 auth:oauth2 {
-  grant_type: authorization_code
-  callback_url: http://localhost:3000/callback
-  authorization_url: {{keycloakUrl}}/realms/{{keycloakRealm}}/protocol/openid-connect/auth?prompt=login
-  access_token_url: {{keycloakUrl}}/realms/{{keycloakRealm}}/protocol/openid-connect/token
-  refresh_token_url: {{keycloakUrl}}/realms/{{keycloakRealm}}/protocol/openid-connect/token
-  client_id: {{keycloakClientId}}
+  grant_type: password
+  access_token_url: {{keycloakUrl}}/realms/{{participantRealm}}/protocol/openid-connect/token
+  refresh_token_url: {{keycloakUrl}}/realms/{{participantRealm}}/protocol/openid-connect/token
+  username: {{participantUsername}}
+  password: {{participantPassword}}
+  client_id: {{participantClientId}}
   client_secret: 
-  scope: groups
-  state: 
-  pkce: true
   credentials_placement: body
   credentials_id: participant
   token_source: access_token
