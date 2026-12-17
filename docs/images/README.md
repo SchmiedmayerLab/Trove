@@ -20,7 +20,7 @@ when finished; never clear another developer's database or identity service.
 Set `RUNNER_TEMP` to a fresh temporary directory, `GITHUB_ENV` to a file inside it,
 and `KEYCLOAK_HOME` to the local Keycloak installation. The optional
 `TROVE_UI_TEST_SERVER_BINARY` must name the exact server binary built from the source
-being captured. Use the development realm's synthetic password as
+being captured. Use the development realms' synthetic password as
 `KEYCLOAK_DEV_PASSWORD`; do not put tokens or real credentials in captured output.
 
 ## Web Captures

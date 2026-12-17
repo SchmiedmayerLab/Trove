@@ -63,8 +63,14 @@ jq --arg server_client_secret "$server_client_secret" '
       end
 ' TroveInfrastructure/docker/keycloak/researcher-realm.json \
     | expand_client_scopes > "$KEYCLOAK_HOME/data/import/trove-researchers-realm.json"
-expand_client_scopes < TroveInfrastructure/docker/keycloak/participant-realm.json \
-    > "$KEYCLOAK_HOME/data/import/trove-realm.json"
+jq '
+    if ([.clientScopes[]? | select(.name == "trove-api")] | length) != 1 then
+        error("Expected exactly one trove-api client scope")
+    else
+        .
+    end
+' TroveInfrastructure/docker/keycloak/participant-realm.json \
+    | expand_client_scopes > "$KEYCLOAK_HOME/data/import/trove-realm.json"
 
 keycloak_log="$runtime_directory/keycloak.log"
 KC_BOOTSTRAP_ADMIN_USERNAME=admin \

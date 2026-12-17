@@ -535,13 +535,13 @@ With the variable, the root adds the [identity provider component](infrastructur
 - Its browser sign-in flow sends every sign-in to the identity provider and has no password form, also for Keycloak's account console. The realm has no registration and no password reset.
 - The first sign-in through the identity provider creates the account from its claims, with the email address marked as verified. When an account with the same username or email address exists in the researcher realm, the sign-in fails and does not link the two. Participant accounts are in the other realm and do not collide.
 - At each sign-in through the identity provider, a mapper sets `trove-platform-admin` when the identity claim is one of `administrators`, and removes it when the claim no longer is, also when it was granted in the Keycloak console. The provider grants no other role and no realm group: an operator assigns `trove-researcher` and the realm groups of a researcher's teams to the account in the Keycloak console.
-- The server receives `INFERENCE_PLATFORM_ADMIN_ROLE=trove-platform-admin` on AWS, which grants the platform administration of inference routes to accounts of the researcher realm with that role.
 
 The participant realm and the server's settings are the same with and without the provider.
+On AWS, the server receives `INFERENCE_PLATFORM_ADMIN_ROLE=trove-platform-admin`, which grants the platform administration of inference routes to accounts of the researcher realm with that role.
 
 Authority that a provider removes upstream lasts until Keycloak next evaluates the mapper. An existing session keeps its roles in new tokens until it ends, at the latest after `ssoSessionMaxLifespan` of the realm, 24 hours. A user who does not sign in again keeps the roles stored in Keycloak, which the server's live checks read for queued work such as exports. An operator ends such access by removing the role in the Keycloak console and signing out the user's sessions. Access tokens that are already issued stay valid until `accessTokenLifespan` of the realm ends, five minutes.
 
-The realm import adds no account to the researcher realm. Local accounts that exist from before remain until an operator deletes them in the Keycloak console; they can no longer sign in, and their existing sessions end at the latest after 24 hours.
+The realm import adds no account to the researcher realm. Local accounts of the researcher realm cannot sign in while the provider is configured, and they remain until an operator deletes them in the Keycloak console.
 The administrator of Keycloak's `master` realm from `keycloak-admin-credentials` is no account of either realm.
 
 | Attribute | Value |
@@ -578,7 +578,7 @@ identity_provider = {
 
 Register the deployment with the identity provider as a confidential client:
 
-- Redirect address `https://HOSTNAME/auth/realms/trove-researchers/broker/ALIAS/endpoint`, with the deployment's hostname and the `alias`. For the development deployment with the alias `stanford`, this is `https://dev.trove.stanford.edu/auth/realms/trove-researchers/broker/stanford/endpoint`.
+- Redirect address `https://HOSTNAME/auth/realms/trove-researchers/broker/ALIAS/endpoint`, with the deployment's hostname and the `alias`.
 - Authorization code flow with PKCE (`S256`) and client authentication with `client_secret_basic`.
 - Release of the email address and the identity claim.
 

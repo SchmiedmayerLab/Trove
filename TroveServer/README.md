@@ -227,9 +227,9 @@ are equal.
 
 Successful JWKS refresh replaces the trusted set of a realm; an unknown `kid` never
 falls back to another key. Trust expires after five minutes, and refresh attempts
-share a 30-second cooldown. Failed refresh cannot extend that expiry. While Keycloak is unavailable,
-unexpired cached keys remain usable, but expired trust returns HTTP 503 rather
-than authorizing a request. Token issuer, audience and expiry are checked separately.
+share a 30-second cooldown. Failed refresh cannot extend that expiry. While
+Keycloak is unavailable, unexpired cached keys remain usable, but expired trust
+returns HTTP 503 rather than authorizing a request. Token issuer, audience and expiry are checked separately.
 
 An unannounced replacement key may receive HTTP 401 during the refresh cooldown.
 For planned rotation, publish the enabled replacement as passive before activation
