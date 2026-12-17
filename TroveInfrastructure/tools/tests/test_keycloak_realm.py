@@ -75,6 +75,14 @@ class KeycloakRealmCheckTests(unittest.TestCase):
         self.assertTrue(re.fullmatch(claim["value"], keycloak_realm.ADMINISTRATOR))
         self.assertFalse(re.fullmatch(claim["value"], keycloak_realm.OUTSIDER))
 
+    def test_api_claims_require_what_the_server_reads(self):
+        claims = {"aud": ["trove-api", "account"], "sub": "s", "email": "e@example.org", "azp": "trove-web", "sid": "x"}
+        self.assertTrue(keycloak_realm.api_claims(claims, "trove-web"))
+        self.assertTrue(keycloak_realm.api_claims({**claims, "aud": "trove-api", "azp": "trove-app", "sid": None}, "trove-app"))
+        for key in ("aud", "sub", "email", "azp", "sid"):
+            with self.subTest(key=key):
+                self.assertFalse(keycloak_realm.api_claims({**claims, key: None}, "trove-web"))
+
     def test_token_claims_and_page_forms(self):
         payload = base64.urlsafe_b64encode(json.dumps({"iss": "https://example.test/realms/x"}).encode()).rstrip(b"=").decode()
         self.assertEqual(keycloak_realm.token_claims(f"header.{payload}.signature"), {"iss": "https://example.test/realms/x"})

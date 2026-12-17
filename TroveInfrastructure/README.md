@@ -352,7 +352,11 @@ Without identity provider settings, it has none and holds local accounts that an
 The development and Compose stacks hold local fixture accounts in both realms.
 
 [`tools/verify_keycloak_realm.py`](tools/verify_keycloak_realm.py) imports both realms into a disposable Keycloak with the pinned `keycloak-config-cli`, first without and then with the identity provider settings of the [cluster configuration's tests](terraform/aws-cluster/tests/identity-provider-settings.json), and a second Keycloak as the provider.
-It checks that the researcher clients and the account console send the sign-in to the provider without a password form, that an identity listed in `administrators` receives `trove-platform-admin` and an unlisted one does not, that every researcher account comes from the provider, the participant app's password sign-in and registration in the participant realm with a token that holds only `trove-participant`, and that an import without the settings removes the provider and restores the built-in browser flow.
+It checks that the researcher clients and the account console send the sign-in to the provider without a password form.
+It checks that an identity listed in `administrators` receives `trove-platform-admin`, that an unlisted one does not, and that every researcher account comes from the provider.
+It checks the participant app's password sign-in and registration in the participant realm, with a token that holds only `trove-participant`.
+Both tokens carry the audience, subject, email, client and session claims that the server reads.
+An import without the settings removes the provider and restores the built-in browser flow, and an import creates the researcher realm with the provider in one run.
 The infrastructure workflow runs it; locally it needs Docker and Python 3.
 
 ### Local Kubernetes

@@ -113,6 +113,14 @@ def visible_text(page):
     return " ".join(html.unescape(text).split())
 
 
+def api_claims(claims, client):
+    """Whether an access token carries what the server reads: audience, subject, email, client and, for the dashboard, session."""
+    audience = claims.get("aud")
+    audiences = audience if isinstance(audience, list) else [audience]
+    return ("trove-api" in audiences and bool(claims.get("sub")) and bool(claims.get("email")) and claims.get("azp") == client
+            and (client != "trove-web" or bool(claims.get("sid"))))
+
+
 def token_claims(token):
     payload = token.split(".")[1]
     return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
@@ -368,7 +376,8 @@ class Check:
             claims = token_claims(tokens["access_token"])
             # The realm's default role is the composite that grants trove-participant.
             roles = sorted(set(claims.get("roles", [])) - {"default-roles-trove"})
-            return (roles == ["trove-participant"] and claims["iss"] == f"{self.trove}/realms/{PARTICIPANT_REALM}"), str(roles)
+            return (roles == ["trove-participant"] and claims["iss"] == f"{self.trove}/realms/{PARTICIPANT_REALM}"
+                    and api_claims(claims, "trove-app")), str(roles)
         self.attempt("a participant app token comes from the participant realm and holds only trove-participant",
                      participant_token)
 
@@ -377,7 +386,7 @@ class Check:
             roles = claims.get("roles", [])
             detail = json.dumps({"roles": roles, "issuer": claims.get("iss")})
             return (PLATFORM_ADMIN_ROLE in roles and "trove-researcher" not in roles and "trove-participant" not in roles
-                    and claims["iss"] == f"{self.trove}/realms/{RESEARCHER_REALM}"), detail
+                    and claims["iss"] == f"{self.trove}/realms/{RESEARCHER_REALM}" and api_claims(claims, "trove-web")), detail
         self.attempt(f"a listed identity, also with a participant account of the same email address, receives "
                      f"{PLATFORM_ADMIN_ROLE} from the researcher realm", administrator)
 
@@ -401,6 +410,17 @@ class Check:
         for client, redirect in RESEARCHER_CLIENTS.items():
             self.attempt(f"{client} shows the password form again",
                          lambda client=client, redirect=redirect: self.password_form(client, redirect))
+
+        # A new site that sets the provider before its first synchronization creates the realm with it.
+        self.attempt("the researcher realm is deleted", lambda: (self.admin("", "DELETE") is None, ""))
+        self.record("import that creates the researcher realm with an identity provider", self.import_realm(True))
+
+        def created_realm_signs_in():
+            claims = self.provider_sign_in(ADMINISTRATOR)
+            browser = self.admin("")["browserFlow"]
+            return (browser == self.settings["RESEARCHER_SIGN_IN_FLOW"] and PLATFORM_ADMIN_ROLE in claims.get("roles", [])
+                    and api_claims(claims, "trove-web")), browser
+        self.attempt("the created realm signs in through the identity provider", created_realm_signs_in)
 
         logs = self.docker("logs", f"{self.name}-trove", check=False)
         exposed = any(CLIENT_SECRET in text for text in [logs.stdout, logs.stderr, *self.imports])
