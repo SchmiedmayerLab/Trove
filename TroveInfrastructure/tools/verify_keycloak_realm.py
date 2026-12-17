@@ -12,7 +12,9 @@ test values, with the endpoints of the upstream container. Fixture credentials o
 """
 
 import base64
+import contextlib
 import hashlib
+import html
 import html.parser
 import http.cookiejar
 import json
@@ -38,6 +40,9 @@ CLIENT_SECRET = "fixture-upstream-client-secret"
 WEB_URL = "http://localhost:5173"
 WEB_REDIRECT = WEB_URL + "/callback"
 APP_REDIRECT = "trove://callback"
+# The clients that sign in through the identity provider, with a redirect address the realm registers for each.
+RESEARCHER_CLIENTS = {"trove-web": WEB_REDIRECT, "trove-cli": "http://127.0.0.1:8765/oauth/callback",
+                      "trove-draft-editor": "http://127.0.0.1:8765/oauth/callback"}
 # The deployment reads the client secret from this file of Keycloak's vault.
 VAULT_FILE = "trove_identity-provider-client-secret"
 # Upstream accounts and their groups claim; the mappers in SETTINGS match example:researchers.
@@ -97,6 +102,12 @@ def upstream_realm(provider, broker_endpoint):
     }
 
 
+def visible_text(page):
+    """Return the text of a page without scripts, styles and markup."""
+    text = re.sub(r"<(script|style)\b.*?</\1>|<[^>]+>", " ", page or "", flags=re.DOTALL | re.IGNORECASE)
+    return " ".join(html.unescape(text).split())
+
+
 def token_claims(token):
     payload = token.split(".")[1]
     return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
@@ -145,7 +156,7 @@ class Browser:
                     return url, response.read().decode()
             except urllib.error.HTTPError as error:
                 if error.code not in (301, 302, 303, 307):
-                    return url, f"HTTP {error.code}"
+                    return url, f"HTTP {error.code}\n" + error.read().decode(errors="replace")
                 url, data = urllib.parse.urljoin(url, error.headers["Location"]), None
         raise RuntimeError("Too many redirects")
 
@@ -158,7 +169,7 @@ class Check:
         self.config_cli = pinned_image(ROOT / "infrastructure/base/keycloak/keycloak-config-cli-job.yaml",
                                        "quay.io/adorsys/keycloak-config-cli")
         self.containers, self.network, self.results, self.imports = [], False, [], []
-        trove_port, upstream_port = free_port(), free_port()
+        trove_port, upstream_port = free_ports(2)
         self.trove = f"http://localhost:{trove_port}/auth"
         self.upstream = f"http://localhost:{upstream_port}"
         self.settings, self.provider = provider_settings(self.upstream, f"http://{self.name}-upstream:8080")
@@ -173,6 +184,8 @@ class Check:
 
     def start(self, role, port, *arguments, environment=(), mounts=()):
         name = f"{self.name}-{role}"
+        # Recorded first, so that cleanup removes a container whose start failed or timed out.
+        self.containers.append(name)
         options = ["run", "--detach", "--name", name, "--network", self.name, "--publish", f"127.0.0.1:{port}:8080",
                    "--env", f"KC_BOOTSTRAP_ADMIN_USERNAME={ADMIN[0]}", "--env", f"KC_BOOTSTRAP_ADMIN_PASSWORD={ADMIN[1]}"]
         for item in environment:
@@ -180,7 +193,6 @@ class Check:
         for source, target in mounts:
             options += ["--mount", f"type=bind,source={source},target={target},readonly"]
         self.docker(*options, self.keycloak, "start-dev", *arguments, timeout=600)
-        self.containers.append(name)
 
     def wait(self, url, container):
         deadline = time.monotonic() + 240
@@ -274,12 +286,12 @@ class Check:
     def first_page(self, client, redirect):
         return Browser().follow(self.authorization(client, redirect)[0])
 
-    def sign_in(self, browser, client, redirect, username, password, at=None):
+    def sign_in(self, browser, client, redirect, username, password, at=None, **parameters):
         """Sign in with the password form that the authorization request leads to; return the tokens.
 
         With `at`, the authorization request must lead to a page or redirect that starts with it.
         """
-        url, verifier = self.authorization(client, redirect)
+        url, verifier = self.authorization(client, redirect, **parameters)
         url, page = browser.follow(url, until=redirect)
         if at and not url.startswith(at):
             raise RuntimeError(f"The sign-in did not reach {at}: {url}")
@@ -290,12 +302,13 @@ class Check:
             data = urllib.parse.urlencode({"username": username, "password": password, "credentialId": ""}).encode()
             url, page = browser.follow(action.replace("&amp;", "&"), data, until=redirect)
         if not url.startswith(redirect):
-            raise RuntimeError(f"No authorization code: {url} {(page or '')[:300]}")
+            raise RuntimeError(f"No authorization code: {url.split('?')[0]} {visible_text(page)[:500]}")
         return self.exchange(url, verifier, client, redirect)
 
-    def provider_sign_in(self, name, browser=None):
+    def provider_sign_in(self, name, browser=None, **parameters):
         """Sign in to the dashboard through the identity provider; return the access token claims."""
-        tokens = self.sign_in(browser or Browser(), "trove-web", WEB_REDIRECT, name, f"fixture-{name}", at=self.upstream)
+        tokens = self.sign_in(browser or Browser(), "trove-web", WEB_REDIRECT, name, f"fixture-{name}", at=self.upstream,
+                              **parameters)
         return token_claims(tokens["access_token"])
 
     def attempt(self, name, function):
@@ -315,8 +328,9 @@ class Check:
 
         self.record("import without an identity provider", self.import_realm(False))
         self.attempt("the realm has no identity provider", lambda: (self.admin("identity-provider/instances") == [], ""))
-        self.attempt("the dashboard shows the password form without an identity provider",
-                     lambda: self.password_form("trove-web", WEB_REDIRECT))
+        for client, redirect in RESEARCHER_CLIENTS.items():
+            self.attempt(f"{client} shows the password form without an identity provider",
+                         lambda client=client, redirect=redirect: self.password_form(client, redirect))
 
         self.record("import with an identity provider", self.import_realm(True))
         self.record("import with an identity provider again", self.import_realm(True))
@@ -325,11 +339,13 @@ class Check:
         self.attempt("account linking (idp_link) is disabled", lambda: (
             self.admin("authentication/required-actions/idp_link").get("enabled") is False, ""))
 
-        def dashboard_redirects():
-            url, page = self.first_page("trove-web", WEB_REDIRECT)
+        def redirects(client, redirect):
+            url, page = self.first_page(client, redirect)
             # The page is the identity provider's sign-in page, so the realm showed no password form.
             return url.startswith(self.upstream) and "kc-form-login" in Page(page).forms, url
-        self.attempt("the dashboard sign-in goes to the identity provider without a password form", dashboard_redirects)
+        for client, redirect in RESEARCHER_CLIENTS.items():
+            self.attempt(f"the {client} sign-in goes to the identity provider without a password form",
+                         lambda client=client, redirect=redirect: redirects(client, redirect))
 
         def participant_page():
             url, page = self.first_page("trove-app", APP_REDIRECT)
@@ -385,9 +401,23 @@ class Check:
         self.attempt("after signing out, the same browser signs in through the identity provider",
                      signed_out_session_signs_in_through_the_provider)
 
+        def prompt_login_is_refused():
+            # A browser of its own, because the refused attempt changes the session's state in the browser.
+            browser = Browser()
+            self.sign_in(browser, "trove-app", APP_REDIRECT, "local@example.org", "fixture-local")
+            try:
+                self.provider_sign_in("alice", browser, prompt="login")
+            except RuntimeError as error:
+                return "already authenticated as different user" in str(error), str(error)[:300]
+            return False, "prompt=login replaced the session of another user"
+        self.attempt("Keycloak refuses prompt=login as another user of the session, so the dashboard signs out first",
+                     prompt_login_is_refused)
+
         self.record("import without an identity provider after one", self.import_realm(False))
         self.attempt("the import removes the identity provider", lambda: (self.admin("identity-provider/instances") == [], ""))
-        self.attempt("the dashboard shows the password form again", lambda: self.password_form("trove-web", WEB_REDIRECT))
+        for client, redirect in RESEARCHER_CLIENTS.items():
+            self.attempt(f"{client} shows the password form again",
+                         lambda client=client, redirect=redirect: self.password_form(client, redirect))
 
         logs = self.docker("logs", f"{self.name}-trove", check=False)
         exposed = any(CLIENT_SECRET in text for text in [logs.stdout, logs.stderr, *self.imports])
@@ -397,6 +427,12 @@ class Check:
         print(f"{len(self.results) - len(failed)} passed, {len(failed)} failed", flush=True)
         return not failed
 
+    def print_keycloak_log(self):
+        """Print the end of the Trove Keycloak log, which holds fixture values only."""
+        if f"{self.name}-trove" in self.containers:
+            logs = self.docker("logs", "--tail", "80", f"{self.name}-trove", check=False)
+            print("Trove Keycloak log:\n" + logs.stdout + logs.stderr, file=sys.stderr, flush=True)
+
     def cleanup(self):
         for name in [*reversed(self.containers), f"{self.name}-import"]:
             self.docker("rm", "--force", "--volumes", name, check=False)
@@ -404,18 +440,25 @@ class Check:
             self.docker("network", "rm", self.name, check=False)
 
 
-def free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+def free_ports(count):
+    """Return distinct free loopback ports; each probe stays bound until all are chosen."""
+    with contextlib.ExitStack() as stack:
+        probes = [stack.enter_context(socket.socket()) for _ in range(count)]
+        for probe in probes:
+            probe.bind(("127.0.0.1", 0))
+        return [probe.getsockname()[1] for probe in probes]
 
 
 def main():
     with tempfile.TemporaryDirectory(prefix="trove-realm-check-") as directory:
         check = Check(Path(directory))
+        passed = False
         try:
-            return 0 if check.run() else 1
+            passed = check.run()
+            return 0 if passed else 1
         finally:
+            if not passed:
+                check.print_keycloak_log()
             check.cleanup()
 
 

@@ -7,6 +7,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import call, patch
@@ -91,6 +92,37 @@ class KeycloakRealmCheckTests(unittest.TestCase):
             call("rm", "--force", "--volumes", f"{check.name}-import", check=False),
             call("network", "rm", check.name, check=False),
         ])
+
+    def test_a_container_is_recorded_before_it_starts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            check = keycloak_realm.Check(Path(directory))
+        with patch.object(check, "docker", side_effect=subprocess.TimeoutExpired("docker run", 600)):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                check.start("trove", 1)
+        self.assertEqual(check.containers, [f"{check.name}-trove"])
+
+    def test_free_ports_are_distinct(self):
+        ports = keycloak_realm.free_ports(2)
+        self.assertEqual(len(set(ports)), 2)
+        self.assertTrue(all(0 < port < 65536 for port in ports))
+
+    def test_researcher_clients_are_those_with_the_sign_in_override_and_their_redirects(self):
+        text = (ROOT / "infrastructure/base/keycloak/realm/00-realm.json").read_text()
+        # Defaults for the optional settings and a placeholder for the others give the realm without a provider.
+        realm = json.loads(re.sub(r"\$\(env:[A-Z_]+(?::-([^)]*))?\)",
+                                  lambda match: "placeholder" if match.group(1) is None else match.group(1), text))
+        overridden = {client["clientId"]: client["redirectUris"] for client in realm["clients"]
+                      if "authenticationFlowBindingOverrides" in client}
+        self.assertEqual(set(overridden), set(keycloak_realm.RESEARCHER_CLIENTS))
+        for client, redirect in keycloak_realm.RESEARCHER_CLIENTS.items():
+            with self.subTest(client=client):
+                registered = [uri.replace("placeholder", keycloak_realm.WEB_URL) for uri in overridden[client]]
+                self.assertTrue(any(redirect == uri or (uri.endswith("/*") and redirect.startswith(uri[:-1]))
+                                    for uri in registered))
+
+    def test_visible_text_leaves_out_scripts_and_markup(self):
+        page = "<html><script>var a = '<b>';</script><p>You are already authenticated as different user &#39;x&#39;.</p></html>"
+        self.assertEqual(keycloak_realm.visible_text(page), "You are already authenticated as different user 'x'.")
 
     def test_the_infrastructure_workflow_runs_the_check(self):
         workflow = (ROOT.parent / ".github/workflows/infrastructure.yml").read_text()
