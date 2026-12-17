@@ -14,4 +14,14 @@ enum KeycloakRealm: Sendable, CaseIterable {
     case researcher
     /// Participants: the participant app.
     case participant
+
+    /// The roles of a token or account of this realm that the server honors. The participant role counts only
+    /// from the participant realm, and every other role only from the researcher realm. Dropping by string
+    /// comparison also drops a canonically equivalent spelling of the participant role.
+    func honoredRoles(_ roles: [String], participantRole: String) -> [String] {
+        switch self {
+        case .researcher: roles.filter { $0 != participantRole }
+        case .participant: roles.filter { $0.utf8.elementsEqual(participantRole.utf8) }
+        }
+    }
 }

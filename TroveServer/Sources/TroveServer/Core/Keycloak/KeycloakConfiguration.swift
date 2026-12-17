@@ -23,12 +23,14 @@ public struct KeycloakConfiguration: Sendable {
     public var participantRole: String
     var clientPolicy: KeycloakClientPolicy
 
-    /// Refuses a configuration in which the two realms or their roles cannot be told apart.
+    /// Refuses a configuration in which the two realms or their roles cannot be told apart, or in which an
+    /// issuer does not name its realm.
     var tokenPolicy: KeycloakTokenPolicy {
         get throws {
             guard !researcherRealm.isEmpty, !participantRealm.isEmpty, !researcherRole.isEmpty, !participantRole.isEmpty,
                   // String comparison treats canonically equivalent names as equal, like the role checks that read them.
-                  researcherRealm != participantRealm, researcherRole != participantRole else {
+                  researcherRealm != participantRealm, researcherRole != participantRole,
+                  Self.issuer(researcherIssuer, names: researcherRealm), Self.issuer(participantIssuer, names: participantRealm) else {
                 throw ServerError.internalServerError("Invalid token verification configuration")
             }
             return try KeycloakTokenPolicy(researcherIssuer: researcherIssuer, participantIssuer: participantIssuer, apiAudience: apiAudience)
@@ -77,6 +79,12 @@ public struct KeycloakConfiguration: Sendable {
         self.researcherRole = researcherRole
         self.participantRole = participantRole
         self.clientPolicy = clientPolicy
+    }
+
+    /// Whether a Keycloak issuer ends in `/realms/<realm>`, compared by bytes.
+    private static func issuer(_ issuer: String, names realm: String) -> Bool {
+        let suffix = Array("/realms/\(realm)".utf8)
+        return Array(issuer.utf8).suffix(suffix.count).elementsEqual(suffix)
     }
 
     func name(of realm: KeycloakRealm) -> String {

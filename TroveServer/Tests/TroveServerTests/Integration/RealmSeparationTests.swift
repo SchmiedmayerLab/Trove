@@ -178,7 +178,10 @@ struct RealmSeparationTests {
         ("trove-researchers", "trove", TestApp.researcherRole, TestApp.researcherRole),
         ("trove", "trove", TestApp.researcherRole, TestApp.participantRole),
         // Canonically equivalent spellings: a composed and a decomposed é.
-        ("trove-researchers", "trove", "r\u{E9}le", "re\u{301}le")
+        ("trove-researchers", "trove", "r\u{E9}le", "re\u{301}le"),
+        // The issuers name the realms trove-researchers and trove.
+        ("trove-researchers", "participants", TestApp.researcherRole, TestApp.participantRole),
+        ("researchers", "trove", TestApp.researcherRole, TestApp.participantRole)
     ])
     func indistinguishableRealmsOrRolesAreRefusedAtConfiguration(
         researcherRealm: String, participantRealm: String, researcherRole: String, participantRole: String
@@ -200,6 +203,34 @@ struct RealmSeparationTests {
         (distinct.researcherRealm, distinct.participantRealm) = ("trove-researchers", "trove")
         (distinct.researcherRole, distinct.participantRole) = (TestApp.researcherRole, TestApp.participantRole)
         #expect(throws: Never.self) { try distinct.tokenPolicy }
+    }
+
+    @Test
+    func queuedWorkHonorsTheRolesOfTheResearcherRealmLikeItsTokens() async throws {
+        let identity = StudyExportWorkerLoop.Identity(
+            researcherRole: TestApp.researcherRole,
+            participantRole: TestApp.participantRole,
+            clientPolicy: .production,
+            auditConfiguration: try .init(applicationRevision: nil)
+        )
+        let authority = GrantorAuthorityProvider { actor in
+            .init(
+                issuer: actor.issuer,
+                subject: actor.subject,
+                enabled: true,
+                roles: [TestApp.researcherRole, TestApp.participantRole],
+                groups: ["/Test Group/admin"]
+            )
+        }
+        let context = try await identity.resolve(
+            requester: .init(issuer: TestApp.researcherIssuer, subject: "requester"), clientID: "trove-web", using: authority
+        )
+        #expect(context.roles == [TestApp.researcherRole])
+        await #expect {
+            try await identity.resolve(
+                requester: .init(issuer: TestApp.participantIssuer, subject: "requester"), clientID: "trove-app", using: authority
+            )
+        } throws: { ($0 as? ServerError)?.status == .forbidden }
     }
 
     @Test
