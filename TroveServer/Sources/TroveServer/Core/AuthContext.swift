@@ -26,6 +26,13 @@ struct AuthContext: Sendable {
         }
     }
 
+    /// Access to one study in addition to the team role.
+    enum StudyGrant: String, Sendable, CaseIterable {
+        case dataReader = "data-reader"
+        case auditReader = "audit-reader"
+        case principalInvestigator = "principal-investigator"
+    }
+
     @TaskLocal static var current: AuthContext?
 
     let issuer: String
@@ -188,6 +195,20 @@ struct AuthContext: Sendable {
               hasExactGroupPath(groupName: groupName, suffix: "data-reader") else {
             throw ServerError.forbidden
         }
+    }
+
+    /// The grants that the checks of this context honor on the studies of a team.
+    /// Group paths of the token apply to every study of the team.
+    func studyGrants(groupName: String) -> Set<StudyGrant> {
+        guard let role = groupMemberships[groupName] else {
+            return []
+        }
+        var grants: Set<StudyGrant> = []
+        if dataReaderGroups.contains(groupName) { grants.insert(.dataReader) }
+        if role == .admin, auditReaderGroups.contains(groupName) { grants.insert(.auditReader) }
+        // Exports compare the principal investigator path by its exact bytes.
+        if isExactPrincipalInvestigator(groupName: groupName) { grants.insert(.principalInvestigator) }
+        return grants
     }
 
     func checkDataAccess(groupName: String) throws {

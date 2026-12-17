@@ -6656,7 +6656,7 @@ extension Components {
         ///
         /// - Remark: Generated from `#/components/schemas/SampleTypesCollection`.
         public typealias SampleTypesCollection = [GroveHealthKit.SampleTypeProxy]
-        /// Group synced from Keycloak. Name is unique.
+        /// Group synced from Keycloak, with the caller's role. Name is unique.
         ///
         /// - Remark: Generated from `#/components/schemas/GroupResponse`.
         public struct GroupResponse: Codable, Hashable, Sendable {
@@ -6672,26 +6672,47 @@ extension Components {
             ///
             /// - Remark: Generated from `#/components/schemas/GroupResponse/icon`.
             public var icon: Swift.String
+            /// - Remark: Generated from `#/components/schemas/GroupResponse/role`.
+            public var role: Components.Schemas.TeamRole
             /// Creates a new `GroupResponse`.
             ///
             /// - Parameters:
             ///   - id: Keycloak group ID
             ///   - name: Unique group name (matches Keycloak group name)
             ///   - icon: Icon identifier (e.g. SF Symbol name, stored as Keycloak group attribute)
+            ///   - role:
             public init(
                 id: Swift.String,
                 name: Swift.String,
-                icon: Swift.String
+                icon: Swift.String,
+                role: Components.Schemas.TeamRole
             ) {
                 self.id = id
                 self.name = name
                 self.icon = icon
+                self.role = role
             }
             public enum CodingKeys: String, CodingKey {
                 case id
                 case name
                 case icon
+                case role
             }
+        }
+        /// The caller's role in a group. `admin` administers the group and its studies; `researcher` works on its studies. Neither role grants access to collected data or audit records; see StudyGrant.
+        ///
+        /// - Remark: Generated from `#/components/schemas/TeamRole`.
+        @frozen public enum TeamRole: String, Codable, Hashable, Sendable, CaseIterable {
+            case admin = "admin"
+            case researcher = "researcher"
+        }
+        /// Access to one study in addition to the caller's role in its group. `data-reader` reads the data collected in the study, and `audit-reader` reads the study's audit record. `principal-investigator` names the study's principal investigator; creating an export of the study also requires `data-reader`.
+        ///
+        /// - Remark: Generated from `#/components/schemas/StudyGrant`.
+        @frozen public enum StudyGrant: String, Codable, Hashable, Sendable, CaseIterable {
+            case dataReader = "data-reader"
+            case auditReader = "audit-reader"
+            case principalInvestigator = "principal-investigator"
         }
         /// Study detail fields in one language. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
         ///
@@ -7301,21 +7322,29 @@ extension Components {
             ///
             /// - Remark: Generated from `#/components/schemas/StudyListItem/title`.
             public var title: Swift.String
+            /// The caller's grants on this study.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyListItem/grants`.
+            public var grants: [Components.Schemas.StudyGrant]
             /// Creates a new `StudyListItem`.
             ///
             /// - Parameters:
             ///   - id:
             ///   - title: Study title in the details' source language
+            ///   - grants: The caller's grants on this study.
             public init(
                 id: Swift.String,
-                title: Swift.String
+                title: Swift.String,
+                grants: [Components.Schemas.StudyGrant]
             ) {
                 self.id = id
                 self.title = title
+                self.grants = grants
             }
             public enum CodingKeys: String, CodingKey {
                 case id
                 case title
+                case grants
             }
         }
         /// Request body for creating a new study

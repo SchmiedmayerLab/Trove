@@ -35,7 +35,7 @@ extension Controller {
     ) async throws -> Operations.GetGroupsGroupIdStudies.Output {
         let groupId = try input.path.groupId.requireId()
         let studies = try await studyService.listStudies(groupId: groupId)
-        return .ok(.init(body: .json(try studies.map { try .init($0) })))
+        return .ok(.init(body: .json(try studies.map { try .init($0.study, grants: $0.grants) })))
     }
 
     func patchStudiesStudyId(_ input: Operations.PatchStudiesStudyId.Input) async throws -> Operations.PatchStudiesStudyId.Output {

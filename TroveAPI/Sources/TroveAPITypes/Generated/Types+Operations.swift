@@ -356,7 +356,9 @@ public enum Operations {
             }
         }
     }
-    /// List all groups (synced from Keycloak)
+    /// List the caller's groups
+    ///
+    /// Lists the groups the caller belongs to, with the caller's role in each.
     ///
     /// - Remark: HTTP `GET /groups`.
     /// - Remark: Generated from `#/paths//groups/get`.
@@ -412,7 +414,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// List of groups
+            /// The caller's groups
             ///
             /// - Remark: Generated from `#/paths//groups/get/responses/200`.
             ///
@@ -615,7 +617,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// The group
+            /// The group, with the caller's role
             ///
             /// - Remark: Generated from `#/paths//groups/{groupId}/get/responses/200`.
             ///
@@ -841,7 +843,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// List of studies with ID and title
+            /// List of studies with ID, title and the caller's study grants
             ///
             /// - Remark: Generated from `#/paths//groups/{groupId}/studies/get/responses/200`.
             ///
