@@ -11,7 +11,8 @@ import Foundation
 import SQLKit
 
 
-/// Locks of teams for writers. A writer locks the team row before it reads or changes the team's memberships.
+/// Locks of teams for writers. A writer locks the team row first, then invitation rows, then membership rows, then
+/// study grant rows.
 enum TeamRows {
     /// Locks the team row for the rest of the transaction; nil when the team does not exist.
     static func lock(_ id: UUID, on transaction: any Database) async throws -> Group? {
@@ -34,6 +35,21 @@ enum TeamRows {
         if sql.dialect.name != "sqlite" {
             try await sql.raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").run()
         }
+    }
+
+    /// The database's current time, but not earlier than `column` of the row, so that a change never precedes the row
+    /// it changes when clocks of replicas or connections differ.
+    static func now(notBefore column: String, on sql: any SQLDatabase) -> SQLQueryString {
+        if sql.dialect.name == "sqlite" {
+            // Fluent stores SQLite dates as seconds since 1970.
+            return "max((julianday('now') - 2440587.5) * 86400.0, \(unsafeRaw: column))"
+        }
+        return "GREATEST(clock_timestamp(), \(unsafeRaw: column))"
+    }
+
+    /// The database's current time.
+    static func now(on sql: any SQLDatabase) -> SQLQueryString {
+        sql.dialect.name == "sqlite" ? "((julianday('now') - 2440587.5) * 86400.0)" : "clock_timestamp()"
     }
 
     /// Fails closed when a PostgreSQL transaction would read a snapshot older than the locks it holds.

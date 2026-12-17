@@ -45,6 +45,8 @@ extension Components {
         public typealias DraftIfMatch = Swift.String
         /// - Remark: Generated from `#/components/parameters/GroupId`.
         public typealias GroupId = Swift.String
+        /// - Remark: Generated from `#/components/parameters/MembershipId`.
+        public typealias MembershipId = Swift.String
         /// - Remark: Generated from `#/components/parameters/StudyId`.
         public typealias StudyId = Swift.String
         /// - Remark: Generated from `#/components/parameters/ComponentId`.

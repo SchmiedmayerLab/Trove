@@ -25,6 +25,15 @@ extension TeamFixtures {
         let version: String?
     }
 
+    /// A study access audit event as stored.
+    struct StudyAuditRow: Equatable, Sendable {
+        let action: String
+        let actor: String
+        let study: UUID
+        let target: UUID
+        let version: String?
+    }
+
     static let platformAdminRole = "trove-platform-admin"
     /// The subject that the live read confirms as platform administrator.
     static let platformAdministrator = "platform-administrator"
@@ -91,6 +100,67 @@ extension TeamFixtures {
             delegationID: delegationID,
             tokenExpiresAt: expiry
         )
+    }
+
+    /// The ID of the subject's active membership in the team.
+    static func membership(of subject: String, in group: UUID, on database: any Database) async throws -> UUID {
+        guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        guard let row = try await sql.raw("""
+            SELECT id FROM team_memberships
+            WHERE group_id = \(bind: group) AND member_issuer = \(bind: TestApp.researcherIssuer) AND member_subject = \(bind: subject)
+                AND removed_at IS NULL
+            """)
+            .first() else {
+            throw ServerError.notFound(resource: "Team member", identifier: subject)
+        }
+        return try row.decode(column: "id", as: UUID.self)
+    }
+
+    /// Records the subject's identity as a sign-in would, and invites that identity and `other` to the team.
+    /// Returns the ID of the invitation for the subject.
+    @discardableResult
+    static func invite(_ subject: String, identity: String, to group: UUID, on database: any Database) async throws -> UUID {
+        guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        let now = Date()
+        try await sql.raw("""
+            INSERT INTO researcher_identities (issuer, subject, identity_kind, identity, first_seen_at, last_seen_at)
+            VALUES (\(bind: TestApp.researcherIssuer), \(bind: subject), 'account', \(bind: identity), \(bind: now), \(bind: now))
+            """)
+            .run()
+        var invitation = UUID()
+        for invitee in [identity, "other-\(identity)"] {
+            let id = UUID()
+            if invitee == identity {
+                invitation = id
+            }
+            try await sql.raw("""
+                INSERT INTO team_invitations (id, group_id, identity_kind, identity, role, created_by_issuer, created_by_subject,
+                    created_at, expires_at)
+                VALUES (\(bind: id), \(bind: group), 'account', \(bind: invitee), 'admin', \(bind: TestApp.researcherIssuer), 'inviter',
+                    \(bind: now), \(bind: now.addingTimeInterval(86_400)))
+                """)
+                .run()
+        }
+        return invitation
+    }
+
+    /// The study audit events, in the order they were written.
+    static func studyAuditRows(on database: any Database) async throws -> [StudyAuditRow] {
+        guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        return try await sql.raw("""
+            SELECT action, actor_subject, study_id, target_id, target_version FROM audit_events
+            WHERE action LIKE 'study.access.%' ORDER BY occurred_at, id
+            """)
+            .all()
+            .map { row in
+                StudyAuditRow(
+                    action: try row.decode(column: "action", as: String.self),
+                    actor: try row.decode(column: "actor_subject", as: String.self),
+                    study: try row.decode(column: "study_id", as: UUID.self),
+                    target: try row.decode(column: "target_id", as: UUID.self),
+                    version: try row.decode(column: "target_version", as: String?.self)
+                )
+            }
     }
 
     /// The team audit events, in the order they were written.

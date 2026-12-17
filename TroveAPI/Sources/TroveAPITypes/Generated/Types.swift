@@ -56,6 +56,27 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `PATCH /groups/{groupId}`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/patch(updateTeam)`.
     func updateTeam(_ input: Operations.UpdateTeam.Input) async throws -> Operations.UpdateTeam.Output
+    /// List the active members of a team
+    ///
+    /// Requires an administrator of the team or a platform administrator; others receive 403 before any member is read. Lists active memberships in ascending order of the time they were added, with the person as recorded at the member's last sign-in.
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/members`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/members/get(listTeamMembers)`.
+    func listTeamMembers(_ input: Operations.ListTeamMembers.Input) async throws -> Operations.ListTeamMembers.Output
+    /// Change the role of a team member
+    ///
+    /// Requires an administrator of the team or a platform administrator. The member's next request uses the new role. A team keeps at least one administrator: demoting its last active administrator returns 409, also for a platform administrator, who restores a team without an administrator by promoting a member. Setting the current role changes nothing. A removed membership returns 409. Writes the audit event `team.member.role.changed`.
+    ///
+    /// - Remark: HTTP `PATCH /groups/{groupId}/members/{membershipId}`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/patch(setTeamMemberRole)`.
+    func setTeamMemberRole(_ input: Operations.SetTeamMemberRole.Input) async throws -> Operations.SetTeamMemberRole.Output
+    /// Remove a team member
+    ///
+    /// Requires an administrator of the team or a platform administrator. The member's next request no longer has the membership. In the same transaction the membership's study grants are revoked, each with the audit event `study.access.revoked` in its study, and the team's pending invitations for the identity recorded at the member's last sign-in are revoked with `team.invitation.revoked`. Removing the last active administrator returns 409 under the same rule as a role change. Writes the audit event `team.member.removed`. A retry returns the original removal.
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/members/{membershipId}/remove`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/remove/post(removeTeamMember)`.
+    func removeTeamMember(_ input: Operations.RemoveTeamMember.Input) async throws -> Operations.RemoveTeamMember.Output
     /// List all studies in a group
     ///
     /// - Remark: HTTP `GET /groups/{groupId}/studies`.
@@ -97,6 +118,27 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /studies/{studyId}/lifecycle-transitions`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/lifecycle-transitions/post(transitionStudyLifecycle)`.
     func transitionStudyLifecycle(_ input: Operations.TransitionStudyLifecycle.Input) async throws -> Operations.TransitionStudyLifecycle.Output
+    /// List the active access grants of a study
+    ///
+    /// Requires an administrator of the study's team or the study's principal investigator. The platform administrator role grants no access here.
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/access-grants`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/get(listStudyAccessGrants)`.
+    func listStudyAccessGrants(_ input: Operations.ListStudyAccessGrants.Input) async throws -> Operations.ListStudyAccessGrants.Output
+    /// Grant study access to a member of the study's team
+    ///
+    /// An administrator of the study's team grants `data-reader`, `audit-reader` and `principal-investigator`. The study's principal investigator grants `data-reader` and `audit-reader`. Both may grant to themselves. The membership must be an active membership of the study's team; a removed membership returns 409. A study has one principal investigator: naming another revokes the current grant in the same transaction. Writes `study.access.granted`, and `study.access.revoked` for a replaced principal investigator, in the study's scope. Returns 200 with the existing grant when the member already holds it.
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/access-grants`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/post(grantStudyAccess)`.
+    func grantStudyAccess(_ input: Operations.GrantStudyAccess.Input) async throws -> Operations.GrantStudyAccess.Output
+    /// Revoke a study access grant
+    ///
+    /// An administrator of the study's team revokes every grant; the study's principal investigator revokes `data-reader` and `audit-reader`. The member's next request no longer has the grant. Writes `study.access.revoked` in the study's scope. A retry returns the original revocation.
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/access-grants/{accessGrantId}/revoke`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/{accessGrantId}/revoke/post(revokeStudyAccess)`.
+    func revokeStudyAccess(_ input: Operations.RevokeStudyAccess.Input) async throws -> Operations.RevokeStudyAccess.Output
     /// List a bounded page of visible study grants
     ///
     /// Administrators can inspect all study grants; other researchers can inspect only their own.
@@ -987,6 +1029,55 @@ extension APIProtocol {
             body: body
         ))
     }
+    /// List the active members of a team
+    ///
+    /// Requires an administrator of the team or a platform administrator; others receive 403 before any member is read. Lists active memberships in ascending order of the time they were added, with the person as recorded at the member's last sign-in.
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/members`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/members/get(listTeamMembers)`.
+    public func listTeamMembers(
+        path: Operations.ListTeamMembers.Input.Path,
+        query: Operations.ListTeamMembers.Input.Query = .init(),
+        headers: Operations.ListTeamMembers.Input.Headers = .init()
+    ) async throws -> Operations.ListTeamMembers.Output {
+        try await listTeamMembers(Operations.ListTeamMembers.Input(
+            path: path,
+            query: query,
+            headers: headers
+        ))
+    }
+    /// Change the role of a team member
+    ///
+    /// Requires an administrator of the team or a platform administrator. The member's next request uses the new role. A team keeps at least one administrator: demoting its last active administrator returns 409, also for a platform administrator, who restores a team without an administrator by promoting a member. Setting the current role changes nothing. A removed membership returns 409. Writes the audit event `team.member.role.changed`.
+    ///
+    /// - Remark: HTTP `PATCH /groups/{groupId}/members/{membershipId}`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/patch(setTeamMemberRole)`.
+    public func setTeamMemberRole(
+        path: Operations.SetTeamMemberRole.Input.Path,
+        headers: Operations.SetTeamMemberRole.Input.Headers = .init(),
+        body: Operations.SetTeamMemberRole.Input.Body
+    ) async throws -> Operations.SetTeamMemberRole.Output {
+        try await setTeamMemberRole(Operations.SetTeamMemberRole.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Remove a team member
+    ///
+    /// Requires an administrator of the team or a platform administrator. The member's next request no longer has the membership. In the same transaction the membership's study grants are revoked, each with the audit event `study.access.revoked` in its study, and the team's pending invitations for the identity recorded at the member's last sign-in are revoked with `team.invitation.revoked`. Removing the last active administrator returns 409 under the same rule as a role change. Writes the audit event `team.member.removed`. A retry returns the original removal.
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/members/{membershipId}/remove`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/remove/post(removeTeamMember)`.
+    public func removeTeamMember(
+        path: Operations.RemoveTeamMember.Input.Path,
+        headers: Operations.RemoveTeamMember.Input.Headers = .init()
+    ) async throws -> Operations.RemoveTeamMember.Output {
+        try await removeTeamMember(Operations.RemoveTeamMember.Input(
+            path: path,
+            headers: headers
+        ))
+    }
     /// List all studies in a group
     ///
     /// - Remark: HTTP `GET /groups/{groupId}/studies`.
@@ -1090,6 +1181,53 @@ extension APIProtocol {
             path: path,
             headers: headers,
             body: body
+        ))
+    }
+    /// List the active access grants of a study
+    ///
+    /// Requires an administrator of the study's team or the study's principal investigator. The platform administrator role grants no access here.
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/access-grants`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/get(listStudyAccessGrants)`.
+    public func listStudyAccessGrants(
+        path: Operations.ListStudyAccessGrants.Input.Path,
+        headers: Operations.ListStudyAccessGrants.Input.Headers = .init()
+    ) async throws -> Operations.ListStudyAccessGrants.Output {
+        try await listStudyAccessGrants(Operations.ListStudyAccessGrants.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// Grant study access to a member of the study's team
+    ///
+    /// An administrator of the study's team grants `data-reader`, `audit-reader` and `principal-investigator`. The study's principal investigator grants `data-reader` and `audit-reader`. Both may grant to themselves. The membership must be an active membership of the study's team; a removed membership returns 409. A study has one principal investigator: naming another revokes the current grant in the same transaction. Writes `study.access.granted`, and `study.access.revoked` for a replaced principal investigator, in the study's scope. Returns 200 with the existing grant when the member already holds it.
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/access-grants`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/post(grantStudyAccess)`.
+    public func grantStudyAccess(
+        path: Operations.GrantStudyAccess.Input.Path,
+        headers: Operations.GrantStudyAccess.Input.Headers = .init(),
+        body: Operations.GrantStudyAccess.Input.Body
+    ) async throws -> Operations.GrantStudyAccess.Output {
+        try await grantStudyAccess(Operations.GrantStudyAccess.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// Revoke a study access grant
+    ///
+    /// An administrator of the study's team revokes every grant; the study's principal investigator revokes `data-reader` and `audit-reader`. The member's next request no longer has the grant. Writes `study.access.revoked` in the study's scope. A retry returns the original revocation.
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/access-grants/{accessGrantId}/revoke`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/{accessGrantId}/revoke/post(revokeStudyAccess)`.
+    public func revokeStudyAccess(
+        path: Operations.RevokeStudyAccess.Input.Path,
+        headers: Operations.RevokeStudyAccess.Input.Headers = .init()
+    ) async throws -> Operations.RevokeStudyAccess.Output {
+        try await revokeStudyAccess(Operations.RevokeStudyAccess.Input(
+            path: path,
+            headers: headers
         ))
     }
     /// List a bounded page of visible study grants

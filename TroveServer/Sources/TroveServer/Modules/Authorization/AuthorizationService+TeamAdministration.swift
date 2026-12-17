@@ -64,15 +64,18 @@ extension AuthorizationService {
         return .init(groupID: groupID, basis: .platform(platform), context: context, preparedAt: preparedAt)
     }
 
-    /// Locks the team row and confirms the prepared access on the transaction. Must run first in the transaction,
-    /// which it sets to read committed on PostgreSQL.
+    /// Locks the team row, or with `lock` false only reads it, and confirms the prepared access on the transaction.
+    /// Must run first in the transaction, which it sets to read committed on PostgreSQL.
     ///
     /// A team administrator needs the `admin` membership read on the transaction after the lock, so a removal or
     /// demotion that committed first is seen. A platform administrator's prepared access must still be fresh.
-    func authorizeTeamAdministration(_ access: TeamAdministrationAccess, on transaction: any Database) async throws -> TeamAdministration {
+    func authorizeTeamAdministration(
+        _ access: TeamAdministrationAccess, on transaction: any Database, lock: Bool = true
+    ) async throws -> TeamAdministration {
         guard transaction.inTransaction else { throw AuditError.transactionRequired }
         try await TeamRows.useReadCommitted(on: transaction)
-        guard let group = try await TeamRows.lock(access.groupID, on: transaction) else {
+        let found = lock ? try await TeamRows.lock(access.groupID, on: transaction) : try await Group.find(access.groupID, on: transaction)
+        guard let group = found else {
             throw ServerError.notFound(resource: "Team", identifier: access.groupID.uuidString)
         }
         let now = Date()
