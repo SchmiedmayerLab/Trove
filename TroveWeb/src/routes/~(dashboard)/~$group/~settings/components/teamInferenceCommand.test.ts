@@ -40,7 +40,7 @@ const connection = {
 const pinned = { id: id(5), label: "Assigned key", versionId: id(6) };
 const active = { ...pinned, versionId: id(7) };
 const signal = () => new AbortController().signal;
-const metadata = { id: group, name: "Lab", icon: "test" };
+const metadata = { id: group, name: "Lab", icon: "test", role: "admin" };
 const listen = (...responses: Response[]) => {
   const fetch = vi.fn<(request: Request) => Promise<Response>>();
   for (const response of responses) fetch.mockResolvedValueOnce(response);
@@ -180,28 +180,16 @@ describe("credentialless team connection setup", () => {
 });
 
 describe("team route and credential contract", () => {
-  it("does not use another team's admin role or a platform role to authorize the route inventory", async () => {
-    const fetch = listen(json(metadata), json(metadata), json(metadata));
-    await expect(
-      readTeamInferenceRoutes(
-        group,
-        { Lab: "researcher", Other: "admin" },
-        signal(),
-      ),
-    ).resolves.toBeNull();
-    await expect(
-      readTeamInferenceRoutes(group, {}, signal()),
-    ).resolves.toBeNull();
-    await expect(
-      readTeamInferenceRoutes(id(99), { Lab: "admin" }, signal()),
-    ).resolves.toBeNull();
+  it("reads the route inventory only for an administrator of the requested team", async () => {
+    const fetch = listen(
+      json({ ...metadata, role: "researcher" }),
+      json(metadata),
+    );
+    await expect(readTeamInferenceRoutes(group, signal())).resolves.toBeNull();
+    await expect(readTeamInferenceRoutes(id(99), signal())).resolves.toBeNull();
     expect(
       fetch.mock.calls.map(([request]) => new URL(request.url).pathname),
-    ).toEqual([
-      `/api/v0/groups/${group}`,
-      `/api/v0/groups/${group}`,
-      `/api/v0/groups/${id(99)}`,
-    ]);
+    ).toEqual([`/api/v0/groups/${group}`, `/api/v0/groups/${id(99)}`]);
   });
 
   it("returns only the exact team's authorized route inventory", async () => {
@@ -214,9 +202,10 @@ describe("team route and credential contract", () => {
       },
     };
     const fetch = listen(json(metadata), json([eligible]));
-    await expect(
-      readTeamInferenceRoutes(group, { Lab: "admin" }, signal()),
-    ).resolves.toEqual({ teamName: "Lab", routes: [eligible] });
+    await expect(readTeamInferenceRoutes(group, signal())).resolves.toEqual({
+      teamName: "Lab",
+      routes: [eligible],
+    });
     expect(fetch.mock.calls[1]?.[0]).toMatchObject({
       cache: "no-store",
       method: "GET",
@@ -240,25 +229,27 @@ describe("team route and credential contract", () => {
         },
       ]),
     );
-    await expect(
-      readTeamInferenceRoutes(group, { Lab: "admin" }, signal()),
-    ).resolves.toEqual({ teamName: "Lab", routes: null });
+    await expect(readTeamInferenceRoutes(group, signal())).resolves.toEqual({
+      teamName: "Lab",
+      routes: null,
+    });
   });
 
   it.each([403, 503])(
     "keeps verified team metadata after inventory returns %i",
     async (status) => {
       listen(json(metadata), json({}, { status }));
-      await expect(
-        readTeamInferenceRoutes(group, { Lab: "admin" }, signal()),
-      ).resolves.toEqual({ teamName: "Lab", routes: null });
+      await expect(readTeamInferenceRoutes(group, signal())).resolves.toEqual({
+        teamName: "Lab",
+        routes: null,
+      });
     },
   );
 
   it("propagates denial of team metadata before reading inventory", async () => {
     const fetch = listen(json({}, { status: 403 }));
     await expect(
-      readTeamInferenceRoutes(group, { Lab: "admin" }, signal()),
+      readTeamInferenceRoutes(group, signal()),
     ).rejects.toMatchObject({ status: 403 });
     expect(fetch).toHaveBeenCalledTimes(1);
   });

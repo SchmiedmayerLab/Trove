@@ -22,7 +22,6 @@ import { queryClient } from "../queryClient";
 import { getKeycloak, initKeycloak } from "./keycloak";
 import { bindKeycloakSession, type AuthUser } from "./keycloakSession";
 
-export type { GroupRole } from "./groupMemberships";
 export type { AuthUser } from "./keycloakSession";
 
 interface AuthContextValue {

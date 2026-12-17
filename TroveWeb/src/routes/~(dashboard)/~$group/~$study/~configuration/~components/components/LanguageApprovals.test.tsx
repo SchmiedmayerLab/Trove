@@ -7,11 +7,10 @@ import type { QuestionnaireComponentResponse } from "@/lib/api/generated/types.g
 import { LanguageApprovals } from "./LanguageApprovals";
 
 const session = vi.hoisted(() => ({ role: "researcher", study: "study" }));
-vi.mock("@/lib/auth/AuthProvider", () => ({
-  useAuth: () => ({ user: { groupMemberships: { Lab: session.role } } }),
-}));
 vi.mock("@/lib/queries/group", () => ({
-  groupRetrieveQueryOptions: () => ({ data: { name: "Lab", id: "group" } }),
+  groupRetrieveQueryOptions: () => ({
+    data: { name: "Lab", id: "group", role: session.role },
+  }),
 }));
 vi.mock("@/lib/queries/study", () => ({
   studyListQueryOptions: () => ({ data: [{ id: session.study }] }),

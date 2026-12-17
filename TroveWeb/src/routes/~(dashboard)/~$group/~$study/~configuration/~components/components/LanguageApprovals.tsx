@@ -4,7 +4,6 @@
 import { Button } from "@schmiedmayerlab/grove-design-system";
 import { useQuery } from "@tanstack/react-query";
 import type { QuestionnaireComponentResponse } from "@/lib/api/generated/types.gen";
-import { useAuth } from "@/lib/auth/AuthProvider";
 import { useApproveLanguage, useRevokeLanguage } from "@/lib/queries/component";
 import { groupRetrieveQueryOptions } from "@/lib/queries/group";
 import { studyListQueryOptions } from "@/lib/queries/study";
@@ -20,12 +19,11 @@ export const LanguageApprovals = ({
   component: QuestionnaireComponentResponse;
   dirty: boolean;
 }) => {
-  const { user } = useAuth();
   const { data: group } = useQuery(groupRetrieveQueryOptions({ groupId }));
   const { data: studies } = useQuery(studyListQueryOptions({ groupId }));
   const administrator =
     group?.id === groupId &&
-    user?.groupMemberships[group.name] === "admin" &&
+    group.role === "admin" &&
     studies?.some((study) => study.id === studyId);
   const approve = useApproveLanguage();
   const revoke = useRevokeLanguage();
