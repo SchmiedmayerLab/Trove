@@ -43,9 +43,16 @@ extension TeamFixtures {
     /// An application with the live account read and the platform administrator role.
     static func withApp(
         platformAdministration: PlatformAdministrationStandIn? = platform,
+        repeatableReadDefault: Bool = false,
         _ body: @escaping @Sendable (Application) async throws -> Void
     ) async throws {
-        try await TestApp.withApp(token: .none, grantorAuthority: liveAccounts, platformAdministration: platformAdministration) { app, _ in
+        try await TestApp.withApp(
+            token: .none,
+            grantorAuthority: liveAccounts,
+            platformAdministration: platformAdministration,
+            repeatableReadDefault: repeatableReadDefault,
+            postgresConnectionsPerEventLoop: 2
+        ) { app, _ in
             try await body(app)
         }
     }

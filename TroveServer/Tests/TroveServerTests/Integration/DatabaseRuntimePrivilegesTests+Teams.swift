@@ -109,6 +109,36 @@ extension DatabaseRuntimePrivilegesTests {
     }
 
     @Test
+    func runtimeCreatesAndRenamesTeams() async throws {
+        try await Self.withRuntime { fixture in
+            let app = fixture.runtimeApp
+            try await configureServices(
+                for: app,
+                storageProvider: InMemoryObjectStorageProvider(),
+                validator: FHIRValidationClient(application: app),
+                sourceKeyring: TestApp.sourceKeyring(),
+                grantorAuthority: TeamFixtures.liveAccounts,
+                platformAdministration: TeamFixtures.platform
+            )
+            let groups = app.grove[GroupService.self]
+            let context = TeamFixtures.context(TeamFixtures.platformAdministrator, roles: [TeamFixtures.platformAdminRole])
+            let team = try await AuthContext.$current.withValue(context) {
+                let created = try await groups.createTeam(name: "Runtime Lab", icon: nil)
+                return try await groups.updateTeam(id: created.requireId(), name: "Renamed Lab", icon: "flask-conical")
+            }
+            let id = try team.requireId()
+            let stored = try #require(try await Group.find(id, on: fixture.operatorDatabase))
+            #expect(stored.name == "Renamed Lab")
+            #expect(stored.icon == "flask-conical")
+            let actor = TeamFixtures.platformAdministrator
+            #expect(try await TeamFixtures.auditRows(on: fixture.operatorDatabase) == [
+                .init(action: "team.created", actor: actor, group: id, target: id, version: nil),
+                .init(action: "team.settings.changed", actor: actor, group: id, target: id, version: "name,icon")
+            ])
+        }
+    }
+
+    @Test
     func runtimeDeletesADraftStudyWithItsGrants() async throws {
         try await Self.withRuntime { fixture in
             let sql = try #require(fixture.database as? any SQLDatabase)
