@@ -1,39 +1,27 @@
 {
-  "realm": "trove",
+  "realm": "trove-researchers",
   "enabled": true,
   "ssoSessionIdleTimeout": 86400,
   "ssoSessionMaxLifespan": 86400,
   "accessTokenLifespan": 300,
   "accessTokenLifespanForImplicitFlow": 300,
-  "registrationAllowed": true,
-  "registrationEmailAsUsername": true,
+  "registrationAllowed": false,
   "rememberMe": true,
   "verifyEmail": true,
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,
-  "resetPasswordAllowed": true,
+  "resetPasswordAllowed": false,
   "editUsernameAllowed": false,
   "bruteForceProtected": true,
+  "browserFlow": "$(env:RESEARCHER_SIGN_IN_FLOW:-browser)",
   "groups": [
     { "name": "ArgoCDAdmins", "subGroups": [] }
   ],
   "roles": {
     "realm": [
       {
-        "name": "default-roles-trove",
-        "description": "Composite role for default realm roles",
-        "composite": true,
-        "composites": { "realm": ["trove-participant"] },
-        "clientRole": false
-      },
-      {
         "name": "trove-researcher",
         "description": "Researchers authorized to manage studies",
-        "clientRole": false
-      },
-      {
-        "name": "trove-participant",
-        "description": "Participants in Trove studies via mobile app",
         "clientRole": false
       },
       {
@@ -47,13 +35,6 @@
         "clientRole": false
       }
     ]
-  },
-  "defaultRole": {
-    "name": "default-roles-trove",
-    "description": "Composite role for default realm roles",
-    "composite": true,
-    "composites": { "realm": ["trove-participant"] },
-    "clientRole": false
   },
   "clientScopes": [
     {
@@ -73,20 +54,6 @@
             "included.custom.audience": "trove-api",
             "access.token.claim": "true",
             "id.token.claim": "false"
-          }
-        },
-        {
-          "name": "identity provider",
-          "protocol": "openid-connect",
-          "protocolMapper": "oidc-usersessionmodel-note-mapper",
-          "config": {
-            "user.session.note": "identity_provider",
-            "claim.name": "identity_provider",
-            "jsonType.label": "String",
-            "access.token.claim": "true",
-            "id.token.claim": "false",
-            "userinfo.token.claim": "false",
-            "introspection.token.claim": "true"
           }
         }
       ]
@@ -165,7 +132,6 @@
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
       "attributes": { "pkce.code.challenge.method": "S256", "access.token.lifespan": "300" },
-      "authenticationFlowBindingOverrides": { "browser": "$(env:RESEARCHER_SIGN_IN_FLOW:-)" },
       "redirectUris": ["http://127.0.0.1:8765/oauth/callback"],
       "webOrigins": [],
       "defaultClientScopes": ["profile", "email", "groups", "trove-api"],
@@ -181,7 +147,6 @@
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
       "attributes": { "pkce.code.challenge.method": "S256", "access.token.lifespan": "300" },
-      "authenticationFlowBindingOverrides": { "browser": "$(env:RESEARCHER_SIGN_IN_FLOW:-)" },
       "redirectUris": ["http://127.0.0.1:8765/oauth/callback"],
       "webOrigins": [],
       "defaultClientScopes": ["profile", "email", "groups", "trove-api"],
@@ -210,7 +175,6 @@
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
       "attributes": { "pkce.code.challenge.method": "S256" },
-      "authenticationFlowBindingOverrides": { "browser": "$(env:RESEARCHER_SIGN_IN_FLOW:-)" },
       "redirectUris": ["$(env:WEB_URL)/*"],
       "webOrigins": ["$(env:WEB_URL)"],
       "protocol": "openid-connect",
@@ -245,34 +209,7 @@
       "protocol": "openid-connect",
       "defaultClientScopes": ["web-origins", "acr", "profile", "email", "groups", "kc-admin-api"],
       "optionalClientScopes": ["address", "microprofile-jwt", "offline_access", "phone"]
-    },
-    {
-      "clientId": "trove-app",
-      "name": "Trove Mobile App",
-      "enabled": true,
-      "publicClient": true,
-      "fullScopeAllowed": $(env:PARTICIPANT_APP_FULL_SCOPE:-true),
-      "redirectUris": ["trove://callback"],
-      "webOrigins": [],
-      "protocol": "openid-connect",
-      "directAccessGrantsEnabled": false,
-      "serviceAccountsEnabled": false,
-      "standardFlowEnabled": true,
-      "defaultClientScopes": ["web-origins", "acr", "profile", "email", "groups", "trove-api"],
-      "optionalClientScopes": ["address", "microprofile-jwt", "offline_access", "phone"]
     }
-  ],
-  "requiredActions": [
-    {
-      "alias": "idp_link",
-      "name": "Linking Identity Provider",
-      "providerId": "idp_link",
-      "enabled": false,
-      "defaultAction": false
-    }
-  ],
-  "scopeMappings": [
-    { "client": "trove-app", "roles": ["trove-participant"] }
   ],
   "authenticationFlows": $(env:AUTHENTICATION_FLOWS:-[]),
   "authenticatorConfig": $(env:AUTHENTICATOR_CONFIG:-[]),

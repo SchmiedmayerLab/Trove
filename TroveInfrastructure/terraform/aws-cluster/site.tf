@@ -46,17 +46,10 @@ locals {
     keyring_secret                    = local.infrastructure.source_identity_keyring_secret
     infrastructure_components         = jsonencode(local.configured ? ["../components/identity-provider"] : [])
     identity_provider_settings        = jsonencode(local.identity_provider_settings)
-    server_settings = jsonencode(local.configured ? {
-      INFERENCE_PLATFORM_ADMIN_ROLE = local.platform_admin_role
-      KEYCLOAK_IDENTITY_PROVIDER    = local.identity_provider.alias
-    } : {})
-    # The dashboard accepts only sessions of the identity provider.
-    web_settings            = jsonencode(local.configured ? { VITE_KEYCLOAK_IDENTITY_PROVIDER = local.identity_provider.alias } : {})
-    identity_provider_alias = jsonencode(local.configured ? local.identity_provider.alias : "")
   }
 
   # Built here with jsonencode from validated variables; JSON on one line is valid YAML.
-  encoded_site_values = ["infrastructure_components", "identity_provider_settings", "server_settings", "web_settings", "identity_provider_alias"]
+  encoded_site_values = ["infrastructure_components", "identity_provider_settings"]
 
   # Known at plan time, so a plan shows the changed patches. A value with
   # characters that break the YAML yields null here; the root depends on the

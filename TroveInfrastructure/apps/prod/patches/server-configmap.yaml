@@ -13,7 +13,8 @@ metadata:
   namespace: trove
 data:
   KEYCLOAK_URL: https://console.troveplatform.org/auth
-  KEYCLOAK_ISSUER: https://console.troveplatform.org/auth/realms/trove
+  KEYCLOAK_RESEARCHER_ISSUER: https://console.troveplatform.org/auth/realms/trove-researchers
+  KEYCLOAK_PARTICIPANT_ISSUER: https://console.troveplatform.org/auth/realms/trove
   APP_ENVIRONMENT: production
   TROVE_STUDY_CANONICAL_BASE: https://console.troveplatform.org/fhir
   LOG_LEVEL: warning

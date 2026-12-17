@@ -5,9 +5,8 @@
 # Kustomize patches with the site values on the children of root-aws. site.tf
 # renders this template into the root's spec.source.kustomize.patches; the
 # deployment tests render it with test values. The *_peers, default_tags,
-# infrastructure_components, identity_provider_settings, server_settings,
-# web_settings and identity_provider_alias values are JSON; every other value is
-# a plain string.
+# infrastructure_components and identity_provider_settings values are JSON;
+# every other value is a plain string.
 
 - target:
     kind: Application
@@ -252,7 +251,8 @@
                   namespace: trove
                 data:
                   KEYCLOAK_URL: "https://${hostname}/auth"
-                  KEYCLOAK_ISSUER: "https://${hostname}/auth/realms/trove"
+                  KEYCLOAK_RESEARCHER_ISSUER: "https://${hostname}/auth/realms/trove-researchers"
+                  KEYCLOAK_PARTICIPANT_ISSUER: "https://${hostname}/auth/realms/trove"
                   TROVE_STUDY_CANONICAL_BASE: "https://${hostname}/fhir"
                   S3_REGION: "${region}"
                   S3_BUCKET: "${artifact_bucket}"
@@ -265,45 +265,6 @@
                 data:
                   VITE_API_BASE_PATH: "https://${hostname}"
                   VITE_KEYCLOAK_URL: "https://${hostname}/auth"
-            # The platform administrator role, when the site has an identity provider.
-            - patch: |
-                apiVersion: v1
-                kind: ConfigMap
-                metadata:
-                  name: trove-server-config
-                  namespace: trove
-                data: ${server_settings}
-            # The dashboard's identity provider, when the site has one.
-            - patch: |
-                apiVersion: v1
-                kind: ConfigMap
-                metadata:
-                  name: trove-web-config
-                  namespace: trove
-                data: ${web_settings}
-            # The server and the dashboard read their settings at start; a changed binding rolls them.
-            - patch: |
-                apiVersion: apps/v1
-                kind: Deployment
-                metadata:
-                  name: trove-server
-                  namespace: trove
-                spec:
-                  template:
-                    metadata:
-                      annotations:
-                        troveplatform.org/identity-provider: ${identity_provider_alias}
-            - patch: |
-                apiVersion: apps/v1
-                kind: Deployment
-                metadata:
-                  name: trove-web
-                  namespace: trove
-                spec:
-                  template:
-                    metadata:
-                      annotations:
-                        troveplatform.org/identity-provider: ${identity_provider_alias}
 - target:
     kind: Application
     name: traefik

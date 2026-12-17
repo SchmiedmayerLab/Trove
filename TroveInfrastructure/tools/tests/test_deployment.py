@@ -114,9 +114,6 @@ SITE_VALUES = {
     "keyring_secret": "source-identity-keyring",
     "infrastructure_components": "[]",
     "identity_provider_settings": "{}",
-    "server_settings": "{}",
-    "web_settings": "{}",
-    "identity_provider_alias": '""',
 }
 # What terraform/aws-cluster/identity-provider.tf renders for its test values; its tests compare the two.
 IDENTITY_PROVIDER_SETTINGS = json.loads((ROOT / "terraform/aws-cluster/tests/identity-provider-settings.json").read_text())
@@ -124,9 +121,6 @@ IDENTITY_PROVIDER_SITE_VALUES = {
     **SITE_VALUES,
     "infrastructure_components": json.dumps(["../components/identity-provider"]),
     "identity_provider_settings": json.dumps(IDENTITY_PROVIDER_SETTINGS),
-    "server_settings": json.dumps({"INFERENCE_PLATFORM_ADMIN_ROLE": "trove-platform-admin", "KEYCLOAK_IDENTITY_PROVIDER": "institution"}),
-    "web_settings": json.dumps({"VITE_KEYCLOAK_IDENTITY_PROVIDER": "institution"}),
-    "identity_provider_alias": '"institution"',
 }
 # Committed placeholders of the AWS overlays; none may survive the site values and a deployment.
 PLACEHOLDERS = ("trove.example.org", "000000000000", "-REPLACE", "REPLACE_", "replace-me", "us-west-2", "192.0.2.", "198.51.100.",
@@ -179,7 +173,7 @@ def substituted(text, environment):
 
 
 def realm_import(documents):
-    """Return the realm that the rendered keycloak-config-cli Job imports, with its environment."""
+    """Return the participant and researcher realms that the rendered keycloak-config-cli Job imports, and its environment."""
     job = named(documents, "Job", "keycloak-config-cli")
     container, = job["spec"]["template"]["spec"]["containers"]
     environment = {}
@@ -189,8 +183,9 @@ def realm_import(documents):
         reference = entry.get("valueFrom", {}).get("secretKeyRef")
         environment[entry["name"]] = f"secret {reference['name']}/{reference['key']}" if reference else entry["value"]
     files = named(documents, "ConfigMap", "keycloak-realm-config")["data"]
-    assert list(files) == ["00-realm.json"], files
-    return substituted(files["00-realm.json"], environment), environment
+    assert sorted(files) == ["participant-realm.json", "researcher-realm.json"], files
+    return (substituted(files["participant-realm.json"], environment), substituted(files["researcher-realm.json"], environment),
+            environment)
 
 
 def merged(base, override):
@@ -224,7 +219,7 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(values["ports"]["websecure"]["nodePort"], 30443)
 
     def test_data_reader_capabilities_are_available_but_never_assigned_by_default(self):
-        for path in (ROOT / "docker/keycloak/realm.json", ROOT / "infrastructure/dev/realm/00-realm.json"):
+        for path in (ROOT / "docker/keycloak/researcher-realm.json", ROOT / "infrastructure/dev/realm/researcher-realm.json"):
             with self.subTest(path=path):
                 realm = json.loads(path.read_text())
                 group = next(item for item in realm["groups"] if item["name"] == "Schmiedmayer Lab")
@@ -235,18 +230,83 @@ class DeploymentContractTests(unittest.TestCase):
                         self.assertFalse(any(value.endswith("/" + capability) for value in user.get("groups", [])))
                     self.assertFalse(any(value.endswith("/" + capability) for value in realm.get("defaultGroups", [])))
 
+    def test_participants_and_researchers_sign_in_to_separate_realms(self):
+        environment = {"WEB_URL": "https://example.org", "SERVER_CLIENT_SECRET": "x"}
+        researcher_clients = {"trove-web", "trove-cli", "trove-draft-editor", "trove-server", "argocd"}
+        for directory, participant_path, researcher_path in (
+                ("base", "infrastructure/base/keycloak/realm/participant-realm.json",
+                 "infrastructure/base/keycloak/realm/researcher-realm.json"),
+                ("dev", "infrastructure/dev/realm/participant-realm.json", "infrastructure/dev/realm/researcher-realm.json"),
+                ("docker", "docker/keycloak/participant-realm.json", "docker/keycloak/researcher-realm.json")):
+            with self.subTest(directory=directory):
+                participant = substituted((ROOT / participant_path).read_text(), environment)
+                researcher = substituted((ROOT / researcher_path).read_text(), environment)
+                # The Compose stack's password-grant client exists in both realms for its scripts.
+                development = {"trove-dev-cli"} if directory == "docker" else set()
+                self.assertEqual((participant["realm"], researcher["realm"]), ("trove", "trove-researchers"))
+                # Participants register and reset their passwords in their own realm, which has no other population.
+                self.assertTrue(participant["registrationAllowed"])
+                self.assertTrue(participant["resetPasswordAllowed"])
+                self.assertEqual({client["clientId"] for client in participant["clients"]}, {"trove-app"} | development)
+                self.assertEqual({role["name"] for role in participant["roles"]["realm"]}, {"default-roles-trove", "trove-participant"})
+                self.assertNotIn("groups", participant)
+                self.assertFalse(participant.get("identityProviders"))
+                self.assertFalse(participant.get("authenticationFlows"))
+                self.assertFalse([user for user in participant.get("users", [])
+                                  if set(user.get("realmRoles", [])) - {"trove-participant"} or user.get("groups")])
+                # Researchers neither register nor reset passwords; accounts come from an operator or the identity provider.
+                self.assertFalse(researcher["registrationAllowed"])
+                self.assertFalse(researcher["resetPasswordAllowed"])
+                self.assertEqual({client["clientId"] for client in researcher["clients"]}, researcher_clients | development)
+                roles = {role["name"] for role in researcher["roles"]["realm"]}
+                self.assertNotIn("trove-participant", roles)
+                self.assertIn("trove-researcher", roles)
+                self.assertFalse([user for user in researcher.get("users", []) if "trove-participant" in user.get("realmRoles", [])])
+                for realm in (participant, researcher):
+                    self.assertFalse([client for client in realm["clients"] if "authenticationFlowBindingOverrides" in client])
+                    api = next(scope for scope in realm["clientScopes"] if scope["name"] == "trove-api")
+                    self.assertNotIn("oidc-usersessionmodel-note-mapper", {mapper["protocolMapper"] for mapper in api["protocolMappers"]})
+
+    def test_server_dashboard_and_argo_cd_name_the_realm_of_their_population(self):
+        researcher = json.loads((ROOT / "docker/keycloak/researcher-realm.json").read_text())["realm"]
+        participant = json.loads((ROOT / "docker/keycloak/participant-realm.json").read_text())["realm"]
+        for environment in ("dev", "prod", "aws"):
+            with self.subTest(environment=environment):
+                apps = self.rendered["apps", environment]
+                server = named(apps, "ConfigMap", "trove-server-config")["data"]
+                self.assertEqual((server["KEYCLOAK_RESEARCHER_REALM"], server["KEYCLOAK_PARTICIPANT_REALM"]), (researcher, participant))
+                self.assertTrue(server["KEYCLOAK_RESEARCHER_ISSUER"].endswith(f"/realms/{researcher}"))
+                self.assertTrue(server["KEYCLOAK_PARTICIPANT_ISSUER"].endswith(f"/realms/{participant}"))
+                self.assertFalse({"KEYCLOAK_REALM", "KEYCLOAK_ISSUER"} & set(server))
+                # The dashboard signs researchers in.
+                self.assertEqual(named(apps, "ConfigMap", "trove-web-config")["data"]["VITE_KEYCLOAK_REALM"], researcher)
+        for environment in ("dev", "prod"):
+            with self.subTest(argo_cd=environment):
+                values = yaml.safe_load((ROOT / f"bootstrap/helm-values/{environment}.yaml").read_text())
+                oidc = yaml.safe_load(values["configs"]["cm"]["oidc.config"])
+                self.assertTrue(oidc["issuer"].endswith(f"/realms/{researcher}"))
+
     def test_only_the_server_client_can_obtain_admin_api_tokens(self):
         # Keycloak 26.8.2 rejects Admin REST API tokens without the kc-admin-api scope.
-        for path in (ROOT / "docker/keycloak/realm.json", ROOT / "infrastructure/base/keycloak/realm/00-realm.json",
-                     ROOT / "infrastructure/dev/realm/00-realm.json"):
+        environment = {"WEB_URL": "https://example.org", "SERVER_CLIENT_SECRET": "x"}
+        for path in (ROOT / "docker/keycloak/participant-realm.json", ROOT / "docker/keycloak/researcher-realm.json",
+                     ROOT / "infrastructure/base/keycloak/realm/participant-realm.json",
+                     ROOT / "infrastructure/base/keycloak/realm/researcher-realm.json",
+                     ROOT / "infrastructure/dev/realm/participant-realm.json",
+                     ROOT / "infrastructure/dev/realm/researcher-realm.json"):
             with self.subTest(path=path):
-                realm = (substituted(path.read_text(), {"WEB_URL": "https://example.org", "SERVER_CLIENT_SECRET": "x"})
-                         if path.parent.name == "realm" and "base" in path.parts else json.loads(path.read_text()))
+                realm = substituted(path.read_text(), environment)
                 admin_clients = {client["clientId"] for client in realm["clients"]
                                  if "kc-admin-api" in client.get("defaultClientScopes", [])
                                  + client.get("optionalClientScopes", [])}
+                accounts = [user for user in realm.get("users", []) if user.get("serviceAccountClientId")]
+                if realm["realm"] == "trove":
+                    # The server reads no participant account.
+                    self.assertEqual((admin_clients, accounts), (set(), []))
+                    continue
                 self.assertEqual(admin_clients, {"trove-server"})
-                account = next(user for user in realm["users"] if user.get("serviceAccountClientId") == "trove-server")
+                account, = accounts
+                self.assertEqual(account["serviceAccountClientId"], "trove-server")
                 self.assertEqual(account["clientRoles"], {"realm-management": ["query-groups", "view-users"]})
                 self.assertNotIn("realmRoles", account)
 
@@ -975,8 +1035,9 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(named(infrastructure, "Certificate", "trove-main-tls-cert")["spec"]["dnsNames"], [host])
         self.assertEqual(named(infrastructure, "ClusterIssuer", "letsencrypt-prod")["spec"]["acme"]["solvers"][0],
                          {"dns01": {"route53": {"region": "eu-central-1", "hostedZoneID": "Z0123456789EXAMPLE"}}})
-        self.assertEqual(named(apps, "ConfigMap", "trove-server-config")["data"]["KEYCLOAK_ISSUER"],
-                         f"https://{host}/auth/realms/trove")
+        server_config = named(apps, "ConfigMap", "trove-server-config")["data"]
+        self.assertEqual((server_config["KEYCLOAK_RESEARCHER_ISSUER"], server_config["KEYCLOAK_PARTICIPANT_ISSUER"]),
+                         (f"https://{host}/auth/realms/trove-researchers", f"https://{host}/auth/realms/trove"))
         pod = named(apps, "Deployment", "trove-server")["spec"]["template"]
         server = pod["spec"]["containers"][0]
         self.assertEqual(server["image"], f"ghcr.io/schmiedmayerlab/trove-server@sha256:{'a' * 64}")
@@ -1018,28 +1079,18 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(controller["valuesObject"]["defaultTags"], {"Environment": "test", "Project": "Trove"})
 
     def test_aws_identity_provider_renders_only_with_its_site_values(self):
-        researcher_clients = ("trove-web", "trove-cli", "trove-draft-editor")
         component = {("ConfigMap", "keycloak-identity-provider"), ("ExternalSecret", "keycloak-identity-provider-secret"),
                      ("NetworkPolicy", "allow-keycloak-to-identity-provider-egress")}
         without = render_site(SITE_VALUES, deployment_annotations())[2]
-        realm, environment = realm_import(without["infrastructure"])
+        participant, realm, environment = realm_import(without["infrastructure"])
         names = {(item["kind"], item["metadata"]["name"]) for item in without["infrastructure"]}
         self.assertFalse(component & names)
         keycloak = named(without["infrastructure"], "Deployment", "keycloak")["spec"]["template"]["spec"]
         self.assertNotIn("KC_VAULT", {entry["name"] for entry in keycloak["containers"][0]["env"]})
-        server = named(without["apps"], "ConfigMap", "trove-server-config")["data"]
-        self.assertNotIn("INFERENCE_PLATFORM_ADMIN_ROLE", server)
-        self.assertNotIn("KEYCLOAK_IDENTITY_PROVIDER", server)
-        self.assertNotIn("VITE_KEYCLOAK_IDENTITY_PROVIDER", named(without["apps"], "ConfigMap", "trove-web-config")["data"])
-        # Without an identity provider the realm keeps local accounts, the built-in sign-in and full scopes.
+        # Without an identity provider the researcher realm keeps local accounts and the built-in sign-in.
         for key in ("identityProviders", "identityProviderMappers", "authenticationFlows", "authenticatorConfig"):
             self.assertEqual(realm[key], [])
-        clients = {client["clientId"]: client for client in realm["clients"]}
-        for client in researcher_clients:
-            self.assertEqual(clients[client]["authenticationFlowBindingOverrides"], {"browser": ""})
-        self.assertNotIn("authenticationFlowBindingOverrides", clients["trove-app"])
-        self.assertIs(clients["trove-app"]["fullScopeAllowed"], True)
-        self.assertTrue(realm["registrationAllowed"])
+        self.assertEqual(realm["browserFlow"], "browser")
 
         with_provider = render_site(IDENTITY_PROVIDER_SITE_VALUES, deployment_annotations())[2]
         infrastructure, apps = with_provider["infrastructure"], with_provider["apps"]
@@ -1058,29 +1109,18 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(block["cidr"], "0.0.0.0/0")
         for private in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"):
             self.assertIn(private, block["except"])
-        # Everything else is unchanged, also in content.
-        changed = {"infrastructure": {("Job", "keycloak-config-cli"), ("Deployment", "keycloak")},
-                   "apps": {("ConfigMap", "trove-server-config"), ("Deployment", "trove-server"),
-                            ("ConfigMap", "trove-web-config"), ("Deployment", "trove-web")}}
+        # Everything else is unchanged, also in content: the provider changes only Keycloak and its import.
+        changed = {"infrastructure": {("Job", "keycloak-config-cli"), ("Deployment", "keycloak")}, "apps": set()}
         for name in ("infrastructure", "apps"):
             before = {(item["kind"], item["metadata"]["name"]): item for item in without[name]}
             after = {(item["kind"], item["metadata"]["name"]): item for item in with_provider[name]}
             self.assertEqual(set(after) - set(before), component if name == "infrastructure" else set())
             self.assertEqual(set(before) - set(after), set())
             self.assertEqual({key for key in before if before[key] != after[key]}, changed[name])
-        # The server and the dashboard read their settings at start, so their pod templates change with the binding
-        # and Argo CD rolls them.
-        for deployment in ("trove-server", "trove-web"):
-            templates = [named(documents["apps"], "Deployment", deployment)["spec"]["template"]["metadata"]["annotations"]
-                         for documents in (without, with_provider)]
-            self.assertEqual([annotations["troveplatform.org/identity-provider"] for annotations in templates], ["", "institution"])
 
-        # No session links an account to an identity of the provider, with or without one configured.
-        linking = [{"alias": "idp_link", "name": "Linking Identity Provider", "providerId": "idp_link",
-                    "enabled": False, "defaultAction": False}]
-        self.assertEqual(realm["requiredActions"], linking)
-        realm, environment = realm_import(infrastructure)
-        self.assertEqual(realm["requiredActions"], linking)
+        provider_participant, realm, environment = realm_import(infrastructure)
+        # The participant realm is the same with and without the provider.
+        self.assertEqual(provider_participant, participant)
         # The client secret reaches Keycloak only through its vault, never through the import.
         self.assertFalse([value for value in environment.values() if value.startswith("secret keycloak-identity-provider")])
         provider, = realm["identityProviders"]
@@ -1095,22 +1135,18 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertTrue(volume["optional"])
         # Keycloak's file vault names the file <realm>_<key>; neither may hold an underscore.
         self.assertEqual(volume["items"], [{"key": "clientSecret", "path": f"{realm['realm']}_{key}"}])
+        self.assertEqual(realm["realm"], "trove-researchers")
         self.assertNotIn("_", realm["realm"] + key)
-        self.assertTrue(provider["hideOnLogin"])
+        # The researcher realm's only sign-in is the provider; an existing session continues.
         flows = {flow["alias"]: flow for flow in realm["authenticationFlows"]}
-        clients = {client["clientId"]: client for client in realm["clients"]}
-        for client in researcher_clients:
-            sign_in = flows[clients[client]["authenticationFlowBindingOverrides"]["browser"]]
-            self.assertEqual([step["authenticator"] for step in sign_in["authenticationExecutions"]],
-                             ["auth-cookie", "identity-provider-redirector"])
-        self.assertNotIn("authenticationFlowBindingOverrides", clients["trove-app"])
-        # The participant app's tokens carry only the participant role.
-        self.assertIs(clients["trove-app"]["fullScopeAllowed"], False)
-        self.assertEqual(realm["scopeMappings"], [{"client": "trove-app", "roles": ["trove-participant"]}])
+        self.assertEqual([step["authenticator"] for step in flows[realm["browserFlow"]]["authenticationExecutions"]],
+                         ["auth-cookie", "identity-provider-redirector"])
         config, = realm["authenticatorConfig"]
         self.assertEqual(config["config"]["defaultProvider"], provider["alias"])
         first_sign_in = flows[provider["firstBrokerLoginFlowAlias"]]
         self.assertEqual([step["authenticator"] for step in first_sign_in["authenticationExecutions"]], ["idp-create-user-if-unique"])
+        self.assertFalse(realm["registrationAllowed"])
+        self.assertFalse(realm["resetPasswordAllowed"])
         roles = {role["name"] for role in realm["roles"]["realm"]}
         # The only mapper grants the platform administrator role; the provider grants no researcher role and no group.
         mapper, = realm["identityProviderMappers"]
@@ -1118,25 +1154,13 @@ class DeploymentContractTests(unittest.TestCase):
                          ("oidc-advanced-role-idp-mapper", "trove-platform-admin", "FORCE"))
         self.assertIn(mapper["config"]["role"], roles)
         self.assertEqual([user["username"] for user in realm["users"]], ["service-account-trove-server"])
-        # The server grants researcher and administrator authority only to sessions of this provider,
-        # which tokens for the API name in the identity_provider claim.
-        server = named(apps, "ConfigMap", "trove-server-config")["data"]
-        self.assertEqual(server["KEYCLOAK_IDENTITY_PROVIDER"], provider["alias"])
-        # The dashboard signs in again a session without that claim.
-        web = named(apps, "ConfigMap", "trove-web-config")["data"]
-        self.assertEqual(web["VITE_KEYCLOAK_IDENTITY_PROVIDER"], provider["alias"])
         # The server's platform administrator role is the one that the mapper grants.
+        server = named(apps, "ConfigMap", "trove-server-config")["data"]
         self.assertEqual(server["INFERENCE_PLATFORM_ADMIN_ROLE"], mapper["config"]["role"])
-        audience = next(scope for scope in realm["clientScopes"] if scope["name"] == server["KEYCLOAK_API_AUDIENCE"])
-        claim = next(mapper["config"] for mapper in audience["protocolMappers"]
-                     if mapper["protocolMapper"] == "oidc-usersessionmodel-note-mapper")
-        self.assertEqual((claim["user.session.note"], claim["claim.name"], claim["access.token.claim"]),
-                         ("identity_provider", "identity_provider", "true"))
-        for client in (*researcher_clients, "trove-app"):
-            self.assertIn(audience["name"], clients[client]["defaultClientScopes"])
 
     def test_identity_provider_settings_match_the_realm_and_the_cluster_configuration(self):
-        realm = (ROOT / "infrastructure/base/keycloak/realm/00-realm.json").read_text()
+        realm = (ROOT / "infrastructure/base/keycloak/realm/researcher-realm.json").read_text()
+        participant = (ROOT / "infrastructure/base/keycloak/realm/participant-realm.json").read_text()
         component = ROOT / "infrastructure/components/identity-provider"
         settings = yaml.safe_load((component / "settings.yaml").read_text())["data"]
         configuration = (ROOT / "terraform/aws-cluster/identity-provider.tf").read_text()
@@ -1145,6 +1169,8 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(set(settings), rendered)
         self.assertEqual(set(IDENTITY_PROVIDER_SETTINGS), rendered)
         self.assertEqual(read, rendered)
+        # The participant realm reads no setting.
+        self.assertNotIn("$(env:", participant)
         # A remaining placeholder is no list, flow or boolean, so the import fails.
         self.assertTrue(all(value.startswith("REPLACE_") for value in settings.values()))
         role = re.search(r'platform_admin_role += "([a-z-]+)"', configuration).group(1)
@@ -1332,7 +1358,8 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(production["LOG_LEVEL"], "warning")
         self.assertEqual(production["PGSSLMODE"], "verify-full")
         self.assertTrue(production["KEYCLOAK_URL"].startswith("https://"))
-        self.assertTrue(production["KEYCLOAK_ISSUER"].startswith("https://"))
+        self.assertTrue(production["KEYCLOAK_RESEARCHER_ISSUER"].startswith("https://"))
+        self.assertTrue(production["KEYCLOAK_PARTICIPANT_ISSUER"].startswith("https://"))
         development = named(self.rendered["apps", "dev"], "ConfigMap", "trove-server-config")["data"]
         self.assertEqual(development["DATABASE_HOST"], "trove-timescale")
         self.assertEqual(development["PGSSLMODE"], "disable")

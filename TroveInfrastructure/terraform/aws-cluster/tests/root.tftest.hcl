@@ -193,13 +193,9 @@ run "local_accounts_without_an_identity_provider" {
     condition = (
       strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "components: []") &&
       strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "value: {}") &&
-      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "data: {}") &&
-      !strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "INFERENCE_PLATFORM_ADMIN_ROLE") &&
-      !strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "VITE_KEYCLOAK_IDENTITY_PROVIDER") &&
-      terraform_data.site_values.input.web_settings == "{}" &&
-      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "troveplatform.org/identity-provider: \"\"")
+      terraform_data.site_values.input.identity_provider_settings == "{}"
     )
-    error_message = "Without an identity provider the root adds no component, no realm settings, no administrator role and no dashboard setting."
+    error_message = "Without an identity provider the root adds no component and no realm settings."
   }
 }
 
@@ -230,14 +226,9 @@ run "identity_provider_reaches_the_realm_import" {
   assert {
     condition = (
       jsondecode(terraform_data.site_values.input.infrastructure_components) == ["../components/identity-provider"] &&
-      terraform_data.site_values.input.server_settings == jsonencode({
-        INFERENCE_PLATFORM_ADMIN_ROLE = "trove-platform-admin", KEYCLOAK_IDENTITY_PROVIDER = "institution"
-      }) &&
-      terraform_data.site_values.input.identity_provider_settings == jsonencode(local.identity_provider_settings) &&
-      terraform_data.site_values.input.web_settings == jsonencode({ VITE_KEYCLOAK_IDENTITY_PROVIDER = "institution" }) &&
-      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "troveplatform.org/identity-provider: \"institution\"")
+      terraform_data.site_values.input.identity_provider_settings == jsonencode(local.identity_provider_settings)
     )
-    error_message = "With an identity provider the root adds the component, the realm settings, and the server's and the dashboard's binding."
+    error_message = "With an identity provider the root adds the component and the realm settings."
   }
 
   assert {

@@ -1,49 +1,54 @@
 {
-  "realm": "trove",
+  "realm": "trove-researchers",
   "enabled": true,
   "ssoSessionIdleTimeout": 86400,
   "ssoSessionMaxLifespan": 86400,
   "accessTokenLifespan": 86400,
   "accessTokenLifespanForImplicitFlow": 900,
-  "registrationAllowed": true,
-  "registrationEmailAsUsername": true,
+  "registrationAllowed": false,
   "rememberMe": true,
   "verifyEmail": false,
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,
-  "resetPasswordAllowed": true,
+  "resetPasswordAllowed": false,
   "editUsernameAllowed": false,
   "bruteForceProtected": true,
   "groups": [
     {
       "name": "Schmiedmayer Lab",
       "subGroups": [
-        { "name": "admin", "subGroups": [] },
-        { "name": "researcher", "subGroups": [] },
-        { "name": "audit-reader", "subGroups": [] },
-        { "name": "data-reader", "subGroups": [] },
-        { "name": "principal-investigator", "subGroups": [] }
+        {
+          "name": "admin",
+          "subGroups": []
+        },
+        {
+          "name": "researcher",
+          "subGroups": []
+        },
+        {
+          "name": "audit-reader",
+          "subGroups": []
+        },
+        {
+          "name": "data-reader",
+          "subGroups": []
+        },
+        {
+          "name": "principal-investigator",
+          "subGroups": []
+        }
       ]
     },
-    { "name": "ArgoCDAdmins", "subGroups": [] }
+    {
+      "name": "ArgoCDAdmins",
+      "subGroups": []
+    }
   ],
   "roles": {
     "realm": [
       {
-        "name": "default-roles-trove",
-        "description": "Composite role for default realm roles",
-        "composite": true,
-        "composites": { "realm": ["trove-participant"] },
-        "clientRole": false
-      },
-      {
         "name": "trove-researcher",
         "description": "Researchers authorized to manage studies",
-        "clientRole": false
-      },
-      {
-        "name": "trove-participant",
-        "description": "Participants in Trove studies via mobile app",
         "clientRole": false
       },
       {
@@ -52,13 +57,6 @@
         "clientRole": false
       }
     ]
-  },
-  "defaultRole": {
-    "name": "default-roles-trove",
-    "description": "Composite role for default realm roles",
-    "composite": true,
-    "composites": { "realm": ["trove-participant"] },
-    "clientRole": false
   },
   "clientScopes": [
     {
@@ -155,10 +153,20 @@
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
-      "attributes": { "pkce.code.challenge.method": "S256", "access.token.lifespan": "300" },
-      "redirectUris": ["http://127.0.0.1:8765/oauth/callback"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "access.token.lifespan": "300"
+      },
+      "redirectUris": [
+        "http://127.0.0.1:8765/oauth/callback"
+      ],
       "webOrigins": [],
-      "defaultClientScopes": ["profile", "email", "groups", "trove-api"],
+      "defaultClientScopes": [
+        "profile",
+        "email",
+        "groups",
+        "trove-api"
+      ],
       "optionalClientScopes": []
     },
     {
@@ -170,10 +178,20 @@
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
-      "attributes": { "pkce.code.challenge.method": "S256", "access.token.lifespan": "300" },
-      "redirectUris": ["http://127.0.0.1:8765/oauth/callback"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "access.token.lifespan": "300"
+      },
+      "redirectUris": [
+        "http://127.0.0.1:8765/oauth/callback"
+      ],
       "webOrigins": [],
-      "defaultClientScopes": ["profile", "email", "groups", "trove-api"],
+      "defaultClientScopes": [
+        "profile",
+        "email",
+        "groups",
+        "trove-api"
+      ],
       "optionalClientScopes": []
     },
     {
@@ -183,14 +201,27 @@
       "publicClient": true,
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
-      "attributes": { "pkce.code.challenge.method": "S256" },
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
       "redirectUris": [
         "$(env:WEB_URL)/argo/auth/callback",
         "$(env:WEB_URL)/argo/auth/login",
         "http://localhost:8085/auth/callback"
       ],
-      "defaultClientScopes": ["web-origins", "acr", "profile", "email", "groups"],
-      "optionalClientScopes": ["address", "microprofile-jwt", "offline_access", "phone"]
+      "defaultClientScopes": [
+        "web-origins",
+        "acr",
+        "profile",
+        "email",
+        "groups"
+      ],
+      "optionalClientScopes": [
+        "address",
+        "microprofile-jwt",
+        "offline_access",
+        "phone"
+      ]
     },
     {
       "clientId": "trove-web",
@@ -199,12 +230,30 @@
       "publicClient": true,
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
-      "attributes": { "pkce.code.challenge.method": "S256" },
-      "redirectUris": ["$(env:WEB_URL)/*"],
-      "webOrigins": ["$(env:WEB_URL)"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "redirectUris": [
+        "$(env:WEB_URL)/*"
+      ],
+      "webOrigins": [
+        "$(env:WEB_URL)"
+      ],
       "protocol": "openid-connect",
-      "defaultClientScopes": ["web-origins", "acr", "profile", "email", "groups", "trove-api"],
-      "optionalClientScopes": ["address", "microprofile-jwt", "offline_access", "phone"],
+      "defaultClientScopes": [
+        "web-origins",
+        "acr",
+        "profile",
+        "email",
+        "groups",
+        "trove-api"
+      ],
+      "optionalClientScopes": [
+        "address",
+        "microprofile-jwt",
+        "offline_access",
+        "phone"
+      ],
       "protocolMappers": [
         {
           "name": "realm roles -> roles",
@@ -232,22 +281,20 @@
       "standardFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "protocol": "openid-connect",
-      "defaultClientScopes": ["web-origins", "acr", "profile", "email", "groups", "kc-admin-api"],
-      "optionalClientScopes": ["address", "microprofile-jwt", "offline_access", "phone"]
-    },
-    {
-      "clientId": "trove-app",
-      "name": "Trove Mobile App",
-      "enabled": true,
-      "publicClient": true,
-      "redirectUris": ["trove://callback"],
-      "webOrigins": [],
-      "protocol": "openid-connect",
-      "directAccessGrantsEnabled": false,
-      "serviceAccountsEnabled": false,
-      "standardFlowEnabled": true,
-      "defaultClientScopes": ["web-origins", "acr", "profile", "email", "groups", "trove-api"],
-      "optionalClientScopes": ["address", "microprofile-jwt", "offline_access", "phone"]
+      "defaultClientScopes": [
+        "web-origins",
+        "acr",
+        "profile",
+        "email",
+        "groups",
+        "kc-admin-api"
+      ],
+      "optionalClientScopes": [
+        "address",
+        "microprofile-jwt",
+        "offline_access",
+        "phone"
+      ]
     }
   ],
   "components": {
@@ -268,7 +315,10 @@
       "enabled": true,
       "serviceAccountClientId": "trove-server",
       "clientRoles": {
-        "realm-management": ["query-groups", "view-users"]
+        "realm-management": [
+          "query-groups",
+          "view-users"
+        ]
       }
     },
     {
@@ -276,26 +326,40 @@
       "email": "leland@example.com",
       "emailVerified": true,
       "enabled": true,
-      "credentials": [{ "type": "password", "value": "password123", "temporary": false }],
-      "realmRoles": ["trove-researcher", "ArgoCDAdmins"],
-      "groups": ["/Schmiedmayer Lab/admin", "/ArgoCDAdmins"]
+      "credentials": [
+        {
+          "type": "password",
+          "value": "password123",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "trove-researcher",
+        "ArgoCDAdmins"
+      ],
+      "groups": [
+        "/Schmiedmayer Lab/admin",
+        "/ArgoCDAdmins"
+      ]
     },
     {
       "username": "jane@example.com",
       "email": "jane@example.com",
       "emailVerified": true,
       "enabled": true,
-      "credentials": [{ "type": "password", "value": "password123", "temporary": false }],
-      "realmRoles": ["trove-researcher"],
-      "groups": ["/Schmiedmayer Lab/researcher"]
-    },
-    {
-      "username": "alice@example.com",
-      "email": "alice@example.com",
-      "emailVerified": true,
-      "enabled": true,
-      "credentials": [{ "type": "password", "value": "password123", "temporary": false }],
-      "realmRoles": ["trove-participant"]
+      "credentials": [
+        {
+          "type": "password",
+          "value": "password123",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "trove-researcher"
+      ],
+      "groups": [
+        "/Schmiedmayer Lab/researcher"
+      ]
     }
   ]
 }

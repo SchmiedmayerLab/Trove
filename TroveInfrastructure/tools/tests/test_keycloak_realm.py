@@ -60,10 +60,10 @@ class KeycloakRealmCheckTests(unittest.TestCase):
 
     def test_upstream_users_match_the_administrators_and_the_client(self):
         settings, provider = keycloak_realm.provider_settings("http://localhost:1", "http://upstream:8080")
-        realm = keycloak_realm.upstream_realm(provider, "http://localhost:2/auth/realms/trove/broker/institution/endpoint")
+        realm = keycloak_realm.upstream_realm(provider, "http://localhost:2/auth/realms/trove-researchers/broker/institution/endpoint")
         client, = realm["clients"]
         self.assertEqual(client["clientId"], provider["config"]["clientId"])
-        self.assertEqual(client["redirectUris"], ["http://localhost:2/auth/realms/trove/broker/institution/endpoint"])
+        self.assertEqual(client["redirectUris"], ["http://localhost:2/auth/realms/trove-researchers/broker/institution/endpoint"])
         self.assertEqual(client["secret"], keycloak_realm.CLIENT_SECRET)
         mapper, = json.loads(settings["IDENTITY_PROVIDER_MAPPERS"])
         self.assertEqual(mapper["config"]["role"], keycloak_realm.PLATFORM_ADMIN_ROLE)
@@ -76,8 +76,8 @@ class KeycloakRealmCheckTests(unittest.TestCase):
         self.assertFalse(re.fullmatch(claim["value"], keycloak_realm.OUTSIDER))
 
     def test_token_claims_and_page_forms(self):
-        payload = base64.urlsafe_b64encode(json.dumps({"identity_provider": "institution"}).encode()).rstrip(b"=").decode()
-        self.assertEqual(keycloak_realm.token_claims(f"header.{payload}.signature"), {"identity_provider": "institution"})
+        payload = base64.urlsafe_b64encode(json.dumps({"iss": "https://example.test/realms/x"}).encode()).rstrip(b"=").decode()
+        self.assertEqual(keycloak_realm.token_claims(f"header.{payload}.signature"), {"iss": "https://example.test/realms/x"})
         page = keycloak_realm.Page('<form id="kc-form-login" action="/login?a=1&amp;b=2"></form><a href="/broker/x">x</a>')
         self.assertEqual(page.forms, {"kc-form-login": "/login?a=1&b=2"})
         self.assertEqual(page.links, ["/broker/x"])
@@ -109,23 +109,30 @@ class KeycloakRealmCheckTests(unittest.TestCase):
         self.assertEqual(len(set(ports)), 2)
         self.assertTrue(all(0 < port < 65536 for port in ports))
 
-    def test_researcher_clients_are_those_with_the_sign_in_override_and_their_redirects(self):
-        text = (ROOT / "infrastructure/base/keycloak/realm/00-realm.json").read_text()
-        # Defaults for the optional settings and a placeholder for the others give the realm without a provider.
-        realm = json.loads(re.sub(r"\$\(env:[A-Z_]+(?::-([^)]*))?\)",
-                                  lambda match: "placeholder" if match.group(1) is None else match.group(1), text))
-        overridden = {client["clientId"]: client["redirectUris"] for client in realm["clients"]
-                      if "authenticationFlowBindingOverrides" in client}
-        self.assertEqual(set(overridden), set(keycloak_realm.RESEARCHER_CLIENTS))
+    def test_researcher_clients_are_the_sign_in_clients_of_the_researcher_realm_and_their_redirects(self):
+        files = {name: (keycloak_realm.REALMS / name).read_text() for name in keycloak_realm.REALM_FILES}
+        # Defaults for the optional settings and a placeholder for the others give the realms without a provider.
+        realms = {name: json.loads(re.sub(r"\$\(env:[A-Z_]+(?::-([^)]*))?\)",
+                                          lambda match: "placeholder" if match.group(1) is None else match.group(1), text))
+                  for name, text in files.items()}
+        participant, researcher = (realms[name] for name in keycloak_realm.REALM_FILES)
+        self.assertEqual((participant["realm"], researcher["realm"]),
+                         (keycloak_realm.PARTICIPANT_REALM, keycloak_realm.RESEARCHER_REALM))
+        # Argo CD signs in to the researcher realm too, through its own client; the server has no sign-in.
+        signing_in = {client["clientId"]: client["redirectUris"] for client in researcher["clients"]
+                      if client.get("standardFlowEnabled") and client["clientId"] != "argocd"}
+        self.assertEqual(set(signing_in), set(keycloak_realm.RESEARCHER_CLIENTS))
+        self.assertEqual([client["clientId"] for client in participant["clients"]], ["trove-app"])
+        self.assertEqual(participant["clients"][0]["redirectUris"], [keycloak_realm.APP_REDIRECT])
         for client, redirect in keycloak_realm.RESEARCHER_CLIENTS.items():
             with self.subTest(client=client):
-                registered = [uri.replace("placeholder", keycloak_realm.WEB_URL) for uri in overridden[client]]
+                registered = [uri.replace("placeholder", keycloak_realm.WEB_URL) for uri in signing_in[client]]
                 self.assertTrue(any(redirect == uri or (uri.endswith("/*") and redirect.startswith(uri[:-1]))
                                     for uri in registered))
 
     def test_visible_text_leaves_out_scripts_and_markup(self):
-        page = "<html><script>var a = '<b>';</script><p>You are already authenticated as different user &#39;x&#39;.</p></html>"
-        self.assertEqual(keycloak_realm.visible_text(page), "You are already authenticated as different user 'x'.")
+        page = "<html><script>var a = '<b>';</script><p>Invalid username or password for &#39;x&#39;.</p></html>"
+        self.assertEqual(keycloak_realm.visible_text(page), "Invalid username or password for 'x'.")
 
     def test_the_infrastructure_workflow_runs_the_check(self):
         workflow = (ROOT.parent / ".github/workflows/infrastructure.yml").read_text()

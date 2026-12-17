@@ -19,8 +19,10 @@ data:
   DATABASE_PORT: "5432"
   DATABASE_NAME: trove
   KEYCLOAK_URL: http://keycloak.trove.svc.cluster.local/auth
-  KEYCLOAK_REALM: trove
-  KEYCLOAK_ISSUER: https://DOMAIN_PLACEHOLDER/auth/realms/trove
+  KEYCLOAK_RESEARCHER_REALM: trove-researchers
+  KEYCLOAK_RESEARCHER_ISSUER: https://DOMAIN_PLACEHOLDER/auth/realms/trove-researchers
+  KEYCLOAK_PARTICIPANT_REALM: trove
+  KEYCLOAK_PARTICIPANT_ISSUER: https://DOMAIN_PLACEHOLDER/auth/realms/trove
   KEYCLOAK_API_AUDIENCE: trove-api
   KEYCLOAK_CLIENT_ID: trove-server
   KEYCLOAK_RESEARCHER_ROLE: trove-researcher

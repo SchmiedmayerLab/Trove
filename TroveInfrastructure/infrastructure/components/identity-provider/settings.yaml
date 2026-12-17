@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 # SPDX-License-Identifier: MIT
 
-# Environment of the realm import. The site values replace these placeholders;
-# a placeholder that remains fails the import.
+# Environment of the realm import, read by the researcher realm. The site
+# values replace these placeholders; a placeholder that remains fails the import.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -15,4 +15,3 @@ data:
   AUTHENTICATION_FLOWS: REPLACE_AUTHENTICATION_FLOWS
   AUTHENTICATOR_CONFIG: REPLACE_AUTHENTICATOR_CONFIG
   RESEARCHER_SIGN_IN_FLOW: REPLACE_RESEARCHER_SIGN_IN_FLOW
-  PARTICIPANT_APP_FULL_SCOPE: REPLACE_PARTICIPANT_APP_FULL_SCOPE
