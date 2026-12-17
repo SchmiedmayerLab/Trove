@@ -316,8 +316,9 @@ class CIResultTests(unittest.TestCase):
         self.assertIn("com.apple.CoreSimulator.SimRuntime.iOS-27-2", prepare)
         self.assertIn('platform=iOS Simulator,id=$TROVE_UI_SIMULATOR', ui_test)
         self.assertNotIn("--show-sdk-version", ui_test)
+        self.assertEqual(jobs["coverage"]["runs-on"], "ubuntu-24.04")
         for runner in (jobs["ios"]["with"]["runsonlabels"], jobs["ios-ui"]["runs-on"],
-                       jobs["native-line-coverage"]["runs-on"], jobs["coverage"]["with"]["runs_on_labels"]):
+                       jobs["native-line-coverage"]["runs-on"]):
             self.assertIn("github.event.pull_request.head.repo.full_name != github.repository", runner)
             self.assertIn("'[\"xcode-27\"]' || '[\"self-hosted\", \"macOS\"]'", runner)
 
