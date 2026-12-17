@@ -1,0 +1,423 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+"""Import the realm with and without an identity provider and check sign-in through it.
+
+Starts a Keycloak container for the Trove realm and a second one as the upstream
+identity provider, both at the image the deployment pins, and imports
+infrastructure/base/keycloak/realm/00-realm.json with the pinned keycloak-config-cli.
+The identity provider settings are those that terraform/aws-cluster renders for its
+test values, with the endpoints of the upstream container. Fixture credentials only.
+"""
+
+import base64
+import hashlib
+import html.parser
+import http.cookiejar
+import json
+from pathlib import Path
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+
+ROOT = Path(__file__).resolve().parents[1]
+REALM = ROOT / "infrastructure/base/keycloak/realm/00-realm.json"
+SETTINGS = ROOT / "terraform/aws-cluster/tests/identity-provider-settings.json"
+ADMIN = ("fixture-admin", "fixture-admin-password")
+CLIENT_SECRET = "fixture-upstream-client-secret"
+WEB_URL = "http://localhost:5173"
+WEB_REDIRECT = WEB_URL + "/callback"
+APP_REDIRECT = "trove://callback"
+# The deployment reads the client secret from this file of Keycloak's vault.
+VAULT_FILE = "trove_identity-provider-client-secret"
+# Upstream accounts and their groups claim; the mappers in SETTINGS match example:researchers.
+UPSTREAM_USERS = {"alice": ["example:researchers"], "bob": ["other:group"]}
+
+
+def pinned_image(path, repository):
+    """Return the digest-pinned reference of an image in a committed manifest."""
+    references = set(re.findall(rf"image: ({re.escape(repository)}:\S+@sha256:[0-9a-f]{{64}})$", path.read_text(), re.MULTILINE))
+    if len(references) != 1:
+        raise RuntimeError(f"Expected one pinned {repository} image in {path}, found {len(references)}")
+    return references.pop()
+
+
+def provider_settings(public_url, internal_url):
+    """Return the realm import environment for the identity provider with the upstream container's endpoints.
+
+    The browser reaches the issuer and the authorization endpoint; Keycloak reaches the others in the container network.
+    """
+    settings = json.loads(SETTINGS.read_text())
+    providers = json.loads(settings["IDENTITY_PROVIDERS"])
+    if len(providers) != 1:
+        raise RuntimeError("Expected one identity provider in the settings")
+    endpoints = "/realms/upstream/protocol/openid-connect"
+    providers[0]["config"].update({
+        "issuer": public_url + "/realms/upstream",
+        "authorizationUrl": public_url + endpoints + "/auth",
+        "tokenUrl": internal_url + endpoints + "/token",
+        "jwksUrl": internal_url + endpoints + "/certs",
+        "userInfoUrl": internal_url + endpoints + "/userinfo",
+    })
+    return {**settings, "IDENTITY_PROVIDERS": json.dumps(providers)}, providers[0]
+
+
+def upstream_realm(provider, broker_endpoint):
+    """Return the upstream realm with the client that the settings name and a groups claim."""
+    return {
+        "realm": "upstream",
+        "enabled": True,
+        "sslRequired": "none",
+        "groups": [{"name": name} for name in sorted({group for groups in UPSTREAM_USERS.values() for group in groups})],
+        "clients": [{
+            "clientId": provider["config"]["clientId"],
+            "enabled": True,
+            "publicClient": False,
+            "secret": CLIENT_SECRET,
+            "standardFlowEnabled": True,
+            "directAccessGrantsEnabled": False,
+            "attributes": {"pkce.code.challenge.method": "S256"},
+            "redirectUris": [broker_endpoint],
+        }],
+        "users": [{
+            "username": name, "enabled": True, "email": f"{name}@example.edu", "emailVerified": True,
+            "firstName": name.title(), "lastName": "Example", "groups": [f"/{group}" for group in groups],
+            "credentials": [{"type": "password", "value": f"fixture-{name}", "temporary": False}],
+        } for name, groups in UPSTREAM_USERS.items()],
+    }
+
+
+def token_claims(token):
+    payload = token.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+
+
+class Page(html.parser.HTMLParser):
+    """Forms and links of a Keycloak page."""
+
+    def __init__(self, text):
+        super().__init__()
+        self.forms, self.links = {}, []
+        self.feed(text or "")
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        if tag == "form" and attributes.get("id"):
+            self.forms[attributes["id"]] = attributes.get("action", "")
+        if tag == "a" and attributes.get("href"):
+            self.links.append(attributes["href"])
+
+
+class LoopbackCookies(http.cookiejar.DefaultCookiePolicy):
+    """Keycloak marks its cookies Secure; the containers serve plain HTTP on the loopback interface."""
+
+    def return_ok_secure(self, cookie, request):
+        return True
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+class Browser:
+    def __init__(self):
+        jar = http.cookiejar.CookieJar(LoopbackCookies())
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar), NoRedirect())
+
+    def follow(self, url, data=None, until=None):
+        """Follow redirects until a page, or until a URL that starts with `until`."""
+        for _ in range(20):
+            if until and url.startswith(until):
+                return url, None
+            try:
+                with self.opener.open(url, data, timeout=30) as response:
+                    return url, response.read().decode()
+            except urllib.error.HTTPError as error:
+                if error.code not in (301, 302, 303, 307):
+                    return url, f"HTTP {error.code}"
+                url, data = urllib.parse.urljoin(url, error.headers["Location"]), None
+        raise RuntimeError("Too many redirects")
+
+
+class Check:
+    def __init__(self, work):
+        self.work = work
+        self.name = "trove-realm-check-" + uuid.uuid4().hex[:12]
+        self.keycloak = pinned_image(ROOT / "infrastructure/base/keycloak/keycloak.yaml", "quay.io/keycloak/keycloak")
+        self.config_cli = pinned_image(ROOT / "infrastructure/base/keycloak/keycloak-config-cli-job.yaml",
+                                       "quay.io/adorsys/keycloak-config-cli")
+        self.containers, self.network, self.results, self.imports = [], False, [], []
+        trove_port, upstream_port = free_port(), free_port()
+        self.trove = f"http://localhost:{trove_port}/auth"
+        self.upstream = f"http://localhost:{upstream_port}"
+        self.settings, self.provider = provider_settings(self.upstream, f"http://{self.name}-upstream:8080")
+        self.ports = {"trove": trove_port, "upstream": upstream_port}
+
+    def record(self, name, passed, detail=""):
+        self.results.append((name, passed))
+        print(("PASS " if passed else "FAIL ") + name + (f": {detail}" if detail and not passed else ""), flush=True)
+
+    def docker(self, *args, timeout=120, check=True):
+        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, check=check)
+
+    def start(self, role, port, *arguments, environment=(), mounts=()):
+        name = f"{self.name}-{role}"
+        options = ["run", "--detach", "--name", name, "--network", self.name, "--publish", f"127.0.0.1:{port}:8080",
+                   "--env", f"KC_BOOTSTRAP_ADMIN_USERNAME={ADMIN[0]}", "--env", f"KC_BOOTSTRAP_ADMIN_PASSWORD={ADMIN[1]}"]
+        for item in environment:
+            options += ["--env", item]
+        for source, target in mounts:
+            options += ["--mount", f"type=bind,source={source},target={target},readonly"]
+        self.docker(*options, self.keycloak, "start-dev", *arguments, timeout=600)
+        self.containers.append(name)
+
+    def wait(self, url, container):
+        deadline = time.monotonic() + 240
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(url, timeout=3):
+                    return
+            except (OSError, urllib.error.URLError):
+                if self.docker("inspect", "-f", "{{.State.Running}}", container).stdout.strip() != "true":
+                    raise RuntimeError(f"{container} exited")
+                time.sleep(1)
+        raise RuntimeError(f"Keycloak did not answer at {url}")
+
+    def setup(self):
+        vault = self.work / "vault"
+        vault.mkdir()
+        (vault / VAULT_FILE).write_text(CLIENT_SECRET)
+        # Keycloak runs as an unprivileged user in the container.
+        for path in (self.work, vault, vault / VAULT_FILE):
+            path.chmod(0o755 if path.is_dir() else 0o644)
+        broker = f"{self.trove}/realms/trove/broker/{self.provider['alias']}/endpoint"
+        realm = self.work / "upstream.json"
+        realm.write_text(json.dumps(upstream_realm(self.provider, broker)))
+        realm.chmod(0o644)
+        self.docker("network", "create", self.name)
+        self.network = True
+        self.start("upstream", self.ports["upstream"], "--import-realm", environment=[f"KC_HOSTNAME={self.upstream}"],
+                   mounts=[(realm, "/opt/keycloak/data/import/upstream.json")])
+        self.start("trove", self.ports["trove"], environment=[f"KC_HOSTNAME={self.trove}", "KC_HTTP_RELATIVE_PATH=/auth",
+                                                             "KC_VAULT=file", "KC_VAULT_DIR=/run/secrets/vault"],
+                   mounts=[(vault, "/run/secrets/vault")])
+        self.wait(self.upstream + "/realms/upstream", f"{self.name}-upstream")
+        self.wait(self.trove + "/realms/master", f"{self.name}-trove")
+        self.add_groups_scope()
+
+    def import_realm(self, with_provider):
+        environment = {"KEYCLOAK_URL": f"http://{self.name}-trove:8080/auth", "KEYCLOAK_USER": ADMIN[0],
+                       "KEYCLOAK_PASSWORD": ADMIN[1], "KEYCLOAK_AVAILABILITYCHECK_ENABLED": "true",
+                       "KEYCLOAK_AVAILABILITYCHECK_TIMEOUT": "120s", "IMPORT_FILES_LOCATIONS": "/config/*",
+                       "IMPORT_VAR_SUBSTITUTION_ENABLED": "true", "SERVER_CLIENT_SECRET": "fixture-server-secret",
+                       "WEB_URL": WEB_URL, **(self.settings if with_provider else {})}
+        options = ["run", "--rm", "--name", f"{self.name}-import", "--network", self.name,
+                   "--mount", f"type=bind,source={REALM},target=/config/00-realm.json,readonly"]
+        for key, value in environment.items():
+            options += ["--env", f"{key}={value}"]
+        result = self.docker(*options, self.config_cli, timeout=600, check=False)
+        self.imports.append(result.stdout + result.stderr)
+        if result.returncode:
+            print(result.stdout[-4000:] + result.stderr[-4000:], file=sys.stderr)
+        return result.returncode == 0
+
+    def admin(self, path, method="GET", body=None, base=None, realm="trove"):
+        base = base or self.trove
+        data = urllib.parse.urlencode({"grant_type": "password", "client_id": "admin-cli",
+                                       "username": ADMIN[0], "password": ADMIN[1]}).encode()
+        with urllib.request.urlopen(f"{base}/realms/master/protocol/openid-connect/token", data, timeout=30) as response:
+            token = json.load(response)["access_token"]
+        request = urllib.request.Request(f"{base}/admin/realms/{realm}/{path}", method=method,
+                                         data=None if body is None else json.dumps(body).encode(),
+                                         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            text = response.read()
+            return json.loads(text) if text else None
+
+    def add_groups_scope(self):
+        """Release the groups claim under the scope `groups` that the settings request."""
+        self.admin("client-scopes", "POST", {"name": "groups", "protocol": "openid-connect", "protocolMappers": [{
+            "name": "groups", "protocol": "openid-connect", "protocolMapper": "oidc-group-membership-mapper",
+            "config": {"full.path": "false", "claim.name": "groups", "id.token.claim": "true", "access.token.claim": "true",
+                       "userinfo.token.claim": "true"}}]}, base=self.upstream, realm="upstream")
+        scope = next(item for item in self.admin("client-scopes", base=self.upstream, realm="upstream") if item["name"] == "groups")
+        client = self.admin(f"clients?clientId={self.provider['config']['clientId']}", base=self.upstream, realm="upstream")[0]
+        self.admin(f"clients/{client['id']}/default-client-scopes/{scope['id']}", "PUT", base=self.upstream, realm="upstream")
+
+    def authorization(self, client, redirect, **parameters):
+        verifier = secrets.token_urlsafe(48)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        query = urllib.parse.urlencode({"client_id": client, "redirect_uri": redirect, "response_type": "code", "scope": "openid",
+                                        "code_challenge": challenge, "code_challenge_method": "S256",
+                                        "state": secrets.token_urlsafe(8), **parameters})
+        return f"{self.trove}/realms/trove/protocol/openid-connect/auth?{query}", verifier
+
+    def exchange(self, url, verifier, client, redirect):
+        """Exchange the authorization code; return the token response."""
+        code = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["code"][0]
+        data = urllib.parse.urlencode({"grant_type": "authorization_code", "client_id": client, "code": code,
+                                       "redirect_uri": redirect, "code_verifier": verifier}).encode()
+        with urllib.request.urlopen(f"{self.trove}/realms/trove/protocol/openid-connect/token", data, timeout=30) as response:
+            return json.load(response)
+
+    def first_page(self, client, redirect):
+        return Browser().follow(self.authorization(client, redirect)[0])
+
+    def sign_in(self, browser, client, redirect, username, password, at=None):
+        """Sign in with the password form that the authorization request leads to; return the tokens.
+
+        With `at`, the authorization request must lead to a page or redirect that starts with it.
+        """
+        url, verifier = self.authorization(client, redirect)
+        url, page = browser.follow(url, until=redirect)
+        if at and not url.startswith(at):
+            raise RuntimeError(f"The sign-in did not reach {at}: {url}")
+        if not url.startswith(redirect):
+            action = Page(page).forms.get("kc-form-login")
+            if not action:
+                raise RuntimeError(f"No password form at {url}")
+            data = urllib.parse.urlencode({"username": username, "password": password, "credentialId": ""}).encode()
+            url, page = browser.follow(action.replace("&amp;", "&"), data, until=redirect)
+        if not url.startswith(redirect):
+            raise RuntimeError(f"No authorization code: {url} {(page or '')[:300]}")
+        return self.exchange(url, verifier, client, redirect)
+
+    def provider_sign_in(self, name, browser=None):
+        """Sign in to the dashboard through the identity provider; return the access token claims."""
+        tokens = self.sign_in(browser or Browser(), "trove-web", WEB_REDIRECT, name, f"fixture-{name}", at=self.upstream)
+        return token_claims(tokens["access_token"])
+
+    def attempt(self, name, function):
+        try:
+            passed, detail = function()
+        except (RuntimeError, OSError, KeyError, ValueError, StopIteration) as error:
+            passed, detail = False, f"{type(error).__name__}: {error}"
+        self.record(name, passed, detail)
+
+    def password_form(self, client, redirect):
+        url, page = self.first_page(client, redirect)
+        return "kc-form-login" in Page(page).forms and url.startswith(self.trove), url
+
+    def run(self):
+        alias = self.provider["alias"]
+        self.setup()
+
+        self.record("import without an identity provider", self.import_realm(False))
+        self.attempt("the realm has no identity provider", lambda: (self.admin("identity-provider/instances") == [], ""))
+        self.attempt("the dashboard shows the password form without an identity provider",
+                     lambda: self.password_form("trove-web", WEB_REDIRECT))
+
+        self.record("import with an identity provider", self.import_realm(True))
+        self.record("import with an identity provider again", self.import_realm(True))
+        self.attempt("the realm has the identity provider", lambda: (
+            [item["alias"] for item in self.admin("identity-provider/instances")] == [alias], ""))
+        self.attempt("account linking (idp_link) is disabled", lambda: (
+            self.admin("authentication/required-actions/idp_link").get("enabled") is False, ""))
+
+        def dashboard_redirects():
+            url, page = self.first_page("trove-web", WEB_REDIRECT)
+            # The page is the identity provider's sign-in page, so the realm showed no password form.
+            return url.startswith(self.upstream) and "kc-form-login" in Page(page).forms, url
+        self.attempt("the dashboard sign-in goes to the identity provider without a password form", dashboard_redirects)
+
+        def participant_page():
+            url, page = self.first_page("trove-app", APP_REDIRECT)
+            parsed = Page(page)
+            return "kc-form-login" in parsed.forms and not any("/broker/" in link for link in parsed.links), url
+        self.attempt("the participant app keeps the password form and offers no identity provider", participant_page)
+
+        def researcher():
+            claims = self.provider_sign_in("alice")
+            detail = json.dumps({"roles": claims.get("roles"), "identity_provider": claims.get("identity_provider")})
+            return "trove-researcher" in claims.get("roles", []) and claims.get("identity_provider") == alias, detail
+        self.attempt("a group member receives trove-researcher and the identity_provider claim", researcher)
+
+        def outsider():
+            claims = self.provider_sign_in("bob")
+            roles = claims.get("roles", [])
+            return "trove-researcher" not in roles and claims.get("identity_provider") == alias, str(roles)
+        self.attempt("a user outside the groups receives no researcher role", outsider)
+
+        session = Browser()
+
+        def participant_token():
+            self.admin("users", "POST", {"username": "local@example.org", "email": "local@example.org", "emailVerified": True,
+                                         "firstName": "Local", "lastName": "Example", "enabled": True,
+                                         "credentials": [{"type": "password", "value": "fixture-local", "temporary": False}]})
+            local = self.admin("users?username=local@example.org&exact=true")[0]
+            self.admin(f"users/{local['id']}/role-mappings/realm", "POST", [self.admin("roles/trove-researcher")])
+            tokens = self.sign_in(session, "trove-app", APP_REDIRECT, "local@example.org", "fixture-local")
+            claims = token_claims(tokens["access_token"])
+            roles = sorted(set(claims.get("roles", [])))
+            return roles == ["trove-participant"] and "identity_provider" not in claims, str(roles)
+        self.attempt("a participant app token holds only trove-participant", participant_token)
+
+        # The dashboard continues the password session and then signs it out to sign in through the identity provider.
+        dashboard = {}
+
+        def password_session_enters_the_dashboard():
+            dashboard.update(self.sign_in(session, "trove-web", WEB_REDIRECT, "", "", at=WEB_REDIRECT))
+            claims = token_claims(dashboard["access_token"])
+            return "identity_provider" not in claims, str(claims.get("identity_provider"))
+        self.attempt("the dashboard continues a password session without the identity_provider claim",
+                     password_session_enters_the_dashboard)
+
+        def signed_out_session_signs_in_through_the_provider():
+            data = urllib.parse.urlencode({"client_id": "trove-web", "id_token_hint": dashboard["id_token"],
+                                           "post_logout_redirect_uri": WEB_URL + "/"}).encode()
+            url, _ = session.follow(f"{self.trove}/realms/trove/protocol/openid-connect/logout", data, until=WEB_URL)
+            if not url.startswith(WEB_URL):
+                raise RuntimeError(f"The sign-out did not return to the dashboard: {url}")
+            claims = self.provider_sign_in("alice", session)
+            roles = claims.get("roles", [])
+            return claims.get("identity_provider") == alias and "trove-researcher" in roles, str(roles)
+        self.attempt("after signing out, the same browser signs in through the identity provider",
+                     signed_out_session_signs_in_through_the_provider)
+
+        self.record("import without an identity provider after one", self.import_realm(False))
+        self.attempt("the import removes the identity provider", lambda: (self.admin("identity-provider/instances") == [], ""))
+        self.attempt("the dashboard shows the password form again", lambda: self.password_form("trove-web", WEB_REDIRECT))
+
+        logs = self.docker("logs", f"{self.name}-trove", check=False)
+        exposed = any(CLIENT_SECRET in text for text in [logs.stdout, logs.stderr, *self.imports])
+        self.record("the client secret appears in no Keycloak or import log", not exposed)
+
+        failed = [name for name, passed in self.results if not passed]
+        print(f"{len(self.results) - len(failed)} passed, {len(failed)} failed", flush=True)
+        return not failed
+
+    def cleanup(self):
+        for name in [*reversed(self.containers), f"{self.name}-import"]:
+            self.docker("rm", "--force", "--volumes", name, check=False)
+        if self.network:
+            self.docker("network", "rm", self.name, check=False)
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="trove-realm-check-") as directory:
+        check = Check(Path(directory))
+        try:
+            return 0 if check.run() else 1
+        finally:
+            check.cleanup()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
