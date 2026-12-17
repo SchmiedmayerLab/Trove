@@ -45,8 +45,11 @@ RESEARCHER_CLIENTS = {"trove-web": WEB_REDIRECT, "trove-cli": "http://127.0.0.1:
                       "trove-draft-editor": "http://127.0.0.1:8765/oauth/callback"}
 # The deployment reads the client secret from this file of Keycloak's vault.
 VAULT_FILE = "trove_identity-provider-client-secret"
-# Upstream accounts and their groups claim; the mappers in SETTINGS match example:researchers.
-UPSTREAM_USERS = {"alice": ["example:researchers"], "bob": ["other:group"]}
+# The role that the administrators mapper grants.
+PLATFORM_ADMIN_ROLE = "trove-platform-admin"
+# Upstream accounts; the administrators mapper in SETTINGS lists admin1 and not bob.
+ADMINISTRATOR, OUTSIDER = "admin1", "bob"
+UPSTREAM_USERS = (ADMINISTRATOR, OUTSIDER)
 
 
 def pinned_image(path, repository):
@@ -78,12 +81,11 @@ def provider_settings(public_url, internal_url):
 
 
 def upstream_realm(provider, broker_endpoint):
-    """Return the upstream realm with the client that the settings name and a groups claim."""
+    """Return the upstream realm with the client that the settings name."""
     return {
         "realm": "upstream",
         "enabled": True,
         "sslRequired": "none",
-        "groups": [{"name": name} for name in sorted({group for groups in UPSTREAM_USERS.values() for group in groups})],
         "clients": [{
             "clientId": provider["config"]["clientId"],
             "enabled": True,
@@ -96,9 +98,9 @@ def upstream_realm(provider, broker_endpoint):
         }],
         "users": [{
             "username": name, "enabled": True, "email": f"{name}@example.edu", "emailVerified": True,
-            "firstName": name.title(), "lastName": "Example", "groups": [f"/{group}" for group in groups],
+            "firstName": name.title(), "lastName": "Example",
             "credentials": [{"type": "password", "value": f"fixture-{name}", "temporary": False}],
-        } for name, groups in UPSTREAM_USERS.items()],
+        } for name in UPSTREAM_USERS],
     }
 
 
@@ -226,7 +228,6 @@ class Check:
                    mounts=[(vault, "/run/secrets/vault")])
         self.wait(self.upstream + "/realms/upstream", f"{self.name}-upstream")
         self.wait(self.trove + "/realms/master", f"{self.name}-trove")
-        self.add_groups_scope()
 
     def import_realm(self, with_provider):
         environment = {"KEYCLOAK_URL": f"http://{self.name}-trove:8080/auth", "KEYCLOAK_USER": ADMIN[0],
@@ -256,16 +257,6 @@ class Check:
         with urllib.request.urlopen(request, timeout=30) as response:
             text = response.read()
             return json.loads(text) if text else None
-
-    def add_groups_scope(self):
-        """Release the groups claim under the scope `groups` that the settings request."""
-        self.admin("client-scopes", "POST", {"name": "groups", "protocol": "openid-connect", "protocolMappers": [{
-            "name": "groups", "protocol": "openid-connect", "protocolMapper": "oidc-group-membership-mapper",
-            "config": {"full.path": "false", "claim.name": "groups", "id.token.claim": "true", "access.token.claim": "true",
-                       "userinfo.token.claim": "true"}}]}, base=self.upstream, realm="upstream")
-        scope = next(item for item in self.admin("client-scopes", base=self.upstream, realm="upstream") if item["name"] == "groups")
-        client = self.admin(f"clients?clientId={self.provider['config']['clientId']}", base=self.upstream, realm="upstream")[0]
-        self.admin(f"clients/{client['id']}/default-client-scopes/{scope['id']}", "PUT", base=self.upstream, realm="upstream")
 
     def authorization(self, client, redirect, **parameters):
         verifier = secrets.token_urlsafe(48)
@@ -353,17 +344,20 @@ class Check:
             return "kc-form-login" in parsed.forms and not any("/broker/" in link for link in parsed.links), url
         self.attempt("the participant app keeps the password form and offers no identity provider", participant_page)
 
-        def researcher():
-            claims = self.provider_sign_in("alice")
-            detail = json.dumps({"roles": claims.get("roles"), "identity_provider": claims.get("identity_provider")})
-            return "trove-researcher" in claims.get("roles", []) and claims.get("identity_provider") == alias, detail
-        self.attempt("a group member receives trove-researcher and the identity_provider claim", researcher)
+        def administrator():
+            claims = self.provider_sign_in(ADMINISTRATOR)
+            roles = claims.get("roles", [])
+            detail = json.dumps({"roles": roles, "identity_provider": claims.get("identity_provider")})
+            return (PLATFORM_ADMIN_ROLE in roles and "trove-researcher" not in roles
+                    and claims.get("identity_provider") == alias), detail
+        self.attempt(f"a listed identity receives {PLATFORM_ADMIN_ROLE} and the identity_provider claim", administrator)
 
         def outsider():
-            claims = self.provider_sign_in("bob")
+            claims = self.provider_sign_in(OUTSIDER)
             roles = claims.get("roles", [])
-            return "trove-researcher" not in roles and claims.get("identity_provider") == alias, str(roles)
-        self.attempt("a user outside the groups receives no researcher role", outsider)
+            return (PLATFORM_ADMIN_ROLE not in roles and "trove-researcher" not in roles
+                    and claims.get("identity_provider") == alias), str(roles)
+        self.attempt(f"an unlisted identity receives neither {PLATFORM_ADMIN_ROLE} nor trove-researcher", outsider)
 
         session = Browser()
 
@@ -372,7 +366,7 @@ class Check:
                                          "firstName": "Local", "lastName": "Example", "enabled": True,
                                          "credentials": [{"type": "password", "value": "fixture-local", "temporary": False}]})
             local = self.admin("users?username=local@example.org&exact=true")[0]
-            self.admin(f"users/{local['id']}/role-mappings/realm", "POST", [self.admin("roles/trove-researcher")])
+            self.admin(f"users/{local['id']}/role-mappings/realm", "POST", [self.admin(f"roles/{PLATFORM_ADMIN_ROLE}")])
             tokens = self.sign_in(session, "trove-app", APP_REDIRECT, "local@example.org", "fixture-local")
             claims = token_claims(tokens["access_token"])
             roles = sorted(set(claims.get("roles", [])))
@@ -395,9 +389,9 @@ class Check:
             url, _ = session.follow(f"{self.trove}/realms/trove/protocol/openid-connect/logout", data, until=WEB_URL)
             if not url.startswith(WEB_URL):
                 raise RuntimeError(f"The sign-out did not return to the dashboard: {url}")
-            claims = self.provider_sign_in("alice", session)
+            claims = self.provider_sign_in(ADMINISTRATOR, session)
             roles = claims.get("roles", [])
-            return claims.get("identity_provider") == alias and "trove-researcher" in roles, str(roles)
+            return claims.get("identity_provider") == alias and PLATFORM_ADMIN_ROLE in roles, str(roles)
         self.attempt("after signing out, the same browser signs in through the identity provider",
                      signed_out_session_signs_in_through_the_provider)
 
@@ -406,7 +400,7 @@ class Check:
             browser = Browser()
             self.sign_in(browser, "trove-app", APP_REDIRECT, "local@example.org", "fixture-local")
             try:
-                self.provider_sign_in("alice", browser, prompt="login")
+                self.provider_sign_in(ADMINISTRATOR, browser, prompt="login")
             except RuntimeError as error:
                 return "already authenticated as different user" in str(error), str(error)[:300]
             return False, "prompt=login replaced the session of another user"

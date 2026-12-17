@@ -67,21 +67,15 @@ variable "identity_provider" {
     user_info_url     = string
     client_id         = string
     scopes            = list(string)
-    groups_claim      = string
     identity_claim    = string
-    researcher_groups = list(string)
     administrators    = list(string)
-    groups            = optional(map(list(string)), {})
   })
   default = null
 
   # The realm import substitutes $(...) in the settings, and Keycloak resolves ${...}.
   validation {
     condition = var.identity_provider == null || alltrue([
-      for value in flatten([
-        values({ for name, value in var.identity_provider : name => value if name != "groups" }),
-        keys(var.identity_provider.groups), values(var.identity_provider.groups),
-      ]) : !strcontains(value, "$(") && !strcontains(value, "$${")
+      for value in flatten(values(var.identity_provider)) : !strcontains(value, "$(") && !strcontains(value, "$${")
     ])
     error_message = "No identity provider value contains $( or $${."
   }
@@ -101,13 +95,10 @@ variable "identity_provider" {
 
   validation {
     condition = var.identity_provider == null || alltrue([
-      for value in concat(
-        [var.identity_provider.display_name, var.identity_provider.client_id],
-        var.identity_provider.researcher_groups, var.identity_provider.administrators,
-        flatten(values(var.identity_provider.groups)),
-      ) : can(regex("^[^[:cntrl:]\"\\\\]+$", value)) && trimspace(value) == value
+      for value in concat([var.identity_provider.display_name, var.identity_provider.client_id], var.identity_provider.administrators) :
+      can(regex("^[^[:cntrl:]\"\\\\]+$", value)) && trimspace(value) == value
     ])
-    error_message = "The display name, client identifier, groups and administrators are non-empty, without surrounding spaces, quotes, backslashes or control characters."
+    error_message = "The display name, client identifier and administrators are non-empty, without surrounding spaces, quotes, backslashes or control characters."
   }
 
   validation {
@@ -119,18 +110,12 @@ variable "identity_provider" {
   }
 
   validation {
-    condition = var.identity_provider == null || alltrue([
-      for claim in [var.identity_provider.groups_claim, var.identity_provider.identity_claim] : can(regex("^[A-Za-z_][A-Za-z0-9_:-]*$", claim))
-    ])
-    error_message = "The groups and identity claims are top-level claim names of letters, digits, underscores, colons and hyphens."
+    condition     = var.identity_provider == null || can(regex("^[A-Za-z_][A-Za-z0-9_:-]*$", var.identity_provider.identity_claim))
+    error_message = "The identity claim is a top-level claim name of letters, digits, underscores, colons and hyphens."
   }
 
   validation {
-    condition = var.identity_provider == null || (
-      length(var.identity_provider.researcher_groups) > 0 &&
-      length(var.identity_provider.administrators) > 0 &&
-      alltrue([for path, groups in var.identity_provider.groups : can(regex("^(/[^/[:cntrl:]\"\\\\]+)+$", path)) && length(groups) > 0])
-    )
-    error_message = "The identity provider lists at least one researcher group and one administrator, and maps each realm group path, such as /Example Lab/researcher, to at least one group."
+    condition     = var.identity_provider == null || length(var.identity_provider.administrators) > 0
+    error_message = "The identity provider lists at least one administrator."
   }
 }

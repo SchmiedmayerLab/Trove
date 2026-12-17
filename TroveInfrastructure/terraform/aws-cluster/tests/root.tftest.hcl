@@ -216,12 +216,9 @@ run "identity_provider_reaches_the_realm_import" {
       jwks_url          = "https://idp.example.edu/jwks"
       user_info_url     = "https://idp.example.edu/userinfo"
       client_id         = "trove-example"
-      scopes            = ["openid", "email", "profile", "groups"]
-      groups_claim      = "groups"
+      scopes            = ["openid", "email", "profile"]
       identity_claim    = "preferred_username"
-      researcher_groups = ["example:researchers", "example:lab.members"]
-      administrators    = ["admin1", "admin2"]
-      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
+      administrators    = ["admin1", "admin.two"]
     }
   }
 
@@ -248,11 +245,9 @@ run "identity_provider_reaches_the_realm_import" {
       for mapper in jsondecode(local.identity_provider_settings.IDENTITY_PROVIDER_MAPPERS) :
       [mapper.name, mapper.config.syncMode, jsondecode(mapper.config.claims)[0].key, jsondecode(mapper.config.claims)[0].value]
       ] == [
-      ["researcher role", "FORCE", "groups", "^(?:example:researchers|example:lab\\.members)$"],
-      ["platform administrators", "FORCE", "preferred_username", "^(?:admin1|admin2)$"],
-      ["group /Example Lab/admin", "FORCE", "groups", "^(?:example:lab-admins)$"],
+      ["platform administrators", "FORCE", "preferred_username", "^(?:admin1|admin\\.two)$"],
     ]
-    error_message = "One mapper per role or group matches the listed values literally at every sign-in."
+    error_message = "The administrators mapper matches the listed identities literally at every sign-in."
   }
 
   assert {
@@ -275,11 +270,8 @@ run "identity_provider_requires_openid" {
       user_info_url     = "https://idp.example.edu/userinfo"
       client_id         = "trove-example"
       scopes            = ["email", "profile"]
-      groups_claim      = "groups"
       identity_claim    = "preferred_username"
-      researcher_groups = ["example:researchers", "example:lab.members"]
       administrators    = ["admin1", "admin2"]
-      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
     }
   }
 
@@ -299,37 +291,9 @@ run "identity_provider_requires_an_administrator" {
       jwks_url          = "https://idp.example.edu/jwks"
       user_info_url     = "https://idp.example.edu/userinfo"
       client_id         = "trove-example"
-      scopes            = ["openid", "email", "profile", "groups"]
-      groups_claim      = "groups"
+      scopes            = ["openid", "email", "profile"]
       identity_claim    = "preferred_username"
-      researcher_groups = ["example:researchers", "example:lab.members"]
       administrators    = []
-      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
-    }
-  }
-
-  expect_failures = [var.identity_provider]
-}
-
-run "identity_provider_requires_a_researcher_group" {
-  command = plan
-
-  variables {
-    identity_provider = {
-      alias             = "institution"
-      display_name      = "Example University"
-      issuer            = "https://idp.example.edu"
-      authorization_url = "https://idp.example.edu/authorize"
-      token_url         = "https://idp.example.edu/token"
-      jwks_url          = "https://idp.example.edu/jwks"
-      user_info_url     = "https://idp.example.edu/userinfo"
-      client_id         = "trove-example"
-      scopes            = ["openid", "email", "profile", "groups"]
-      groups_claim      = "groups"
-      identity_claim    = "preferred_username"
-      researcher_groups = []
-      administrators    = ["admin1", "admin2"]
-      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
     }
   }
 
@@ -349,12 +313,9 @@ run "identity_provider_requires_https_endpoints" {
       jwks_url          = "https://idp.example.edu/jwks"
       user_info_url     = "http://idp.example.edu/userinfo"
       client_id         = "trove-example"
-      scopes            = ["openid", "email", "profile", "groups"]
-      groups_claim      = "groups"
+      scopes            = ["openid", "email", "profile"]
       identity_claim    = "preferred_username"
-      researcher_groups = ["example:researchers", "example:lab.members"]
       administrators    = ["admin1", "admin2"]
-      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
     }
   }
 
@@ -374,12 +335,9 @@ run "identity_provider_rejects_substitutions" {
       jwks_url          = "https://idp.example.edu/jwks"
       user_info_url     = "https://idp.example.edu/userinfo"
       client_id         = "trove-$(env:KEYCLOAK_USER)"
-      scopes            = ["openid", "email", "profile", "groups"]
-      groups_claim      = "groups"
+      scopes            = ["openid", "email", "profile"]
       identity_claim    = "preferred_username"
-      researcher_groups = ["example:researchers", "example:lab.members"]
       administrators    = ["admin1", "admin2"]
-      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
     }
   }
 
@@ -399,12 +357,9 @@ run "identity_provider_rejects_vault_references" {
       jwks_url          = "https://idp.example.edu/jwks"
       user_info_url     = "https://idp.example.edu/userinfo"
       client_id         = "trove-example"
-      scopes            = ["openid", "email", "profile", "groups"]
-      groups_claim      = "groups"
+      scopes            = ["openid", "email", "profile"]
       identity_claim    = "preferred_username"
-      researcher_groups = ["example:researchers", "example:lab.members"]
       administrators    = ["admin1", "admin2"]
-      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
     }
   }
 
@@ -424,12 +379,9 @@ run "identity_provider_rejects_quotes" {
       jwks_url          = "https://idp.example.edu/jwks"
       user_info_url     = "https://idp.example.edu/userinfo"
       client_id         = "trove-example"
-      scopes            = ["openid", "email", "profile", "groups"]
-      groups_claim      = "groups"
+      scopes            = ["openid", "email", "profile"]
       identity_claim    = "preferred_username"
-      researcher_groups = ["example:researchers", "example:lab.members"]
       administrators    = ["admin1", "admin2"]
-      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
     }
   }
 
@@ -449,12 +401,9 @@ run "identity_provider_rejects_malformed_aliases" {
       jwks_url          = "https://idp.example.edu/jwks"
       user_info_url     = "https://idp.example.edu/userinfo"
       client_id         = "trove-example"
-      scopes            = ["openid", "email", "profile", "groups"]
-      groups_claim      = "groups"
+      scopes            = ["openid", "email", "profile"]
       identity_claim    = "preferred_username"
-      researcher_groups = ["example:researchers", "example:lab.members"]
       administrators    = ["admin1", "admin2"]
-      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
     }
   }
 
@@ -474,19 +423,16 @@ run "identity_provider_rejects_nested_claims" {
       jwks_url          = "https://idp.example.edu/jwks"
       user_info_url     = "https://idp.example.edu/userinfo"
       client_id         = "trove-example"
-      scopes            = ["openid", "email", "profile", "groups"]
-      groups_claim      = "realm.groups"
-      identity_claim    = "preferred_username"
-      researcher_groups = ["example:researchers", "example:lab.members"]
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "realm.username"
       administrators    = ["admin1", "admin2"]
-      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
     }
   }
 
   expect_failures = [var.identity_provider]
 }
 
-run "identity_provider_rejects_group_paths_without_slash" {
+run "identity_provider_rejects_substitutions_in_administrators" {
   command = plan
 
   variables {
@@ -499,62 +445,9 @@ run "identity_provider_rejects_group_paths_without_slash" {
       jwks_url          = "https://idp.example.edu/jwks"
       user_info_url     = "https://idp.example.edu/userinfo"
       client_id         = "trove-example"
-      scopes            = ["openid", "email", "profile", "groups"]
-      groups_claim      = "groups"
+      scopes            = ["openid", "email", "profile"]
       identity_claim    = "preferred_username"
-      researcher_groups = ["example:researchers", "example:lab.members"]
-      administrators    = ["admin1", "admin2"]
-      groups            = { "Example Lab" = ["example:lab-admins"] }
-    }
-  }
-
-  expect_failures = [var.identity_provider]
-}
-
-run "identity_provider_rejects_substitutions_in_group_paths" {
-  command = plan
-
-  variables {
-    identity_provider = {
-      alias             = "institution"
-      display_name      = "Example University"
-      issuer            = "https://idp.example.edu"
-      authorization_url = "https://idp.example.edu/authorize"
-      token_url         = "https://idp.example.edu/token"
-      jwks_url          = "https://idp.example.edu/jwks"
-      user_info_url     = "https://idp.example.edu/userinfo"
-      client_id         = "trove-example"
-      scopes            = ["openid", "email", "profile", "groups"]
-      groups_claim      = "groups"
-      identity_claim    = "preferred_username"
-      researcher_groups = ["example:researchers", "example:lab.members"]
-      administrators    = ["admin1", "admin2"]
-      groups            = { "/Example $(env:X)/admin" = ["example:lab-admins"] }
-    }
-  }
-
-  expect_failures = [var.identity_provider]
-}
-
-run "identity_provider_rejects_substitutions_in_groups" {
-  command = plan
-
-  variables {
-    identity_provider = {
-      alias             = "institution"
-      display_name      = "Example University"
-      issuer            = "https://idp.example.edu"
-      authorization_url = "https://idp.example.edu/authorize"
-      token_url         = "https://idp.example.edu/token"
-      jwks_url          = "https://idp.example.edu/jwks"
-      user_info_url     = "https://idp.example.edu/userinfo"
-      client_id         = "trove-example"
-      scopes            = ["openid", "email", "profile", "groups"]
-      groups_claim      = "groups"
-      identity_claim    = "preferred_username"
-      researcher_groups = ["example:researchers", "example:lab.members"]
-      administrators    = ["admin1", "admin2"]
-      groups            = { "/Example Lab/admin" = ["example:$(env:X)"] }
+      administrators    = ["admin1", "$(env:X)"]
     }
   }
 
@@ -575,11 +468,8 @@ run "identity_provider_rejects_substitutions_in_scopes" {
       user_info_url     = "https://idp.example.edu/userinfo"
       client_id         = "trove-example"
       scopes            = ["openid", "email", "$(env:X)"]
-      groups_claim      = "groups"
       identity_claim    = "preferred_username"
-      researcher_groups = ["example:researchers", "example:lab.members"]
       administrators    = ["admin1", "admin2"]
-      groups            = { "/Example Lab/admin" = ["example:lab-admins"] }
     }
   }
 

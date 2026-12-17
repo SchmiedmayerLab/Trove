@@ -21,48 +21,23 @@ locals {
   # (infrastructure/components/identity-provider), never from the import.
   client_secret_vault_key = "identity-provider-client-secret"
 
-  # A mapper matches any of the listed values as literal text.
-  claim_patterns = local.configured ? {
-    for name, values in merge(
-      { researchers = local.identity_provider.researcher_groups, administrators = local.identity_provider.administrators },
-      { for path, groups in local.identity_provider.groups : "group ${path}" => groups },
-    ) : name => "^(?:${join("|", [for value in values : replace(value, "/([.^$|?*+()\\[\\]{}])/", "\\$1")])})$"
-  } : {}
-
-  # Each mapper re-evaluates its claim at every sign-in (syncMode FORCE), so a
-  # role or group follows the identity provider's current values. One mapper
-  # per role or group, because two mappers of the same role would undo each other.
-  identity_provider_mappers = local.configured ? concat(
-    [
-      for mapper in [
-        { name = "researcher role", claim = local.identity_provider.groups_claim, pattern = "researchers", role = "trove-researcher" },
-        { name = "platform administrators", claim = local.identity_provider.identity_claim, pattern = "administrators", role = local.platform_admin_role },
-        ] : {
-        name                   = mapper.name
-        identityProviderAlias  = local.identity_provider.alias
-        identityProviderMapper = "oidc-advanced-role-idp-mapper"
-        config = {
-          syncMode                 = "FORCE"
-          claims                   = jsonencode([{ key = mapper.claim, value = local.claim_patterns[mapper.pattern] }])
-          "are.claim.values.regex" = "true"
-          role                     = mapper.role
-        }
-      }
-    ],
-    [
-      for path in sort(keys(local.identity_provider.groups)) : {
-        name                   = "group ${path}"
-        identityProviderAlias  = local.identity_provider.alias
-        identityProviderMapper = "oidc-advanced-group-idp-mapper"
-        config = {
-          syncMode                 = "FORCE"
-          claims                   = jsonencode([{ key = local.identity_provider.groups_claim, value = local.claim_patterns["group ${path}"] }])
-          "are.claim.values.regex" = "true"
-          group                    = path
-        }
-      }
-    ],
-  ) : []
+  # The mapper grants the platform administrator role to the listed identities,
+  # matched as literal text. It re-evaluates the claim at every sign-in (syncMode
+  # FORCE), so the role follows the identity provider's current value.
+  identity_provider_mappers = local.configured ? [{
+    name                   = "platform administrators"
+    identityProviderAlias  = local.identity_provider.alias
+    identityProviderMapper = "oidc-advanced-role-idp-mapper"
+    config = {
+      syncMode = "FORCE"
+      claims = jsonencode([{
+        key   = local.identity_provider.identity_claim
+        value = "^(?:${join("|", [for value in local.identity_provider.administrators : replace(value, "/([.^$|?*+()\\[\\]{}])/", "\\$1")])})$"
+      }])
+      "are.claim.values.regex" = "true"
+      role                     = local.platform_admin_role
+    }
+  }] : []
 
   identity_provider_settings = local.configured ? {
     IDENTITY_PROVIDERS = jsonencode([{

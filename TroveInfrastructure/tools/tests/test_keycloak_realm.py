@@ -58,19 +58,22 @@ class KeycloakRealmCheckTests(unittest.TestCase):
             self.assertTrue(provider["config"][key].startswith("http://upstream:8080/realms/upstream/"))
         self.assertEqual(provider["config"]["clientSecret"], "${vault.identity-provider-client-secret}")
 
-    def test_upstream_users_match_the_mapped_groups_and_the_client(self):
+    def test_upstream_users_match_the_administrators_and_the_client(self):
         settings, provider = keycloak_realm.provider_settings("http://localhost:1", "http://upstream:8080")
         realm = keycloak_realm.upstream_realm(provider, "http://localhost:2/auth/realms/trove/broker/institution/endpoint")
         client, = realm["clients"]
         self.assertEqual(client["clientId"], provider["config"]["clientId"])
         self.assertEqual(client["redirectUris"], ["http://localhost:2/auth/realms/trove/broker/institution/endpoint"])
         self.assertEqual(client["secret"], keycloak_realm.CLIENT_SECRET)
-        researchers, = [mapper for mapper in json.loads(settings["IDENTITY_PROVIDER_MAPPERS"])
-                        if mapper["config"].get("role") == "trove-researcher"]
-        pattern = json.loads(researchers["config"]["claims"])[0]["value"]
-        users = {user["username"]: [group.lstrip("/") for group in user["groups"]] for user in realm["users"]}
-        self.assertTrue(any(re.fullmatch(pattern, group) for group in users["alice"]))
-        self.assertFalse(any(re.fullmatch(pattern, group) for group in users["bob"]))
+        mapper, = json.loads(settings["IDENTITY_PROVIDER_MAPPERS"])
+        self.assertEqual(mapper["config"]["role"], keycloak_realm.PLATFORM_ADMIN_ROLE)
+        claim, = json.loads(mapper["config"]["claims"])
+        # Upstream Keycloak releases the username as preferred_username.
+        self.assertEqual(claim["key"], "preferred_username")
+        users = [user["username"] for user in realm["users"]]
+        self.assertEqual(users, [keycloak_realm.ADMINISTRATOR, keycloak_realm.OUTSIDER])
+        self.assertTrue(re.fullmatch(claim["value"], keycloak_realm.ADMINISTRATOR))
+        self.assertFalse(re.fullmatch(claim["value"], keycloak_realm.OUTSIDER))
 
     def test_token_claims_and_page_forms(self):
         payload = base64.urlsafe_b64encode(json.dumps({"identity_provider": "institution"}).encode()).rstrip(b"=").decode()

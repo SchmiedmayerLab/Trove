@@ -1112,10 +1112,11 @@ class DeploymentContractTests(unittest.TestCase):
         first_sign_in = flows[provider["firstBrokerLoginFlowAlias"]]
         self.assertEqual([step["authenticator"] for step in first_sign_in["authenticationExecutions"]], ["idp-create-user-if-unique"])
         roles = {role["name"] for role in realm["roles"]["realm"]}
-        mappers = {mapper["config"]["role"]: mapper for mapper in realm["identityProviderMappers"] if "role" in mapper["config"]}
-        self.assertEqual(set(mappers), {"trove-researcher", "trove-platform-admin"})
-        self.assertLessEqual(set(mappers), roles)
-        self.assertTrue(all(mapper["config"]["syncMode"] == "FORCE" for mapper in realm["identityProviderMappers"]))
+        # The only mapper grants the platform administrator role; the provider grants no researcher role and no group.
+        mapper, = realm["identityProviderMappers"]
+        self.assertEqual((mapper["identityProviderMapper"], mapper["config"]["role"], mapper["config"]["syncMode"]),
+                         ("oidc-advanced-role-idp-mapper", "trove-platform-admin", "FORCE"))
+        self.assertIn(mapper["config"]["role"], roles)
         self.assertEqual([user["username"] for user in realm["users"]], ["service-account-trove-server"])
         # The server grants researcher and administrator authority only to sessions of this provider,
         # which tokens for the API name in the identity_provider claim.
@@ -1124,7 +1125,8 @@ class DeploymentContractTests(unittest.TestCase):
         # The dashboard signs in again a session without that claim.
         web = named(apps, "ConfigMap", "trove-web-config")["data"]
         self.assertEqual(web["VITE_KEYCLOAK_IDENTITY_PROVIDER"], provider["alias"])
-        self.assertIn(server["INFERENCE_PLATFORM_ADMIN_ROLE"], roles)
+        # The server's platform administrator role is the one that the mapper grants.
+        self.assertEqual(server["INFERENCE_PLATFORM_ADMIN_ROLE"], mapper["config"]["role"])
         audience = next(scope for scope in realm["clientScopes"] if scope["name"] == server["KEYCLOAK_API_AUDIENCE"])
         claim = next(mapper["config"] for mapper in audience["protocolMappers"]
                      if mapper["protocolMapper"] == "oidc-usersessionmodel-note-mapper")
