@@ -140,6 +140,19 @@ struct InboundTransportTests {
 
 
 extension InboundTransportTests {
+    private static func withIdentityFiles<Value>(
+        certificate: Data, key: Data, body: (String, String) throws -> Value
+    ) throws -> Value {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let certificateFile = directory.appendingPathComponent("tls.crt")
+        let keyFile = directory.appendingPathComponent("tls.key")
+        try certificate.write(to: certificateFile)
+        try key.write(to: keyFile)
+        return try body(certificateFile.path, keyFile.path)
+    }
+
     @Test
     func renewedIdentityServesNewConnectionsWithoutRestart() async throws {
         let original = try TransportCertificates()
@@ -221,18 +234,5 @@ extension InboundTransportTests {
         let supplied = try await promise.futureResult.get()
         #expect(supplied.certificateChain == identity.initial.configuration.certificateChain)
         #expect(identity.current.certificateBytes == Array(original.certificate))
-    }
-
-    private static func withIdentityFiles<Value>(
-        certificate: Data, key: Data, body: (String, String) throws -> Value
-    ) throws -> Value {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let certificateFile = directory.appendingPathComponent("tls.crt")
-        let keyFile = directory.appendingPathComponent("tls.key")
-        try certificate.write(to: certificateFile)
-        try key.write(to: keyFile)
-        return try body(certificateFile.path, keyFile.path)
     }
 }
