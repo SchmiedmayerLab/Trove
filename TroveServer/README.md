@@ -555,8 +555,10 @@ key, each at most 1 MiB. Mount them read-only only in serving pods. Missing,
 unreadable, malformed or mismatched identity files fail before service connections;
 there is no plaintext listener alongside HTTPS. Database initialization and artifact
 cleanup do not need these files. Development may omit both to serve HTTP; partial
-or invalid explicit configuration still fails. Identity files are read at startup:
-restart the server after renewal and verify a fresh connection's certificate.
+or invalid explicit configuration still fails. New connections check the identity
+files for changes at most once a minute, so a renewed certificate applies without a
+restart. A replacement that cannot be read or does not form a valid pair keeps the
+loaded identity in use and logs a warning.
 
 The application owns HTTP connection lifecycle for identity, storage and validation;
 storage shutdown releases its credentials without shutting down another service's

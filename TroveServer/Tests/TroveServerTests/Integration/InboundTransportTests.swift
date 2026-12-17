@@ -8,6 +8,8 @@
 
 import Foundation
 import NIOConcurrencyHelpers
+import NIOPosix
+import NIOSSL
 import Testing
 @testable import TroveServer
 import Vapor
@@ -104,7 +106,6 @@ struct InboundTransportTests {
         let policy = try Self.withIdentityFiles(certificate: identity.certificate, key: identity.privateKey) { certificate, key in
             try InboundTransportConfiguration(environment: .production, certificateFile: certificate, privateKeyFile: key)
         }
-        // The configuration owns parsed identity bytes, not paths reopened while serving.
         #expect(policy.tls?.minimumTLSVersion == .tlsv12)
         let app = try await Application.make(.testing)
         let authority = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -139,6 +140,89 @@ struct InboundTransportTests {
 
 
 extension InboundTransportTests {
+    @Test
+    func renewedIdentityServesNewConnectionsWithoutRestart() async throws {
+        let original = try TransportCertificates()
+        let renewed = try TransportCertificates()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let certificate = directory.appendingPathComponent("tls.crt")
+        let key = directory.appendingPathComponent("tls.key")
+        let authority = directory.appendingPathComponent("ca.crt")
+        try original.certificate.write(to: certificate)
+        try original.privateKey.write(to: key)
+        // The client trusts only the renewed identity's authority.
+        try renewed.authority.write(to: authority)
+        let policy = try InboundTransportConfiguration(
+            environment: .production, certificateFile: certificate.path, privateKeyFile: key.path, refreshInterval: .zero
+        )
+        let app = try await Application.make(.testing)
+        do {
+            try OutboundTransportConfiguration(environment: .production, certificateAuthorityFile: authority.path).configure(app)
+            policy.configure(app)
+            app.get("health") { _ in "ready" }
+            try await app.server.start(address: .hostname("127.0.0.1", port: 0))
+            let port = try #require(app.http.server.shared.localAddress?.port)
+            let url = URI(string: "https://127.0.0.1:\(port)/health")
+            await #expect(throws: (any Error).self) {
+                try await app.client.get(url)
+            }
+            try renewed.certificate.write(to: certificate)
+            try renewed.privateKey.write(to: key)
+            let response = try await app.client.get(url)
+            #expect(response.status == .ok)
+            await app.server.shutdown()
+            try await app.asyncShutdown()
+        } catch {
+            await app.server.shutdown()
+            try? await app.asyncShutdown()
+            throw error
+        }
+    }
+
+    @Test
+    func invalidOrUnreadableRenewalKeepsTheLoadedIdentity() throws {
+        let original = try TransportCertificates()
+        let renewed = try TransportCertificates()
+        try Self.withIdentityFiles(certificate: original.certificate, key: original.privateKey) { certificate, key in
+            let identity = try ServingIdentity(
+                certificateFile: certificate, privateKeyFile: key, refreshInterval: .zero, logger: Logger(label: "test")
+            )
+            // A renewal observed between the two file updates does not form a pair.
+            try renewed.certificate.write(to: URL(fileURLWithPath: certificate))
+            #expect(identity.refresh().certificateBytes == Array(original.certificate))
+            try FileManager.default.removeItem(atPath: key)
+            #expect(identity.refresh().certificateBytes == Array(original.certificate))
+            try renewed.privateKey.write(to: URL(fileURLWithPath: key))
+            #expect(identity.refresh().certificateBytes == Array(renewed.certificate))
+            #expect(identity.current.certificateBytes == Array(renewed.certificate))
+        }
+    }
+
+    @Test
+    func handshakesReadTheFilesAtMostOncePerInterval() async throws {
+        let original = try TransportCertificates()
+        let renewed = try TransportCertificates()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let certificate = directory.appendingPathComponent("tls.crt")
+        let key = directory.appendingPathComponent("tls.key")
+        try original.certificate.write(to: certificate)
+        try original.privateKey.write(to: key)
+        let identity = try ServingIdentity(
+            certificateFile: certificate.path, privateKeyFile: key.path, refreshInterval: .seconds(3600), logger: Logger(label: "test")
+        )
+        try renewed.certificate.write(to: certificate)
+        try renewed.privateKey.write(to: key)
+        let promise = MultiThreadedEventLoopGroup.singleton.any().makePromise(of: NIOSSLContextConfigurationOverride.self)
+        identity.supply(promise)
+        let supplied = try await promise.futureResult.get()
+        #expect(supplied.certificateChain == identity.initial.configuration.certificateChain)
+        #expect(identity.current.certificateBytes == Array(original.certificate))
+    }
+
     private static func withIdentityFiles<Value>(
         certificate: Data, key: Data, body: (String, String) throws -> Value
     ) throws -> Value {
