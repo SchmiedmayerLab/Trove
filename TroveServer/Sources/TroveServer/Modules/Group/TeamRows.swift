@@ -11,8 +11,8 @@ import Foundation
 import SQLKit
 
 
-/// Locks of teams for writers. A writer locks the team row first, then invitation rows, then membership rows, then
-/// study grant rows.
+/// Locks of teams for writers. A writer locks the team row first, then invitation rows, then the study row, then
+/// membership rows, then study grant rows.
 enum TeamRows {
     /// Locks the team row for the rest of the transaction; nil when the team does not exist.
     static func lock(_ id: UUID, on transaction: any Database) async throws -> Group? {
@@ -26,6 +26,15 @@ enum TeamRows {
             _ = try await sql.raw("SELECT id FROM groups WHERE id = \(bind: id) FOR UPDATE").first()
         }
         return try await Group.find(id, on: transaction)
+    }
+
+    /// Locks the study row against deletion for the rest of the transaction. SQLite holds its writer lock already.
+    static func lockStudy(_ id: UUID, on transaction: any Database) async throws {
+        guard transaction.inTransaction else { throw AuditError.transactionRequired }
+        guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        if sql.dialect.name != "sqlite" {
+            _ = try await sql.raw("SELECT id FROM studies WHERE id = \(bind: id) FOR KEY SHARE").first()
+        }
     }
 
     /// Makes each statement of a PostgreSQL transaction see the rows that earlier writers committed while it waited

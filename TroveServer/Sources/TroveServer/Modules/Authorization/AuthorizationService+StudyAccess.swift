@@ -74,6 +74,10 @@ extension AuthorizationService {
         guard transaction.inTransaction else { throw AuditError.transactionRequired }
         try await TeamRows.useReadCommitted(on: transaction)
         let group = lock ? try await TeamRows.lock(access.groupID, on: transaction) : try await Group.find(access.groupID, on: transaction)
+        if lock {
+            // After the team row and before memberships and grants, so that a deletion of the study waits or is seen.
+            try await TeamRows.lockStudy(access.studyID, on: transaction)
+        }
         guard group != nil, let study = try await Study.find(access.studyID, on: transaction), study.$group.id == access.groupID else {
             throw ServerError.notFound(resource: "Study", identifier: access.studyID.uuidString)
         }

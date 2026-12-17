@@ -291,11 +291,13 @@ platform administrator role; its groups and other realm roles grant nothing in T
   that transaction; creating a team writes `team.created` the same way.
 - Administrators of a team and platform administrators list the team's active members
   (`GET /api/v0/groups/{groupId}/members`), change a member's role and remove a
-  member. A team keeps at least one administrator: demoting or removing its last active
-  administrator answers 409, also for a platform administrator, who restores a team
-  without an administrator by promoting a member. A removal revokes the membership's
-  study grants and the team's pending invitations for the identity recorded at the
-  member's last sign-in, in the same transaction.
+  member. Principal investigators of the team's studies also list the members. A team
+  keeps at least one administrator: demoting or removing its last active administrator
+  answers 409, also for a platform administrator, who restores a team without an
+  administrator by promoting a member. A platform administrator does not change the
+  role of their own membership. A removal revokes the membership's study grants and the
+  team's pending, unexpired invitations for the identity recorded at the member's last
+  sign-in, in the same transaction.
 - An administrator of a study's team grants and revokes all three study grants
   (`/api/v0/studies/{studyId}/access-grants`); the study's principal investigator
   grants and revokes `data-reader` and `audit-reader`. Both may grant to themselves.
@@ -305,7 +307,8 @@ platform administrator role; its groups and other realm roles grant nothing in T
 - Every change of a member, a grant or an invitation is audited in its transaction
   with the acting identity: membership and invitation events in the team's scope,
   `study.access.granted` and `study.access.revoked` in the study's scope. Writers lock
-  the team row first, then invitation rows, then membership rows, then grant rows.
+  the team row first, then invitation rows, then the study row, then membership rows,
+  then grant rows. Deleting a draft study locks the study row before its grants.
 - Work that runs without a token, such as a queued export or a browser download,
   and consequential work, such as publication, hosted authoring and inference
   connections, also read the account from Keycloak and are refused when it is

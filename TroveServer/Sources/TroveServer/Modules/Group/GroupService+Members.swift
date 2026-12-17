@@ -48,9 +48,10 @@ extension GroupService {
         )
     }
 
-    /// A page of the team's active memberships in the order they were added.
+    /// A page of the team's active memberships in the order they were added, for administrators of the team, principal
+    /// investigators of its studies and platform administrators.
     func listMembers(groupID: UUID, after cursor: String?, limit: Int) async throws -> (members: [TeamMemberRecord], next: UUID?) {
-        let access = try await authorizationService.prepareTeamAdministration(groupID: groupID)
+        let access = try await authorizationService.prepareTeamAdministration(groupID: groupID, principalInvestigators: true)
         let after = try cursor.map { try $0.requireId() }
         guard (1...100).contains(limit) else { throw ServerError.badRequest("Invalid member page size") }
         let rows = try await repository.database.transaction { transaction in
@@ -71,6 +72,12 @@ extension GroupService {
                 throw ServerError.notFound(resource: "Team member", identifier: membershipID.uuidString)
             }
             guard member.removedAt == nil else { throw ServerError.conflict("The membership was removed") }
+            // The platform role grants no team role: a platform administrator changes the roles of others only.
+            let caller = administration.actor.actor
+            guard !administration.isPlatformAdministrator || !caller.issuer.utf8.elementsEqual(member.member.issuer.utf8)
+                || !caller.subject.utf8.elementsEqual(member.member.subject.utf8) else {
+                throw ServerError.forbidden
+            }
             guard member.role != role else {
                 return member
             }

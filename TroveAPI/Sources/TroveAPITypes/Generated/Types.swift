@@ -58,21 +58,21 @@ public protocol APIProtocol: Sendable {
     func updateTeam(_ input: Operations.UpdateTeam.Input) async throws -> Operations.UpdateTeam.Output
     /// List the active members of a team
     ///
-    /// Requires an administrator of the team or a platform administrator; others receive 403 before any member is read. Lists active memberships in ascending order of the time they were added, with the person as recorded at the member's last sign-in.
+    /// Requires an administrator of the team, the principal investigator of a study of the team, or a platform administrator; others receive 403 before any member is read. Lists active memberships in ascending order of the time they were added, with the person as recorded at the member's last sign-in.
     ///
     /// - Remark: HTTP `GET /groups/{groupId}/members`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/members/get(listTeamMembers)`.
     func listTeamMembers(_ input: Operations.ListTeamMembers.Input) async throws -> Operations.ListTeamMembers.Output
     /// Change the role of a team member
     ///
-    /// Requires an administrator of the team or a platform administrator. The member's next request uses the new role. A team keeps at least one administrator: demoting its last active administrator returns 409, also for a platform administrator, who restores a team without an administrator by promoting a member. Setting the current role changes nothing. A removed membership returns 409. Writes the audit event `team.member.role.changed`.
+    /// Requires an administrator of the team or a platform administrator. The member's next request uses the new role. A team keeps at least one administrator: demoting its last active administrator returns 409, also for a platform administrator, who restores a team without an administrator by promoting a member. A platform administrator who is not an administrator of the team cannot change their own membership's role (403). Setting the current role changes nothing. A removed membership returns 409. Writes the audit event `team.member.role.changed`.
     ///
     /// - Remark: HTTP `PATCH /groups/{groupId}/members/{membershipId}`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/patch(setTeamMemberRole)`.
     func setTeamMemberRole(_ input: Operations.SetTeamMemberRole.Input) async throws -> Operations.SetTeamMemberRole.Output
     /// Remove a team member
     ///
-    /// Requires an administrator of the team or a platform administrator. The member's next request no longer has the membership. In the same transaction the membership's study grants are revoked, each with the audit event `study.access.revoked` in its study, and the team's pending invitations for the identity recorded at the member's last sign-in are revoked with `team.invitation.revoked`. Removing the last active administrator returns 409 under the same rule as a role change. Writes the audit event `team.member.removed`. A retry returns the original removal.
+    /// Requires an administrator of the team or a platform administrator. The member's next request no longer has the membership. In the same transaction the membership's study grants are revoked, each with the audit event `study.access.revoked` in its study, and the team's pending invitations for the identity recorded at the member's last sign-in that have not expired are revoked with `team.invitation.revoked`. Removing the last active administrator returns 409 under the same rule as a role change. Writes the audit event `team.member.removed`. A retry returns the original removal.
     ///
     /// - Remark: HTTP `POST /groups/{groupId}/members/{membershipId}/remove`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/remove/post(removeTeamMember)`.
@@ -1031,7 +1031,7 @@ extension APIProtocol {
     }
     /// List the active members of a team
     ///
-    /// Requires an administrator of the team or a platform administrator; others receive 403 before any member is read. Lists active memberships in ascending order of the time they were added, with the person as recorded at the member's last sign-in.
+    /// Requires an administrator of the team, the principal investigator of a study of the team, or a platform administrator; others receive 403 before any member is read. Lists active memberships in ascending order of the time they were added, with the person as recorded at the member's last sign-in.
     ///
     /// - Remark: HTTP `GET /groups/{groupId}/members`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/members/get(listTeamMembers)`.
@@ -1048,7 +1048,7 @@ extension APIProtocol {
     }
     /// Change the role of a team member
     ///
-    /// Requires an administrator of the team or a platform administrator. The member's next request uses the new role. A team keeps at least one administrator: demoting its last active administrator returns 409, also for a platform administrator, who restores a team without an administrator by promoting a member. Setting the current role changes nothing. A removed membership returns 409. Writes the audit event `team.member.role.changed`.
+    /// Requires an administrator of the team or a platform administrator. The member's next request uses the new role. A team keeps at least one administrator: demoting its last active administrator returns 409, also for a platform administrator, who restores a team without an administrator by promoting a member. A platform administrator who is not an administrator of the team cannot change their own membership's role (403). Setting the current role changes nothing. A removed membership returns 409. Writes the audit event `team.member.role.changed`.
     ///
     /// - Remark: HTTP `PATCH /groups/{groupId}/members/{membershipId}`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/patch(setTeamMemberRole)`.
@@ -1065,7 +1065,7 @@ extension APIProtocol {
     }
     /// Remove a team member
     ///
-    /// Requires an administrator of the team or a platform administrator. The member's next request no longer has the membership. In the same transaction the membership's study grants are revoked, each with the audit event `study.access.revoked` in its study, and the team's pending invitations for the identity recorded at the member's last sign-in are revoked with `team.invitation.revoked`. Removing the last active administrator returns 409 under the same rule as a role change. Writes the audit event `team.member.removed`. A retry returns the original removal.
+    /// Requires an administrator of the team or a platform administrator. The member's next request no longer has the membership. In the same transaction the membership's study grants are revoked, each with the audit event `study.access.revoked` in its study, and the team's pending invitations for the identity recorded at the member's last sign-in that have not expired are revoked with `team.invitation.revoked`. Removing the last active administrator returns 409 under the same rule as a role change. Writes the audit event `team.member.removed`. A retry returns the original removal.
     ///
     /// - Remark: HTTP `POST /groups/{groupId}/members/{membershipId}/remove`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/remove/post(removeTeamMember)`.

@@ -170,4 +170,23 @@ struct TeamAdministrationConcurrencyTests {
             #expect(events == ["study.access.granted", "study.access.granted", "study.access.revoked"])
         }
     }
+
+    @Test
+    func aGrantRacingTheRemovalOfItsMembershipLeavesNoActiveGrant() async throws {
+        try await TeamFixtures.withApp(repeatableReadDefault: true) { app in
+            try await TeamFixtures.assign(["/Lab/admin"], to: "administrator")
+            try await TeamFixtures.assign(["/Lab/researcher"], to: "member")
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: team).requireId()
+            let membership = try await TeamFixtures.membership(of: "member", in: team, on: app.db)
+            let groups = app.grove[GroupService.self]
+            let statuses = await Self.concurrently(as: TeamFixtures.context("administrator"), [
+                { _ = try await groups.grantStudyAccess(studyID: study, membershipID: membership, kind: .dataReader) },
+                { _ = try await groups.removeMember(groupID: team, membershipID: membership) }
+            ])
+            // The removal always succeeds; the grant succeeds when it comes first and is refused with 409 otherwise.
+            #expect(statuses == [201, 201] || statuses == [201, 409])
+            #expect(try await StudyAccessRepository.active(study: study, on: app.db).isEmpty)
+        }
+    }
 }

@@ -51,12 +51,16 @@ enum StudyAccessRepository {
         return try await sql.raw("\(selection) WHERE id = \(bind: id) AND study_id = \(bind: study) \(lock)").first().map(record)
     }
 
-    /// Locks the active grants of one kind on the study after the team row and the membership rows.
-    static func lockActive(study: UUID, kind: AuthContext.StudyGrant, on transaction: any Database) async throws -> [StudyAccessGrantRecord] {
+    /// Locks the active grants of one kind on the study, of one membership or of all, after the team row and the
+    /// membership rows.
+    static func lockActive(
+        study: UUID, kind: AuthContext.StudyGrant, membership: UUID?, on transaction: any Database
+    ) async throws -> [StudyAccessGrantRecord] {
         let sql = try lockingDatabase(transaction)
         let lock: SQLQueryString = sql.dialect.name == "sqlite" ? "" : "FOR UPDATE"
+        let holder: SQLQueryString = membership.map { "AND membership_id = \(bind: $0)" } ?? ""
         return try await sql.raw("""
-            \(selection) WHERE study_id = \(bind: study) AND kind = \(bind: kind.rawValue) AND revoked_at IS NULL ORDER BY id \(lock)
+            \(selection) WHERE study_id = \(bind: study) AND kind = \(bind: kind.rawValue) AND revoked_at IS NULL \(holder) ORDER BY id \(lock)
             """)
             .all()
             .map(record)

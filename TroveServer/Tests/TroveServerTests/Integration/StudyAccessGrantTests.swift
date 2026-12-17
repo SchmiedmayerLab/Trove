@@ -178,4 +178,43 @@ struct StudyAccessGrantTests {
             #expect(events.first { $0.action == "study.access.revoked" }?.target == previous.id)
         }
     }
+
+    @Test
+    func authorityIsConfirmedAgainOnTheTransaction() async throws {
+        try await TeamFixtures.withApp { app in
+            try await TeamFixtures.assign(["/Lab/admin"], to: "administrator")
+            try await TeamFixtures.assign(["/Lab/researcher", "/Lab/principal-investigator"], to: "investigator")
+            try await TeamFixtures.assign(["/Lab/admin"], to: TeamFixtures.disabledAccount)
+            let lab = try await Self.lab(on: app)
+            let authorization = app.grove[AuthorizationService.self]
+            func prepare(_ context: AuthContext) async throws -> StudyAccessAdministration {
+                try await AuthContext.$current.withValue(context) { try await authorization.prepareStudyAccess(studyID: lab.study) }
+            }
+            func authorize(_ access: StudyAccessAdministration, kind: AuthContext.StudyGrant) async throws {
+                _ = try await app.db.transaction { try await authorization.authorizeStudyAccess(access, kind: kind, on: $0) }
+            }
+            let forbidden: @Sendable (any Error) -> Bool = { ($0 as? ServerError)?.status == .forbidden }
+            // Refused before anything is prepared: a disabled account, a delegated and an expired token.
+            for context in [
+                TeamFixtures.context(TeamFixtures.disabledAccount),
+                TeamFixtures.context("administrator", access: .delegatedDraft, delegationID: UUID()),
+                TeamFixtures.context("administrator", delegationID: UUID()),
+                TeamFixtures.context("administrator", expiry: Date().addingTimeInterval(-1))
+            ] {
+                await #expect { _ = try await prepare(context) } throws: { forbidden($0) }
+            }
+            // A demotion and a revocation that commit after the preparation end the authority.
+            let administrator = try await prepare(TeamFixtures.context("administrator"))
+            let investigator = try await prepare(TeamFixtures.context("investigator"))
+            try await authorize(administrator, kind: .principalInvestigator)
+            try await authorize(investigator, kind: .dataReader)
+            await #expect { try await authorize(investigator, kind: .principalInvestigator) } throws: { forbidden($0) }
+            try await TeamFixtures.changeRole(in: lab.id, to: .researcher, on: app.db, of: "administrator")
+            let principal = try #require(try await StudyAccessRepository.active(study: lab.study, on: app.db).first)
+            let fixture = AuditActor(issuer: TestApp.researcherIssuer, subject: "fixture")
+            try await app.db.transaction { _ = try await StudyAccessRepository.revoke(principal, by: fixture, on: $0) }
+            await #expect { try await authorize(administrator, kind: .dataReader) } throws: { forbidden($0) }
+            await #expect { try await authorize(investigator, kind: .dataReader) } throws: { forbidden($0) }
+        }
+    }
 }

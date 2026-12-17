@@ -49,7 +49,10 @@ extension GroupService {
                 throw ServerError.notFound(resource: "Team member", identifier: membershipID.uuidString)
             }
             guard member.removedAt == nil else { throw ServerError.conflict("The membership was removed") }
-            let holders = try await StudyAccessRepository.lockActive(study: studyID, kind: kind, on: transaction)
+            // One principal investigator per study: naming one locks the current holder to replace it.
+            let holders = try await StudyAccessRepository.lockActive(
+                study: studyID, kind: kind, membership: kind == .principalInvestigator ? nil : membershipID, on: transaction
+            )
             if let existing = holders.first(where: { $0.membershipID == membershipID }) {
                 return (existing, false)
             }

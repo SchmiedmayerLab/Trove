@@ -155,4 +155,67 @@ struct TeamMemberTests {
             #expect(try await Self.setRole(.admin, of: member, in: team, token: token, app: app).status == .conflict)
         }
     }
+
+    @Test
+    func principalInvestigatorsListMembersAndCursorsMustBeMemberships() async throws {
+        try await TeamFixtures.withApp { app in
+            let investigator = try await TeamFixtures.token("investigator", groups: ["/Lab/researcher", "/Lab/principal-investigator"])
+            let researcher = try await TeamFixtures.token("researcher", groups: ["/Lab/researcher"])
+            try await TeamFixtures.assign(["/Lab/admin"], to: "administrator")
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            try await StudyFixtures.createStudy(on: app.db, groupId: team)
+            let page = try await Self.members(team, token: investigator, app: app).content.decode(Components.Schemas.TeamMemberPage.self)
+            #expect(page.members.count == 3)
+            #expect(try await Self.members(team, token: researcher, app: app).status == .forbidden)
+            #expect(try await Self.members(team, token: investigator, app: app, query: "?after=\(UUID())").status == .badRequest)
+            // Reading the members grants no change.
+            let member = try await TeamFixtures.membership(of: "researcher", in: team, on: app.db)
+            #expect(try await Self.setRole(.admin, of: member, in: team, token: investigator, app: app).status == .forbidden)
+        }
+    }
+
+    @Test
+    func aPlatformAdministratorChangesTheRolesOfOthersOnly() async throws {
+        try await TeamFixtures.withApp { app in
+            try await TeamFixtures.assign(["/Lab/researcher"], to: TeamFixtures.platformAdministrator)
+            try await TeamFixtures.assign(["/Lab/admin"], to: "administrator")
+            try await TeamFixtures.assign(["/Lab/researcher"], to: "member")
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            let own = try await TeamFixtures.membership(of: TeamFixtures.platformAdministrator, in: team, on: app.db)
+            let member = try await TeamFixtures.membership(of: "member", in: team, on: app.db)
+            let platform = try await TeamFixtures.platformToken()
+            #expect(try await Self.setRole(.admin, of: own, in: team, token: platform, app: app).status == .forbidden)
+            #expect(try await Self.setRole(.admin, of: member, in: team, token: platform, app: app).status == .ok)
+            #expect(try await TeamFixtures.auditRows(on: app.db).map(\.target) == [member])
+        }
+    }
+
+    @Test
+    func administratorsLeaveAndPrincipalInvestigatorsAreReplacedAfterARemoval() async throws {
+        try await TeamFixtures.withApp { app in
+            let token = try await TeamFixtures.token("administrator", groups: ["/Lab/admin"])
+            try await TeamFixtures.assign(["/Lab/admin"], to: "second")
+            try await TeamFixtures.assign(["/Lab/researcher", "/Lab/principal-investigator"], to: "investigator")
+            try await TeamFixtures.assign(["/Lab/researcher"], to: "successor")
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: team).requireId()
+            let investigator = try await TeamFixtures.membership(of: "investigator", in: team, on: app.db)
+            let successor = try await TeamFixtures.membership(of: "successor", in: team, on: app.db)
+            // An expired invitation for the investigator stays as it is.
+            let expired = try await TeamFixtures.invite(
+                "investigator", identity: "investigator@example.com", to: team, on: app.db, expiresAt: Date().addingTimeInterval(-3_600)
+            )
+            let sql = try #require(app.db as? any SQLDatabase)
+            #expect(try await Self.remove(investigator, from: team, token: token, app: app).status == .ok)
+            #expect(try await StudyAccessRepository.active(study: study, on: app.db).isEmpty)
+            let revoked = try await sql.raw("SELECT revoked_at FROM team_invitations WHERE id = \(bind: expired)").first()
+            #expect(try revoked?.decode(column: "revoked_at", as: Date?.self) == nil)
+            let named = try await StudyAccessGrantTests.grant(.principalInvestigator, to: successor, study: study, token: token, app: app)
+            #expect(named.status == .created)
+            // An administrator removes their own membership while another administrator remains.
+            let own = try await TeamFixtures.membership(of: "administrator", in: team, on: app.db)
+            #expect(try await Self.remove(own, from: team, token: token, app: app).status == .ok)
+            #expect(try await Self.members(team, token: token, app: app).status == .forbidden)
+        }
+    }
 }

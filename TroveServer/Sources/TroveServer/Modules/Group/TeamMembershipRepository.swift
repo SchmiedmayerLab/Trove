@@ -47,6 +47,9 @@ enum TeamMembershipRepository {
     /// show whether another page follows.
     static func activePage(group: UUID, after: UUID?, limit: Int, on database: any Database) async throws -> [TeamMemberRecord] {
         let sql = try sqlDatabase(database)
+        if let after, try await find(after, in: group, on: database) == nil {
+            throw ServerError.badRequest("The cursor is not a membership of the team")
+        }
         let cursor: SQLQueryString = if let after {
             """
             AND (m.created_at, m.id) > (
@@ -120,8 +123,8 @@ enum TeamMembershipRepository {
         return removed
     }
 
-    /// Locks and revokes the team's pending invitations for the identity that the member was recorded with at sign-in,
-    /// and returns their IDs. Call after the team row lock and before the membership lock.
+    /// Locks and revokes the team's pending, unexpired invitations for the identity that the member was recorded with at
+    /// sign-in, and returns their IDs. Call after the team row lock and before the membership lock.
     static func revokePendingInvitations(
         of member: AuditActor, in group: UUID, by actor: AuditActor, on transaction: any Database
     ) async throws -> [UUID] {
@@ -131,7 +134,7 @@ enum TeamMembershipRepository {
         let invitations = try await sql.raw("""
             SELECT i.id FROM team_invitations i
             JOIN researcher_identities p ON p.identity_kind = i.identity_kind AND p.identity = i.identity
-            WHERE i.group_id = \(bind: group) AND i.revoked_at IS NULL AND i.accepted_at IS NULL
+            WHERE i.group_id = \(bind: group) AND i.revoked_at IS NULL AND i.accepted_at IS NULL AND i.expires_at > \(TeamRows.now(on: sql))
                 AND p.issuer = \(bind: member.issuer) AND p.subject = \(bind: member.subject)
             ORDER BY i.id \(lock)
             """)

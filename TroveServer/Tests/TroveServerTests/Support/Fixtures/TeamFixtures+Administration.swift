@@ -119,9 +119,12 @@ extension TeamFixtures {
     /// Records the subject's identity as a sign-in would, and invites that identity and `other` to the team.
     /// Returns the ID of the invitation for the subject.
     @discardableResult
-    static func invite(_ subject: String, identity: String, to group: UUID, on database: any Database) async throws -> UUID {
+    static func invite(
+        _ subject: String, identity: String, to group: UUID, on database: any Database, expiresAt: Date = Date().addingTimeInterval(86_400)
+    ) async throws -> UUID {
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
         let now = Date()
+        let created = min(now, expiresAt.addingTimeInterval(-86_400))
         try await sql.raw("""
             INSERT INTO researcher_identities (issuer, subject, identity_kind, identity, first_seen_at, last_seen_at)
             VALUES (\(bind: TestApp.researcherIssuer), \(bind: subject), 'account', \(bind: identity), \(bind: now), \(bind: now))
@@ -137,7 +140,7 @@ extension TeamFixtures {
                 INSERT INTO team_invitations (id, group_id, identity_kind, identity, role, created_by_issuer, created_by_subject,
                     created_at, expires_at)
                 VALUES (\(bind: id), \(bind: group), 'account', \(bind: invitee), 'admin', \(bind: TestApp.researcherIssuer), 'inviter',
-                    \(bind: now), \(bind: now.addingTimeInterval(86_400)))
+                    \(bind: created), \(bind: expiresAt))
                 """)
                 .run()
         }
