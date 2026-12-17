@@ -81,8 +81,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       try {
         await initKeycloak();
         if (!mounted) return;
-        // Decide before the session is accepted, so a session without the
-        // identity provider never reaches the dashboard.
+        // Keycloak's onAuthSuccess during init has already accepted the
+        // session; the check withholds the ready state, so a session without
+        // the identity provider never shows the dashboard, and a refused
+        // session is detached from API requests.
         const access = await enforceIdentityProvider(
           getKeycloak(),
           identityProvider,
@@ -91,6 +93,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         );
         if (access === "redirecting") return;
         if (access === "refused") {
+          lifecycle.dispose();
           setState({ status: "identity-provider" });
           return;
         }
@@ -152,7 +155,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     }
   }, []);
 
-  // The dashboard never accepted this session, so it has no downloads to close.
+  // The dashboard never showed this session, so it started no downloads to close.
   const signOutWithoutProvider = useCallback(() => {
     getKeycloak()
       .logout({ redirectUri: signInURL(), logoutMethod: "POST" })

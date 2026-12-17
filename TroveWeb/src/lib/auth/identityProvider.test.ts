@@ -215,6 +215,26 @@ describe("enforceIdentityProvider", () => {
     expect(logout).not.toHaveBeenCalled();
   });
 
+  it("does not sign in again when the sign-in cannot be recorded", async () => {
+    const values = new Map([[signInAttemptKey, "signing-out"]]);
+    const storage: AttemptStorage = {
+      getItem: (key) => values.get(key) ?? null,
+      setItem: () => {
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      },
+      removeItem: (key) => {
+        values.delete(key);
+      },
+    };
+    const { keycloak, login, logout } = keycloakFixture();
+    await expect(
+      enforceIdentityProvider(keycloak, "institution", storage, returnURL),
+    ).resolves.toBe("continue");
+    expect(login).not.toHaveBeenCalled();
+    expect(logout).not.toHaveBeenCalled();
+    expect(values.get(signInAttemptKey)).toBe("signing-out");
+  });
+
   it("treats an unknown record as an attempt", async () => {
     const { keycloak, logout } = keycloakFixture({});
     const { storage } = memoryStorage("unexpected");
