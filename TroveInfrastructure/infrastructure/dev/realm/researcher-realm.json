@@ -22,6 +22,11 @@
   "roles": {
     "realm": [
       {
+        "name": "trove-platform-admin",
+        "description": "Platform administrators of the deployment",
+        "clientRole": false
+      },
+      {
         "name": "ArgoCDAdmins",
         "description": "ArgoCD Administrators",
         "clientRole": false
@@ -344,6 +349,22 @@
           "view-users"
         ]
       }
+    },
+    {
+      "username": "admin@example.com",
+      "email": "admin@example.com",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "password123",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "trove-platform-admin"
+      ]
     },
     {
       "username": "leland@example.com",

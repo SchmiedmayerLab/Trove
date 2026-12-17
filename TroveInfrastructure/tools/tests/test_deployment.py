@@ -304,6 +304,31 @@ class DeploymentContractTests(unittest.TestCase):
                 oidc = yaml.safe_load(values["configs"]["cm"]["oidc.config"])
                 self.assertTrue(oidc["issuer"].endswith(f"/realms/{researcher}"))
 
+    def test_each_serving_overlay_names_the_platform_administrator_role(self):
+        for site in ("dev", "prod", "gke", "aws"):
+            with self.subTest(site=site):
+                apps = render(ROOT / "apps" / site) if site == "gke" else self.rendered["apps", site]
+                server = named(apps, "ConfigMap", "trove-server-config")["data"]
+                self.assertEqual(server["KEYCLOAK_PLATFORM_ADMIN_ROLE"], "trove-platform-admin")
+        self.assertNotIn("INFERENCE_PLATFORM_ADMIN_ROLE", json.dumps(self.rendered["apps", "aws"]))
+        compose = yaml.safe_load((ROOT / "docker/docker-compose.yml").read_text())
+        self.assertEqual(compose["services"]["server"]["environment"]["KEYCLOAK_PLATFORM_ADMIN_ROLE"], "${KEYCLOAK_PLATFORM_ADMIN_ROLE}")
+        self.assertIn("KEYCLOAK_PLATFORM_ADMIN_ROLE=trove-platform-admin\n", (ROOT / "docker/.env.example").read_text())
+
+    def test_local_realms_seed_one_platform_administrator(self):
+        # Only admin@example.com administers the platform; the team administrator and the researcher do not.
+        environment = {"WEB_URL": "https://example.org", "SERVER_CLIENT_SECRET": "x"}
+        for path in (ROOT / "docker/keycloak/researcher-realm.json", ROOT / "infrastructure/dev/realm/researcher-realm.json"):
+            with self.subTest(path=path):
+                realm = substituted(path.read_text(), environment)
+                self.assertIn("trove-platform-admin", {role["name"] for role in realm["roles"]["realm"]})
+                holders = {user["username"] for user in realm["users"] if "trove-platform-admin" in user.get("realmRoles", [])}
+                self.assertEqual(holders, {"admin@example.com"})
+                accounts = {user["username"]: user for user in realm["users"]}
+                self.assertLessEqual({"admin@example.com", "leland@example.com", "jane@example.com"}, set(accounts))
+                # The platform administrator signs in with a local password like the other seeded accounts.
+                self.assertEqual(accounts["admin@example.com"]["credentials"], accounts["leland@example.com"]["credentials"])
+
     def test_only_the_server_client_can_obtain_admin_api_tokens(self):
         # Keycloak 26.8.2 rejects Admin REST API tokens without the kc-admin-api scope.
         environment = {"WEB_URL": "https://example.org", "SERVER_CLIENT_SECRET": "x"}
@@ -1105,6 +1130,9 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertFalse(component & names)
         keycloak = named(without["infrastructure"], "Deployment", "keycloak")["spec"]["template"]["spec"]
         self.assertNotIn("KC_VAULT", {entry["name"] for entry in keycloak["containers"][0]["env"]})
+        # Local accounts keep the platform administrator role, which an operator assigns in the Keycloak console.
+        server = named(without["apps"], "ConfigMap", "trove-server-config")["data"]
+        self.assertIn(server["KEYCLOAK_PLATFORM_ADMIN_ROLE"], {role["name"] for role in realm["roles"]["realm"]})
         # Without an identity provider the researcher realm keeps local accounts and the built-in sign-in.
         for key in ("identityProviders", "identityProviderMappers", "authenticationFlows", "authenticatorConfig"):
             self.assertEqual(realm[key], [])
@@ -1183,7 +1211,7 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual([user["username"] for user in realm["users"]], ["service-account-trove-server"])
         # The server's platform administrator role is the one that the mapper grants.
         server = named(apps, "ConfigMap", "trove-server-config")["data"]
-        self.assertEqual(server["INFERENCE_PLATFORM_ADMIN_ROLE"], mapper["config"]["role"])
+        self.assertEqual(server["KEYCLOAK_PLATFORM_ADMIN_ROLE"], mapper["config"]["role"])
 
     def test_identity_provider_settings_match_the_realm_and_the_cluster_configuration(self):
         realm = (ROOT / "infrastructure/base/keycloak/realm/researcher-realm.json").read_text()

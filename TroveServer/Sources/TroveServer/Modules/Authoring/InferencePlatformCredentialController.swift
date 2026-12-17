@@ -39,7 +39,7 @@ extension Controller {
     }
 
     private func platformCredentialOperation<Value>(
-        _ operation: (InferenceConnectionService, PlatformInferenceAccess) async throws -> Value
+        _ operation: (InferenceConnectionService, PlatformAdministrationAccess) async throws -> Value
     ) async throws -> Value {
         let context = try AuthContext.requireCurrent()
         guard inferenceConnections?.platformAdminRole != nil else { throw ServerError.forbidden }

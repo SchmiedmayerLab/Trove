@@ -245,17 +245,12 @@ extension InferenceServingConfiguration {
         application: Application, environment: [String: String] = ProcessInfo.processInfo.environment
     ) async throws -> InferenceConnectionHTTPRuntime? {
         let configuration = try load(environment: environment)
-        let role = environment["INFERENCE_PLATFORM_ADMIN_ROLE"]
-        if let role {
-            guard let participantRole = environment["KEYCLOAK_PARTICIPANT_ROLE"],
-                  !role.isEmpty, role.utf8.count <= 255, role == role.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !role.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-                  role != participantRole else { throw Failure.invalidConfiguration }
-        }
+        let authorization = application.grove[AuthorizationService.self]
+        // One platform administrator role serves teams and inference; the Keycloak configuration validates it.
+        let role = authorization.platformAdminRole
         guard configuration != nil || role != nil else {
             return nil
         }
-        let authorization = application.grove[AuthorizationService.self]
         if let configuration {
             return try await configuration.runtime(
                 application: application, authorization: authorization, platformAdminRole: role, environment: environment

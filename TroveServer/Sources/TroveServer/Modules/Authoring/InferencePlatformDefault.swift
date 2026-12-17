@@ -47,7 +47,7 @@ extension InferenceConnectionService {
     }
 
     func setPlatformDefault(
-        _ request: PlatformDefaultRequest, access: PlatformInferenceAccess
+        _ request: PlatformDefaultRequest, access: PlatformAdministrationAccess
     ) async throws -> InferencePlatformDefault {
         guard let route = configuredRoute(request.routeID), route.generation == request.generation,
               route.evidenceSHA256.utf8.elementsEqual(request.evidenceSHA256.utf8) else { throw Failure.policyChanged }

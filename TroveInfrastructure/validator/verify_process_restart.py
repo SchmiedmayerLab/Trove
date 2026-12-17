@@ -397,7 +397,7 @@ class Checkpoint:
                         KEYCLOAK_PARTICIPANT_REALM="trove", KEYCLOAK_PARTICIPANT_ISSUER=self.kc_url + "/realms/trove",
                         KEYCLOAK_API_AUDIENCE="trove-api", KEYCLOAK_CLIENT_ID="trove-server",
                         KEYCLOAK_CLIENT_SECRET="synthetic-process-restart-server-secret",
-                        KEYCLOAK_PARTICIPANT_ROLE="trove-participant")
+                        KEYCLOAK_PARTICIPANT_ROLE="trove-participant", KEYCLOAK_PLATFORM_ADMIN_ROLE="trove-platform-admin")
 
     def prepare_validator(self):
         worker, relay = self.validator_container, self.name + "-relay"

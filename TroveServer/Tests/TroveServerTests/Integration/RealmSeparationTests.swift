@@ -263,7 +263,7 @@ struct RealmSeparationTests {
     }
 
     @Test
-    func platformInferenceRefusesAParticipantRealmToken() async throws {
+    func platformAdministrationRefusesAParticipantRealmToken() async throws {
         let participant = try await context(issuer: TestApp.participantIssuer, client: "trove-app", signer: .participantRealm)
         // The live role lookup is never reached: the gate checks the token's roles and client first.
         let authorization = AuthorizationService(platformAuthority: .init { _ in
@@ -271,7 +271,7 @@ struct RealmSeparationTests {
             throw ServerError.forbidden
         })
         await #expect {
-            try await authorization.preparePlatformInference(role: "trove-platform-admin", context: participant)
+            try await authorization.preparePlatformAdministration(role: "trove-platform-admin", context: participant)
         } throws: { ($0 as? ServerError)?.status == .forbidden }
     }
 }

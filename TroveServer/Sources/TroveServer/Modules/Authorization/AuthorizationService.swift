@@ -27,13 +27,18 @@ final class AuthorizationService: Module, @unchecked Sendable {
     @Dependency(GroupRepository.self) var groupRepository
     let platformAuthority: GrantorAuthorityProvider
     let grantorAuthority: GrantorAuthorityProvider
+    /// The realm role of platform administrators, for teams and inference. Nil when none is configured, so that nobody
+    /// is a platform administrator; the server does not start without one.
+    let platformAdminRole: String?
 
     init(
         grantorAuthority: GrantorAuthorityProvider = .unavailable,
-        platformAuthority: GrantorAuthorityProvider = .unavailable
+        platformAuthority: GrantorAuthorityProvider = .unavailable,
+        platformAdminRole: String? = nil
     ) {
         self.platformAuthority = platformAuthority
         self.grantorAuthority = grantorAuthority
+        self.platformAdminRole = platformAdminRole
     }
 
     @discardableResult
