@@ -16,6 +16,7 @@ declare global {
       VITE_KEYCLOAK_REALM?: string;
       VITE_KEYCLOAK_CLIENT_ID?: string;
       VITE_DEVELOPMENT_PREVIEW?: string;
+      VITE_KEYCLOAK_IDENTITY_PROVIDER?: string;
     };
   }
 }
@@ -33,6 +34,11 @@ const envSchema = z.object({
   VITE_KEYCLOAK_REALM: z.string().min(1),
   VITE_KEYCLOAK_CLIENT_ID: z.string().min(1),
   VITE_DEVELOPMENT_PREVIEW: z.enum(["true", "false"]).default("false"),
+  // An alias as OpenTofu accepts it for the site's identity provider, or empty without one.
+  VITE_KEYCLOAK_IDENTITY_PROVIDER: z
+    .string()
+    .regex(/^(?:[a-z][a-z0-9-]{0,39})?$/)
+    .default(""),
 });
 
 export const env: ImportMetaEnv = envSchema.parse({
@@ -42,3 +48,7 @@ export const env: ImportMetaEnv = envSchema.parse({
 
 /** Whether the deployment marks this instance as a development preview whose data may be reset. */
 export const isDevelopmentPreview = env.VITE_DEVELOPMENT_PREVIEW === "true";
+
+/** The identity provider whose sessions the dashboard accepts, when the deployment has one. */
+export const identityProvider: string | undefined =
+  String(env.VITE_KEYCLOAK_IDENTITY_PROVIDER) || undefined;
