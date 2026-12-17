@@ -305,11 +305,30 @@ platform administrator role; its groups and other realm roles grant nothing in T
   Grants go only to active members of the study's team. A study has one principal
   investigator; naming another revokes the current grant in the same transaction.
   The platform administrator role grants nothing here.
+- Administrators of a team and platform administrators invite people to the team with
+  a team role (`/api/v0/groups/{groupId}/invitations`), list and revoke invitations,
+  and complete the invitation form from the people who signed in before
+  (`/api/v0/groups/{groupId}/invitation-candidates`). An invitation names one identity:
+  an account name from the researcher token claim that `KEYCLOAK_IDENTITY_CLAIM` names,
+  which a deployment with an identity provider sets, or else a verified email address.
+  Values are ASCII and compared in lowercase. A value with `@` needs a domain listed in
+  `TEAM_INVITATION_DOMAINS`; without the setting, it must be the identity of a person
+  who has signed in before. Invitations expire after 14 days by default and after at
+  most 30 days. A team has one pending invitation per identity.
+- The dashboard calls `POST /api/v0/team-invitations/accept` on every load. It records
+  the caller's identity, email address and name, then accepts each pending invitation
+  for the caller's identity: it adds a membership bound to the caller's issuer and
+  subject, or raises the role of the caller's membership, and never lowers one. The
+  acceptance is audited with the inviting administrator as initiator. A removal revokes
+  the team's pending invitations for the member's recorded identity, so an earlier
+  invitation cannot restore the membership. Recorded people are removed 365 days
+  after their last sign-in.
 - Every change of a member, a grant or an invitation is audited in its transaction
   with the acting identity: membership and invitation events in the team's scope,
   `study.access.granted` and `study.access.revoked` in the study's scope. Writers of
-  teams, members, invitations and grants lock the team row first, then invitation rows,
-  then the study row, then membership rows, then grant rows. Inference credential
+  teams, members, invitations and grants, study creation and draft deletion lock the
+  team row first, then invitation rows, then the study row, then membership rows, then
+  grant rows. Inference credential
   writers also lock the team row first. Draft validation and publication lock a study
   first and reach the team row only through foreign-key checks, which do not wait for
   the team lock of these writers.
