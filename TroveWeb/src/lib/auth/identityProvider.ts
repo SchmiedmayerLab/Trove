@@ -6,11 +6,14 @@ import type Keycloak from "keycloak-js";
 /**
  * With an identity provider, the server grants researcher authority only to
  * tokens whose `identity_provider` claim names it. A browser that already holds
- * a Keycloak session without the provider, for example a password session of
- * the participant app, enters the dashboard with such a session. The dashboard
- * then signs that session out once and signs in again, which the researcher
- * clients' sign-in flow sends to the provider. Keycloak refuses to replace a
- * session of another user with `prompt=login`, so the sign-out comes first.
+ * a Keycloak session without the provider enters the dashboard with such a
+ * session, for example a dashboard session from before the provider was
+ * configured, an account console session, or another client's sign-in through
+ * the realm. The dashboard then signs that session out once and signs in again,
+ * which the researcher clients' sign-in flow sends to the provider. The sign-out
+ * ends the browser's Keycloak session for every client of the realm. Keycloak
+ * refuses to replace a session of another user with `prompt=login`, so the
+ * sign-out comes first.
  */
 
 /** Records the sign-in again in this tab, so that it happens at most once. */

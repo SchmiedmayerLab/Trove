@@ -173,12 +173,15 @@ Only the [`aws-dev` overlay](../TroveInfrastructure/apps/aws-dev/kustomization.y
 ## Identity provider
 
 `VITE_KEYCLOAK_IDENTITY_PROVIDER` in the runtime configuration names the alias of the
-identity provider through which researchers sign in. The server then grants researcher
-authority only to tokens whose `identity_provider` claim names it, and the dashboard accepts
-only such a session. A browser that already holds a Keycloak session without the provider,
-for example a password session of the participant app, enters with a token without the
-claim. The dashboard signs that session out once and signs in again, which Keycloak sends
-to the provider. Keycloak does not replace a session of another user on a sign-in with
+identity provider through which researchers sign in, and the dashboard then accepts only a
+session whose token names it in the `identity_provider` claim. The server enforces the same
+binding through its own `KEYCLOAK_IDENTITY_PROVIDER` setting and grants researcher authority
+only to such tokens. A browser that already holds a Keycloak session without the provider
+enters with a token without the claim, for example with a dashboard session from before the
+provider was configured, an account console session, or another client's sign-in through
+the realm. The dashboard signs that session out once and signs in again, which Keycloak
+sends to the provider. The sign-out ends the browser's Keycloak session for every client of
+the realm. Keycloak does not replace a session of another user on a sign-in with
 `prompt=login`, so the sign-out comes first. When the claim still differs after this sign-in,
 the dashboard shows a message with a sign-out button and does not redirect again. The tab's
 session storage records the attempt; when it cannot, the dashboard shows the message instead
