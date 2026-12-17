@@ -348,6 +348,7 @@ The `keycloak-config-cli` Job imports two realms after each synchronization, and
 
 An account exists in one realm only, so the same email address can belong to a participant account and a researcher account.
 The researcher realm owns its identity providers and top-level authentication flows: an import that applies the realm removes those created in the Keycloak console.
+The import keeps top-level groups that the realms do not define (`IMPORT_MANAGED_GROUP=no-delete`), such as groups an operator creates; subgroups of a group that a realm defines follow the import.
 Without identity provider settings, it has none and holds local accounts that an operator creates; on AWS, [Identity Provider](AWS.md#identity-provider) describes the settings.
 The development and Compose stacks hold local fixture accounts in both realms.
 
@@ -355,8 +356,10 @@ The development and Compose stacks hold local fixture accounts in both realms.
 It checks that the researcher clients and the account console send the sign-in to the provider without a password form.
 It checks that an identity listed in `administrators` receives `trove-platform-admin`, that an unlisted one does not, and that every researcher account comes from the provider.
 It checks the participant app's password sign-in and registration in the participant realm, with a token that holds only `trove-participant`.
-Both tokens carry the audience, subject, email, client and session claims that the server reads.
-An import without the settings removes the provider and restores the built-in browser flow, and an import creates the researcher realm with the provider in one run.
+Both tokens carry the audience, subject and email claims and the client that the server reads, and the dashboard token carries its session.
+With the provider, the researcher realm refuses registration, password reset and the password grant of `admin-cli`, and no required action sets a password.
+A session of a local account from before the provider continues until the account is deleted, and a group created outside the import stays.
+An import without the settings removes the provider and its sign-in flow and restores the built-in browser flow, and an import creates the researcher realm with the provider in one run.
 The infrastructure workflow runs it; locally it needs Docker and Python 3.
 
 ### Local Kubernetes

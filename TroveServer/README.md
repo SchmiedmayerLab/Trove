@@ -223,7 +223,9 @@ participant app and holds only the participant role; a researcher realm token is
 accepted only from the dashboard and the researcher tools and never holds the
 participant role. The server's own client and its admin API reads belong to the
 researcher realm. The server does not start when the two realms, issuers or roles
-are equal.
+are equal, or when an issuer does not end in `/realms/` and the name of its realm.
+Queued work, such as exports, reads the roles of the requesting researcher account
+with the same rule as its tokens.
 
 Successful JWKS refresh replaces the trusted set of a realm; an unknown `kid` never
 falls back to another key. Trust expires after five minutes, and refresh attempts

@@ -532,7 +532,7 @@ Without the variable `identity_provider` of the [cluster configuration](terrafor
 
 With the variable, the root adds the [identity provider component](infrastructure/components/identity-provider) to the infrastructure, and the researcher realm works as follows:
 
-- Its browser sign-in flow sends every sign-in to the identity provider and has no password form, also for Keycloak's account console. The realm has no registration and no password reset.
+- Its browser sign-in flow sends every sign-in to the identity provider and has no password form, also for Keycloak's account console. The realm has no registration and no password reset, the update-password action is disabled, and Keycloak's `admin-cli` client of the realm has no password grant, so an account has no way to obtain or use a password.
 - The first sign-in through the identity provider creates the account from its claims, with the email address marked as verified. When an account with the same username or email address exists in the researcher realm, the sign-in fails and does not link the two. Participant accounts are in the other realm and do not collide.
 - At each sign-in through the identity provider, a mapper sets `trove-platform-admin` when the identity claim is one of `administrators`, and removes it when the claim no longer is, also when it was granted in the Keycloak console. The provider grants no other role and no realm group: an operator assigns `trove-researcher` and the realm groups of a researcher's teams to the account in the Keycloak console.
 
@@ -541,7 +541,9 @@ On AWS, the server receives `INFERENCE_PLATFORM_ADMIN_ROLE=trove-platform-admin`
 
 Authority that a provider removes upstream lasts until Keycloak next evaluates the mapper. An existing session keeps its roles in new tokens until it ends, at the latest after `ssoSessionMaxLifespan` of the realm, 24 hours. A user who does not sign in again keeps the roles stored in Keycloak, which the server's live checks read for queued work such as exports. An operator ends such access by removing the role in the Keycloak console and signing out the user's sessions. Access tokens that are already issued stay valid until `accessTokenLifespan` of the realm ends, five minutes.
 
-The realm import adds no account to the researcher realm. Local accounts of the researcher realm cannot sign in while the provider is configured, and they remain until an operator deletes them in the Keycloak console.
+The realm import adds only the server's service account to the researcher realm. Local accounts of the researcher realm cannot start a new sign-in while the provider is configured, and they remain until an operator deletes them in the Keycloak console. Their sessions from before the provider continue, because the sign-in flow accepts an existing session, with the roles and groups of the local account, until they end at the latest after 24 hours.
+
+When adding the provider to a site that has local researcher accounts, let the `infrastructure` Application synchronize, then in the `trove-researchers` realm of the Keycloak console delete the local accounts, or sign out all sessions under Sessions. Deleting an account ends its sessions.
 The administrator of Keycloak's `master` realm from `keycloak-admin-credentials` is no account of either realm.
 
 | Attribute | Value |
