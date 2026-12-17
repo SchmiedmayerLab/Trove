@@ -98,13 +98,13 @@ extension InferenceConnectionService {
     }
 
     func preparePlatformCredentialAccess(context: AuthContext) async throws -> PlatformAdministrationAccess {
-        try await authorization.preparePlatformAdministration(role: platformCredentialRole, context: context)
+        try await authorization.preparePlatformAdministration(role: authorization.platformAdminRole, context: context)
     }
 
     private func refreshPlatformCredentialAuthority(
         _ access: PlatformAdministrationAccess
     ) async throws -> IntegrationCredentialRepository.PlatformAuthority {
-        let refreshed = try await authorization.refreshPlatformAdministration(access, role: platformCredentialRole)
+        let refreshed = try await authorization.refreshPlatformAdministration(access, role: authorization.platformAdminRole)
         return refreshed.currentActor
     }
 

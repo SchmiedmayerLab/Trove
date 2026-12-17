@@ -247,29 +247,26 @@ extension InferenceServingConfiguration {
         let configuration = try load(environment: environment)
         let authorization = application.grove[AuthorizationService.self]
         // One platform administrator role serves teams and inference; the Keycloak configuration validates it.
-        let role = authorization.platformAdminRole
-        guard configuration != nil || role != nil else {
+        guard configuration != nil || authorization.platformAdminRole != nil else {
             return nil
         }
         if let configuration {
             return try await configuration.runtime(
-                application: application, authorization: authorization, platformAdminRole: role, environment: environment
+                application: application, authorization: authorization, environment: environment
             )
         }
-        let service = InferenceConnectionService(database: application.db, authorization: authorization, routes: [:], platformCredentialRole: role)
-        return .init(service: service, authentication: nil, platformAdminRole: role)
+        let service = InferenceConnectionService(database: application.db, authorization: authorization, routes: [:])
+        return .init(service: service, authentication: nil)
     }
 
     private func runtime(
-        application: Application, authorization: AuthorizationService, platformAdminRole: String?, environment: [String: String]
+        application: Application, authorization: AuthorizationService, environment: [String: String]
     ) async throws -> InferenceConnectionHTTPRuntime {
         guard let sql = application.db as? any SQLDatabase else { throw Failure.invalidConfiguration }
         if routes.isEmpty {
             // Completed commands still need their verification keys after the last route is removed.
-            let service = InferenceConnectionService(
-                database: application.db, authorization: authorization, routes: [:], platformCredentialRole: platformAdminRole
-            )
-            return .init(service: service, authentication: encryption, platformAdminRole: platformAdminRole)
+            let service = InferenceConnectionService(database: application.db, authorization: authorization, routes: [:])
+            return .init(service: service, authentication: encryption)
         }
         let needsGoogle = routes.contains { $0.secretProjectNumber != nil || $0.platformSecretProjectNumber != nil }
         let transport = needsGoogle ? try ManagedInferenceCredentialStore.gkeTransport(application: application) : nil
@@ -287,10 +284,8 @@ extension InferenceServingConfiguration {
             }
             registered[Data(route.id.utf8)] = registration
         }
-        let service = InferenceConnectionService(
-            database: application.db, authorization: authorization, routes: registered, platformCredentialRole: platformAdminRole
-        )
-        return InferenceConnectionHTTPRuntime(service: service, authentication: encryption, platformAdminRole: platformAdminRole)
+        let service = InferenceConnectionService(database: application.db, authorization: authorization, routes: registered)
+        return InferenceConnectionHTTPRuntime(service: service, authentication: encryption)
     }
 }
 

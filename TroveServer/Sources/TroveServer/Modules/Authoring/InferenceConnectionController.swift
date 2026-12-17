@@ -9,12 +9,15 @@ import TroveAPIServer
 struct InferenceConnectionHTTPRuntime: Sendable {
     let service: InferenceConnectionService
     let authentication: CredentialEncryption?
-    let platformAdminRole: String?
 
-    init(service: InferenceConnectionService, authentication: CredentialEncryption?, platformAdminRole: String? = nil) {
+    /// The platform administrator role of the authorization service, the only source of the role.
+    var platformAdminRole: String? {
+        service.authorization.platformAdminRole
+    }
+
+    init(service: InferenceConnectionService, authentication: CredentialEncryption?) {
         self.service = service
         self.authentication = authentication
-        self.platformAdminRole = platformAdminRole
     }
 }
 

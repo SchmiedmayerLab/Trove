@@ -90,17 +90,17 @@ struct PlatformInferenceCredentialHTTPTests {
                 Issue.record("Platform administration reached the team credential store")
                 throw InferenceConnectionService.Failure.unavailable
             }
-            let authorization = AuthorizationService(platformAuthority: .init { actor in
-                let roles = actor.subject == "operator" ? [role] : []
-                return .init(issuer: actor.issuer, subject: actor.subject, enabled: operatorEnabled(), roles: roles)
-            })
-            let service = InferenceConnectionService(
-                database: app.db,
-                authorization: authorization,
-                routes: [Data(route.routeId.utf8): registration],
-                platformCredentialRole: role
+            let authorization = AuthorizationService(
+                platformAuthority: .init { actor in
+                    let roles = actor.subject == "operator" ? [role] : []
+                    return .init(issuer: actor.issuer, subject: actor.subject, enabled: operatorEnabled(), roles: roles)
+                },
+                platformAdminRole: role
             )
-            return .init(service: service, authentication: encryption, platformAdminRole: role)
+            let service = InferenceConnectionService(
+                database: app.db, authorization: authorization, routes: [Data(route.routeId.utf8): registration]
+            )
+            return .init(service: service, authentication: encryption)
         }) { app, researcherToken in
             let keys = JWTKeyCollection()
             await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256, kid: "test-key")

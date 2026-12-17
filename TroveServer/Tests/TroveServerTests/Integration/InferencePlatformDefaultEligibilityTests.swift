@@ -153,7 +153,7 @@ struct InferencePlatformDefaultEligibilityTests {
         let hasLiveRole = Mutex(true)
         try await TestApp.withApp(inferenceConnections: { app in
             let (service, _) = try await Self.fixture(on: app.db, hasLiveRole: { hasLiveRole.withLock { $0 } })
-            return .init(service: service, authentication: nil, platformAdminRole: Self.role)
+            return .init(service: service, authentication: nil)
         }) { app, researcherToken in
             let token = try await Self.operatorToken()
             let group = try await GroupFixtures.createGroup(on: app.db).requireId()
@@ -319,9 +319,12 @@ extension InferencePlatformDefaultEligibilityTests {
     static func platformAccess(
         hasLiveRole: @escaping @Sendable () -> Bool = { true }
     ) async throws -> (AuthorizationService, PlatformAdministrationAccess) {
-        let authorization = AuthorizationService(platformAuthority: .init { actor in
-            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: hasLiveRole() ? [Self.role] : [])
-        })
+        let authorization = AuthorizationService(
+            platformAuthority: .init { actor in
+                .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: hasLiveRole() ? [Self.role] : [])
+            },
+            platformAdminRole: Self.role
+        )
         let context = AuthContext(
             issuer: "https://identity.example",
             subject: "platform-operator",
