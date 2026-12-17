@@ -341,12 +341,18 @@ logging against real participant data; reproduce with synthetic fixtures instead
 
 ### Realm Import
 
-The `keycloak-config-cli` Job imports [the realm](infrastructure/base/keycloak/realm/00-realm.json) after each synchronization, and applies it when its content after substitution changed.
-The realm owns its identity providers and top-level authentication flows: an import that applies the realm removes those created in the Keycloak console.
-Without identity provider settings, the realm has none; on AWS, [Identity Provider](AWS.md#identity-provider) describes the settings.
+The `keycloak-config-cli` Job imports two realms after each synchronization, and applies each when its content after substitution changed:
 
-[`tools/verify_keycloak_realm.py`](tools/verify_keycloak_realm.py) imports the realm into a disposable Keycloak with the pinned `keycloak-config-cli`, first without and then with the identity provider settings of the [cluster configuration's tests](terraform/aws-cluster/tests/identity-provider-settings.json), and a second Keycloak as the provider.
-It checks that the researcher clients send the sign-in to the provider, that an identity listed in `administrators` receives `trove-platform-admin` and an unlisted one does not, the `identity_provider` claim in the tokens, the participant app's password sign-in, that Keycloak refuses `prompt=login` as another user of an existing session while a sign-out and a new sign-in succeed, and that an import without the settings removes the provider.
+- [`trove`](infrastructure/base/keycloak/realm/participant-realm.json) for participants: the participant app `trove-app`, registration, password reset and local accounts.
+- [`trove-researchers`](infrastructure/base/keycloak/realm/researcher-realm.json) for researchers and platform administrators: the dashboard `trove-web`, `trove-cli`, `trove-draft-editor`, Argo CD and the server's own client `trove-server`, without registration or password reset.
+
+An account exists in one realm only, so the same email address can belong to a participant account and a researcher account.
+The researcher realm owns its identity providers and top-level authentication flows: an import that applies the realm removes those created in the Keycloak console.
+Without identity provider settings, it has none and holds local accounts that an operator creates; on AWS, [Identity Provider](AWS.md#identity-provider) describes the settings.
+The development and Compose stacks hold local fixture accounts in both realms.
+
+[`tools/verify_keycloak_realm.py`](tools/verify_keycloak_realm.py) imports both realms into a disposable Keycloak with the pinned `keycloak-config-cli`, first without and then with the identity provider settings of the [cluster configuration's tests](terraform/aws-cluster/tests/identity-provider-settings.json), and a second Keycloak as the provider.
+It checks that the researcher clients and the account console send the sign-in to the provider without a password form, that an identity listed in `administrators` receives `trove-platform-admin` and an unlisted one does not, that every researcher account comes from the provider, the participant app's password sign-in and registration in the participant realm with a token that holds only `trove-participant`, and that an import without the settings removes the provider and restores the built-in browser flow.
 The infrastructure workflow runs it; locally it needs Docker and Python 3.
 
 ### Local Kubernetes
@@ -404,13 +410,13 @@ For unpushed application code, build and run the local images with [Docker Compo
 
 ### Dev Test Users
 
-All dev users share the password `password123`:
+All dev users share the password `password123`. Researchers sign in to the realm `trove-researchers`, participants to the realm `trove`:
 
-| Username             | Role                     |
-| -------------------- | ------------------------ |
-| `leland@example.com` | Researcher, ArgoCD Admin |
-| `jane@example.com`   | Researcher               |
-| `alice@example.com`  | Participant              |
+| Username             | Realm               | Role                     |
+| -------------------- | ------------------- | ------------------------ |
+| `leland@example.com` | `trove-researchers` | Researcher, ArgoCD Admin |
+| `jane@example.com`   | `trove-researchers` | Researcher               |
+| `alice@example.com`  | `trove`             | Participant              |
 
 ## Docker Development
 

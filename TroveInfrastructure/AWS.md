@@ -525,25 +525,24 @@ The apply changes only the site values.
 
 ## Identity Provider
 
+Participants sign in to the Keycloak realm `trove` with local accounts, registration and password reset.
+Researchers and platform administrators sign in to the realm `trove-researchers`, which the dashboard (`trove-web`), the researcher tools (`trove-cli`, `trove-draft-editor`) and the server's own client use; the [realm import](README.md#realm-import) describes both.
 Researchers can sign in through one OpenID Connect identity provider of the deployment's institution.
-Without the variable `identity_provider` of the [cluster configuration](terraform/aws-cluster/variables.tf), researchers and participants sign in with accounts of the Keycloak realm.
+Without the variable `identity_provider` of the [cluster configuration](terraform/aws-cluster/variables.tf), the researcher realm holds local accounts that an operator creates in the Keycloak console.
 
-With the variable, the root adds the [identity provider component](infrastructure/components/identity-provider) to the infrastructure, and the realm import and the server work as follows:
+With the variable, the root adds the [identity provider component](infrastructure/components/identity-provider) to the infrastructure, and the researcher realm works as follows:
 
-- The dashboard (`trove-web`) and the researcher tools (`trove-cli`, `trove-draft-editor`) send the sign-in to the identity provider, and their sign-in page has no password form. A Keycloak session that exists in the browser continues without the provider. A browser that holds a session without the provider, for example a dashboard session from before the provider was configured, an account console session or another client's sign-in through the realm, therefore receives tokens without the claim below, for which the server grants only `trove-participant`. The dashboard receives the alias as `VITE_KEYCLOAK_IDENTITY_PROVIDER`, signs such a session out once and signs in again through the provider. The sign-out ends the browser's Keycloak session for every client of the realm. When the claim still differs, it shows a message with a sign-out button, as the [dashboard's description](../TroveWeb/README.md#identity-provider) explains. The researcher tools keep such a session until the user signs out and signs in through the provider.
-- The participant app (`trove-app`) keeps the realm's sign-in page with password and registration, which does not offer the identity provider. Its tokens carry no role other than `trove-participant`.
-- The first sign-in through the identity provider creates the account from its claims, with the email address marked as verified. When an account with the same username or email address exists, the sign-in fails and does not link the two. The realm disables the account-linking action (`idp_link`), so a password session cannot link itself to an identity of the provider either.
-- At each sign-in through the identity provider, a mapper sets `trove-platform-admin` when the identity claim is one of `administrators`, and removes it when the claim no longer is, also when it was granted in the Keycloak console. A sign-in without the provider does not change it. The provider grants no other role and no realm group: an operator assigns `trove-researcher` and the realm groups of a researcher's teams to the account in the Keycloak console.
-- Tokens for the API carry the claim `identity_provider` with the alias of the provider through which the Keycloak session signed in. The server receives `KEYCLOAK_IDENTITY_PROVIDER` with the alias and grants the researcher role, team memberships from groups and the platform administrator role only to a token with that claim. Any other token, such as one of a password sign-in, holds only `trove-participant`.
-- The server receives `INFERENCE_PLATFORM_ADMIN_ROLE=trove-platform-admin`, which grants the platform administration of inference routes.
-- The server and the dashboard read their settings at start. The site values also set the annotation `troveplatform.org/identity-provider` with the alias on the pod templates of both, so Argo CD restarts them when the provider is added, changed or removed.
+- Its browser sign-in flow sends every sign-in to the identity provider and has no password form, also for Keycloak's account console. The realm has no registration and no password reset.
+- The first sign-in through the identity provider creates the account from its claims, with the email address marked as verified. When an account with the same username or email address exists in the researcher realm, the sign-in fails and does not link the two. Participant accounts are in the other realm and do not collide.
+- At each sign-in through the identity provider, a mapper sets `trove-platform-admin` when the identity claim is one of `administrators`, and removes it when the claim no longer is, also when it was granted in the Keycloak console. The provider grants no other role and no realm group: an operator assigns `trove-researcher` and the realm groups of a researcher's teams to the account in the Keycloak console.
+- The server receives `INFERENCE_PLATFORM_ADMIN_ROLE=trove-platform-admin` on AWS, which grants the platform administration of inference routes to accounts of the researcher realm with that role.
+
+The participant realm and the server's settings are the same with and without the provider.
 
 Authority that a provider removes upstream lasts until Keycloak next evaluates the mapper. An existing session keeps its roles in new tokens until it ends, at the latest after `ssoSessionMaxLifespan` of the realm, 24 hours. A user who does not sign in again keeps the roles stored in Keycloak, which the server's live checks read for queued work such as exports. An operator ends such access by removing the role in the Keycloak console and signing out the user's sessions. Access tokens that are already issued stay valid until `accessTokenLifespan` of the realm ends, five minutes.
 
-Keycloak offers no switch per client for the realm's registration, password reset and the update-password action, so they remain reachable with the client identifier of the dashboard. Accounts and passwords made there sign in without the provider and therefore hold no researcher or administrator authority in Trove.
-
-The realm import adds no local user. Local accounts that exist from before remain until an operator deletes them in the Keycloak console.
-The administrator of Keycloak's `master` realm from `keycloak-admin-credentials` is no account of the `trove` realm.
+The realm import adds no account to the researcher realm. Local accounts that exist from before remain until an operator deletes them in the Keycloak console; they can no longer sign in, and their existing sessions end at the latest after 24 hours.
+The administrator of Keycloak's `master` realm from `keycloak-admin-credentials` is no account of either realm.
 
 | Attribute | Value |
 | --- | --- |
@@ -579,7 +578,7 @@ identity_provider = {
 
 Register the deployment with the identity provider as a confidential client:
 
-- Redirect address `https://HOSTNAME/auth/realms/trove/broker/ALIAS/endpoint`, with the deployment's hostname and the `alias`.
+- Redirect address `https://HOSTNAME/auth/realms/trove-researchers/broker/ALIAS/endpoint`, with the deployment's hostname and the `alias`. For the development deployment with the alias `stanford`, this is `https://dev.trove.stanford.edu/auth/realms/trove-researchers/broker/stanford/endpoint`.
 - Authorization code flow with PKCE (`S256`) and client authentication with `client_secret_basic`.
 - Release of the email address and the identity claim.
 
@@ -595,8 +594,8 @@ security find-generic-password -w -s KEYCHAIN_ITEM \
   | aws secretsmanager put-secret-value --region REGION --secret-id identity-provider-credentials --secret-string file:///dev/stdin
 ```
 
-The ExternalSecret `keycloak-identity-provider-secret` maps it into the cluster, and Keycloak reads it from the file `trove_identity-provider-client-secret` of its file vault (`KC_VAULT=file`).
-The provider's settings in the realm refer to it as `${vault.identity-provider-client-secret}`, so the secret does not pass through the realm import, its log or Keycloak's database, and it may contain any character.
+The ExternalSecret `keycloak-identity-provider-secret` maps it into the cluster, and Keycloak reads it from the file `trove-researchers_identity-provider-client-secret` of its file vault (`KC_VAULT=file`).
+The provider's settings in the researcher realm refer to it as `${vault.identity-provider-client-secret}`, so the secret does not pass through the realm import, its log or Keycloak's database, and it may contain any character.
 It does not appear in the repository, the rendered manifests or the OpenTofu state.
 Keycloak reads the file each time it uses the secret: a changed value applies at the next sign-in, once External Secrets and the kubelet have updated the file, without an import or a restart.
 When the value later disappears from the synced Secret, Keycloak keeps running and sign-in through the provider fails.
@@ -607,8 +606,8 @@ When the provider or its settings fail, researchers cannot sign in; Keycloak's o
 
 1. Sign in to `https://HOSTNAME/auth/admin/` with the username and password from `keycloak-admin-credentials`.
 2. To correct the settings, change `identity_provider`, plan and apply the cluster configuration again, and let the `infrastructure` Application synchronize.
-3. When a researcher's first sign-in fails because an account with the same email address or username exists, for example one registered through the participant app, check in the `trove` realm that this account belongs to the researcher. Delete it, and the next sign-in through the provider creates the researcher's account. An account that belongs to another person stays; the researcher then needs a different email address at the provider.
-4. To return to local accounts, remove `identity_provider` and apply. The next import removes the provider and its mapper, and the researcher clients show the password form again. Argo CD restarts the server without `KEYCLOAK_IDENTITY_PROVIDER` and the dashboard without `VITE_KEYCLOAK_IDENTITY_PROVIDER`, so password sessions hold their roles again. The flows `trove-researcher-sign-in` and `trove-identity-provider-first-sign-in` remain until an import applies a changed realm, or until they are deleted under Authentication in the Keycloak console. In the `trove` realm, give each researcher a local account with a password, `trove-researcher` and the realm groups of their teams. Accounts created through the provider keep the platform administrator role that the mapper last set, and no sign-in removes it any more. Review these accounts and remove the role where it should not continue, or delete the accounts.
+3. When a researcher's first sign-in fails because an account with the same email address or username exists in the `trove-researchers` realm, for example a local account from before the provider, check that this account belongs to the researcher. Delete it, and the next sign-in through the provider creates the researcher's account.
+4. To return to local accounts, remove `identity_provider` and apply. The next import removes the provider, its mapper and the flow `trove-researcher-sign-in` and sets the realm's browser flow back to Keycloak's built-in `browser`, so the researcher clients show the password form again. The flow `trove-identity-provider-first-sign-in` remains until it is deleted under Authentication in the Keycloak console; without the provider it is not used. In the `trove-researchers` realm, give each researcher a local account with a password, `trove-researcher` and the realm groups of their teams. Accounts created through the provider keep the platform administrator role that the mapper last set, and no sign-in removes it any more. Review these accounts and remove the role where it should not continue, or delete the accounts.
 
 ## Revision and Image Digests
 
@@ -692,7 +691,7 @@ A deployment runs these steps:
 3. If the instance serves the commit, skip to the smoke check. If the commit is an ancestor of the deployed commit, a push run ends without deploying, because a later push deployed first, and a manual run stops; returning to an earlier commit is the operator command. Stop if `TroveServer/Sources/TroveServer/Migrations` or `TroveInfrastructure/database-operator` differ between the deployed commit and the commit, as described under [Development Database Reset](#development-database-reset).
 4. Assume the GitHub deployment role through OpenID Connect and invoke the function once.
 5. Poll the revision endpoint for up to 30 minutes until the instance serves the commit. The Argo CD values end a sync after six hours.
-6. Smoke check: the revision endpoint, the dashboard at `https://HOSTNAME/` and the OpenID configuration of the `trove` realm at `https://HOSTNAME/auth/realms/trove/.well-known/openid-configuration` each answer 200 over TLS with a certificate valid for the hostname.
+6. Smoke check: the revision endpoint, the dashboard at `https://HOSTNAME/` and the OpenID configuration of the realms `trove` and `trove-researchers` at `https://HOSTNAME/auth/realms/REALM/.well-known/openid-configuration` each answer 200 over TLS with a certificate valid for the hostname.
 
 One deployment runs at a time per environment, and a running deployment is never cancelled: Build and Test runs each push in its own concurrency group without cancellation, and scheduled and manual runs in groups of their own, so a later push to `main` does not cancel the earlier commit's deployment; its own deployment waits for the running one.
 GitHub keeps one pending deployment per environment, so a newer run replaces a pending one.

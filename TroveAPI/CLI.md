@@ -36,7 +36,7 @@ distributable CLI package or installer.
 On macOS, sign in once per API server:
 
 ```sh
-trove login --server https://research.example/api/v0 --issuer https://auth.example/realms/trove
+trove login --server https://research.example/api/v0 --issuer https://auth.example/realms/trove-researchers
 ```
 
 `trove login` uses the identity provider's authorization code flow with S256
@@ -98,7 +98,7 @@ are held only for the command and are not renewed.
 HTTPS is required. Local development can opt into
 `--allow-insecure-loopback --server http://127.0.0.1:8080/api/v0`; for
 `trove login`, the same option also accepts an HTTP issuer on `localhost`, for
-example `--issuer http://localhost:8180/realms/trove` in the Dev Stack.
+example `--issuer http://localhost:8180/realms/trove-researchers` in the Dev Stack.
 HTTP redirects are never followed, including same-origin redirects, both for the
 API and for the identity provider.
 
