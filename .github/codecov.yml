@@ -6,6 +6,20 @@
 # SPDX-License-Identifier: MIT
 #
 
+flags:
+  api:
+    carryforward: true
+  server:
+    carryforward: true
+  ios-unit:
+    carryforward: true
+  ios-ui:
+    carryforward: true
+  web-unit:
+    carryforward: true
+  web-e2e:
+    carryforward: true
+
 coverage:
   status:
     project:
