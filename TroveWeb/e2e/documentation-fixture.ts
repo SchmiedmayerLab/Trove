@@ -100,7 +100,7 @@ export const seedDocumentationStudy = async () => {
   const researcher = await tokenFor("leland@example.com", "trove-researchers");
   const groups = await request(researcher, "/groups", z.array(zGroupResponse));
   const group = groups.find((item) => item.name === "Schmiedmayer Lab");
-  if (!group) throw new Error("The development realm group is missing");
+  if (!group) throw new Error("The seeded development team is missing");
   const studies = await request(
     researcher,
     `/groups/${group.id}/studies`,

@@ -30,7 +30,7 @@ const keycloakFixture = (): SessionKeycloak => {
       given_name: "Jane",
       family_name: "Researcher",
       email: "jane@example.test",
-      realm_access: { roles: ["trove-researcher"] },
+      realm_access: { roles: ["default-roles-trove-researchers"] },
     },
     updateToken: vi
       .fn<SessionKeycloak["updateToken"]>()
@@ -260,7 +260,6 @@ describe("Keycloak session lifetime", () => {
     { iss: "https://other.example.test" },
     { aud: "other-api" },
     { azp: "trove-draft-client" },
-    { groups: ["/Lab/researcher"] },
     { realm_access: { roles: [] } },
   ])("ends the session when authority changes: %j", (changes) => {
     const { keycloak, binding, cache, onEnded } = setup();
@@ -271,6 +270,19 @@ describe("Keycloak session lifetime", () => {
     expect(onEnded).toHaveBeenCalledTimes(1);
     expect(cache.getQueryData(["private"])).toBeUndefined();
     expect(keycloak.token).toBeUndefined();
+  });
+
+  it("keeps the session when a groups claim changes", () => {
+    const { keycloak, binding, cache, onEnded } = setup();
+    binding.synchronize();
+    cache.setQueryData(["private"], "data");
+    keycloak.tokenParsed = {
+      ...keycloak.tokenParsed,
+      groups: ["/Lab/researcher"],
+    };
+    keycloak.onAuthRefreshSuccess?.();
+    expect(onEnded).not.toHaveBeenCalled();
+    expect(cache.getQueryData(["private"])).toBe("data");
   });
 
   it.each([
@@ -285,8 +297,6 @@ describe("Keycloak session lifetime", () => {
     { azp: undefined },
     { azp: "" },
     { azp: ["trove-dashboard"] },
-    { groups: false },
-    { groups: [null] },
     { realm_access: null },
     { roles: [null] },
   ])("rejects malformed authority claims at initialization: %j", (changes) => {
