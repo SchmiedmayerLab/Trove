@@ -130,6 +130,16 @@ struct AuditEvent: Sendable {
         case providerPageStaged = "provider.page.staged"
         case providerPageAccepted = "provider.page.accepted"
         case providerStatusDisclosure = "provider.status.disclosure"
+        case teamCreated = "team.created"
+        case teamSettingsChanged = "team.settings.changed"
+        case teamMemberAdded = "team.member.added"
+        case teamMemberRoleChanged = "team.member.role.changed"
+        case teamMemberRemoved = "team.member.removed"
+        case teamInvitationCreated = "team.invitation.created"
+        case teamInvitationRevoked = "team.invitation.revoked"
+        case teamInvitationAccepted = "team.invitation.accepted"
+        case studyAccessGranted = "study.access.granted"
+        case studyAccessRevoked = "study.access.revoked"
 
         var scopeKind: Scope.Kind {
             switch self {
@@ -138,6 +148,8 @@ struct AuditEvent: Sendable {
             case .inferenceConnectionCheckIntent, .inferenceConnectionCreated, .inferenceConnectionDisabled, .inferencePolicyApproved,
                  .inferencePolicyRevoked, .inferenceCredentialActivated, .inferenceCredentialSelectionChanged: .group
             case .integrationCredentialCreated, .integrationCredentialRevoked, .integrationCredentialActivated: .group
+            case .teamCreated, .teamSettingsChanged, .teamMemberAdded, .teamMemberRoleChanged, .teamMemberRemoved,
+                 .teamInvitationCreated, .teamInvitationRevoked, .teamInvitationAccepted: .group
             case .inferencePlatformDefaultChanged, .inferenceDefaultEligibilityChanged,
                  .platformIntegrationCredentialCreated, .platformIntegrationCredentialRevoked, .platformIntegrationCredentialActivated,
                  .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked: .platform
@@ -162,7 +174,8 @@ struct AuditEvent: Sendable {
                  .studyDataGranted, .studyAuditDisclosure, .studyDataDisclosure, .studyRecordingDisclosure, .studyOmissionsDisclosure,
                  .studyDraftCreated, .studyDraftEdited, .studyDraftValidated,
                  .studyDraftDisclosure, .delegationCreated, .delegationRevoked, .delegationDisclosure,
-                 .studyLanguageApproved, .studyLanguageApprovalRevoked, .accountAttributeDisclosed: .study
+                 .studyLanguageApproved, .studyLanguageApprovalRevoked, .accountAttributeDisclosed,
+                 .studyAccessGranted, .studyAccessRevoked: .study
             }
         }
 
@@ -177,6 +190,9 @@ struct AuditEvent: Sendable {
                  .integrationCredentialCreated, .integrationCredentialRevoked, .integrationCredentialActivated,
                  .platformIntegrationCredentialCreated, .platformIntegrationCredentialRevoked, .platformIntegrationCredentialActivated,
                  .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked: false
+            case .teamCreated, .teamSettingsChanged, .teamMemberAdded, .teamMemberRoleChanged, .teamMemberRemoved,
+                 .teamInvitationCreated, .teamInvitationRevoked, .teamInvitationAccepted,
+                 .studyAccessGranted, .studyAccessRevoked: false
             case .providerStatusDisclosure, .providerRegistrationDisclosure: true
             case .providerRegistrationChanged, .providerLinkStarted, .providerLinkDispatched, .providerLinkCompleted, .providerConnectionDisconnected,
                  .providerRefreshDispatched, .providerCredentialRotated, .providerCredentialUncertain, .providerCredentialRetired,

@@ -1290,6 +1290,8 @@ extension Components {
             case authoring_job_completed = "authoring.job.completed"
             case authoring_job_cancelled = "authoring.job.cancelled"
             case authoring_job_disclosure = "authoring.job.disclosure"
+            case study_access_granted = "study.access.granted"
+            case study_access_revoked = "study.access.revoked"
         }
         /// - Remark: Generated from `#/components/schemas/AccountAttribute`.
         @frozen public enum AccountAttribute: String, Codable, Hashable, Sendable, CaseIterable {
