@@ -30,7 +30,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 TRAEFIK = "traefik:v3.7.19@sha256:aa942a00bce033c909bf1f7e861d93761be4b31a035f10d2410d33e38a8f41cf"
 SETTINGS = {"VITE_API_BASE_PATH": "https://localhost", "VITE_KEYCLOAK_URL": "https://localhost/auth",
             "VITE_KEYCLOAK_REALM": "synthetic-realm", "VITE_KEYCLOAK_CLIENT_ID": "synthetic-web",
-            "VITE_DEVELOPMENT_PREVIEW": "false", "VITE_KEYCLOAK_IDENTITY_PROVIDER": "institution"}
+            "VITE_DEVELOPMENT_PREVIEW": "false"}
 
 
 def require(condition, message):
@@ -196,7 +196,6 @@ class Verification:
         self.startup_failure("invalid-mode", identity=valid, environment={"APP_ENVIRONMENT": "invalid"})
         self.startup_failure("empty-mode", identity=valid, environment={"APP_ENVIRONMENT": ""})
         self.startup_failure("invalid-preview", identity=valid, environment={"VITE_DEVELOPMENT_PREVIEW": "yes"})
-        self.startup_failure("invalid-identity-provider", identity=valid, environment={"VITE_KEYCLOAK_IDENTITY_PROVIDER": "Institution"})
         self.startup_failure("mismatched-key", identity=self.fixtures.identity("mismatch", mismatch=True))
         self.startup_failure("encrypted-key", identity=self.fixtures.identity("encrypted", encrypted=True))
         self.certificate_failure("expired", self.fixtures.identity("expired", expired=True))

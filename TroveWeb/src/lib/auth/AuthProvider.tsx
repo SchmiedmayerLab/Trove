@@ -18,9 +18,7 @@ import {
   useState,
 } from "react";
 import { apiSessionSignal } from "../api/client";
-import { identityProvider } from "../env";
 import { queryClient } from "../queryClient";
-import { enforceIdentityProvider, tabStorage } from "./identityProvider";
 import { getKeycloak, initKeycloak } from "./keycloak";
 import { bindKeycloakSession, type AuthUser } from "./keycloakSession";
 
@@ -38,7 +36,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 type AuthState =
-  | { status: "loading" | "ended" | "expired" | "failed" | "identity-provider" }
+  | { status: "loading" | "ended" | "expired" | "failed" }
   | { status: "ready"; user: AuthUser | null };
 
 const signInURL = () =>
@@ -81,22 +79,6 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       try {
         await initKeycloak();
         if (!mounted) return;
-        // Keycloak's onAuthSuccess during init has already accepted the
-        // session; the check withholds the ready state, so a session without
-        // the identity provider never shows the dashboard, and a refused
-        // session is detached from API requests.
-        const access = await enforceIdentityProvider(
-          getKeycloak(),
-          identityProvider,
-          tabStorage,
-          window.location.href,
-        );
-        if (access === "redirecting") return;
-        if (access === "refused") {
-          lifecycle.dispose();
-          setState({ status: "identity-provider" });
-          return;
-        }
         lifecycle.synchronize();
         initialized = true;
         if (!ended && !expired) setState({ status: "ready", user });
@@ -155,15 +137,6 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     }
   }, []);
 
-  // The dashboard never showed this session, so it started no downloads to close.
-  const signOutWithoutProvider = useCallback(() => {
-    getKeycloak()
-      .logout({ redirectUri: signInURL(), logoutMethod: "POST" })
-      .catch(() => {
-        toast.error("Unable to sign out. Please try again.");
-      });
-  }, []);
-
   const user = state.status === "ready" ? state.user : null;
   const isInitialized = state.status === "ready";
   const isAuthenticated = user !== null;
@@ -192,20 +165,6 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             Reload to reconnect
           </button>
         )}
-      </div>
-    );
-  }
-
-  if (state.status === "identity-provider") {
-    return (
-      <div className="flex-center size-full flex-col gap-4">
-        <p className="max-w-96 text-center text-balance">
-          This session did not sign in through your institution. Sign out, then
-          sign in again with your institution&apos;s account.
-        </p>
-        <button type="button" onClick={signOutWithoutProvider}>
-          Sign out
-        </button>
       </div>
     );
   }
