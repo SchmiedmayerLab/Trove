@@ -34,6 +34,7 @@ enum StudyFixtures {
             id: id
         )
         try await study.save(on: database)
+        try await TeamFixtures.recordGrants(study: study, on: database)
         return study
     }
 

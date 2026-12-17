@@ -104,4 +104,25 @@ struct TeamMembershipSeedTests {
             #expect(try await Self.count("team_memberships", on: app) == 1)
         }
     }
+
+    @Test
+    func fixturesWriteTheTokenPathsOfTheirOwnTeam() async throws {
+        let groups = ["/Lab/admin", "/Lab/data-reader", "/Lab/audit-reader", "/Other/principal-investigator", "/Unrelated/researcher"]
+        try await TestApp.withApp(token: .researcher(groups: groups)) { app, _ in
+            let sql = try #require(app.db as? any SQLDatabase)
+            let lab = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            let other = try await GroupFixtures.createGroup(on: app.db, name: "Other").requireId()
+            try await StudyFixtures.createStudy(on: app.db, groupId: lab)
+            try await StudyFixtures.createStudy(on: app.db, groupId: other)
+            let memberships = try await sql.raw("SELECT group_id, member_subject, role FROM team_memberships").all().map {
+                try ($0.decode(column: "group_id", as: UUID.self), $0.decode(column: "member_subject", as: String.self),
+                     $0.decode(column: "role", as: String.self))
+            }
+            #expect(memberships.count == 1)
+            #expect(memberships.first?.0 == lab && memberships.first?.1 == TeamFixtures.researcherSubject && memberships.first?.2 == "admin")
+            // The other team has no membership, so its path grants nothing.
+            let grants = try await sql.raw("SELECT kind FROM study_grants ORDER BY kind").all(decodingColumn: "kind", as: String.self)
+            #expect(grants == ["audit-reader", "data-reader"])
+        }
+    }
 }
