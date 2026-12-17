@@ -122,7 +122,7 @@ case "${1:-}" in
         done < "$execution_reports/coverage-objects.txt"
         "${coverage_tool[@]}" export "${coverage_objects[@]}" \
             --instr-profile="${profiles[0]}" --format=lcov > .build/verification/raw.lcov
-        awk -f "$repository_root/scripts/line-coverage.awk" \
+        awk -v source_root="$repository_root/" -f "$repository_root/scripts/line-coverage.awk" \
             .build/verification/raw.lcov > .build/verification/coverage.lcov
         if [[ -n "${3:-}" ]]; then
             cp .build/verification/coverage.lcov "$3"
