@@ -13,7 +13,8 @@ extension Environment {
     // Use the parsed command position, never an option value that happens to match a command.
     var isServing: Bool {
         let commands = [
-            "migrate", "revert", CleanupArtifactsCommand.name, CreateSourceIdentityKeyringCommand.name, TaskObservationDrainCommand.name
+            "migrate", "revert", CleanupArtifactsCommand.name, CreateSourceIdentityKeyringCommand.name, TaskObservationDrainCommand.name,
+            SeedTeamMembershipCommand.name
         ]
         return !commands.contains(commandInput.arguments.first ?? "serve")
     }

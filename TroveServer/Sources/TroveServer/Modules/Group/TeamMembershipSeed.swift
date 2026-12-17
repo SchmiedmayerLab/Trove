@@ -1,0 +1,150 @@
+//
+// This source file is part of the Trove open-source project
+//
+// SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+//
+// SPDX-License-Identifier: MIT
+//
+
+import Fluent
+import Foundation
+import SQLKit
+
+
+/// Grants a team membership, and optionally study access, without an administrator's request.
+/// Only the development seed command uses it. Each change is audited in its transaction.
+struct TeamMembershipSeed: Sendable {
+    struct Outcome: Equatable, Sendable {
+        enum Membership: Equatable, Sendable {
+            case added
+            case roleChanged
+            case unchanged
+        }
+
+        var teamCreated = false
+        var membership = Membership.unchanged
+        var grantsAdded: [AuthContext.StudyGrant] = []
+    }
+
+    private struct Grantee {
+        let group: UUID
+        let membership: UUID
+    }
+
+    let database: any Database
+    let auditContext: AuditEvent.Context
+
+    /// Creates the team when no team has this name, then grants the role and the study grants that the member lacks.
+    func seed(
+        team name: String,
+        member: AuditActor,
+        role: AuthContext.GroupRole,
+        study: UUID? = nil,
+        grants: Set<AuthContext.StudyGrant> = []
+    ) async throws -> Outcome {
+        guard study != nil || grants.isEmpty else { throw ServerError.badRequest("Study grants require a study") }
+        return try await database.transaction { transaction in
+            guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+            var outcome = Outcome()
+            let now = Date()
+            let group: UUID
+            // swiftlint:disable:next first_where - Fluent query builder, not a Sequence
+            if let existing = try await Group.query(on: transaction).filter(\.$name == name).first() {
+                group = try existing.requireId()
+            } else {
+                let created = Group(name: name, icon: "tree-pine")
+                try await created.create(on: transaction)
+                group = try created.requireId()
+                outcome.teamCreated = true
+                try await record(.teamCreated, scope: .group(groupID: group), target: group, on: transaction)
+            }
+            let membership: UUID
+            (membership, outcome.membership) = try await grantMembership(group: group, member: member, role: role, now: now, sql: sql)
+            switch outcome.membership {
+            case .added:
+                try await record(.teamMemberAdded, scope: .group(groupID: group), target: membership, on: transaction, version: role.rawValue)
+            case .roleChanged:
+                try await record(.teamMemberRoleChanged, scope: .group(groupID: group), target: membership, on: transaction, version: role.rawValue)
+            case .unchanged:
+                break
+            }
+            if let study {
+                let member = Grantee(group: group, membership: membership)
+                outcome.grantsAdded = try await grantStudyAccess(study: study, to: member, grants: grants, now: now, on: transaction)
+            }
+            return outcome
+        }
+    }
+
+    private func grantMembership(
+        group: UUID, member: AuditActor, role: AuthContext.GroupRole, now: Date, sql: any SQLDatabase
+    ) async throws -> (UUID, Outcome.Membership) {
+        let active = try await sql.raw("""
+            SELECT id, role FROM team_memberships
+            WHERE group_id = \(bind: group) AND member_issuer = \(bind: member.issuer) AND member_subject = \(bind: member.subject)
+                AND removed_at IS NULL
+            """)
+            .first()
+        if let active {
+            let id = try active.decode(column: "id", as: UUID.self)
+            guard try active.decode(column: "role", as: String.self) != role.rawValue else {
+                return (id, .unchanged)
+            }
+            try await sql.raw("""
+                UPDATE team_memberships SET role = \(bind: role.rawValue), updated_at = \(bind: now) WHERE id = \(bind: id)
+                """)
+                .run()
+            return (id, .roleChanged)
+        }
+        let id = UUID()
+        try await sql.raw("""
+            INSERT INTO team_memberships (id, group_id, member_issuer, member_subject, role, created_at, updated_at)
+            VALUES (\(bind: id), \(bind: group), \(bind: member.issuer), \(bind: member.subject), \(bind: role.rawValue),
+                \(bind: now), \(bind: now))
+            """)
+            .run()
+        return (id, .added)
+    }
+
+    private func grantStudyAccess(
+        study: UUID, to grantee: Grantee, grants: Set<AuthContext.StudyGrant>, now: Date, on transaction: any Database
+    ) async throws -> [AuthContext.StudyGrant] {
+        let (group, membership) = (grantee.group, grantee.membership)
+        guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        guard let owner = try await Study.find(study, on: transaction), owner.$group.id == group else {
+            throw ServerError.badRequest("The study does not belong to the team")
+        }
+        var added: [AuthContext.StudyGrant] = []
+        for grant in AuthContext.StudyGrant.allCases where grants.contains(grant) {
+            let holders = try await sql.raw("""
+                SELECT membership_id FROM study_grants
+                WHERE study_id = \(bind: study) AND kind = \(bind: grant.rawValue) AND revoked_at IS NULL
+                """)
+                .all(decodingColumn: "membership_id", as: UUID.self)
+            if holders.contains(membership) {
+                continue
+            }
+            if grant == .principalInvestigator, !holders.isEmpty {
+                throw ServerError.conflict("The study already has a principal investigator")
+            }
+            let id = UUID()
+            try await sql.raw("""
+                INSERT INTO study_grants (id, study_id, group_id, membership_id, kind, granted_at, granted_by_issuer, granted_by_subject)
+                VALUES (\(bind: id), \(bind: study), \(bind: group), \(bind: membership), \(bind: grant.rawValue), \(bind: now),
+                    \(bind: auditContext.actor.issuer), \(bind: auditContext.actor.subject))
+                """)
+                .run()
+            try await record(.studyAccessGranted, scope: .study(studyID: study, groupID: group), target: id, on: transaction, version: grant.rawValue)
+            added.append(grant)
+        }
+        return added
+    }
+
+    private func record(
+        _ action: AuditEvent.Action, scope: AuditEvent.Scope, target: UUID, on transaction: any Database, version: String? = nil
+    ) async throws {
+        try await AuditRepository.recordMutation(
+            .init(context: auditContext, action: action, scope: scope, target: .init(id: target, version: version)), on: transaction
+        )
+    }
+}
