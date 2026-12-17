@@ -239,7 +239,8 @@ class VerificationInputTests(unittest.TestCase):
         self.assertIsNotNone(match)
         for dependency in (
             "TroveiOS/**", "TroveAPI/**", "TroveServer/**",
-            "TroveInfrastructure/docker/keycloak/realm.json",
+            "TroveInfrastructure/docker/keycloak/participant-realm.json",
+            "TroveInfrastructure/docker/keycloak/researcher-realm.json",
             "TroveInfrastructure/validator/manifest.json",
         ):
             self.assertIn(f'"{dependency}"', match.group(1))

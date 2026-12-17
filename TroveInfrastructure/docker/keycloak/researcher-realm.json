@@ -1,17 +1,16 @@
 {
-  "realm": "trove",
+  "realm": "trove-researchers",
   "enabled": true,
   "ssoSessionIdleTimeout": 86400,
   "ssoSessionMaxLifespan": 86400,
   "accessTokenLifespan": 86400,
   "accessTokenLifespanForImplicitFlow": 900,
-  "registrationAllowed": true,
-  "registrationEmailAsUsername": true,
+  "registrationAllowed": false,
   "rememberMe": true,
   "verifyEmail": false,
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,
-  "resetPasswordAllowed": true,
+  "resetPasswordAllowed": false,
   "editUsernameAllowed": false,
   "bruteForceProtected": true,
   "groups": [
@@ -44,38 +43,11 @@
   "roles": {
     "realm": [
       {
-        "name": "default-roles-trove",
-        "description": "Composite role for default realm roles",
-        "composite": true,
-        "composites": {
-          "realm": [
-            "trove-participant"
-          ]
-        },
-        "clientRole": false
-      },
-      {
         "name": "trove-researcher",
         "description": "Researchers authorized to manage studies",
         "clientRole": false
-      },
-      {
-        "name": "trove-participant",
-        "description": "Participants in Trove studies via mobile app",
-        "clientRole": false
       }
     ]
-  },
-  "defaultRole": {
-    "name": "default-roles-trove",
-    "description": "Composite role for default realm roles",
-    "composite": true,
-    "composites": {
-      "realm": [
-        "trove-participant"
-      ]
-    },
-    "clientRole": false
   },
   "clientScopes": [
     {
@@ -172,10 +144,20 @@
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
-      "attributes": { "pkce.code.challenge.method": "S256", "access.token.lifespan": "300" },
-      "redirectUris": ["http://127.0.0.1:8765/oauth/callback"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "access.token.lifespan": "300"
+      },
+      "redirectUris": [
+        "http://127.0.0.1:8765/oauth/callback"
+      ],
       "webOrigins": [],
-      "defaultClientScopes": ["profile", "email", "groups", "trove-api"],
+      "defaultClientScopes": [
+        "profile",
+        "email",
+        "groups",
+        "trove-api"
+      ],
       "optionalClientScopes": []
     },
     {
@@ -187,10 +169,20 @@
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
-      "attributes": { "pkce.code.challenge.method": "S256", "access.token.lifespan": "300" },
-      "redirectUris": ["http://127.0.0.1:8765/oauth/callback"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "access.token.lifespan": "300"
+      },
+      "redirectUris": [
+        "http://127.0.0.1:8765/oauth/callback"
+      ],
       "webOrigins": [],
-      "defaultClientScopes": ["profile", "email", "groups", "trove-api"],
+      "defaultClientScopes": [
+        "profile",
+        "email",
+        "groups",
+        "trove-api"
+      ],
       "optionalClientScopes": []
     },
     {
@@ -285,34 +277,6 @@
         "email",
         "groups",
         "kc-admin-api"
-      ],
-      "optionalClientScopes": [
-        "address",
-        "microprofile-jwt",
-        "offline_access",
-        "phone"
-      ]
-    },
-    {
-      "clientId": "trove-app",
-      "name": "Trove Mobile App",
-      "enabled": true,
-      "publicClient": true,
-      "redirectUris": [
-        "trove://callback"
-      ],
-      "webOrigins": [],
-      "protocol": "openid-connect",
-      "directAccessGrantsEnabled": false,
-      "serviceAccountsEnabled": false,
-      "standardFlowEnabled": true,
-      "defaultClientScopes": [
-        "web-origins",
-        "acr",
-        "profile",
-        "email",
-        "groups",
-        "trove-api"
       ],
       "optionalClientScopes": [
         "address",
@@ -426,22 +390,6 @@
       ],
       "groups": [
         "/Schmiedmayer Lab/researcher"
-      ]
-    },
-    {
-      "username": "alice@example.com",
-      "email": "alice@example.com",
-      "emailVerified": true,
-      "enabled": true,
-      "credentials": [
-        {
-          "type": "password",
-          "value": "password123",
-          "temporary": false
-        }
-      ],
-      "realmRoles": [
-        "trove-participant"
       ]
     }
   ]

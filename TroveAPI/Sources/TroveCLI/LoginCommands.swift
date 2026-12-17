@@ -147,7 +147,7 @@ struct Login: AsyncParsableCommand {
             """
     )
     @OptionGroup var session: SessionOptions
-    @Option(help: "OpenID Connect issuer URL of the identity provider, for example https://auth.example/realms/trove.") var issuer: String
+    @Option(help: "OpenID Connect issuer URL of the identity provider, for example https://auth.example/realms/trove-researchers.") var issuer: String
     @Flag(help: "Print the sign-in URL without opening a browser.") var noBrowser = false
 
     private static func open(_ url: URL) {

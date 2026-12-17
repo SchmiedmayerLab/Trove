@@ -7,7 +7,7 @@
 set -euo pipefail
 KEYCLOAK_URL="${KEYCLOAK_URL:-http://localhost:8180}"
 SERVER_URL="${SERVER_URL:-http://127.0.0.1:8080/api/v0}"
-REALM="${KEYCLOAK_REALM:-trove}"
+REALM="${KEYCLOAK_PARTICIPANT_REALM:-trove}"
 DEV_CLIENT="${KEYCLOAK_DEV_CLIENT:-trove-dev-cli}"
 DEV_PASSWORD="${KEYCLOAK_DEV_PASSWORD:?KEYCLOAK_DEV_PASSWORD is required}"
 DEV_USER="${KEYCLOAK_DEV_USER:-alice@example.com}"

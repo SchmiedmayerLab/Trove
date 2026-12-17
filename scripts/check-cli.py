@@ -71,7 +71,7 @@ def request(http, url, *, token=None, method="GET", body=None, headers=None, exp
         return response.headers, response.read() if response.code != 404 else b""
 
 
-def login_token(http, username, password, *, realm="trove", client="trove-dev-cli"):
+def login_token(http, username, password, *, realm="trove-researchers", client="trove-dev-cli"):
     form = urlencode(dict(grant_type="password", client_id=client, username=username, password=password))
     _, body = request(http, f"{KEYCLOAK}/realms/{realm}/protocol/openid-connect/token", method="POST",
                       body=form.encode(), headers={"Content-Type": "application/x-www-form-urlencoded"})
@@ -89,7 +89,7 @@ def reader_token(http):
                            realm="master", client="admin-cli")
 
     admin = admin_token()
-    realm = KEYCLOAK + "/admin/realms/trove"
+    realm = KEYCLOAK + "/admin/realms/trove-researchers"
     username = f"cli-smoke-{uuid4().hex}@example.com"
     password = token_urlsafe(32)
     headers, _ = request(http, realm + "/users", token=admin, method="POST", expected=201, body={
@@ -280,7 +280,7 @@ def main():
     run(args.binary, ["study", "audit", "--help"])
     run(args.binary, ["delegation", "--help"])
     login = ["login", "--server", SERVER, "--allow-insecure-loopback",
-             "--issuer", "http://127.0.0.1:8180/realms/trove"]
+             "--issuer", "http://127.0.0.1:8180/realms/trove-researchers"]
     if sys.platform == "darwin":
         run(args.binary, login, expected=64, error={"code": "interactive_terminal_required"})
     else:
@@ -304,14 +304,16 @@ def main():
     if not args.stack:
         return
 
-    # Only the CI development realm on numeric loopback receives the fixture login.
+    # Only the CI development realms on numeric loopback receive the fixture login.
     http = build_opener(ProxyHandler({}), RefuseRedirects())
-    realm = json.loads((ROOT / "TroveInfrastructure/docker/keycloak/realm.json").read_bytes())
+    realms = [json.loads((ROOT / f"TroveInfrastructure/docker/keycloak/{name}-realm.json").read_bytes())
+              for name in ("researcher", "participant")]
 
     def fixture_token(username):
-        user = next(user for user in realm["users"] if user.get("username") == username)
+        # Researchers sign in to the researcher realm, participants to the participant realm.
+        realm, user = next((realm, user) for realm in realms for user in realm["users"] if user.get("username") == username)
         password = next(value["value"] for value in user["credentials"] if value["type"] == "password")
-        return login_token(http, username, password)
+        return login_token(http, username, password, realm=realm["realm"])
 
     token = fixture_token("leland@example.com")
 

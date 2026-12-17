@@ -27,7 +27,7 @@ class IOSSeedTests(unittest.TestCase):
     def run_seed(self, patch_status=200, receipt_revision=UPDATED):
         calls = []
         routes = [
-            ("POST", "/realms/trove/protocol/openid-connect/token", 200, {"access_token": "synthetic"}),
+            ("POST", "/realms/trove-researchers/protocol/openid-connect/token", 200, {"access_token": "synthetic"}),
             ("POST", "/realms/trove/protocol/openid-connect/token", 200, {"access_token": "synthetic"}),
             ("GET", "/participant/profile", 404, {}),
             ("POST", "/participant/profile", 201, {}),
