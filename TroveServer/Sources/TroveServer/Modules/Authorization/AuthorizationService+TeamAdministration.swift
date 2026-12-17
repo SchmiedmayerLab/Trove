@@ -113,8 +113,9 @@ extension AuthorizationService {
             }
             return .init(group: group, actor: context.auditContext, isPlatformAdministrator: false)
         case .principalInvestigator(let authority):
+            // A principal investigator only reads the team's members, which needs no lock.
             let actor = context.auditContext.actor
-            guard authority.isEnabledAccount(of: actor), try await Self.leadsStudy(of: access.groupID, actor, on: transaction) else {
+            guard !lock, authority.isEnabledAccount(of: actor), try await Self.leadsStudy(of: access.groupID, actor, on: transaction) else {
                 throw ServerError.forbidden
             }
             return .init(group: group, actor: context.auditContext, isPlatformAdministrator: false)

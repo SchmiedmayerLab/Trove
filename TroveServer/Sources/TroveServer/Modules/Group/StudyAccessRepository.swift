@@ -23,7 +23,7 @@ struct StudyAccessGrantRecord: Sendable {
 }
 
 
-/// Reads and writes of study grants. Writers lock the team row, then the membership row, then grant rows. Grants are
+/// Reads and writes of study grants in the lock order of `TeamRows`. Grants are
 /// never deleted, so audit targets stay resolvable.
 enum StudyAccessRepository {
     private static let selection: SQLQueryString = """

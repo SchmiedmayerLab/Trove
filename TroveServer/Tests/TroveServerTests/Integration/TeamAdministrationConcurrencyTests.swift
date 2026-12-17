@@ -189,4 +189,37 @@ struct TeamAdministrationConcurrencyTests {
             #expect(try await StudyAccessRepository.active(study: study, on: app.db).isEmpty)
         }
     }
+
+    /// Draft validation locks the study row and then inserts a row that references the team, which takes KEY SHARE on
+    /// the team row. A grant that holds the team row and waits for the study row must not block it.
+    @Test
+    func aGrantWaitingForTheStudyDoesNotBlockAStudyWriterThatReferencesTheTeam() async throws {
+        try await TeamFixtures.withApp(repeatableReadDefault: true) { app in
+            try await TeamFixtures.assign(["/Lab/admin"], to: "administrator")
+            try await TeamFixtures.assign(["/Lab/researcher"], to: "member")
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: team).requireId()
+            let membership = try await TeamFixtures.membership(of: "member", in: team, on: app.db)
+            let groups = app.grove[GroupService.self]
+            let (waiting, blocked) = try await app.db.transaction { held -> (Task<Int, Never>, Bool) in
+                guard let sql = held as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+                try await sql.raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").run()
+                try await sql.raw("SELECT id FROM studies WHERE id = \(bind: study) FOR UPDATE").run()
+                let waiting = Task {
+                    await Self.status {
+                        try await AuthContext.$current.withValue(TeamFixtures.context("administrator")) {
+                            try await groups.grantStudyAccess(studyID: study, membershipID: membership, kind: .dataReader)
+                        }
+                    }
+                }
+                let blocked = try await Self.blocksAnotherTransaction(on: sql)
+                // The lock that a foreign-key check from this transaction takes on the team row.
+                try await sql.raw("SET LOCAL lock_timeout = '2s'").run()
+                try await sql.raw("SELECT id FROM groups WHERE id = \(bind: team) FOR KEY SHARE").run()
+                return (waiting, blocked)
+            }
+            #expect(blocked, "The grant waits for the study row")
+            #expect(await waiting.value == 201)
+        }
+    }
 }

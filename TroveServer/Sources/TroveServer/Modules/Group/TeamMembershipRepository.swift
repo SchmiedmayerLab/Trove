@@ -32,13 +32,14 @@ struct TeamMemberRecord: Sendable {
 }
 
 
-/// Reads and writes of team memberships. Writers lock the team row first, then invitation rows, then membership rows,
-/// then grant rows. Rows are never deleted, so audit targets stay resolvable.
+/// Reads and writes of team memberships in the lock order of `TeamRows`. Rows are never deleted, so audit targets stay
+/// resolvable.
 enum TeamMembershipRepository {
     private static let selection: SQLQueryString = """
         SELECT m.id, m.group_id, m.member_issuer, m.member_subject, m.role, m.created_at, m.removed_at,
             p.display_name, p.identity, p.email,
-            (SELECT i.id FROM team_invitations i WHERE i.membership_id = m.id ORDER BY i.accepted_at, i.id LIMIT 1) AS invitation_id
+            (SELECT i.id FROM team_invitations i WHERE i.group_id = m.group_id AND i.membership_id = m.id
+                ORDER BY i.accepted_at, i.id LIMIT 1) AS invitation_id
         FROM team_memberships m
         LEFT JOIN researcher_identities p ON p.issuer = m.member_issuer AND p.subject = m.member_subject
         """

@@ -11,8 +11,10 @@ import Foundation
 import SQLKit
 
 
-/// Locks of teams for writers. A writer locks the team row first, then invitation rows, then the study row, then
-/// membership rows, then study grant rows.
+/// Locks of teams for writers. Writers of teams, memberships, invitations and study grants lock the team row first,
+/// then invitation rows, then the study row, then membership rows, then study grant rows. Other writers, such as draft
+/// validation and publication, lock a study first and reach the team row only through foreign-key checks, which the
+/// team lock does not block.
 enum TeamRows {
     /// Locks the team row for the rest of the transaction; nil when the team does not exist.
     static func lock(_ id: UUID, on transaction: any Database) async throws -> Group? {
@@ -23,7 +25,9 @@ enum TeamRows {
             try await sql.raw("UPDATE groups SET id = id WHERE id = \(bind: id)").run()
         } else {
             try await requireReadCommitted(on: sql)
-            _ = try await sql.raw("SELECT id FROM groups WHERE id = \(bind: id) FOR UPDATE").first()
+            // Serializes team writers while foreign-key checks from other tables, which take KEY SHARE on the team row,
+            // continue. A writer that locks a study first and then inserts a row that references the team never waits.
+            _ = try await sql.raw("SELECT id FROM groups WHERE id = \(bind: id) FOR NO KEY UPDATE").first()
         }
         return try await Group.find(id, on: transaction)
     }

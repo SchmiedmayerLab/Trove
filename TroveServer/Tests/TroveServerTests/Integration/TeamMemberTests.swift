@@ -218,4 +218,45 @@ struct TeamMemberTests {
             #expect(try await Self.members(team, token: token, app: app).status == .forbidden)
         }
     }
+
+    @Test
+    func membershipsOfAnotherTeamAreNotFoundAndPlatformAdministratorsWhoAdministerLeaveTheRole() async throws {
+        try await TeamFixtures.withApp { app in
+            try await TeamFixtures.assign(["/Lab/admin"], to: TeamFixtures.platformAdministrator)
+            try await TeamFixtures.assign(["/Lab/admin"], to: "administrator")
+            try await TeamFixtures.assign(["/Other/researcher"], to: "outsider")
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            let other = try await GroupFixtures.createGroup(on: app.db, name: "Other").requireId()
+            let outsider = try await TeamFixtures.membership(of: "outsider", in: other, on: app.db)
+            let token = try await TeamFixtures.platformToken()
+            #expect(try await Self.setRole(.admin, of: outsider, in: team, token: token, app: app).status == .notFound)
+            #expect(try await Self.remove(outsider, from: team, token: token, app: app).status == .notFound)
+            // As an administrator of the team, the platform administrator changes their own role like any administrator.
+            let own = try await TeamFixtures.membership(of: TeamFixtures.platformAdministrator, in: team, on: app.db)
+            #expect(try await Self.setRole(.researcher, of: own, in: team, token: token, app: app).status == .ok)
+        }
+    }
+
+    @Test
+    func aPrincipalInvestigatorWhoseGrantEndsListsNoMembers() async throws {
+        try await TeamFixtures.withApp { app in
+            try await TeamFixtures.assign(["/Lab/researcher", "/Lab/principal-investigator"], to: "investigator")
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: team).requireId()
+            let authorization = app.grove[AuthorizationService.self]
+            let access = try await AuthContext.$current.withValue(TeamFixtures.context("investigator")) {
+                try await authorization.prepareTeamAdministration(groupID: team, principalInvestigators: true)
+            }
+            // The principal investigator basis never allows a locked, writing administration.
+            await #expect {
+                _ = try await app.db.transaction { try await authorization.authorizeTeamAdministration(access, on: $0) }
+            } throws: { ($0 as? ServerError)?.status == .forbidden }
+            let principal = try #require(try await StudyAccessRepository.active(study: study, on: app.db).first)
+            let fixture = AuditActor(issuer: TestApp.researcherIssuer, subject: "fixture")
+            try await app.db.transaction { _ = try await StudyAccessRepository.revoke(principal, by: fixture, on: $0) }
+            await #expect {
+                _ = try await app.db.transaction { try await authorization.authorizeTeamAdministration(access, on: $0, lock: false) }
+            } throws: { ($0 as? ServerError)?.status == .forbidden }
+        }
+    }
 }
