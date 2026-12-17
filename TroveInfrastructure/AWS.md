@@ -199,6 +199,7 @@ Both keep private access for nodes, pods and other clients in the private subnet
 
 The production setting also sends the control plane's `audit` and `authenticator` logs to the CloudWatch log group `/aws/eks/trove-ENVIRONMENT/cluster`, kept for seven days. The development setting keeps no control plane logs.
 The log group exists in both settings, so it is never deleted while EKS still writes to it.
+If the group exists outside the state, an apply fails with `ResourceAlreadyExistsException`; import the group with `tofu import aws_cloudwatch_log_group.cluster /aws/eks/trove-ENVIRONMENT/cluster` or delete it first.
 Switching between the settings changes the cluster in place and adds or removes the instance, its role, profile and security group.
 The instance keeps no state; an apply after a new Amazon Linux image is published replaces it with one on that image.
 In the production setting, the operator reaches the API through Session Manager, from `terraform/aws` with credentials of the provisioning role:
@@ -325,7 +326,8 @@ See [Production Transport](README.md#production-transport) for the shared trust 
 
 A renewed certificate needs no restart.
 Traefik serves it as soon as the Secret changes.
-The server and web pods check their certificate files once a minute and Keycloak once an hour, and each uses the renewed certificate for new connections.
+The kubelet updates the mounted certificate files within about a minute of that change, plus some jitter.
+The server and web pods check their files once a minute, so they use the renewed certificate for new connections within about two minutes of the Secret update; Keycloak checks once an hour.
 Traefik verifies the chain and hostname of these backends, so it also accepts a backend's earlier certificate until that one expires.
 
 ### Forced Renewal
@@ -824,6 +826,8 @@ aws() { ./aws-operator.sh aws "$@"; }
 output() { ./tofu-operator.sh ../../terraform/aws output "$@"; }
 ```
 
+In the production API setting, the `kubectl` function also needs `--server=https://127.0.0.1:8443 --tls-server-name=ENDPOINT_HOST` for the port forward, as described under [Kubernetes API Access](#kubernetes-api-access).
+
 Record the results as described under [Evidence Record](#evidence-record).
 Before study data is used, data checks complete the verification: a synthetic artifact uploaded, downloaded and deleted across a refresh of the server's web identity credentials, a synthetic event validated, and a restore of the databases, the artifacts and the matching keyring as under [Restore Check](#restore-check).
 Use an AWS account that is approved for the data it will hold.
@@ -867,7 +871,7 @@ The server logs at `warning` and does not report its storage credentials, and th
 Its use of web identity shows in four places:
 
 ```bash
-kubectl get pod -n trove -l app=trove-server -o json | jq '.items[] | {
+kubectl get pod -n trove -l app=trove-server,pod-template-hash -o json | jq '.items[] | {
   ready: (.status.conditions[] | select(.type == "Ready") | .status), started: .status.startTime,
   containers: [.spec.containers[] | {name, env: [.env[]?.name | select(test("^(AWS|S3)_"))]}]}'
 kubectl get configmap -n trove trove-server-config -o json | jq '.data | with_entries(select(.key | test("^(AWS|S3)_")))'
@@ -881,7 +885,8 @@ aws iam get-role --role-name trove-ENVIRONMENT-server \
 - The server pod is ready. In web identity mode the server checks the bucket and its versioning before it serves, so readiness shows that these requests succeeded with the role.
 
 The deployment has seven Secrets Manager secrets: the six that the secret script writes and `identity-provider-credentials`.
-Seven ExternalSecrets map them, and an eighth, `keycloak-identity-provider-secret`, exists with an identity provider; `keycloak-db-credentials` feeds both `keycloak-db-secret` and `keycloak-postgres-credentials`.
+Seven ExternalSecrets map the six generated secrets, because `keycloak-db-credentials` feeds both `keycloak-db-secret` and `keycloak-postgres-credentials`.
+With an identity provider, an eighth, `keycloak-identity-provider-secret`, maps `identity-provider-credentials`.
 The store is valid and ready, and every ExternalSecret reports `SecretSynced`:
 
 ```bash
@@ -895,7 +900,8 @@ Both claims are `Bound` on `trove-ebs`, both clusters are healthy with `Continuo
 
 ```bash
 kubectl get pvc -n trove
-kubectl get cluster -n trove
+kubectl get cluster -n trove trove-db keycloak-db \
+  -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="ContinuousArchiving")].status}{"\n"}{end}'
 kubectl exec -n trove "$(kubectl get pod -n trove -l cnpg.io/cluster=trove-db,cnpg.io/instanceRole=primary -o name)" \
   -c postgres -- psql -U postgres -d trove -At -c "select extversion from pg_extension where extname = 'timescaledb';"
 ```
@@ -978,14 +984,23 @@ Inside the cluster, the answers come from the addresses in the `load_balancer_ad
 The probe pod with the server's label shows the return path under the server's NetworkPolicies.
 
 To verify a renewal, run the check before and after a [forced renewal](#forced-renewal).
-Traefik serves the new serial at once, the server and web pods within about a minute, and Keycloak within an hour.
+Traefik serves the new serial at once, the server and web pods within about two minutes, and Keycloak within an hour of the Secret update.
 No pod restarts: the start times and restart counts in `kubectl get pods -n trove` stay the same.
 The realm import and the server reach Keycloak through the load balancer and verify its certificate.
 Run the realm import again as under [Databases and Realm Import](#databases-and-realm-import); it completes only over a verified connection.
 The server fetches a realm's signing keys over a new connection when its cached key set expires or a token names an unknown key.
-A failed fetch makes authenticated requests answer `503` and logs `Signing-key verification temporarily unavailable`, so after a renewal this log entry stays absent while authenticated requests succeed:
+A request with an unsigned token that names the researcher realm as issuer and an unknown key makes it fetch them.
+The answer is `401` after a successful fetch; a failed fetch answers `503` and logs `Signing-key verification temporarily unavailable`:
 
 ```bash
+part() { printf '%s' "$1" | base64 | tr '+/' '-_' | tr -d '=\n'; }
+hostname=$(output -raw hostname)
+now=$(date +%s)
+header=$(part "{\"alg\": \"RS256\", \"typ\": \"JWT\", \"kid\": \"renewal-check-$now\"}")
+claims=$(part "{\"iss\": \"https://$hostname/auth/realms/trove-researchers\", \"aud\": \"renewal-check\",
+  \"sub\": \"renewal-check\", \"exp\": $((now + 300)), \"email\": \"renewal-check@example.org\", \"roles\": []}")
+curl -sS -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $header.$claims.c2lnbmF0dXJl" \
+  "https://$hostname/api/v0/groups"
 kubectl logs -n trove deploy/trove-server -c trove-server-container | grep 'Signing-key'
 ```
 

@@ -133,7 +133,8 @@ Mount the PEM certificate chain and unencrypted private key read-only at
 `/run/secrets/https/tls.crt` and `/run/secrets/https/tls.key`. Missing or invalid
 identity files prevent startup; HTTP does not serve dashboard content. Nginx
 reads the files again for new connections and checks them for changes once a
-minute, so a renewed certificate applies within about a minute without a restart.
+minute. In Kubernetes, the kubelet updates a mounted Secret within about a minute,
+so a renewed certificate applies within about two minutes without a restart.
 A replacement that does not form a valid pair fails new handshakes until it is corrected.
 
 The local Compose files explicitly select `APP_ENVIRONMENT=development` for HTTP.

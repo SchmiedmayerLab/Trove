@@ -312,11 +312,13 @@ trust during rotation before relying on unattended renewal.
 
 For routine public-certificate renewal, publish a valid replacement before expiry
 and verify its new serial through a fresh, fully verified connection to both ingress
-and Keycloak. Traefik serves the renewed certificate at once. The API and dashboard
-check their identity files once a minute and Keycloak once an hour, and each uses the
-renewed identity for new connections without a restart; verify a fresh backend connection.
-Local service tests verify reload and rejection of expired replacements, but not
-Kubernetes Secret renewal. Replacing a certificate does not revoke already-established TLS sessions:
+and Keycloak. Traefik serves the renewed certificate at once. The kubelet updates the
+mounted files within about a minute; the API and dashboard check them once a minute and
+Keycloak once an hour, so each uses the renewed identity for new connections within about
+two minutes, or an hour for Keycloak, without a restart; verify a fresh backend connection.
+The API and dashboard do not check expiry: Traefik's backend verification rejects an
+expired replacement. Local service tests verify reload and rejection of expired
+replacements, but not Kubernetes Secret renewal. Replacing a certificate does not revoke already-established TLS sessions:
 for a compromised key or withdrawn CA, drain/restart affected clients and servers
 as part of the incident procedure, then verify rejection using fresh connections.
 Do not use an existing keep-alive connection or an HTTPS readiness probe as evidence
