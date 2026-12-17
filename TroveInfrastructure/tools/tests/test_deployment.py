@@ -115,6 +115,7 @@ SITE_VALUES = {
     "infrastructure_components": "[]",
     "identity_provider_settings": "{}",
     "server_settings": "{}",
+    "web_settings": "{}",
     "identity_provider_alias": '""',
 }
 # What terraform/aws-cluster/identity-provider.tf renders for its test values; its tests compare the two.
@@ -124,6 +125,7 @@ IDENTITY_PROVIDER_SITE_VALUES = {
     "infrastructure_components": json.dumps(["../components/identity-provider"]),
     "identity_provider_settings": json.dumps(IDENTITY_PROVIDER_SETTINGS),
     "server_settings": json.dumps({"INFERENCE_PLATFORM_ADMIN_ROLE": "trove-platform-admin", "KEYCLOAK_IDENTITY_PROVIDER": "institution"}),
+    "web_settings": json.dumps({"VITE_KEYCLOAK_IDENTITY_PROVIDER": "institution"}),
     "identity_provider_alias": '"institution"',
 }
 # Committed placeholders of the AWS overlays; none may survive the site values and a deployment.
@@ -1028,6 +1030,7 @@ class DeploymentContractTests(unittest.TestCase):
         server = named(without["apps"], "ConfigMap", "trove-server-config")["data"]
         self.assertNotIn("INFERENCE_PLATFORM_ADMIN_ROLE", server)
         self.assertNotIn("KEYCLOAK_IDENTITY_PROVIDER", server)
+        self.assertNotIn("VITE_KEYCLOAK_IDENTITY_PROVIDER", named(without["apps"], "ConfigMap", "trove-web-config")["data"])
         # Without an identity provider the realm keeps local accounts, the built-in sign-in and full scopes.
         for key in ("identityProviders", "identityProviderMappers", "authenticationFlows", "authenticatorConfig"):
             self.assertEqual(realm[key], [])
@@ -1057,17 +1060,20 @@ class DeploymentContractTests(unittest.TestCase):
             self.assertIn(private, block["except"])
         # Everything else is unchanged, also in content.
         changed = {"infrastructure": {("Job", "keycloak-config-cli"), ("Deployment", "keycloak")},
-                   "apps": {("ConfigMap", "trove-server-config"), ("Deployment", "trove-server")}}
+                   "apps": {("ConfigMap", "trove-server-config"), ("Deployment", "trove-server"),
+                            ("ConfigMap", "trove-web-config"), ("Deployment", "trove-web")}}
         for name in ("infrastructure", "apps"):
             before = {(item["kind"], item["metadata"]["name"]): item for item in without[name]}
             after = {(item["kind"], item["metadata"]["name"]): item for item in with_provider[name]}
             self.assertEqual(set(after) - set(before), component if name == "infrastructure" else set())
             self.assertEqual(set(before) - set(after), set())
             self.assertEqual({key for key in before if before[key] != after[key]}, changed[name])
-        # The server reads its settings at start, so its pod template changes with the binding and Argo CD rolls it.
-        templates = [named(documents["apps"], "Deployment", "trove-server")["spec"]["template"]["metadata"]["annotations"]
-                     for documents in (without, with_provider)]
-        self.assertEqual([annotations["troveplatform.org/identity-provider"] for annotations in templates], ["", "institution"])
+        # The server and the dashboard read their settings at start, so their pod templates change with the binding
+        # and Argo CD rolls them.
+        for deployment in ("trove-server", "trove-web"):
+            templates = [named(documents["apps"], "Deployment", deployment)["spec"]["template"]["metadata"]["annotations"]
+                         for documents in (without, with_provider)]
+            self.assertEqual([annotations["troveplatform.org/identity-provider"] for annotations in templates], ["", "institution"])
 
         # No session links an account to an identity of the provider, with or without one configured.
         linking = [{"alias": "idp_link", "name": "Linking Identity Provider", "providerId": "idp_link",
@@ -1115,6 +1121,9 @@ class DeploymentContractTests(unittest.TestCase):
         # which tokens for the API name in the identity_provider claim.
         server = named(apps, "ConfigMap", "trove-server-config")["data"]
         self.assertEqual(server["KEYCLOAK_IDENTITY_PROVIDER"], provider["alias"])
+        # The dashboard signs in again a session without that claim.
+        web = named(apps, "ConfigMap", "trove-web-config")["data"]
+        self.assertEqual(web["VITE_KEYCLOAK_IDENTITY_PROVIDER"], provider["alias"])
         self.assertIn(server["INFERENCE_PLATFORM_ADMIN_ROLE"], roles)
         audience = next(scope for scope in realm["clientScopes"] if scope["name"] == server["KEYCLOAK_API_AUDIENCE"])
         claim = next(mapper["config"] for mapper in audience["protocolMappers"]
