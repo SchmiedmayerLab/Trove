@@ -72,7 +72,9 @@ extension HostedAuthoringFlowTests {
         let keys = JWTKeyCollection()
         await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256, kid: "test-key")
         let outsider = try await TestApp.signToken(keys: keys, subject: "outsider", roles: [TestApp.researcherRole], groups: ["/Other/admin"])
-        let participant = try await TestApp.signToken(keys: keys, subject: "participant", roles: [TestApp.participantRole], groups: [])
+        let participant = try await TestApp.signToken(
+            keys: keys, realm: .participant, subject: "participant", roles: [TestApp.participantRole], groups: [], clientID: "trove-app"
+        )
         let teammate = try await TestApp.signToken(keys: keys, subject: "teammate", roles: [TestApp.researcherRole], groups: ["/Test Group/admin"])
         for request in [requests.create] + requests.existing {
             try await request.expectStatus(.unauthorized, on: app, token: nil)

@@ -205,7 +205,7 @@ extension CollectionOmissionIdentityTests {
         let subject = "other-omission-owner"
         try await ParticipantFixtures.createParticipant(on: app.db, identityProviderId: subject)
         let other = AuthContext(
-            issuer: TestApp.issuer,
+            issuer: TestApp.participantIssuer,
             subject: subject,
             email: "other-omission-owner@example.test",
             roles: [TestApp.participantRole],

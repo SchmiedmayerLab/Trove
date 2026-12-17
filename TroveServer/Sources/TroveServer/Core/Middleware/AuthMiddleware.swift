@@ -15,7 +15,9 @@ import TroveAPIServer
 
 
 struct AuthMiddleware: ServerMiddleware {
-    let keyProvider: any TokenKeyProvider
+    /// The signing keys of the researcher realm and of the participant realm.
+    let researcherKeys: any TokenKeyProvider
+    let participantKeys: any TokenKeyProvider
     let tokenPolicy: KeycloakTokenPolicy
     let researcherRole: String
     let participantRole: String
@@ -53,22 +55,39 @@ struct AuthMiddleware: ServerMiddleware {
 
         let token = String(authHeader.dropFirst(7))
 
-        let payload: KeycloakJWTPayload
+        let (payload, realm) = try await verify(token)
+        let authContext = try makeContext(payload: payload, realm: realm, request: request, operationID: operationID)
+        var response = try await AuthContext.$current.withValue(authContext) {
+            try await next(request, body, metadata)
+        }
+        response.0.headerFields[.cacheControl] = "no-store"
+        return response
+    }
+
+    /// Verifies a bearer token and returns its claims with the realm that issued it.
+    private func verify(_ token: String) async throws -> (KeycloakJWTPayload, KeycloakRealm) {
         do {
-            // Unverified data is used only to restrict algorithms, never to authorize a request.
-            let header = try DefaultJWTParser().parse(Array(token.utf8), as: KeycloakJWTPayload.self).header
-            guard header.alg == tokenPolicy.algorithm,
-                  let keyIdentifier = header.kid else {
+            // Unverified data only restricts algorithms and selects the issuing realm's keys, never authorizes a request.
+            // The signature is then verified with that realm's keys and the issuer against that realm.
+            let unverified = try DefaultJWTParser().parse(Array(token.utf8), as: KeycloakJWTPayload.self)
+            guard unverified.header.alg == tokenPolicy.algorithm,
+                  let keyIdentifier = unverified.header.kid,
+                  let realm = tokenPolicy.realm(issuer: unverified.payload.iss.value) else {
                 throw ServerError.invalidToken
             }
+            let keyProvider = switch realm {
+            case .researcher: researcherKeys
+            case .participant: participantKeys
+            }
             let keyCollection = try await keyProvider.keys(for: keyIdentifier)
-            let key = try await keyCollection.getKey(for: JWKIdentifier(string: keyIdentifier), alg: header.alg)
+            let key = try await keyCollection.getKey(for: JWKIdentifier(string: keyIdentifier), alg: unverified.header.alg)
             guard key.name == tokenPolicy.algorithm else {
                 throw ServerError.invalidToken
             }
-            payload = try await keyCollection.verify(token, as: KeycloakJWTPayload.self)
-            try tokenPolicy.verify(payload)
+            let payload = try await keyCollection.verify(token, as: KeycloakJWTPayload.self)
+            try tokenPolicy.verify(payload, from: realm)
             try Task.checkCancellation()
+            return (payload, realm)
         } catch KeycloakSigningKeys.RefreshError.unavailable {
             logger.error("Signing-key verification temporarily unavailable")
             throw ServerError(status: .serviceUnavailable, title: "Authentication Unavailable", detail: "Try again later")
@@ -79,18 +98,13 @@ struct AuthMiddleware: ServerMiddleware {
             logger.info("JWT verification failed")
             throw ServerError.invalidToken
         }
-
-        let authContext = try makeContext(payload: payload, request: request, operationID: operationID)
-        var response = try await AuthContext.$current.withValue(authContext) {
-            try await next(request, body, metadata)
-        }
-        response.0.headerFields[.cacheControl] = "no-store"
-        return response
     }
 
-    private func makeContext(payload: KeycloakJWTPayload, request: HTTPRequest, operationID: String) throws -> AuthContext {
+    private func makeContext(
+        payload: KeycloakJWTPayload, realm: KeycloakRealm, request: HTTPRequest, operationID: String
+    ) throws -> AuthContext {
         guard let clientID = payload.azp else { throw ServerError.invalidToken }
-        let access = try clientPolicy.access(for: clientID)
+        let access = try clientPolicy.access(for: clientID, in: realm)
         let delegationID: UUID?
         let delegationHeader = HTTPField.Name("Trove-Delegation-ID").flatMap { request.headerFields[$0] }
         switch access {
@@ -109,15 +123,18 @@ struct AuthMiddleware: ServerMiddleware {
             delegationID = identifier
         }
 
-        // Authority beyond the participant role requires a session from the configured identity provider.
-        // Live checks of administrators and grantors start from this context, so they are bound as well.
-        let bound = clientPolicy.isBound(sessionIdentityProvider: payload.identityProvider)
+        // Each realm holds one population: the participant role counts only from the participant realm,
+        // and every other role and the groups only from the researcher realm.
+        let roles = switch realm {
+        case .researcher: payload.roles.filter { $0 != participantRole }
+        case .participant: payload.roles.filter { $0 == participantRole }
+        }
         return AuthContext(
             issuer: payload.iss.value,
             subject: payload.sub.value,
             email: payload.email,
-            roles: bound ? payload.roles : payload.roles.filter { $0 == participantRole },
-            groups: bound ? (payload.groups ?? []) : [],
+            roles: roles,
+            groups: realm == .researcher ? (payload.groups ?? []) : [],
             researcherRole: researcherRole,
             participantRole: participantRole,
             auditConfiguration: auditConfiguration,

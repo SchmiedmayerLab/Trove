@@ -332,7 +332,7 @@ extension ClinicalEventStoreTests {
 extension ClinicalEventStoreTests {
     private static var otherParticipant: AuthContext {
         .init(
-            issuer: TestApp.issuer,
+            issuer: TestApp.participantIssuer,
             subject: "other-participant",
             email: "other@example.test",
             roles: [TestApp.participantRole],
@@ -344,7 +344,7 @@ extension ClinicalEventStoreTests {
 
     static var participant: AuthContext {
         .init(
-            issuer: TestApp.issuer,
+            issuer: TestApp.participantIssuer,
             subject: "test-participant",
             email: "test@example.test",
             roles: [TestApp.participantRole],
@@ -356,7 +356,7 @@ extension ClinicalEventStoreTests {
 
     static var researcher: AuthContext {
         .init(
-            issuer: TestApp.issuer,
+            issuer: TestApp.researcherIssuer,
             subject: "test-researcher",
             email: "test@example.test",
             roles: [TestApp.researcherRole],

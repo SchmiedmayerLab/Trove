@@ -31,7 +31,9 @@ enum TestApp {
     static let testSecret = String(repeating: "primary-test-key-", count: 4)
     static let rotatedTestSecret = String(repeating: "rotated-test-key-", count: 4)
     static let wrongTestSecret = String(repeating: "invalid-test-key-", count: 4)
-    static let issuer = "https://identity.example.test/realms/trove"
+    /// The two realms of a deployment: researchers sign in to one, participants to the other.
+    static let researcherIssuer = "https://identity.example.test/realms/trove-researchers"
+    static let participantIssuer = "https://identity.example.test/realms/trove"
     static let apiAudience = "trove-api"
     static let researcherRole = "trove-researcher"
     static let participantRole = "trove-participant"
@@ -102,7 +104,9 @@ enum TestApp {
             case .researcher(let groups):
                 try await signToken(keys: keys, subject: "researcher-test-user", roles: [researcherRole], groups: groups)
             case let .participant(subject, email):
-                try await signToken(keys: keys, subject: subject, email: email, roles: [participantRole], groups: [])
+                try await signToken(
+                    keys: keys, realm: .participant, subject: subject, email: email, roles: [participantRole], groups: [], clientID: "trove-app"
+                )
             }
             try await test(app, token)
         } catch {
@@ -214,8 +218,10 @@ enum TestApp {
         let middlewares: [any ServerMiddleware] = [
             ErrorMiddleware(logger: app.logger),
             AuthMiddleware(
-                keyProvider: FixedTokenKeys(collection: keys, identifiers: ["test-key", "rotated-test-key"]),
-                tokenPolicy: try KeycloakTokenPolicy(issuer: issuer, apiAudience: apiAudience, algorithm: "HS256"),
+                // The synthetic keys sign tokens of both realms; RealmSeparationTests uses distinct keys.
+                researcherKeys: FixedTokenKeys(collection: keys, identifiers: ["test-key", "rotated-test-key"]),
+                participantKeys: FixedTokenKeys(collection: keys, identifiers: ["test-key", "rotated-test-key"]),
+                tokenPolicy: try tokenPolicy(algorithm: "HS256"),
                 researcherRole: researcherRole,
                 participantRole: participantRole,
                 logger: app.logger,
@@ -244,8 +250,15 @@ enum TestApp {
         return keys
     }
 
+    static func tokenPolicy(algorithm: String = "RS256") throws -> KeycloakTokenPolicy {
+        try KeycloakTokenPolicy(
+            researcherIssuer: researcherIssuer, participantIssuer: participantIssuer, apiAudience: apiAudience, algorithm: algorithm
+        )
+    }
+
     static func signToken(
         keys: JWTKeyCollection,
+        realm: KeycloakRealm = .researcher,
         subject: String = "test-user",
         email: String = "test@example.com", // swiftlint:disable:this function_default_parameter_at_end
         roles: [String],
@@ -255,7 +268,7 @@ enum TestApp {
         sessionID: String? = UUID().uuidString
     ) async throws -> String {
         let payload = KeycloakJWTPayload(
-            iss: .init(value: issuer),
+            iss: .init(value: realm == .researcher ? researcherIssuer : participantIssuer),
             aud: .init(value: [apiAudience]),
             sub: .init(value: subject),
             exp: .init(value: expiration),

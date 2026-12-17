@@ -26,8 +26,9 @@ struct AuditExecutionTests {
                 throw ProbeError.interrupted
             }
             let middleware = AuthMiddleware(
-                keyProvider: provider,
-                tokenPolicy: try .init(issuer: TestApp.issuer, apiAudience: TestApp.apiAudience),
+                researcherKeys: provider,
+                participantKeys: provider,
+                tokenPolicy: try TestApp.tokenPolicy(),
                 researcherRole: TestApp.researcherRole,
                 participantRole: TestApp.participantRole,
                 logger: app.logger,
@@ -48,7 +49,7 @@ struct AuditExecutionTests {
             #expect(!correlations.contains(claimedCorrelation))
             for id in Set(correlations) { #expect(correlations.filter { $0 == id }.count == 2) }
             for row in rows {
-                #expect(try row.decode(column: "actor_issuer", as: String.self) == TestApp.issuer)
+                #expect(try row.decode(column: "actor_issuer", as: String.self) == TestApp.participantIssuer)
                 #expect(try row.decode(column: "actor_subject", as: String.self) == "refresh-participant")
                 #expect(try row.decode(column: "application_revision", as: String.self) == "revision-123")
                 #expect(try row.decode(column: "initiator_subject", as: String?.self) == nil)

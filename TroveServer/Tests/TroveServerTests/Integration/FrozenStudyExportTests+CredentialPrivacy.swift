@@ -54,7 +54,7 @@ extension FrozenStudyExportTests {
             inference, database: app.db, ownerGroupID: groupID, credentialTransport: .init(prepare: vault.prepare)
         )
         let administrator = AuthContext(
-            issuer: TestApp.issuer,
+            issuer: TestApp.researcherIssuer,
             subject: "test-researcher",
             email: "",
             roles: [TestApp.researcherRole],

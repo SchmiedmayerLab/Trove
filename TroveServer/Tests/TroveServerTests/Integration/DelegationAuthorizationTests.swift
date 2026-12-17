@@ -247,7 +247,7 @@ struct DelegationAuthorizationTests {
         clientID: String? = nil
     ) -> AuthContext {
         .init(
-            issuer: TestApp.issuer,
+            issuer: TestApp.researcherIssuer,
             subject: subject,
             email: "grantor@example.test",
             roles: [TestApp.researcherRole],

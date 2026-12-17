@@ -214,9 +214,18 @@ These are representation checks, not age eligibility or clinical validation.
 
 ## Signing-Key Trust
 
-The server loads RS256 keys from its configured Keycloak realm. Successful JWKS
-refresh replaces the trusted set; an unknown `kid` never falls back to another
-key. Trust expires after five minutes, and refresh attempts share a 30-second
+Researchers and participants sign in to separate Keycloak realms, named by
+`KEYCLOAK_RESEARCHER_REALM` and `KEYCLOAK_PARTICIPANT_REALM` with their issuers in
+`KEYCLOAK_RESEARCHER_ISSUER` and `KEYCLOAK_PARTICIPANT_ISSUER`. The server keeps the
+RS256 keys of each realm separately and verifies a token only with the keys of the
+realm that its issuer names. A participant realm token is accepted only from the
+participant app and holds only the participant role; a researcher realm token is
+accepted only from the dashboard and the researcher tools and never holds the
+participant role. The server's own client and its admin API reads belong to the
+researcher realm.
+
+Successful JWKS refresh replaces the trusted set of a realm; an unknown `kid` never
+falls back to another key. Trust expires after five minutes, and refresh attempts share a 30-second
 cooldown. Failed refresh cannot extend that expiry. While Keycloak is unavailable,
 unexpired cached keys remain usable, but expired trust returns HTTP 503 rather
 than authorizing a request. Token issuer, audience and expiry are checked separately.

@@ -101,7 +101,7 @@ enum SigningKeyFixtures {
             let collection = JWTKeyCollection()
             await collection.add(rsa: privateKey, digestAlgorithm: .sha256, kid: .init(string: identifier))
             let payload = KeycloakJWTPayload(
-                iss: .init(value: TestApp.issuer),
+                iss: .init(value: TestApp.participantIssuer),
                 aud: .init(value: [TestApp.apiAudience]),
                 sub: .init(value: "refresh-participant"),
                 exp: .init(value: Date().addingTimeInterval(3_600)),

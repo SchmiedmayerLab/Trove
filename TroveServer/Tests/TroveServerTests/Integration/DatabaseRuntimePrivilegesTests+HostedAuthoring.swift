@@ -14,7 +14,7 @@ extension DatabaseRuntimePrivilegesTests {
     /// Authoring jobs capture a request-bound principal, which names the verified token's client.
     private static var hostedActor: AuthContext {
         AuthContext(
-            issuer: TestApp.issuer,
+            issuer: TestApp.researcherIssuer,
             subject: "researcher-test-user",
             email: "",
             roles: [TestApp.researcherRole],

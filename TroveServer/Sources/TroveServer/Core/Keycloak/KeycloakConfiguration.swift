@@ -10,58 +10,77 @@ import Vapor
 
 
 public struct KeycloakConfiguration: Sendable {
-    public var issuer: String
+    /// The researcher realm, which also holds the server's own client for the admin API.
+    public var researcherRealm: String
+    public var researcherIssuer: String
+    public var participantRealm: String
+    public var participantIssuer: String
     public var apiAudience: String
     public var url: String
-    public var realm: String
     public var clientId: String
     public var clientSecret: String
     public var researcherRole: String
     public var participantRole: String
     var clientPolicy: KeycloakClientPolicy
 
-    public var jwksURL: String {
-        "\(url)/realms/\(realm)/protocol/openid-connect/certs"
-    }
-
     var tokenPolicy: KeycloakTokenPolicy {
-        get throws { try KeycloakTokenPolicy(issuer: issuer, apiAudience: apiAudience) }
+        get throws {
+            try KeycloakTokenPolicy(researcherIssuer: researcherIssuer, participantIssuer: participantIssuer, apiAudience: apiAudience)
+        }
     }
 
     public init() {
-        self.issuer = Environment.Keycloak.issuer
+        self.researcherRealm = Environment.Keycloak.researcherRealm
+        self.researcherIssuer = Environment.Keycloak.researcherIssuer
+        self.participantRealm = Environment.Keycloak.participantRealm
+        self.participantIssuer = Environment.Keycloak.participantIssuer
         self.apiAudience = Environment.Keycloak.apiAudience
         self.url = Environment.Keycloak.url
-        self.realm = Environment.Keycloak.realm
         self.clientId = Environment.Keycloak.clientId
         self.clientSecret = Environment.Keycloak.clientSecret
         self.researcherRole = Environment.Keycloak.researcherRole
         self.participantRole = Environment.Keycloak.participantRole
         self.clientPolicy = .configured(
-            environment: ProcessInfo.processInfo.environment, development: Environment.appEnvironment == .development
+            dashboardClientID: Environment.get("VITE_KEYCLOAK_CLIENT_ID") ?? KeycloakClientPolicy.defaultDashboardClientID,
+            development: Environment.appEnvironment == .development
         )
     }
 
     /// Explicit configuration supports isolated deployments and tests without changing process state.
     init(
-        issuer: String,
+        researcherRealm: String,
+        researcherIssuer: String,
+        participantRealm: String,
+        participantIssuer: String,
         apiAudience: String,
         url: String,
-        realm: String,
         clientId: String,
         clientSecret: String,
         researcherRole: String,
         participantRole: String,
         clientPolicy: KeycloakClientPolicy = .production
     ) {
-        self.issuer = issuer
+        self.researcherRealm = researcherRealm
+        self.researcherIssuer = researcherIssuer
+        self.participantRealm = participantRealm
+        self.participantIssuer = participantIssuer
         self.apiAudience = apiAudience
         self.url = url
-        self.realm = realm
         self.clientId = clientId
         self.clientSecret = clientSecret
         self.researcherRole = researcherRole
         self.participantRole = participantRole
         self.clientPolicy = clientPolicy
+    }
+
+    func name(of realm: KeycloakRealm) -> String {
+        switch realm {
+        case .researcher: researcherRealm
+        case .participant: participantRealm
+        }
+    }
+
+    func jwksURL(of realm: KeycloakRealm) -> String {
+        "\(url)/realms/\(name(of: realm))/protocol/openid-connect/certs"
     }
 }

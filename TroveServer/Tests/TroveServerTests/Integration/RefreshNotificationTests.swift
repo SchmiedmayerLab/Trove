@@ -304,7 +304,7 @@ extension RefreshNotificationTests {
 
     private static func owner(subject: String) -> AuthContext {
         AuthContext(
-            issuer: TestApp.issuer,
+            issuer: TestApp.participantIssuer,
             subject: subject,
             email: "owner@example.test",
             roles: [TestApp.participantRole],
@@ -419,7 +419,7 @@ extension RefreshNotificationTests {
             await service.deliver(to: try second.requireId())
             #expect(await transport.sent.count == 1)
             let privateValues = [
-                syntheticToken, TestApp.issuer, first.identityProviderId, second.identityProviderId,
+                syntheticToken, TestApp.participantIssuer, first.identityProviderId, second.identityProviderId,
                 try first.requireId().uuidString, try second.requireId().uuidString
             ].map { $0.lowercased() }
 

@@ -17,7 +17,7 @@ import VaporTesting
 struct TokenPolicyIntegrationTests {
     /// Allows intentionally incomplete claims to reach the real verification boundary.
     private struct TokenClaims: JWTPayload {
-        var iss: String? = TestApp.issuer
+        var iss: String? = TestApp.researcherIssuer
         var aud: KeycloakAudience? = .init(value: [TestApp.apiAudience])
         var sub: String? = "researcher-test-user"
         var exp: Double? = Date().addingTimeInterval(3600).timeIntervalSince1970
@@ -93,12 +93,17 @@ struct TokenPolicyIntegrationTests {
     }
 
     @Test(arguments: [
-        ("", "trove-api"), ("not-an-issuer", "trove-api"), (TestApp.issuer, " "),
-        ("http://identity.example.test/realms/trove", "trove-api"), (TestApp.issuer, "trove-api ")
+        ("", TestApp.participantIssuer, "trove-api"), ("not-an-issuer", TestApp.participantIssuer, "trove-api"),
+        (TestApp.researcherIssuer, "", "trove-api"), (TestApp.researcherIssuer, TestApp.participantIssuer, " "),
+        ("http://identity.example.test/realms/trove-researchers", TestApp.participantIssuer, "trove-api"),
+        (TestApp.researcherIssuer, "http://identity.example.test/realms/trove", "trove-api"),
+        (TestApp.researcherIssuer, TestApp.participantIssuer, "trove-api "),
+        // One realm cannot serve both populations.
+        (TestApp.researcherIssuer, TestApp.researcherIssuer, "trove-api")
     ])
-    func rejectsMissingPolicy(issuer: String, audience: String) {
+    func rejectsMissingPolicy(researcherIssuer: String, participantIssuer: String, audience: String) {
         #expect(throws: (any Error).self) {
-            try KeycloakTokenPolicy(issuer: issuer, apiAudience: audience)
+            try KeycloakTokenPolicy(researcherIssuer: researcherIssuer, participantIssuer: participantIssuer, apiAudience: audience)
         }
     }
 
@@ -176,8 +181,9 @@ struct TokenPolicyIntegrationTests {
         let verificationKeys = JWTKeyCollection()
         await verificationKeys.add(rsa: privateKey.publicKey, digestAlgorithm: .sha256, kid: "realm-key")
         let middleware = AuthMiddleware(
-            keyProvider: FixedTokenKeys(collection: verificationKeys, identifiers: ["realm-key"]),
-            tokenPolicy: try .init(issuer: TestApp.issuer, apiAudience: TestApp.apiAudience),
+            researcherKeys: FixedTokenKeys(collection: verificationKeys, identifiers: ["realm-key"]),
+            participantKeys: FixedTokenKeys(collection: JWTKeyCollection(), identifiers: []),
+            tokenPolicy: try TestApp.tokenPolicy(),
             researcherRole: TestApp.researcherRole,
             participantRole: TestApp.participantRole,
             logger: .init(label: "TokenPolicyIntegrationTests"),
@@ -190,7 +196,7 @@ struct TokenPolicyIntegrationTests {
             operationID: "protected"
         ) { _, _, _ in
             let actor = try #require(AuthContext.current)
-            #expect(actor.issuer == TestApp.issuer)
+            #expect(actor.issuer == TestApp.researcherIssuer)
             #expect(actor.subject == "researcher-test-user")
             return (.init(status: .noContent), nil)
         }

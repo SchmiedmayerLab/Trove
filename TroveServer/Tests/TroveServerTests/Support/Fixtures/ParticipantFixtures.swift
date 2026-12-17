@@ -28,7 +28,7 @@ enum ParticipantFixtures {
     static func createParticipant(
         on database: any Database,
         identityProviderId: String = "test-participant",
-        identityProviderIssuer: String = TestApp.issuer,
+        identityProviderIssuer: String = TestApp.participantIssuer,
         id: UUID? = nil
     ) async throws -> Participant {
         let participant = Participant(

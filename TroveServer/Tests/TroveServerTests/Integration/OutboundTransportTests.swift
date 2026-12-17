@@ -94,12 +94,12 @@ struct OutboundTransportTests {
             )
             do {
                 if certificate == "trusted" {
-                    #expect(try await keycloak.fetchJWKS().keys.isEmpty)
+                    #expect(try await keycloak.fetchJWKS(of: .researcher).keys.isEmpty)
                     #expect(try await keycloak.fetchGroups().isEmpty)
                     #expect(try await storage.download(key: "object", maximumBytes: 32) == Data("synthetic object".utf8))
                     await #expect(throws: (any Error).self) { try await storage.download(key: "redirect", maximumBytes: 32) }
                 } else {
-                    await #expect(throws: (any Error).self) { try await keycloak.fetchJWKS() }
+                    await #expect(throws: (any Error).self) { try await keycloak.fetchJWKS(of: .researcher) }
                     await #expect(throws: (any Error).self) { try await keycloak.fetchGroups() }
                     await #expect(throws: (any Error).self) { try await storage.download(key: "object", maximumBytes: 32) }
                 }
@@ -113,7 +113,7 @@ struct OutboundTransportTests {
             }
             if certificate == "trusted" {
                 // Storage owns its credentials, not the application's HTTP client.
-                #expect(try await keycloak.fetchJWKS().keys.isEmpty)
+                #expect(try await keycloak.fetchJWKS(of: .researcher).keys.isEmpty)
             }
         }
     }
@@ -123,10 +123,12 @@ struct OutboundTransportTests {
 extension OutboundTransportTests {
     private static func keycloak(endpoint: String) -> KeycloakConfiguration {
         .init(
-            issuer: TestApp.issuer,
+            researcherRealm: "fixture",
+            researcherIssuer: TestApp.researcherIssuer,
+            participantRealm: "fixture-participants",
+            participantIssuer: TestApp.participantIssuer,
             apiAudience: TestApp.apiAudience,
             url: endpoint,
-            realm: "fixture",
             clientId: "fixture",
             clientSecret: "synthetic-secret",
             researcherRole: TestApp.researcherRole,

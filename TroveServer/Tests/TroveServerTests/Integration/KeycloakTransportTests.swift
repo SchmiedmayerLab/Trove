@@ -42,7 +42,7 @@ struct KeycloakTransportTests {
             }
         }) { client in
             await #expect(throws: KeycloakSigningKeys.RefreshError.unavailable) {
-                try await client.fetchJWKS()
+                try await client.fetchJWKS(of: .researcher)
             }
             #expect(redirectWasServed.withLock { $0 })
         }
@@ -56,7 +56,7 @@ struct KeycloakTransportTests {
             }
         }) { client in
             await #expect(throws: NIOTooManyBytesError.self) {
-                try await client.fetchJWKS()
+                try await client.fetchJWKS(of: .researcher)
             }
         }
     }
@@ -68,7 +68,7 @@ struct KeycloakTransportTests {
                 Self.chunkedJWKS(byteCount: 65_536)
             }
         }) { client in
-            let jwks = try await client.fetchJWKS()
+            let jwks = try await client.fetchJWKS(of: .researcher)
             #expect(jwks.keys.isEmpty)
         }
     }
@@ -85,7 +85,7 @@ struct KeycloakTransportTests {
             }
         }) { client in
             await #expect(throws: KeycloakError.self) {
-                try await client.fetchAuthority(for: .init(issuer: TestApp.issuer, subject: "grantor"))
+                try await client.fetchAuthority(for: .init(issuer: TestApp.researcherIssuer, subject: "grantor"))
             }
         }
     }
@@ -98,7 +98,7 @@ struct KeycloakTransportTests {
             }
         }) { client in
             await #expect(throws: NIOTooManyBytesError.self) {
-                try await client.fetchAuthority(for: .init(issuer: TestApp.issuer, subject: "grantor"))
+                try await client.fetchAuthority(for: .init(issuer: TestApp.researcherIssuer, subject: "grantor"))
             }
         }
     }
@@ -136,13 +136,13 @@ struct KeycloakTransportTests {
             if terminates {
                 let teams = try await client.fetchGroups()
                 #expect(teams.map(\.id) == [teamID])
-                let authority = try await client.fetchAuthority(for: .init(issuer: TestApp.issuer, subject: "grantor"))
+                let authority = try await client.fetchAuthority(for: .init(issuer: TestApp.researcherIssuer, subject: "grantor"))
                 #expect(authority.groups.count == 101)
                 #expect(authority.groups.last == "/Test Group/admin")
                 #expect(authority.groupMemberships.last?.parentID == teamID)
             } else {
                 await #expect(throws: ServerError.self) {
-                    try await client.fetchAuthority(for: .init(issuer: TestApp.issuer, subject: "grantor"))
+                    try await client.fetchAuthority(for: .init(issuer: TestApp.researcherIssuer, subject: "grantor"))
                 }
             }
         }
@@ -191,10 +191,12 @@ struct KeycloakTransportTests {
             try await server.start(address: .hostname("127.0.0.1", port: 0))
             let port = try #require(app.http.server.shared.localAddress?.port)
             let config = KeycloakConfiguration(
-                issuer: TestApp.issuer,
+                researcherRealm: "fixture",
+                researcherIssuer: TestApp.researcherIssuer,
+                participantRealm: "fixture-participants",
+                participantIssuer: TestApp.participantIssuer,
                 apiAudience: TestApp.apiAudience,
                 url: "http://127.0.0.1:\(port)",
-                realm: "fixture",
                 clientId: "fixture-server",
                 clientSecret: "synthetic-client-secret",
                 researcherRole: TestApp.researcherRole,

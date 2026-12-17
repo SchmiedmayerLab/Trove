@@ -34,7 +34,7 @@ struct ClientBackfillDeliveryTests {
             defer { try? FileManager.default.removeItem(at: directory) }
             let url = directory.appendingPathComponent("delivery.sqlite")
             let scope = try EventDeliveryJournal.Scope(
-                backend: Servers.Server1.url().absoluteString, issuer: TestApp.issuer, subject: "test-participant"
+                backend: Servers.Server1.url().absoluteString, issuer: TestApp.participantIssuer, subject: "test-participant"
             )
             let staged = try await ClientDeliveryRecoveryTests.withJournal(url: url, scope: scope, mode: .createNew) { journal in
                 try await Self.stagePages(journal: journal, fixture: fixture, receiver: (app, token))

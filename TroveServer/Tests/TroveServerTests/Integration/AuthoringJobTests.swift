@@ -44,7 +44,7 @@ struct AuthoringJobTests {
 
     static func researcher(_ subject: String) -> AuthContext {
         .init(
-            issuer: TestApp.issuer,
+            issuer: TestApp.researcherIssuer,
             subject: subject,
             email: "researcher@example.test",
             roles: [TestApp.researcherRole],

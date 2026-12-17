@@ -18,7 +18,7 @@ import Vapor
 struct ProviderRegistrationTests {
     /// Draft authority requires the verified client that every authenticated request carries.
     private static let editor = AuthContext(
-        issuer: TestApp.issuer,
+        issuer: TestApp.researcherIssuer,
         subject: "test-researcher",
         email: "test@example.test",
         roles: [TestApp.researcherRole],

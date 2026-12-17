@@ -43,14 +43,6 @@ enum TaskCompletionFixture {
         return try decoder.decode(type, from: Data(response.body.readableBytesView))
     }
 
-    static func token(
-        subject: String = "test-participant", roles: [String] = [TestApp.participantRole], groups: [String] = []
-    ) async throws -> String {
-        let keys = JWTKeyCollection()
-        await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256, kid: "test-key")
-        return try await TestApp.signToken(keys: keys, subject: subject, roles: roles, groups: groups)
-    }
-
     static func reader() async throws -> String {
         try await token(
             subject: "researcher-test-user", roles: [TestApp.researcherRole], groups: ["/Test Group/researcher", "/Test Group/data-reader"]
@@ -402,5 +394,25 @@ extension TaskCompletionFixture {
             }
             next = continuation
         }
+    }
+}
+
+
+extension TaskCompletionFixture {
+    static func token(
+        subject: String = "test-participant", roles: [String] = [TestApp.participantRole], groups: [String] = []
+    ) async throws -> String {
+        let keys = JWTKeyCollection()
+        await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256, kid: "test-key")
+        // Participants sign in to the participant realm through the app, researchers to the researcher realm.
+        let participant = roles.contains(TestApp.participantRole)
+        return try await TestApp.signToken(
+            keys: keys,
+            realm: participant ? .participant : .researcher,
+            subject: subject,
+            roles: roles,
+            groups: groups,
+            clientID: participant ? "trove-app" : "trove-web"
+        )
     }
 }

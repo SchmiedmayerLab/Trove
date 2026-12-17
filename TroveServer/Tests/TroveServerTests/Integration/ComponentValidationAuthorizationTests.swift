@@ -17,7 +17,7 @@ import VaporTesting
 struct ComponentValidationAuthorizationTests {
     private static func grant(_ preset: DelegationPreset, study: Study, app: Application) async throws -> DelegationGrant {
         let owner = AuthContext(
-            issuer: TestApp.issuer,
+            issuer: TestApp.researcherIssuer,
             subject: "grantor",
             email: "grantor@example.test",
             roles: [TestApp.researcherRole],

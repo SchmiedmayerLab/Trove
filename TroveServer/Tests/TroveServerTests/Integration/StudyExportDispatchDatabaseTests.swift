@@ -15,7 +15,7 @@ struct StudyExportDispatchDatabaseTests {
     static func insert(_ job: UUID, on sql: any SQLDatabase, scheduled: Date = StudyExportDispatchDatabaseTests.scheduled) async throws {
         try await sql.raw("""
             INSERT INTO study_export_dispatch (job_id, requester_issuer, requester_subject, not_before)
-            VALUES (\(bind: job), \(bind: TestApp.issuer), 'synthetic-requester', \(bind: scheduled))
+            VALUES (\(bind: job), \(bind: TestApp.researcherIssuer), 'synthetic-requester', \(bind: scheduled))
             """)
             .run()
     }
@@ -186,7 +186,7 @@ struct StudyExportDispatchDatabaseTests {
                 #expect(try await sql.raw(statement).all().isEmpty)
             }
             let row = try #require(try await sql.raw("SELECT * FROM study_export_dispatch WHERE job_id = \(bind: job)").first())
-            #expect(try row.decode(column: "requester_issuer", as: String.self) == TestApp.issuer)
+            #expect(try row.decode(column: "requester_issuer", as: String.self) == TestApp.researcherIssuer)
             #expect(try row.decode(column: "requester_subject", as: String.self) == "synthetic-requester")
             #expect(try row.decode(column: "requester_client_id", as: String?.self) == nil)
         }

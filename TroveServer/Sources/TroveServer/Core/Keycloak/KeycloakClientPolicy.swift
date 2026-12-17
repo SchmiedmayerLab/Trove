@@ -19,41 +19,27 @@ struct KeycloakClientPolicy: Sendable {
     static let defaultDashboardClientID = "trove-web"
     static let production = Self.configured()
 
-    let clients: [String: Access]
+    /// The clients that may call the API, for each realm whose tokens the server accepts.
+    let clients: [KeycloakRealm: [String: Access]]
     let dashboardClientID: String
-    /// With an identity provider, only a session that signed in through it holds researcher, team
-    /// and administrator authority. Other sessions keep the participant role alone.
-    let identityProvider: String?
 
-    /// The registration that the process environment configures.
-    static func configured(environment: [String: String], development: Bool) -> Self {
-        configured(
-            dashboardClientID: environment["VITE_KEYCLOAK_CLIENT_ID"] ?? defaultDashboardClientID,
-            development: development,
-            identityProvider: environment["KEYCLOAK_IDENTITY_PROVIDER"]
-        )
-    }
-
-    static func configured(
-        dashboardClientID: String = defaultDashboardClientID, development: Bool = false, identityProvider: String? = nil
-    ) -> Self {
-        precondition(
-            identityProvider.map { !$0.isEmpty && !$0.contains(where: { $0.isWhitespace }) } ?? true,
-            "KEYCLOAK_IDENTITY_PROVIDER must name the alias of the identity provider"
-        )
-        var clients: [String: Access] = [
-            "trove-app": .interactive, "trove-cli": .interactive, "trove-draft-editor": .delegatedDraft
-        ]
-        if development { clients["trove-dev-cli"] = .interactive }
+    static func configured(dashboardClientID: String = defaultDashboardClientID, development: Bool = false) -> Self {
+        var researcher: [String: Access] = ["trove-cli": .interactive, "trove-draft-editor": .delegatedDraft]
+        var participant: [String: Access] = ["trove-app": .interactive]
+        // The development realms' password-grant client, for the scripts of the local stacks.
+        if development {
+            researcher["trove-dev-cli"] = .interactive
+            participant["trove-dev-cli"] = .interactive
+        }
         precondition(
             !dashboardClientID.isEmpty && !dashboardClientID.contains(where: { $0.isWhitespace })
-                && dashboardClientID != "trove-dev-cli" && clients[dashboardClientID] == nil,
+                && dashboardClientID != "trove-dev-cli"
+                && researcher[dashboardClientID] == nil && participant[dashboardClientID] == nil,
             "VITE_KEYCLOAK_CLIENT_ID must name a distinct dashboard client"
         )
-        clients[dashboardClientID] = .interactive
-        return Self(clients: clients, dashboardClientID: dashboardClientID, identityProvider: identityProvider)
+        researcher[dashboardClientID] = .interactive
+        return Self(clients: [.researcher: researcher, .participant: participant], dashboardClientID: dashboardClientID)
     }
-
 
     /// Deny by default, including new operations and tokens carrying unrelated roles.
     static func draftPermission(for operationID: String) -> DraftPermission? {
@@ -86,20 +72,13 @@ struct KeycloakClientPolicy: Sendable {
         !sessionID.isEmpty && sessionID.utf8.count <= 255
     }
 
-    func access(for clientID: String) throws -> Access {
-        guard let access = clients[clientID] else { throw ServerError.invalidToken }
+    /// The access of a client of the realm that issued the token. A client of the other realm has none.
+    func access(for clientID: String, in realm: KeycloakRealm) throws -> Access {
+        guard let access = clients[realm]?[clientID] else { throw ServerError.invalidToken }
         return access
     }
 
     func permitsDelegation(to clientID: String) -> Bool {
-        clients[clientID] == .delegatedDraft
-    }
-
-    /// Whether the session that a token belongs to signed in through the configured identity provider.
-    func isBound(sessionIdentityProvider: String?) -> Bool {
-        guard let identityProvider else {
-            return true
-        }
-        return sessionIdentityProvider.map { $0.utf8.elementsEqual(identityProvider.utf8) } ?? false
+        clients[.researcher]?[clientID] == .delegatedDraft
     }
 }

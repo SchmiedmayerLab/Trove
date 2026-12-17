@@ -155,7 +155,7 @@ struct ClientParityTests {
         }
         for (records, client) in zip(audits, ["trove-web", "trove-cli"]) {
             for record in records {
-                #expect(record.actor == .init(issuer: TestApp.issuer, subject: "researcher"), "\(record.action)")
+                #expect(record.actor == .init(issuer: TestApp.researcherIssuer, subject: "researcher"), "\(record.action)")
                 #expect(record.initiator == nil && record.delegationId == nil, "\(record.action)")
                 #expect(record.executingClientId == client, "\(record.action)")
                 #expect(record.applicationRevision == "test-revision", "\(record.action)")

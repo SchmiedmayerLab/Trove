@@ -434,7 +434,7 @@ extension PublicationSnapshotIntegrationTests {
         let grant = DelegationGrant(
             id: grantID,
             studyID: studyID,
-            grantor: .init(issuer: TestApp.issuer, subject: "grantor"),
+            grantor: .init(issuer: TestApp.researcherIssuer, subject: "grantor"),
             clientID: "trove-draft-editor",
             preset: .editStudyDraft,
             createdAt: Date(),
@@ -474,7 +474,9 @@ extension PublicationSnapshotIntegrationTests {
         try await Enrollment(participantId: participant.requireId(), studyId: studyID, currentRevision: 1).save(on: app.db)
         let keys = JWTKeyCollection()
         await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256, kid: "test-key")
-        return try await TestApp.signToken(keys: keys, subject: subject, roles: [TestApp.participantRole], groups: [])
+        return try await TestApp.signToken(
+            keys: keys, realm: .participant, subject: subject, roles: [TestApp.participantRole], groups: [], clientID: "trove-app"
+        )
     }
 
     private static func download(

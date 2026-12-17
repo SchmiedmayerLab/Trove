@@ -191,7 +191,7 @@ struct HostedAuthoringFlowTests {
             request.bearerAuth(token)
             try request.encodeJSONBody([
                 "routeGeneration": "1", "routeRevision": routeRevision, "evidenceSHA256": evidence,
-                "validUntil": expires, "allowedPrincipals": [["issuer": TestApp.issuer, "subject": "researcher-test-user"]]
+                "validUntil": expires, "allowedPrincipals": [["issuer": TestApp.researcherIssuer, "subject": "researcher-test-user"]]
             ])
         })
         try #require(approval.status == .created)
@@ -414,7 +414,7 @@ extension HostedAuthoringFlowTests {
 
     static func checkActor() -> AuthContext {
         AuthContext(
-            issuer: TestApp.issuer,
+            issuer: TestApp.researcherIssuer,
             subject: "researcher-test-user",
             email: "",
             roles: [TestApp.researcherRole],

@@ -16,7 +16,7 @@ struct StudyParticipantStatusTests {
     typealias Page = Components.Schemas.StudyParticipantStatusPage
 
     static let reader = AuthContext(
-        issuer: TestApp.issuer,
+        issuer: TestApp.researcherIssuer,
         subject: "researcher-test-user",
         email: "coordinator@example.test",
         roles: [TestApp.researcherRole],

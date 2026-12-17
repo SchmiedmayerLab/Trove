@@ -24,7 +24,7 @@ actor StudyExportWorkerLoop {
             tokenExpiry: Date? = nil,
             sessionID: String? = nil
         ) async throws -> AuthContext {
-            guard let clientID, (try? clientPolicy.access(for: clientID)) == .interactive else { throw ServerError.forbidden }
+            guard let clientID, (try? clientPolicy.access(for: clientID, in: .researcher)) == .interactive else { throw ServerError.forbidden }
             let current = try await authority.fetch(requester)
             guard current.enabled, current.issuer.utf8.elementsEqual(requester.issuer.utf8),
                   current.subject.utf8.elementsEqual(requester.subject.utf8),
