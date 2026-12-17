@@ -87,3 +87,38 @@ extension Components.Schemas.StudyAccessGrant {
         )
     }
 }
+
+
+extension Components.Schemas.TeamIdentityKind {
+    init(_ kind: TeamInvitationSettings.Kind) {
+        switch kind {
+        case .account: self = .account
+        case .email: self = .email
+        }
+    }
+}
+
+
+extension Components.Schemas.TeamInvitation {
+    init(_ record: TeamInvitationRecord, at now: Date) {
+        let state: Components.Schemas.TeamInvitationState = switch record.state(at: now) {
+        case .pending: .pending
+        case .accepted: .accepted
+        case .revoked: .revoked
+        case .expired: .expired
+        }
+        self.init(
+            id: record.id.uuidString,
+            groupId: record.groupID.uuidString,
+            identityKind: .init(record.kind),
+            identity: record.identity,
+            role: .init(record.role),
+            state: state,
+            invitedBy: record.inviter.map { .init(displayName: $0.displayName, identity: $0.identity, email: $0.email) },
+            createdAt: record.createdAt,
+            expiresAt: record.expiresAt,
+            revokedAt: record.revokedAt,
+            acceptedAt: record.acceptedAt
+        )
+    }
+}

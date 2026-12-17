@@ -33,6 +33,14 @@ struct AuthContext: Sendable {
         case principalInvestigator = "principal-investigator"
     }
 
+    /// What a researcher realm token says about the person, for team invitations and the people they complete.
+    struct PersonClaims: Sendable {
+        /// The value of the configured account name claim, when the deployment configures one.
+        var accountName: String?
+        var emailVerified = false
+        var displayName: String?
+    }
+
     @TaskLocal static var current: AuthContext?
 
     let issuer: String
@@ -53,6 +61,8 @@ struct AuthContext: Sendable {
     /// Whether the researcher had an active Trove membership when the request began. It lets a request without one be
     /// refused before its body is read; every access check reads the stored membership itself.
     let isTeamMember: Bool
+    /// Claims of a researcher realm token about the person; empty for other tokens.
+    let person: PersonClaims
 
     /// An interactive session of a researcher realm account. Its stored team roles and study grants decide what it may
     /// access.
@@ -74,6 +84,7 @@ struct AuthContext: Sendable {
         delegationID: UUID? = nil,
         tokenExpiresAt: Date? = nil,
         sessionID: String? = nil,
+        person: PersonClaims = .init(),
         correlationID: UUID = UUID()
     ) {
         self.issuer = issuer
@@ -88,6 +99,7 @@ struct AuthContext: Sendable {
         self.delegationID = delegationID
         self.tokenExpiresAt = tokenExpiresAt
         self.sessionID = sessionID
+        self.person = realm == .researcher ? person : .init()
         self.auditContext = .init(
             actor: .init(issuer: issuer, subject: subject),
             executingClientID: executingClientID,

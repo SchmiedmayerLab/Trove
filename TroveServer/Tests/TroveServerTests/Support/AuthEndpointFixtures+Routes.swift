@@ -42,6 +42,7 @@ extension AuthIntegrationTests {
             + HostedAuthoringFlowTests.authRequests()
             + TeamAdministrationRouteTests.authRequests()
             + TeamMemberRouteTests.authRequests()
+            + TeamInvitationRouteTests.authRequests()
         return Set(
             allEndpoints(.dummy)
                 .map {

@@ -175,6 +175,42 @@ extension DatabaseRuntimePrivilegesTests {
     }
 
     @Test
+    func runtimeInvitesAcceptsAndRecordsPeople() async throws {
+        try await Self.withRuntime { fixture in
+            let app = fixture.runtimeApp
+            try await configureServices(
+                for: app,
+                storageProvider: InMemoryObjectStorageProvider(),
+                validator: FHIRValidationClient(application: app),
+                sourceKeyring: TestApp.sourceKeyring(),
+                grantorAuthority: TeamFixtures.liveAccounts,
+                platformAdministration: TeamFixtures.platform,
+                teamInvitations: TeamInvitationTests.emailDomains
+            )
+            try await TeamFixtures.assign(["/Lab/admin"], to: "administrator")
+            let team = try await GroupFixtures.createGroup(on: fixture.operatorDatabase, name: "Lab").requireId()
+            let groups = app.grove[GroupService.self]
+            let jane = TeamFixtures.verified("jane", email: "jane@example.com", name: "Jane Doe")
+            try await AuthContext.$current.withValue(TeamFixtures.context("administrator")) {
+                let revoked = try await groups.createInvitation(groupID: team, identity: "joe@example.com", role: .admin, expiresAt: nil)
+                _ = try await groups.revokeInvitation(groupID: team, invitationID: revoked.id)
+                _ = try await groups.createInvitation(groupID: team, identity: "jane@example.com", role: .researcher, expiresAt: nil)
+                _ = try await groups.listInvitations(groupID: team, all: true, before: nil, limit: 50)
+            }
+            let acceptance = try await AuthContext.$current.withValue(jane) { try await groups.acceptInvitations() }
+            #expect(acceptance.accepted.count == 1)
+            let people = try await AuthContext.$current.withValue(TeamFixtures.context("administrator")) {
+                try await groups.invitationCandidates(groupID: team, query: "jane")
+            }
+            #expect(people.map(\.displayName) == ["Jane Doe"])
+            try await ResearcherIdentityRepository.purge(on: fixture.database, now: Date().addingTimeInterval(400 * 86_400))
+            #expect(try await ResearcherIdentityRepository.isKnown("jane@example.com", kind: .email, on: fixture.operatorDatabase) == false)
+            let actions = try await TeamFixtures.auditRows(on: fixture.operatorDatabase).map(\.action)
+            #expect(actions == ["team.invitation.created", "team.invitation.revoked", "team.invitation.created", "team.invitation.accepted"])
+        }
+    }
+
+    @Test
     func runtimeDeletesADraftStudyWithItsGrants() async throws {
         try await Self.withRuntime { fixture in
             let sql = try #require(fixture.database as? any SQLDatabase)

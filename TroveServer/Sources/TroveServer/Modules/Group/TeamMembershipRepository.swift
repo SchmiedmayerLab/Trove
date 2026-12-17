@@ -85,6 +85,39 @@ enum TeamMembershipRepository {
         return try await find(id, in: group, on: transaction)
     }
 
+    /// Locks the member's active membership in the team after the team row and the invitation rows; nil without one.
+    static func lockActive(of member: AuditActor, in group: UUID, on transaction: any Database) async throws -> TeamMemberRecord? {
+        guard transaction.inTransaction else { throw AuditError.transactionRequired }
+        let sql = try sqlDatabase(transaction)
+        let lock: SQLQueryString = sql.dialect.name == "sqlite" ? "" : "FOR UPDATE"
+        let row = try await sql.raw("""
+            SELECT id FROM team_memberships
+            WHERE group_id = \(bind: group) AND member_issuer = \(bind: member.issuer) AND member_subject = \(bind: member.subject)
+                AND removed_at IS NULL \(lock)
+            """)
+            .first()
+        guard let row else {
+            return nil
+        }
+        return try await find(row.decode(column: "id", as: UUID.self), in: group, on: transaction)
+    }
+
+    /// Inserts an active membership at `now`.
+    static func insert(
+        _ member: AuditActor, role: AuthContext.GroupRole, in group: UUID, at now: Date, on transaction: any Database
+    ) async throws -> TeamMemberRecord {
+        guard transaction.inTransaction else { throw AuditError.transactionRequired }
+        let id = UUID()
+        try await sqlDatabase(transaction).raw("""
+            INSERT INTO team_memberships (id, group_id, member_issuer, member_subject, role, created_at, updated_at)
+            VALUES (\(bind: id), \(bind: group), \(bind: member.issuer), \(bind: member.subject), \(bind: role.rawValue),
+                \(bind: now), \(bind: now))
+            """)
+            .run()
+        guard let created = try await find(id, in: group, on: transaction) else { throw ServerError.unexpectedError }
+        return created
+    }
+
     /// The number of active administrators of the team other than the given membership. Call under the team row lock.
     static func otherActiveAdministrators(in group: UUID, besides id: UUID, on transaction: any Database) async throws -> Int {
         let row = try await sqlDatabase(transaction).raw("""

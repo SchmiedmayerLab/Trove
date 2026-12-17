@@ -11,8 +11,9 @@ import Foundation
 import SQLKit
 
 
-/// Locks of teams for writers. Writers of teams, memberships, invitations and study grants lock the team row first,
-/// then invitation rows, then the study row, then membership rows, then study grant rows. Inference credential writers
+/// Locks of teams for writers. Writers of teams, memberships, invitations and study grants, study creation and draft
+/// deletion lock the team row first, then invitation rows, then the study row, then membership rows, then study grant
+/// rows. An acceptance of invitations locks the team rows in ID order. Inference credential writers
 /// also lock the team row first. Draft validation and publication lock a study first and reach the team row only
 /// through foreign-key checks, which do not wait for the team lock of these writers.
 enum TeamRows {

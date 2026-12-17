@@ -52,6 +52,7 @@ extension TeamFixtures {
     /// An application with the live account read and the platform administrator role.
     static func withApp(
         platformAdministration: PlatformAdministrationStandIn? = platform,
+        teamInvitations: TeamInvitationSettings? = nil,
         repeatableReadDefault: Bool = false,
         _ body: @escaping @Sendable (Application) async throws -> Void
     ) async throws {
@@ -59,6 +60,7 @@ extension TeamFixtures {
             token: .none,
             grantorAuthority: liveAccounts,
             platformAdministration: platformAdministration,
+            teamInvitations: teamInvitations,
             repeatableReadDefault: repeatableReadDefault,
             postgresConnectionsPerEventLoop: 2
         ) { app, _ in
@@ -70,9 +72,30 @@ extension TeamFixtures {
     static func token(
         _ subject: String, roles: [String] = [], groups: [String] = [], expiration: Date = Date().addingTimeInterval(3600)
     ) async throws -> String {
+        try await token(subject, email: "test@example.com", person: .init(), roles: roles, groups: groups, expiration: expiration)
+    }
+
+    /// A token of `subject` with an email address and claims about the person, as team invitations read them.
+    static func token(
+        _ subject: String,
+        email: String,
+        person: TestApp.TokenPerson,
+        roles: [String] = [],
+        groups: [String] = [],
+        expiration: Date = Date().addingTimeInterval(3600)
+    ) async throws -> String {
         let keys = JWTKeyCollection()
         await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256, kid: "test-key")
-        return try await TestApp.signToken(keys: keys, subject: subject, roles: roles, groups: groups, expiration: expiration)
+        return try await TestApp.signToken(
+            keys: keys, subject: subject, email: email, roles: roles, groups: groups, expiration: expiration, person: person
+        )
+    }
+
+    /// The keys that sign the tokens of the test applications.
+    static func keys() async -> JWTKeyCollection {
+        let keys = JWTKeyCollection()
+        await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256, kid: "test-key")
+        return keys
     }
 
     /// A token of the platform administrator.
@@ -125,9 +148,11 @@ extension TeamFixtures {
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
         let now = Date()
         let created = min(now, expiresAt.addingTimeInterval(-86_400))
+        // An email address where the value has `@`, as with a deployment without an identity provider.
+        let kind = identity.contains("@") ? "email" : "account"
         try await sql.raw("""
             INSERT INTO researcher_identities (issuer, subject, identity_kind, identity, first_seen_at, last_seen_at)
-            VALUES (\(bind: TestApp.researcherIssuer), \(bind: subject), 'account', \(bind: identity), \(bind: now), \(bind: now))
+            VALUES (\(bind: TestApp.researcherIssuer), \(bind: subject), \(bind: kind), \(bind: identity), \(bind: now), \(bind: now))
             """)
             .run()
         var invitation = UUID()
@@ -139,7 +164,7 @@ extension TeamFixtures {
             try await sql.raw("""
                 INSERT INTO team_invitations (id, group_id, identity_kind, identity, role, created_by_issuer, created_by_subject,
                     created_at, expires_at)
-                VALUES (\(bind: id), \(bind: group), 'account', \(bind: invitee), 'admin', \(bind: TestApp.researcherIssuer), 'inviter',
+                VALUES (\(bind: id), \(bind: group), \(bind: kind), \(bind: invitee), 'admin', \(bind: TestApp.researcherIssuer), 'inviter',
                     \(bind: created), \(bind: expiresAt))
                 """)
                 .run()
@@ -164,6 +189,21 @@ extension TeamFixtures {
                     version: try row.decode(column: "target_version", as: String?.self)
                 )
             }
+    }
+
+    /// A researcher context with a verified email address, as the authentication middleware builds it.
+    static func verified(_ subject: String, email: String, name: String? = nil) -> AuthContext {
+        .init(
+            issuer: TestApp.researcherIssuer,
+            subject: subject,
+            email: email,
+            roles: [],
+            realm: .researcher,
+            participantRole: TestApp.participantRole,
+            executingClientID: "trove-web",
+            tokenExpiresAt: Date().addingTimeInterval(3600),
+            person: .init(emailVerified: true, displayName: name)
+        )
     }
 
     /// The team audit events, in the order they were written.
