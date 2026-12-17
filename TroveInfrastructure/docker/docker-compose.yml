@@ -13,7 +13,7 @@ volumes:
 
 services:
   server-db:
-    image: timescale/timescaledb:2.32.0-pg18@sha256:83952d54cfc74d9aebe4aba6ecf2af829c2bcf1f30058dded4c18ab3720a247a
+    image: timescale/timescaledb:2.32.3-pg18@sha256:4deb92527e98e7d694a5726f8a667d9ab40f04f8e38c3dc7f8c778f5cad430e9
     volumes:
       - server_authority_data:/pgdata
       - ./init/010-timescale.sql:/docker-entrypoint-initdb.d/010-trove-timescale.sql:ro
@@ -46,7 +46,7 @@ services:
       retries: 5
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.2-2@sha256:c68e286cacd87b942ac1939a0a1481461109d6acd3a57dc496969a319a76bbf0
+    image: quay.io/keycloak/keycloak:26.8.3-0@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222
     command: start-dev --health-enabled=true
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME}
@@ -74,7 +74,7 @@ services:
       retries: 12
 
   seaweedfs:
-    image: chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15
+    image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
     command: "server -s3 -dir=/data -master.volumeSizeLimitMB=100 -volume.port=8081 -volume.max=32 -master.telemetry=false"
     environment:
       AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
@@ -91,7 +91,7 @@ services:
       retries: 5
 
   keycloak-config-cli:
-    image: quay.io/adorsys/keycloak-config-cli:6.5.1-26.5.5@sha256:0955d98c8a341898b7aa177477edf8a1e90569ae50bbe7598141c1270b773274
+    image: quay.io/adorsys/keycloak-config-cli:6.6.0-26.8.1@sha256:1fafe0823820981c5d33d0e7682a27a817f4a178ab6933387a5c2fca366f92f2
     environment:
       KEYCLOAK_URL: http://keycloak:8080
       KEYCLOAK_USER: ${KEYCLOAK_ADMIN_USERNAME}
@@ -176,7 +176,7 @@ services:
         condition: service_healthy
 
   server-grants:
-    image: timescale/timescaledb:2.32.0-pg18@sha256:83952d54cfc74d9aebe4aba6ecf2af829c2bcf1f30058dded4c18ab3720a247a
+    image: timescale/timescaledb:2.32.3-pg18@sha256:4deb92527e98e7d694a5726f8a667d9ab40f04f8e38c3dc7f8c778f5cad430e9
     entrypoint: ["bash", "/operator/grant-runtime.sh"]
     environment:
       PGHOST: server-db
