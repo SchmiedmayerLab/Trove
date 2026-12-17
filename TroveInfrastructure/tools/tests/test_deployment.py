@@ -232,7 +232,7 @@ class DeploymentContractTests(unittest.TestCase):
 
     def test_participants_and_researchers_sign_in_to_separate_realms(self):
         environment = {"WEB_URL": "https://example.org", "SERVER_CLIENT_SECRET": "x"}
-        researcher_clients = {"trove-web", "trove-cli", "trove-draft-editor", "trove-server", "argocd"}
+        researcher_clients = {"trove-web", "trove-cli", "trove-draft-editor", "trove-server", "argocd", "admin-cli"}
         for directory, participant_path, researcher_path in (
                 ("base", "infrastructure/base/keycloak/realm/participant-realm.json",
                  "infrastructure/base/keycloak/realm/researcher-realm.json"),
@@ -262,6 +262,9 @@ class DeploymentContractTests(unittest.TestCase):
                 self.assertNotIn("trove-participant", roles)
                 self.assertIn("trove-researcher", roles)
                 self.assertFalse([user for user in researcher.get("users", []) if "trove-participant" in user.get("realmRoles", [])])
+                # Keycloak's command line client issues no token for a password in the researcher realm.
+                admin_cli, = [client for client in researcher["clients"] if client["clientId"] == "admin-cli"]
+                self.assertIs(admin_cli["directAccessGrantsEnabled"], False)
                 for realm in (participant, researcher):
                     self.assertFalse([client for client in realm["clients"] if "authenticationFlowBindingOverrides" in client])
                     api = next(scope for scope in realm["clientScopes"] if scope["name"] == "trove-api")
@@ -1091,6 +1094,12 @@ class DeploymentContractTests(unittest.TestCase):
         for key in ("identityProviders", "identityProviderMappers", "authenticationFlows", "authenticatorConfig"):
             self.assertEqual(realm[key], [])
         self.assertEqual(realm["browserFlow"], "browser")
+        # Local accounts can be required to update their password.
+        update_password, = [action for action in realm["requiredActions"] if action["alias"] == "UPDATE_PASSWORD"]
+        self.assertIs(update_password["enabled"], True)
+        # Groups that an operator creates outside the import stay.
+        job = named(without["infrastructure"], "Job", "keycloak-config-cli")["spec"]["template"]["spec"]["containers"][0]
+        self.assertIn({"name": "IMPORT_MANAGED_GROUP", "value": "no-delete"}, job["env"])
 
         with_provider = render_site(IDENTITY_PROVIDER_SITE_VALUES, deployment_annotations())[2]
         infrastructure, apps = with_provider["infrastructure"], with_provider["apps"]
@@ -1147,6 +1156,9 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual([step["authenticator"] for step in first_sign_in["authenticationExecutions"]], ["idp-create-user-if-unique"])
         self.assertFalse(realm["registrationAllowed"])
         self.assertFalse(realm["resetPasswordAllowed"])
+        # Accounts of the provider have no password, and no required action lets them set one.
+        update_password, = [action for action in realm["requiredActions"] if action["alias"] == "UPDATE_PASSWORD"]
+        self.assertIs(update_password["enabled"], False)
         roles = {role["name"] for role in realm["roles"]["realm"]}
         # The only mapper grants the platform administrator role; the provider grants no researcher role and no group.
         mapper, = realm["identityProviderMappers"]

@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from unittest.mock import call, patch
 
+import yaml
+
 
 SPEC = importlib.util.spec_from_file_location("keycloak_realm", Path(__file__).resolve().parents[1] / "verify_keycloak_realm.py")
 keycloak_realm = importlib.util.module_from_spec(SPEC)
@@ -141,6 +143,12 @@ class KeycloakRealmCheckTests(unittest.TestCase):
     def test_visible_text_leaves_out_scripts_and_markup(self):
         page = "<html><script>var a = '<b>';</script><p>Invalid username or password for &#39;x&#39;.</p></html>"
         self.assertEqual(keycloak_realm.visible_text(page), "Invalid username or password for 'x'.")
+
+    def test_imports_use_the_import_settings_of_the_job(self):
+        job = yaml.safe_load((ROOT / "infrastructure/base/keycloak/keycloak-config-cli-job.yaml").read_text())
+        container, = job["spec"]["template"]["spec"]["containers"]
+        settings = {entry["name"]: entry["value"] for entry in container["env"] if entry["name"].startswith("IMPORT_")}
+        self.assertEqual(keycloak_realm.IMPORT_SETTINGS, settings)
 
     def test_the_infrastructure_workflow_runs_the_check(self):
         workflow = (ROOT.parent / ".github/workflows/infrastructure.yml").read_text()

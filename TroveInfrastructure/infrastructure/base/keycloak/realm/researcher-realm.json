@@ -123,6 +123,12 @@
   ],
   "clients": [
     {
+      "clientId": "admin-cli",
+      "description": "Keycloak's command line client, without the password grant in the researcher realm",
+      "publicClient": true,
+      "directAccessGrantsEnabled": false
+    },
+    {
       "clientId": "trove-cli",
       "name": "Trove CLI",
       "enabled": true,
@@ -209,6 +215,16 @@
       "protocol": "openid-connect",
       "defaultClientScopes": ["web-origins", "acr", "profile", "email", "groups", "kc-admin-api"],
       "optionalClientScopes": ["address", "microprofile-jwt", "offline_access", "phone"]
+    }
+  ],
+  "requiredActions": [
+    {
+      "alias": "UPDATE_PASSWORD",
+      "name": "Update Password",
+      "providerId": "UPDATE_PASSWORD",
+      "enabled": $(env:RESEARCHER_UPDATE_PASSWORD:-true),
+      "defaultAction": false,
+      "priority": 30
     }
   ],
   "authenticationFlows": $(env:AUTHENTICATION_FLOWS:-[]),

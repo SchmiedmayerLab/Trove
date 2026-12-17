@@ -47,6 +47,9 @@ RESEARCHER_CLIENTS = {"trove-web": WEB_REDIRECT, "trove-cli": "http://127.0.0.1:
                       "trove-draft-editor": "http://127.0.0.1:8765/oauth/callback"}
 # The deployment reads the client secret from this file of Keycloak's vault: <realm>_<key>.
 VAULT_FILE = f"{RESEARCHER_REALM}_identity-provider-client-secret"
+# The import settings of the deployed keycloak-config-cli Job.
+IMPORT_SETTINGS = {"IMPORT_FILES_LOCATIONS": "/config/*", "IMPORT_VAR_SUBSTITUTION_ENABLED": "true",
+                   "IMPORT_MANAGED_GROUP": "no-delete"}
 # The role that the administrators mapper grants.
 PLATFORM_ADMIN_ROLE = "trove-platform-admin"
 # Upstream accounts; the administrators mapper in SETTINGS lists admin1 and admin.two. The
@@ -243,8 +246,8 @@ class Check:
     def import_realm(self, with_provider):
         environment = {"KEYCLOAK_URL": f"http://{self.name}-trove:8080/auth", "KEYCLOAK_USER": ADMIN[0],
                        "KEYCLOAK_PASSWORD": ADMIN[1], "KEYCLOAK_AVAILABILITYCHECK_ENABLED": "true",
-                       "KEYCLOAK_AVAILABILITYCHECK_TIMEOUT": "120s", "IMPORT_FILES_LOCATIONS": "/config/*",
-                       "IMPORT_VAR_SUBSTITUTION_ENABLED": "true", "SERVER_CLIENT_SECRET": "fixture-server-secret",
+                       "KEYCLOAK_AVAILABILITYCHECK_TIMEOUT": "120s", **IMPORT_SETTINGS,
+                       "SERVER_CLIENT_SECRET": "fixture-server-secret",
                        "WEB_URL": WEB_URL, **(self.settings if with_provider else {})}
         options = ["run", "--rm", "--name", f"{self.name}-import", "--network", self.name]
         for name in REALM_FILES:
@@ -325,6 +328,25 @@ class Check:
         url, page = self.first_page(client, redirect, realm)
         return "kc-form-login" in Page(page).forms and url.startswith(self.trove), url
 
+    def password_grant(self, client, username, password, realm=RESEARCHER_REALM):
+        """Whether the token endpoint issues tokens for a username and password."""
+        data = urllib.parse.urlencode({"grant_type": "password", "client_id": client, "username": username,
+                                       "password": password}).encode()
+        try:
+            with urllib.request.urlopen(f"{self.trove}/realms/{realm}/protocol/openid-connect/token", data, timeout=30) as response:
+                return "access_token" in json.load(response)
+        except urllib.error.HTTPError:
+            return False
+
+    def offers_form(self, action, form, realm=RESEARCHER_REALM, client="trove-web", redirect=WEB_REDIRECT):
+        """Whether a realm shows the registration or password reset form to a client that starts it directly."""
+        if action == "registration":
+            query = urllib.parse.urlencode({"client_id": client, "response_type": "code", "scope": "openid", "redirect_uri": redirect})
+            url = f"{self.trove}/realms/{realm}/protocol/openid-connect/registrations?{query}"
+        else:
+            url = f"{self.trove}/realms/{realm}/login-actions/{action}?client_id={urllib.parse.quote(client)}"
+        return form in Page(Browser().follow(url)[1]).forms
+
     def registration_offered(self, client, redirect, realm):
         """Whether the sign-in page of a client links to Keycloak's registration."""
         url, page = self.first_page(client, redirect, realm)
@@ -342,12 +364,50 @@ class Check:
         self.attempt("the researcher realm offers no registration", lambda: (
             not self.registration_offered("trove-web", WEB_REDIRECT, RESEARCHER_REALM)[0], ""))
 
+        # A local account and a group that an operator created before the provider was configured.
+        local = ("local-researcher@example.org", "fixture-local-researcher")
+        self.admin("users", "POST", {"username": local[0], "email": local[0], "emailVerified": True, "firstName": "Local",
+                                     "lastName": "Researcher", "enabled": True,
+                                     "credentials": [{"type": "password", "value": local[1], "temporary": False}]})
+        self.admin("groups", "POST", {"name": "operator-group"})
+        local_session = Browser()
+        self.attempt("a local researcher account signs in to the dashboard without an identity provider", lambda: (
+            api_claims(token_claims(self.sign_in(local_session, "trove-web", WEB_REDIRECT, *local)["access_token"]), "trove-web"),
+            ""))
+        self.attempt("admin-cli issues no token for a password in the researcher realm", lambda: (
+            not self.password_grant("admin-cli", *local), ""))
+
         self.record("import with an identity provider", self.import_realm(True))
         self.record("import with an identity provider again", self.import_realm(True))
         self.attempt("the researcher realm has the identity provider", lambda: (
             [item["alias"] for item in self.admin("identity-provider/instances")] == [alias], ""))
         self.attempt("the participant realm has no identity provider", lambda: (
             self.admin("identity-provider/instances", realm=PARTICIPANT_REALM) == [], ""))
+        self.attempt("a group that the realm does not define stays after the import", lambda: (
+            "operator-group" in [group["name"] for group in self.admin("groups")], ""))
+        self.attempt("no required action lets an account set a password", lambda: (
+            self.admin("authentication/required-actions/UPDATE_PASSWORD")["enabled"] is False, ""))
+        self.attempt("registration and password reset are refused, while the participant realm offers both", lambda: (
+            not self.offers_form("registration", "kc-register-form")
+            and not self.offers_form("reset-credentials", "kc-reset-password-form")
+            and self.offers_form("registration", "kc-register-form", PARTICIPANT_REALM, "trove-app", APP_REDIRECT)
+            and self.offers_form("reset-credentials", "kc-reset-password-form", PARTICIPANT_REALM, "trove-app", APP_REDIRECT),
+            ""))
+        self.attempt("admin-cli still issues no token for a password", lambda: (not self.password_grant("admin-cli", *local), ""))
+
+        def local_session_continues():
+            url, _ = local_session.follow(self.authorization("trove-web", WEB_REDIRECT)[0], until=WEB_REDIRECT)
+            return url.startswith(WEB_REDIRECT), url.split("?")[0]
+        self.attempt("an existing session of a local account continues after the provider is configured",
+                     local_session_continues)
+
+        def deleting_the_account_ends_its_session():
+            user, = self.admin(f"users?username={urllib.parse.quote(local[0])}&exact=true")
+            self.admin(f"users/{user['id']}", "DELETE")
+            url, _ = local_session.follow(self.authorization("trove-web", WEB_REDIRECT)[0], until=WEB_REDIRECT)
+            return url.startswith(self.upstream), url.split("?")[0]
+        self.attempt("deleting the local account ends its session, and the next sign-in goes to the provider",
+                     deleting_the_account_ends_its_session)
 
         def redirects(client, redirect):
             url, page = self.first_page(client, redirect)
@@ -380,6 +440,9 @@ class Check:
                     and api_claims(claims, "trove-app")), str(roles)
         self.attempt("a participant app token comes from the participant realm and holds only trove-participant",
                      participant_token)
+        # The same request that the researcher realm refuses succeeds with Keycloak's default admin-cli.
+        self.attempt("admin-cli of the participant realm keeps its password grant", lambda: (
+            self.password_grant("admin-cli", f"{ADMINISTRATOR}@example.edu", "fixture-local", PARTICIPANT_REALM), ""))
 
         def administrator():
             claims = self.provider_sign_in(ADMINISTRATOR)
@@ -407,6 +470,14 @@ class Check:
         self.attempt("the import removes the identity provider", lambda: (self.admin("identity-provider/instances") == [], ""))
         self.attempt("the import restores the built-in browser flow", lambda: (
             self.admin("")["browserFlow"] == "browser", self.admin("")["browserFlow"]))
+
+        def remaining_flows():
+            aliases = {flow["alias"] for flow in self.admin("authentication/flows")}
+            remaining = sorted({"trove-researcher-sign-in", "trove-identity-provider-first-sign-in"} & aliases)
+            return remaining == ["trove-identity-provider-first-sign-in"], str(remaining)
+        self.attempt("the import removes the sign-in flow and keeps the unused first sign-in flow", remaining_flows)
+        self.attempt("update-password is enabled again for local accounts", lambda: (
+            self.admin("authentication/required-actions/UPDATE_PASSWORD")["enabled"] is True, ""))
         for client, redirect in RESEARCHER_CLIENTS.items():
             self.attempt(f"{client} shows the password form again",
                          lambda client=client, redirect=redirect: self.password_form(client, redirect))

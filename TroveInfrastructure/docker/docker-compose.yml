@@ -100,6 +100,7 @@ services:
       KEYCLOAK_AVAILABILITYCHECK_TIMEOUT: "120s"
       IMPORT_FILES_LOCATIONS: /config/*
       IMPORT_VAR_SUBSTITUTION_ENABLED: "true"
+      IMPORT_MANAGED_GROUP: no-delete
       WEB_URL: "http://localhost:3000"
       SERVER_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET}
     volumes:

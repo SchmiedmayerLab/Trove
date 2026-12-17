@@ -136,6 +136,12 @@
   ],
   "clients": [
     {
+      "clientId": "admin-cli",
+      "description": "Keycloak's command line client, without the password grant in the researcher realm",
+      "publicClient": true,
+      "directAccessGrantsEnabled": false
+    },
+    {
       "clientId": "trove-cli",
       "name": "Trove CLI",
       "enabled": true,

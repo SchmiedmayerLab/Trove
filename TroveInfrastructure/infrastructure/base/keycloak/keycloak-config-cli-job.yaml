@@ -46,6 +46,11 @@ spec:
               value: /config/*
             - name: IMPORT_VAR_SUBSTITUTION_ENABLED
               value: "true"
+            # Top-level groups that the realms do not define, such as those an operator
+            # creates in the console, stay. Subgroups of a group that a realm defines
+            # follow the import.
+            - name: IMPORT_MANAGED_GROUP
+              value: no-delete
             - name: SERVER_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:

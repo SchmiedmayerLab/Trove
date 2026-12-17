@@ -100,5 +100,7 @@ locals {
     ])
     AUTHENTICATOR_CONFIG    = jsonencode([{ alias = local.researcher_sign_in_flow, config = { defaultProvider = local.identity_provider.alias } }])
     RESEARCHER_SIGN_IN_FLOW = local.researcher_sign_in_flow
+    # Accounts of the provider have no password, and no action lets them set one.
+    RESEARCHER_UPDATE_PASSWORD = "false"
   } : {}
 }
