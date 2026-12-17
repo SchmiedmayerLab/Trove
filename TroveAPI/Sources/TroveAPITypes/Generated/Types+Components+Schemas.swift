@@ -6708,6 +6708,152 @@ extension Components {
             case admin = "admin"
             case researcher = "researcher"
         }
+        /// A team, independent of the caller's membership.
+        ///
+        /// - Remark: Generated from `#/components/schemas/Team`.
+        public struct Team: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/Team/id`.
+            public var id: Swift.String
+            /// Unique team name.
+            ///
+            /// - Remark: Generated from `#/components/schemas/Team/name`.
+            public var name: Swift.String
+            /// Icon identifier stored by Trove.
+            ///
+            /// - Remark: Generated from `#/components/schemas/Team/icon`.
+            public var icon: Swift.String
+            /// Creates a new `Team`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - name: Unique team name.
+            ///   - icon: Icon identifier stored by Trove.
+            public init(
+                id: Swift.String,
+                name: Swift.String,
+                icon: Swift.String
+            ) {
+                self.id = id
+                self.name = name
+                self.icon = icon
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case name
+                case icon
+            }
+        }
+        /// A team name. The server removes surrounding white space and stores the name in Unicode NFC. It contains no slash and no control characters.
+        ///
+        /// - Remark: Generated from `#/components/schemas/TeamName`.
+        public typealias TeamName = Swift.String
+        /// The name of an icon of the dashboard's icon set.
+        ///
+        /// - Remark: Generated from `#/components/schemas/TeamIcon`.
+        public typealias TeamIcon = Swift.String
+        /// - Remark: Generated from `#/components/schemas/TeamInput`.
+        public struct TeamInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamInput/name`.
+            public var name: Components.Schemas.TeamName
+            /// The team's icon; `tree-pine` when omitted.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TeamInput/icon`.
+            public var icon: Components.Schemas.TeamIcon?
+            /// Creates a new `TeamInput`.
+            ///
+            /// - Parameters:
+            ///   - name:
+            ///   - icon: The team's icon; `tree-pine` when omitted.
+            public init(
+                name: Components.Schemas.TeamName,
+                icon: Components.Schemas.TeamIcon? = nil
+            ) {
+                self.name = name
+                self.icon = icon
+            }
+            public enum CodingKeys: String, CodingKey {
+                case name
+                case icon
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.name = try container.decode(
+                    Components.Schemas.TeamName.self,
+                    forKey: .name
+                )
+                self.icon = try container.decodeIfPresent(
+                    Components.Schemas.TeamIcon.self,
+                    forKey: .icon
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "name",
+                    "icon"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamUpdate`.
+        public struct TeamUpdate: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamUpdate/name`.
+            public var name: Components.Schemas.TeamName?
+            /// - Remark: Generated from `#/components/schemas/TeamUpdate/icon`.
+            public var icon: Components.Schemas.TeamIcon?
+            /// Creates a new `TeamUpdate`.
+            ///
+            /// - Parameters:
+            ///   - name:
+            ///   - icon:
+            public init(
+                name: Components.Schemas.TeamName? = nil,
+                icon: Components.Schemas.TeamIcon? = nil
+            ) {
+                self.name = name
+                self.icon = icon
+            }
+            public enum CodingKeys: String, CodingKey {
+                case name
+                case icon
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.name = try container.decodeIfPresent(
+                    Components.Schemas.TeamName.self,
+                    forKey: .name
+                )
+                self.icon = try container.decodeIfPresent(
+                    Components.Schemas.TeamIcon.self,
+                    forKey: .icon
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "name",
+                    "icon"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PlatformTeamPage`.
+        public struct PlatformTeamPage: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PlatformTeamPage/teams`.
+            public var teams: [Components.Schemas.Team]
+            /// Exclusive cursor for the next page. Omitted on the last page.
+            ///
+            /// - Remark: Generated from `#/components/schemas/PlatformTeamPage/nextAfterGroupId`.
+            public var nextAfterGroupId: Swift.String?
+            /// Creates a new `PlatformTeamPage`.
+            ///
+            /// - Parameters:
+            ///   - teams:
+            ///   - nextAfterGroupId: Exclusive cursor for the next page. Omitted on the last page.
+            public init(
+                teams: [Components.Schemas.Team],
+                nextAfterGroupId: Swift.String? = nil
+            ) {
+                self.teams = teams
+                self.nextAfterGroupId = nextAfterGroupId
+            }
+            public enum CodingKeys: String, CodingKey {
+                case teams
+                case nextAfterGroupId
+            }
+        }
         /// Access to one study, granted to a member of the study's team and ended when that membership ends. `data-reader` reads the data collected in the study, and `audit-reader` reads the study's audit record. `principal-investigator` names the study's principal investigator; an export of the study needs both `data-reader` and `principal-investigator`.
         ///
         /// - Remark: Generated from `#/components/schemas/StudyGrant`.
