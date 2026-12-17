@@ -131,8 +131,10 @@ offers smaller page sizes; it never offers a partial download.
 The image defaults to `APP_ENVIRONMENT=production` and serves HTTPS on port 8080.
 Mount the PEM certificate chain and unencrypted private key read-only at
 `/run/secrets/https/tls.crt` and `/run/secrets/https/tls.key`. Missing or invalid
-identity files prevent startup; HTTP does not serve dashboard content. Restart
-the container after certificate renewal and verify a fresh connection.
+identity files prevent startup; HTTP does not serve dashboard content. Nginx
+reads the files again for new connections and checks them for changes once a
+minute, so a renewed certificate applies within about a minute without a restart.
+A replacement that does not form a valid pair fails new handshakes until it is corrected.
 
 The local Compose files explicitly select `APP_ENVIRONMENT=development` for HTTP.
 Other values are rejected. This does not change Vite's local development server.

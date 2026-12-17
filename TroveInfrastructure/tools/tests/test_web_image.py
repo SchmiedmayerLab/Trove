@@ -62,3 +62,28 @@ class WebImageVerificationTests(unittest.TestCase):
                 patch.object(web_image.subprocess, "run", return_value=decoded):
             with self.assertRaisesRegex(RuntimeError, "Missing asset unexpectedly"):
                 self.verification.check_content(8080, secure=True)
+
+    def test_renewal_waits_for_the_new_certificate_without_a_restart(self):
+        with patch.object(self.verification, "fingerprint", side_effect=["first", "first", OSError("mismatch"), "renewed"]), \
+                patch.object(web_image, "command", return_value="2026-01-01T00:00:00Z 0"), \
+                patch.object(self.verification.fixtures, "identity") as identity, \
+                patch.object(web_image.time, "sleep"):
+            self.verification.renewal("web", 8080)
+        identity.assert_called_once_with("valid")
+        self.assertIn("renewal-without-restart", self.verification.results["checks"])
+
+    def test_renewal_fails_when_the_container_restarted(self):
+        with patch.object(self.verification, "fingerprint", side_effect=["first", "renewed"]), \
+                patch.object(web_image, "command", side_effect=["2026-01-01T00:00:00Z 0", "2026-01-01T00:01:00Z 1"]), \
+                patch.object(self.verification.fixtures, "identity"), patch.object(web_image.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "restarted"):
+                self.verification.renewal("web", 8080)
+
+    def test_renewal_fails_when_the_certificate_never_changes(self):
+        clock = iter([0, 1, web_image.RENEWAL_SECONDS + 1])
+        with patch.object(self.verification, "fingerprint", return_value="first"), \
+                patch.object(web_image, "command", return_value="2026-01-01T00:00:00Z 0"), \
+                patch.object(self.verification.fixtures, "identity"), patch.object(web_image.time, "sleep"), \
+                patch.object(web_image.time, "monotonic", side_effect=lambda: next(clock)):
+            with self.assertRaisesRegex(RuntimeError, "did not load the renewed certificate"):
+                self.verification.renewal("web", 8080)
