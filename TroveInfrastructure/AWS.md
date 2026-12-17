@@ -195,7 +195,8 @@ Both keep private access for nodes, pods and other clients in the private subnet
 | `production` | No public endpoint. A `t3.micro` instance in a private subnet with no inbound access forwards a local port through AWS Systems Manager Session Manager. |
 
 The production setting also sends the control plane's `audit` and `authenticator` logs to the CloudWatch log group `/aws/eks/trove-ENVIRONMENT/cluster`, kept for seven days. The development setting keeps no control plane logs.
-Switching between the settings changes the cluster in place and adds or removes the instance, its role, profile and security group, and the log group.
+The log group exists in both settings, so it is never deleted while EKS still writes to it.
+Switching between the settings changes the cluster in place and adds or removes the instance, its role, profile and security group.
 The instance keeps no state; an apply after a new Amazon Linux image is published replaces it with one on that image.
 In the production setting, run the `port_forward_command` output, which forwards local port 8443 to the API, and direct kubectl to it in another shell:
 

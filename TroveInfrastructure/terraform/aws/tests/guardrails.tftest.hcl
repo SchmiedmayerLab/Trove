@@ -148,8 +148,16 @@ run "development" {
   }
 
   assert {
-    condition     = length(aws_eks_cluster.this.enabled_cluster_log_types) == 0 && length(aws_cloudwatch_log_group.cluster) == 0
+    condition     = length(aws_eks_cluster.this.enabled_cluster_log_types) == 0
     error_message = "The development setting keeps no control plane logs."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_log_group.cluster.name == "/aws/eks/trove-dev/cluster" &&
+      aws_cloudwatch_log_group.cluster.retention_in_days == 7
+    )
+    error_message = "The log group exists in both settings, so switching back never deletes it while EKS still writes to it."
   }
 
   assert {
@@ -478,8 +486,8 @@ run "production" {
   assert {
     condition = (
       aws_eks_cluster.this.enabled_cluster_log_types == toset(["audit", "authenticator"]) &&
-      aws_cloudwatch_log_group.cluster[0].name == "/aws/eks/trove-dev/cluster" &&
-      aws_cloudwatch_log_group.cluster[0].retention_in_days == 7
+      aws_cloudwatch_log_group.cluster.name == "/aws/eks/trove-dev/cluster" &&
+      aws_cloudwatch_log_group.cluster.retention_in_days == 7
     )
     error_message = "The production setting keeps audit and authenticator logs for a week."
   }
