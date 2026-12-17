@@ -63,6 +63,13 @@ enum TeamRows {
         return "GREATEST(clock_timestamp(), \(unsafeRaw: column))"
     }
 
+    /// The database's current time as a value, so that times compared in one transaction come from one clock.
+    static func currentTime(on sql: any SQLDatabase) async throws -> Date {
+        let row = try await sql.raw("SELECT \(now(on: sql)) AS now").first()
+        guard let now = try row?.decode(column: "now", as: Date.self) else { throw ServerError.unexpectedError }
+        return now
+    }
+
     /// The database's current time.
     static func now(on sql: any SQLDatabase) -> SQLQueryString {
         sql.dialect.name == "sqlite" ? "((julianday('now') - 2440587.5) * 86400.0)" : "clock_timestamp()"

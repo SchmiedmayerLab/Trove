@@ -14,7 +14,8 @@ import Vapor
 /// The identity that team invitations name and the email domains they may name.
 ///
 /// A deployment whose researchers sign in through an identity provider sets `KEYCLOAK_IDENTITY_CLAIM` to the claim of
-/// researcher tokens that holds the account name; invitations then name account names. Without it, invitations name
+/// researcher tokens that holds the account name; invitations then name account names. The claim must come from the
+/// identity provider and must not be editable by the account holder, so standard and user-editable claims are refused. Without it, invitations name
 /// email addresses, which match only a token whose `email_verified` claim is true. `TEAM_INVITATION_DOMAINS` lists the
 /// domains that an invited value with `@` may name; without it, such a value must be the identity of a person who has
 /// signed in before.
@@ -23,6 +24,13 @@ final class TeamInvitationSettings: Module, Sendable {
         case account
         case email
     }
+
+    /// Claims that the token or the account holder controls, which never name the account.
+    static let reservedClaims: Set<String> = [
+        "iss", "sub", "aud", "exp", "nbf", "iat", "jti", "typ", "azp", "sid", "acr", "scope", "session_state", "nonce",
+        "email", "email_verified", "name", "given_name", "family_name", "middle_name", "nickname", "preferred_username",
+        "roles", "groups", "identity_provider"
+    ]
 
     /// The token claim with the account name, or nil when invitations name email addresses.
     let identityClaim: String?
@@ -35,7 +43,7 @@ final class TeamInvitationSettings: Module, Sendable {
 
     init(identityClaim: String? = nil, allowedDomains: [String] = []) throws {
         if let identityClaim {
-            guard (1...255).contains(identityClaim.utf8.count),
+            guard (1...255).contains(identityClaim.utf8.count), !Self.reservedClaims.contains(identityClaim),
                   identityClaim.utf8.allSatisfy({ Self.isClaimNameByte($0) }) else {
                 throw ServerError.internalServerError("Invalid KEYCLOAK_IDENTITY_CLAIM")
             }

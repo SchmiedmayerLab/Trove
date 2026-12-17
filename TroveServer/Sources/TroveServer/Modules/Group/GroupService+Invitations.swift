@@ -98,22 +98,30 @@ extension GroupService {
         groupID: UUID, identity input: String, role: AuthContext.GroupRole, expiresAt requested: Date?
     ) async throws -> TeamInvitationRecord {
         let access = try await authorizationService.prepareTeamAdministration(groupID: groupID)
-        let now = Date()
-        let expiresAt = requested ?? now.addingTimeInterval(Self.defaultInvitationLifetime)
-        guard expiresAt > now.addingTimeInterval(60), expiresAt <= now.addingTimeInterval(Self.maximumInvitationLifetime + 60) else {
-            throw ServerError.badRequest("Invitations expire within 30 days")
-        }
         let kind = invitationSettings.kind
         let identity = try await invitedIdentity(input, on: repository.database)
+        // An invitation comes from another person; acceptance ignores one that the invited person created.
+        guard try identity != Self.identity(of: AuthContext.requireCurrent(), kind: kind) else {
+            throw ServerError.forbidden("Another administrator invites you")
+        }
         return try await repository.database.transaction { transaction in
             let administration = try await self.authorizationService.authorizeTeamAdministration(access, on: transaction)
-            if let existing = try await TeamInvitationRepository.pending(identity, kind: kind, in: groupID, at: Date(), on: transaction) {
+            guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+            let now = try await TeamRows.currentTime(on: sql)
+            let expiresAt = requested ?? now.addingTimeInterval(Self.defaultInvitationLifetime)
+            guard expiresAt > now.addingTimeInterval(60) else { throw ServerError.badRequest("Invitations expire at least a minute ahead") }
+            guard expiresAt <= now.addingTimeInterval(Self.maximumInvitationLifetime) else {
+                throw ServerError.badRequest("Invitations expire within 30 days")
+            }
+            if let existing = try await TeamInvitationRepository.pending(identity, kind: kind, in: groupID, at: now, on: transaction) {
                 throw ServerError.conflict("A pending invitation for this identity exists: \(existing.id.uuidString.lowercased())")
             }
             guard try await !Self.isActiveMember(identity, kind: kind, in: groupID, on: transaction) else {
                 throw ServerError.conflict("The person is a member of the team")
             }
-            let request = TeamInvitationRepository.Request(identity: identity, kind: kind, role: role, group: groupID, expiresAt: expiresAt)
+            let request = TeamInvitationRepository.Request(
+                identity: identity, kind: kind, role: role, group: groupID, createdAt: now, expiresAt: expiresAt
+            )
             let invitation = try await TeamInvitationRepository.insert(request, by: administration.actor.actor, on: transaction)
             try await AuditRepository.recordMutation(
                 .init(
@@ -128,7 +136,7 @@ extension GroupService {
         }
     }
 
-    /// Revokes a pending invitation. A retry returns the original revocation; an accepted invitation is 409.
+    /// Revokes a pending invitation. A revoked or expired invitation is returned unchanged; an accepted invitation is 409.
     func revokeInvitation(groupID: UUID, invitationID: UUID) async throws -> TeamInvitationRecord {
         let access = try await authorizationService.prepareTeamAdministration(groupID: groupID)
         return try await repository.database.transaction { transaction in
@@ -137,7 +145,8 @@ extension GroupService {
                 throw ServerError.notFound(resource: "Team invitation", identifier: invitationID.uuidString)
             }
             guard invitation.acceptedAt == nil else { throw ServerError.conflict("The invitation was accepted; remove the member instead") }
-            guard invitation.revokedAt == nil else {
+            // A retry returns the original revocation; an expired invitation stays expired.
+            guard invitation.revokedAt == nil, invitation.state(at: Date()) == .pending else {
                 return invitation
             }
             let revoked = try await TeamInvitationRepository.revoke(invitation, by: administration.actor.actor, on: transaction)

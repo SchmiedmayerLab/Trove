@@ -11,8 +11,8 @@ import Foundation
 import SQLKit
 
 
-/// The people recorded at their sign-in to the dashboard or the researcher tools: the identity that invitations name,
-/// the email address and the display name. Member lists show them, removals revoke invitations by them, and the
+/// The people recorded when they call the invitation acceptance after signing in: the identity that invitations name,
+/// a verified email address and the display name. Member lists show them, removals revoke invitations by them, and the
 /// invitation form completes them. A row is removed 365 days after the last sign-in.
 enum ResearcherIdentityRepository {
     struct Person: Sendable, Equatable {

@@ -54,6 +54,7 @@ enum TeamInvitationRepository {
         let kind: TeamInvitationSettings.Kind
         let role: AuthContext.GroupRole
         let group: UUID
+        let createdAt: Date
         let expiresAt: Date
     }
 
@@ -144,7 +145,7 @@ enum TeamInvitationRepository {
             INSERT INTO team_invitations (id, group_id, identity_kind, identity, role, created_by_issuer, created_by_subject,
                 created_at, expires_at)
             VALUES (\(bind: id), \(bind: group), \(bind: kind.rawValue), \(bind: identity), \(bind: role.rawValue),
-                \(bind: actor.issuer), \(bind: actor.subject), \(bind: Date()), \(bind: expiresAt))
+                \(bind: actor.issuer), \(bind: actor.subject), \(bind: request.createdAt), \(bind: expiresAt))
             """)
             .run()
         guard let invitation = try await find(id, in: group, on: transaction) else { throw ServerError.unexpectedError }
@@ -170,12 +171,14 @@ enum TeamInvitationRepository {
     static func accept(
         _ invitation: TeamInvitationRecord, membership: UUID, by actor: AuditActor, at now: Date, on transaction: any Database
     ) async throws {
-        try await lockingDatabase(transaction).raw("""
+        let changed = try await lockingDatabase(transaction).raw("""
             UPDATE team_invitations SET accepted_at = \(bind: now), accepted_issuer = \(bind: actor.issuer),
                 accepted_subject = \(bind: actor.subject), membership_id = \(bind: membership)
             WHERE id = \(bind: invitation.id) AND revoked_at IS NULL AND accepted_at IS NULL
+            RETURNING id
             """)
-            .run()
+            .all()
+        guard changed.count == 1 else { throw ServerError.unexpectedError }
     }
 
     private static func sqlDatabase(_ database: any Database) throws -> any SQLDatabase {

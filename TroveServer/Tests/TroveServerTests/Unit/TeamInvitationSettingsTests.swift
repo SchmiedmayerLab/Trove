@@ -26,7 +26,8 @@ struct TeamInvitationSettingsTests {
     @Test(arguments: [
         ["KEYCLOAK_IDENTITY_CLAIM": "trove identity"], ["KEYCLOAK_IDENTITY_CLAIM": "claim\u{00E9}"],
         ["TEAM_INVITATION_DOMAINS": "Stanford.edu"], ["TEAM_INVITATION_DOMAINS": "stanford"], ["TEAM_INVITATION_DOMAINS": "a.edu,,b.edu"],
-        ["TEAM_INVITATION_DOMAINS": "-a.edu"], ["TEAM_INVITATION_DOMAINS": "*.stanford.edu"]
+        ["TEAM_INVITATION_DOMAINS": "-a.edu"], ["TEAM_INVITATION_DOMAINS": "*.stanford.edu"],
+        ["KEYCLOAK_IDENTITY_CLAIM": "email"], ["KEYCLOAK_IDENTITY_CLAIM": "preferred_username"], ["KEYCLOAK_IDENTITY_CLAIM": "sub"]
     ])
     func invalidSettingsStopTheStart(environment: [String: String]) {
         #expect(throws: ServerError.self) { try TeamInvitationSettings.configured(environment: environment) }

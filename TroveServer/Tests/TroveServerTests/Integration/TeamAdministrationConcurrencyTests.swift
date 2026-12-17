@@ -18,8 +18,8 @@ import Vapor
 /// and each writer reads the rows committed while it waited.
 @Suite(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil, "Requires PostgreSQL lock waits"))
 struct TeamAdministrationConcurrencyTests {
-    private static let platform = TeamFixtures.context(TeamFixtures.platformAdministrator, roles: [TeamFixtures.platformAdminRole])
-    private static let jane = TeamFixtures.verified("jane", email: "jane@example.com")
+    static let platform = TeamFixtures.context(TeamFixtures.platformAdministrator, roles: [TeamFixtures.platformAdminRole])
+    static let jane = TeamFixtures.verified("jane", email: "jane@example.com")
 
     private static func prepare(_ subject: String, team: UUID, app: Application) async throws -> TeamAdministrationAccess {
         try await AuthContext.$current.withValue(TeamFixtures.context(subject)) {
@@ -34,7 +34,7 @@ struct TeamAdministrationConcurrencyTests {
     }
 
     /// Whether another transaction waits for a lock that this connection's transaction holds, within five seconds.
-    private static func blocksAnotherTransaction(on sql: any SQLDatabase) async throws -> Bool {
+    static func blocksAnotherTransaction(on sql: any SQLDatabase) async throws -> Bool {
         let deadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < deadline {
             let blocked = try await sql.raw("""
@@ -49,7 +49,7 @@ struct TeamAdministrationConcurrencyTests {
         return false
     }
 
-    private static func status<Value>(_ operation: @Sendable () async throws -> Value) async -> Int {
+    static func status<Value>(_ operation: @Sendable () async throws -> Value) async -> Int {
         do {
             _ = try await operation()
             return 201
@@ -61,12 +61,12 @@ struct TeamAdministrationConcurrencyTests {
     }
 
     /// Runs the operations at the same time as `context` and returns the status of each: 201 for success.
-    private static func concurrently(as context: AuthContext, _ operations: [@Sendable () async throws -> Void]) async -> [Int] {
+    static func concurrently(as context: AuthContext, _ operations: [@Sendable () async throws -> Void]) async -> [Int] {
         await concurrently(operations.map { (context, $0) })
     }
 
     /// Runs each operation as its context at the same time and returns the status of each, sorted: 201 for success.
-    private static func concurrently(_ operations: [(AuthContext, @Sendable () async throws -> Void)]) async -> [Int] {
+    static func concurrently(_ operations: [(AuthContext, @Sendable () async throws -> Void)]) async -> [Int] {
         await withTaskGroup(of: Int.self) { tasks in
             for (context, operation) in operations {
                 tasks.addTask {
@@ -226,48 +226,6 @@ struct TeamAdministrationConcurrencyTests {
             }
             #expect(blocked, "The grant waits for the study row")
             #expect(await waiting.value == 201)
-        }
-    }
-
-    @Test
-    func anAcceptanceRacingARevocationEndsInOneOfThem() async throws {
-        try await TeamFixtures.withApp(teamInvitations: TeamInvitationTests.emailDomains, repeatableReadDefault: true) { app in
-            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
-            let invitation = try await TeamFixtures.invite("inviter", identity: "jane@example.com", to: team, on: app.db)
-            let groups = app.grove[GroupService.self]
-            let statuses = await Self.concurrently([
-                (Self.jane, { @Sendable in _ = try await groups.acceptInvitations() }),
-                (Self.platform, { @Sendable in _ = try await groups.revokeInvitation(groupID: team, invitationID: invitation) })
-            ])
-            let jane = AuditActor(issuer: TestApp.researcherIssuer, subject: "jane")
-            let member = try await TeamAuthority.isMember(jane, on: app.db)
-            let stored = try #require(try await TeamInvitationRepository.find(invitation, in: team, on: app.db))
-            // Either the acceptance came first and the revocation is refused, or the revocation came first and the
-            // acceptance finds nothing pending.
-            #expect((member && stored.acceptedAt != nil && statuses == [201, 409]) || (!member && stored.revokedAt != nil && statuses == [201, 201]))
-        }
-    }
-
-    @Test
-    func anAcceptanceRacingTheRemovalOfTheMemberLeavesNoMembership() async throws {
-        try await TeamFixtures.withApp(teamInvitations: TeamInvitationTests.emailDomains, repeatableReadDefault: true) { app in
-            try await TeamFixtures.assign(["/Lab/admin"], to: "administrator")
-            try await TeamFixtures.assign(["/Lab/researcher"], to: "jane")
-            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
-            let membership = try await TeamFixtures.membership(of: "jane", in: team, on: app.db)
-            let jane = AuditActor(issuer: TestApp.researcherIssuer, subject: "jane")
-            let person = ResearcherIdentityRepository.Person(displayName: nil, identity: "jane@example.com", email: nil)
-            try await ResearcherIdentityRepository.record(jane, as: person, kind: .email, on: app.db)
-            let invitation = try await TeamFixtures.invite("inviter", identity: "jane@example.com", to: team, on: app.db)
-            let groups = app.grove[GroupService.self]
-            let statuses = await Self.concurrently([
-                (Self.jane, { @Sendable in _ = try await groups.acceptInvitations() }),
-                (TeamFixtures.context("administrator"), { @Sendable in _ = try await groups.removeMember(groupID: team, membershipID: membership) })
-            ])
-            #expect(statuses == [201, 201])
-            #expect(try await TeamAuthority.isMember(jane, on: app.db) == false)
-            let stored = try #require(try await TeamInvitationRepository.find(invitation, in: team, on: app.db))
-            #expect(stored.state(at: Date()) != .pending)
         }
     }
 }

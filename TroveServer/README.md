@@ -315,23 +315,25 @@ platform administrator role; its groups and other realm roles grant nothing in T
   `TEAM_INVITATION_DOMAINS`; without the setting, it must be the identity of a person
   who has signed in before. Invitations expire after 14 days by default and after at
   most 30 days. A team has one pending invitation per identity.
-- The dashboard calls `POST /api/v0/team-invitations/accept` on every load. It records
-  the caller's identity, email address and name, then accepts each pending invitation
-  for the caller's identity: it adds a membership bound to the caller's issuer and
-  subject, or raises the role of the caller's membership, and never lowers one. The
-  acceptance is audited with the inviting administrator as initiator. A removal revokes
-  the team's pending invitations for the member's recorded identity, so an earlier
-  invitation cannot restore the membership. Recorded people are removed 365 days
-  after their last sign-in.
+- Clients call `POST /api/v0/team-invitations/accept` after sign-in. For a caller whose
+  token carries an identity, it records the identity, a verified email address and the
+  name, then accepts the pending invitations for the identity: it adds a membership
+  bound to the caller's issuer and subject, or raises the role of the caller's
+  membership, and never lowers one. The acceptance is audited with the inviting
+  administrator as initiator. An invitation that the caller created, or that is not
+  newer than the caller's last removal from the team, grants nothing, and a removal
+  also revokes the pending invitations for the member's recorded identity. Recorded
+  people are removed 365 days after their last call. `KEYCLOAK_IDENTITY_CLAIM` must name
+  a claim that the identity provider sets and the account holder cannot edit; standard
+  claims such as `email` and `preferred_username` are refused.
 - Every change of a member, a grant or an invitation is audited in its transaction
   with the acting identity: membership and invitation events in the team's scope,
   `study.access.granted` and `study.access.revoked` in the study's scope. Writers of
   teams, members, invitations and grants, study creation and draft deletion lock the
   team row first, then invitation rows, then the study row, then membership rows, then
-  grant rows. Inference credential
-  writers also lock the team row first. Draft validation and publication lock a study
-  first and reach the team row only through foreign-key checks, which do not wait for
-  the team lock of these writers.
+  grant rows. Inference credential writers also lock the team row first. Draft
+  validation and publication lock a study first and reach the team row only through
+  foreign-key checks, which do not wait for the team lock of these writers.
 - Work that runs without a token, such as a queued export or a browser download,
   and consequential work, such as publication, hosted authoring and inference
   connections, also read the account from Keycloak and are refused when it is

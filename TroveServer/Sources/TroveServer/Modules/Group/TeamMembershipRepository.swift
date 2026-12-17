@@ -102,6 +102,16 @@ enum TeamMembershipRepository {
         return try await find(row.decode(column: "id", as: UUID.self), in: group, on: transaction)
     }
 
+    /// When the member's latest membership in the team was removed, if one was.
+    static func latestRemoval(of member: AuditActor, in group: UUID, on database: any Database) async throws -> Date? {
+        let row = try await sqlDatabase(database).raw("""
+            SELECT MAX(removed_at) AS removed_at FROM team_memberships
+            WHERE group_id = \(bind: group) AND member_issuer = \(bind: member.issuer) AND member_subject = \(bind: member.subject)
+            """)
+            .first()
+        return try row?.decode(column: "removed_at", as: Date?.self)
+    }
+
     /// Inserts an active membership at `now`.
     static func insert(
         _ member: AuditActor, role: AuthContext.GroupRole, in group: UUID, at now: Date, on transaction: any Database

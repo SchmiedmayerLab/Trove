@@ -1644,7 +1644,7 @@ public enum Operations {
     }
     /// Invite a person to a team
     ///
-    /// Requires an administrator of the team or a platform administrator. The invitation names one identity of the kind that `GET /team-invitations/policy` reports, with a team role. The server stores the value in ASCII lowercase without surrounding white space and refuses a value that is not ASCII. A value with `@` needs a domain of the policy's allowed domains; when the deployment allows none, it must be the identity of a person who has signed in before. An invitation expires after 14 days unless the request sets an earlier time, and at most after 30 days. A second pending invitation for the identity in the team, or an identity whose recorded person is a member of the team, returns 409. Writes the audit event `team.invitation.created`.
+    /// Requires an administrator of the team or a platform administrator. The invitation names one identity of the kind that `GET /team-invitations/policy` reports, with a team role. Inviting one's own identity returns 403. The server stores the value in ASCII lowercase without surrounding white space and refuses a value that is not ASCII. A value with `@` needs a domain of the policy's allowed domains; when the deployment allows none, it must be the identity of a person who has signed in before. An invitation expires after 14 days unless the request sets an earlier time, and at most after 30 days. A second pending invitation for the identity in the team, or an identity whose recorded person is a member of the team, returns 409. Writes the audit event `team.invitation.created`.
     ///
     /// - Remark: HTTP `POST /groups/{groupId}/invitations`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/invitations/post(createTeamInvitation)`.
@@ -1808,7 +1808,7 @@ public enum Operations {
     }
     /// Revoke a team invitation
     ///
-    /// Requires an administrator of the team or a platform administrator. A revoked invitation grants nothing. A retry returns the original revocation. Revoking an accepted invitation returns 409; remove the member instead. Writes the audit event `team.invitation.revoked`.
+    /// Requires an administrator of the team or a platform administrator. A revoked invitation grants nothing. A retry returns the original revocation, and an expired invitation is returned unchanged. Revoking an accepted invitation returns 409; remove the member instead. Writes the audit event `team.invitation.revoked`.
     ///
     /// - Remark: HTTP `POST /groups/{groupId}/invitations/{invitationId}/revoke`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/invitations/{invitationId}/revoke/post(revokeTeamInvitation)`.
@@ -1970,7 +1970,7 @@ public enum Operations {
     }
     /// Complete the invitation form with people who signed in before
     ///
-    /// Requires an administrator of the team or a platform administrator; others receive 403 before any person is read. Returns at most ten people of the deployment's identity kind whose identity or email address starts with the query, or whose name contains it, ignoring case, most recently signed in first. People are recorded when they sign in to the dashboard or the researcher tools and removed 365 days after their last sign-in.
+    /// Requires an administrator of the team or a platform administrator; others receive 403 before any person is read. Returns at most ten people of the deployment's identity kind whose identity or email address starts with the query, or whose name contains it, ignoring case, most recently signed in first. People are recorded when they call `POST /team-invitations/accept` and removed 365 days after their last call.
     ///
     /// - Remark: HTTP `GET /groups/{groupId}/invitation-candidates`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/invitation-candidates/get(listTeamInvitationCandidates)`.
@@ -27865,7 +27865,7 @@ public enum Operations {
     }
     /// Accept the caller's pending team invitations
     ///
-    /// Requires an interactive, undelegated token of a researcher. The dashboard calls it on every load. Records the caller as a person who signed in, then accepts each pending invitation for the caller's identity: the configured account name claim, or an email address whose `email_verified` claim is true. An acceptance adds a membership bound to the caller's account, or raises the role of the caller's membership to the invited role; it never lowers a role. Writes `team.invitation.accepted` with the inviting administrator as initiator. A second call accepts nothing more.
+    /// Requires an interactive, undelegated token of a researcher. Clients call it after sign-in. The caller's identity is the configured account name claim, or an email address whose `email_verified` claim is true; a caller without one is neither recorded nor accepts anything. Otherwise the call records the caller's identity, verified email address and name, then accepts up to 100 pending invitations for the identity that another person created after the caller's last removal from the team. An acceptance adds a membership bound to the caller's account, or raises the role of the caller's membership to the invited role; it never lowers a role. Writes `team.invitation.accepted` with the inviting administrator as initiator. A second call accepts nothing more.
     ///
     /// - Remark: HTTP `POST /team-invitations/accept`.
     /// - Remark: Generated from `#/paths//team-invitations/accept/post(acceptTeamInvitations)`.

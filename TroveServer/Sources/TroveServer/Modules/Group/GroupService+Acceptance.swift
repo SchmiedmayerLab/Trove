@@ -18,15 +18,19 @@ extension GroupService {
         _ ids: [UUID], in group: UUID, for context: AuthContext, on transaction: any Database
     ) async throws -> [AcceptedInvitation] {
         guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
-        let now = try await currentTime(on: sql)
+        let now = try await TeamRows.currentTime(on: sql)
+        let actor = context.auditContext.actor
+        let removedAt = try await TeamMembershipRepository.latestRemoval(of: actor, in: group, on: transaction)
         var locked: [TeamInvitationRecord] = []
         for id in ids.sorted(by: { $0.uuidString < $1.uuidString }) {
+            // An invitation counts only when another person created it and when it is newer than the caller's last
+            // removal from the team, so neither oneself nor an invitation from before a removal grants a membership.
             if let invitation = try await TeamInvitationRepository.lock(id, in: group, on: transaction),
-               invitation.state(at: now) == .pending, invitation.createdAt <= now {
+               invitation.state(at: now) == .pending, invitation.createdAt <= now,
+               invitation.createdBy != actor, removedAt.map({ invitation.createdAt > $0 }) ?? true {
                 locked.append(invitation)
             }
         }
-        let actor = context.auditContext.actor
         var accepted: [AcceptedInvitation] = []
         for invitation in locked.sorted(by: { ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString) }) {
             var member = try await TeamMembershipRepository.lockActive(of: actor, in: group, on: transaction)
@@ -55,14 +59,9 @@ extension GroupService {
         return accepted
     }
 
-    /// The database's current time, so that the acceptance and the expiry it is compared with come from one clock.
-    private static func currentTime(on sql: any SQLDatabase) async throws -> Date {
-        let row = try await sql.raw("SELECT \(TeamRows.now(on: sql)) AS now").first()
-        guard let now = try row?.decode(column: "now", as: Date.self) else { throw ServerError.unexpectedError }
-        return now
-    }
 
     /// Records the caller as a person who signed in, and accepts the invitations pending for the caller's identity.
+    /// A caller whose token carries no identity is neither recorded nor accepts anything.
     ///
     /// Requires an interactive, undelegated and unexpired token of the researcher realm. Each accepted invitation adds
     /// a membership bound to the caller's issuer and subject, or raises the role of the caller's active membership to
@@ -97,7 +96,12 @@ extension GroupService {
                 let invitations = pending.filter { $0.group == group }.map(\.id)
                 accepted += try await Self.accept(invitations, in: group, for: context, on: transaction)
             }
-            let person = ResearcherIdentityRepository.Person(displayName: context.person.displayName, identity: identity, email: context.email)
+            // Only a verified email address and a name without control characters are recorded.
+            let email = context.person.emailVerified ? TeamInvitationSettings.normalized(context.email, kind: .email) : nil
+            let name = context.person.displayName.flatMap { name in
+                name.unicodeScalars.contains { $0.properties.generalCategory == .control } ? nil : name
+            }
+            let person = ResearcherIdentityRepository.Person(displayName: name, identity: identity, email: email)
             try await ResearcherIdentityRepository.record(actor, as: person, kind: kind, on: transaction)
             return .init(kind: kind, identity: identity, accepted: accepted)
         }

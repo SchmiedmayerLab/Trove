@@ -170,7 +170,7 @@ struct TeamInvitationAcceptanceTests {
             _ = try await Self.invite("jane@example.com", role: .researcher, to: team, by: administrator, app: app)
             let jane = try await TeamFixtures.token("jane", email: "jane@example.com", person: Self.verified)
             #expect(try await Self.accept(token: jane, app: app).accepted.count == 1)
-            // An invitation created while the person was not yet recorded stays pending after the acceptance.
+            // A second pending invitation for the identity, as one created before the person was recorded.
             let pending = try await TeamFixtures.invite("earlier", identity: "jane@example.com", to: team, on: app.db).uuidString
             let membership = try await TeamFixtures.membership(of: "jane", in: team, on: app.db)
             #expect(try await TeamMemberTests.remove(membership, from: team, token: administrator, app: app).status == .ok)
@@ -179,6 +179,56 @@ struct TeamInvitationAcceptanceTests {
             let all = try await TeamInvitationTests.invitations(team, token: administrator, app: app, query: "?state=all").content
                 .decode(Components.Schemas.TeamInvitationPage.self)
             #expect(all.items.first { $0.id.lowercased() == pending.lowercased() }?.state == .revoked)
+        }
+    }
+
+    @Test
+    func noOneJoinsByTheirOwnInvitationOrByAnInvitationFromBeforeTheirRemoval() async throws {
+        try await TeamFixtures.withApp(teamInvitations: TeamInvitationTests.emailDomains) { app in
+            let administrator = try await TeamFixtures.token("administrator", groups: ["/Lab/admin"])
+            try await TeamFixtures.assign(["/Lab/researcher"], to: "jane")
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            // A platform administrator does not invite their own identity.
+            let platform = try await TeamFixtures.token(
+                TeamFixtures.platformAdministrator, email: "platform@example.com", person: Self.verified, roles: [TeamFixtures.platformAdminRole]
+            )
+            #expect(try await TeamInvitationTests.invite("platform@example.com", to: team, token: platform, app: app).status == .forbidden)
+            // Jane has not been recorded, so the removal finds no invitation for her identity.
+            let early = try await Self.invite("jane@example.com", role: .admin, to: team, by: administrator, app: app)
+            let membership = try await TeamFixtures.membership(of: "jane", in: team, on: app.db)
+            #expect(try await TeamMemberTests.remove(membership, from: team, token: administrator, app: app).status == .ok)
+            let jane = try await TeamFixtures.token("jane", email: "jane@example.com", person: Self.verified)
+            #expect(try await Self.accept(token: jane, app: app).accepted.isEmpty)
+            #expect(try await Self.groups(token: jane, app: app).isEmpty)
+            // A new invitation after the removal admits her again.
+            #expect(try await TeamInvitationTests.revoke(early, in: team, token: administrator, app: app).status == .ok)
+            let again = try await Self.invite("jane@example.com", role: .researcher, to: team, by: administrator, app: app)
+            #expect(try await Self.accept(token: jane, app: app).accepted.map(\.invitationId) == [again])
+            // An invitation that the invited person created grants nothing.
+            let sql = try #require(app.db as? any SQLDatabase)
+            try await sql.raw("""
+                INSERT INTO team_invitations (id, group_id, identity_kind, identity, role, created_by_issuer, created_by_subject,
+                    created_at, expires_at)
+                VALUES (\(bind: UUID()), \(bind: team), 'email', 'platform@example.com', 'admin', \(bind: TestApp.researcherIssuer),
+                    \(bind: TeamFixtures.platformAdministrator), \(bind: Date().addingTimeInterval(-60)), \(bind: Date().addingTimeInterval(3_600)))
+                """)
+                .run()
+            #expect(try await Self.accept(token: platform, app: app).accepted.isEmpty)
+            #expect(try await Self.groups(token: platform, app: app).isEmpty)
+        }
+    }
+
+    @Test
+    func onlyVerifiedAddressesAndNamesWithoutControlCharactersAreRecorded() async throws {
+        let accounts = try TeamInvitationSettings(identityClaim: "trove_identity", allowedDomains: ["stanford.edu"])
+        try await TeamFixtures.withApp(teamInvitations: accounts) { app in
+            let unverified = TestApp.TokenPerson(claims: ["trove_identity": "jdoe"], emailVerified: false, name: "J\u{0000}Doe")
+            let jdoe = try await TeamFixtures.token("jdoe", email: "prof@stanford.edu", person: unverified)
+            #expect(try await Self.accept(token: jdoe, app: app).identity == "jdoe")
+            let sql = try #require(app.db as? any SQLDatabase)
+            let row = try #require(try await sql.raw("SELECT email, display_name FROM researcher_identities WHERE subject = 'jdoe'").first())
+            #expect(try row.decode(column: "email", as: String?.self) == nil)
+            #expect(try row.decode(column: "display_name", as: String?.self) == nil)
         }
     }
 }

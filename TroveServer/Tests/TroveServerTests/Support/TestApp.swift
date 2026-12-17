@@ -192,7 +192,8 @@ enum TestApp {
             sourceKeyring: TestApp.sourceKeyring(),
             grantorAuthority: grantorAuthority,
             platformAdministration: platformAdministration,
-            teamInvitations: teamInvitations,
+            // Tests never read the invitation settings from the environment or a local `.env` file.
+            teamInvitations: teamInvitations ?? TeamInvitationSettings(),
             recordingDownloadByteLimit: recordingDownloadByteLimit,
             collectionCapacity: collectionCapacity,
             studyCanonicalBase: studyCanonicalBase,
@@ -211,7 +212,7 @@ enum TestApp {
             clientPolicy: clientPolicy,
             inferenceConnections: inferenceRuntime,
             sourceRevision: sourceRevision,
-            identityClaim: teamInvitations?.identityClaim
+            identityClaim: app.grove[TeamInvitationSettings.self].identityClaim
         )
     }
 
