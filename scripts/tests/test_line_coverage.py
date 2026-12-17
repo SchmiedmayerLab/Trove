@@ -17,10 +17,22 @@ FILTER = pathlib.Path(__file__).resolve().parents[1] / "line-coverage.awk"
 
 
 class LineCoverageTests(unittest.TestCase):
-    def convert(self, source):
+    def convert(self, source, source_root=""):
         return subprocess.run(
-            ["awk", "-f", str(FILTER)], input=source, text=True, capture_output=True, check=False
+            ["awk", "-v", f"source_root={source_root}", "-f", str(FILTER)],
+            input=source, text=True, capture_output=True, check=False,
         )
+
+    def test_maps_repository_paths_to_the_same_lcov_source_across_containers(self):
+        record = "DA:10,1\nLF:1\nLH:1\nend_of_record\n"
+        relative = "TroveServer/Sources/TroveServer/Consent.swift"
+        sibling = "/workspace-other/Consent.swift"
+        for root in ("/__w/Trove/Trove/", "/workspace/"):
+            with self.subTest(root=root):
+                source = f"SF:{root}{relative}\n{record}SF:{sibling}\n{record}"
+                result = self.convert(source, source_root=root)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f"SF:{relative}\n{record}SF:{sibling}\n{record}")
 
     def test_preserves_uncovered_lines_not_function_invocations(self):
         source = (
