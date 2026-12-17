@@ -47,8 +47,9 @@ RESEARCHER_CLIENTS = {"trove-web": WEB_REDIRECT, "trove-cli": "http://127.0.0.1:
 VAULT_FILE = "trove_identity-provider-client-secret"
 # The role that the administrators mapper grants.
 PLATFORM_ADMIN_ROLE = "trove-platform-admin"
-# Upstream accounts; the administrators mapper in SETTINGS lists admin1 and not bob.
-ADMINISTRATOR, OUTSIDER = "admin1", "bob"
+# Upstream accounts; the administrators mapper in SETTINGS lists admin1 and admin.two. The
+# outsider matches admin.two only if Keycloak reads the dot as a pattern instead of literal text.
+ADMINISTRATOR, OUTSIDER = "admin1", "adminxtwo"
 UPSTREAM_USERS = (ADMINISTRATOR, OUTSIDER)
 
 
