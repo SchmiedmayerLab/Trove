@@ -7,8 +7,8 @@
 # SPDX-License-Identifier: MIT
 #
 # Prints the platform certificate that each TLS endpoint serves and the answers
-# of the routes, from outside the cluster, from the probe pods of
-# probe-pods.yaml that run, and from inside the server, web and Keycloak pods.
+# of the routes, from outside the cluster and from the running probe pods of
+# probe-pods.yaml, and the certificate that the server, web and Keycloak pods serve.
 # Needs kubectl for the deployment's cluster, curl and openssl. From
 # TroveInfrastructure/aws/account:
 #   ./kubectl-operator.sh "$KUBECONFIG" bash ../../tools/platform-check/tls-check.sh HOSTNAME
@@ -37,16 +37,18 @@ for route in "${routes[@]}"; do
     -w '%{http_code} verify=%{ssl_verify_result} address=%{remote_ip}' "https://$hostname$route")"
 done
 
-kubectl get pods -A -l troveplatform.org/check=network --field-selector=status.phase=Running \
-  -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{"\n"}{end}' |
-  while read -r namespace pod; do
-    for route in "${routes[@]}"; do
-      answer=$(kubectl exec -n "$namespace" "$pod" -- curl -sS -o /dev/null --max-time 15 \
-        -w '%{http_code} verify=%{ssl_verify_result} address=%{remote_ip}\n%{certs}' "https://$hostname$route" 2>&1 |
-        grep -E '^[0-9]{3} |Serial Number:' | head -2 | paste -sd ' ' -) || true
-      echo "Inside $namespace/$pod $route: $answer"
-    done
+# The unlisted probe pod has no egress, so only these two can reach the routes.
+for pod in default/trove-network-check-outside trove/trove-network-check-server-label; do
+  namespace=${pod%/*}
+  pod=${pod#*/}
+  [[ $(kubectl get pod -n "$namespace" "$pod" -o jsonpath='{.status.phase}' 2>/dev/null) == Running ]] || continue
+  for route in "${routes[@]}"; do
+    answer=$(kubectl exec -n "$namespace" "$pod" -- curl -sS -o /dev/null --max-time 15 \
+      -w '%{http_code} verify=%{ssl_verify_result} address=%{remote_ip}\n%{certs}' "https://$hostname$route" 2>&1 |
+      grep -E '^[0-9]{3} |Serial Number:' | head -2 | paste -sd ' ' -) || true
+    echo "Inside $namespace/$pod $route: $answer"
   done
+done
 
 # kubectl chooses a free local port for each forward and prints it.
 forwarded=$(mktemp)
