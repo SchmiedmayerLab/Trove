@@ -186,7 +186,7 @@ public protocol APIProtocol: Sendable {
     func createStudyDelegation(_ input: Operations.CreateStudyDelegation.Input) async throws -> Operations.CreateStudyDelegation.Output
     /// Revoke a study grant
     ///
-    /// Revocation and protected draft operations use the same database ordering boundary. Later operations are denied. A retry returns the original revocation time. This does not retract data already delivered.
+    /// Requires the grantor, who revokes it also after losing edit access to the study, or the administrator role in the study's team. Revocation and protected draft operations use the same database ordering boundary. Later operations are denied. A retry returns the original revocation time. This does not retract data already delivered.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/delegations/{delegationId}/revoke`.
@@ -369,6 +369,8 @@ public protocol APIProtocol: Sendable {
     func getStudiesStudyIdComponents(_ input: Operations.GetStudiesStudyIdComponents.Input) async throws -> Operations.GetStudiesStudyIdComponents.Output
     /// Remove a component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `DELETE /studies/{studyId}/components/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/delete`.
     func deleteStudiesStudyIdComponentsComponentId(_ input: Operations.DeleteStudiesStudyIdComponentsComponentId.Input) async throws -> Operations.DeleteStudiesStudyIdComponentsComponentId.Output
@@ -414,6 +416,8 @@ public protocol APIProtocol: Sendable {
     func revokeQuestionnaireLanguageApproval(_ input: Operations.RevokeQuestionnaireLanguageApproval.Input) async throws -> Operations.RevokeQuestionnaireLanguageApproval.Output
     /// Add an informational component to a study
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/informational`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/informational/post`.
     func postStudiesStudyIdComponentsInformational(_ input: Operations.PostStudiesStudyIdComponentsInformational.Input) async throws -> Operations.PostStudiesStudyIdComponentsInformational.Output
@@ -424,10 +428,14 @@ public protocol APIProtocol: Sendable {
     func getStudiesStudyIdComponentsInformationalComponentId(_ input: Operations.GetStudiesStudyIdComponentsInformationalComponentId.Input) async throws -> Operations.GetStudiesStudyIdComponentsInformationalComponentId.Output
     /// Replace an informational component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/informational/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/informational/{componentId}/put`.
     func putStudiesStudyIdComponentsInformationalComponentId(_ input: Operations.PutStudiesStudyIdComponentsInformationalComponentId.Input) async throws -> Operations.PutStudiesStudyIdComponentsInformationalComponentId.Output
     /// Add a questionnaire component to a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/questionnaire`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/questionnaire/post`.
@@ -439,10 +447,14 @@ public protocol APIProtocol: Sendable {
     func getStudiesStudyIdComponentsQuestionnaireComponentId(_ input: Operations.GetStudiesStudyIdComponentsQuestionnaireComponentId.Input) async throws -> Operations.GetStudiesStudyIdComponentsQuestionnaireComponentId.Output
     /// Replace a questionnaire component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/questionnaire/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/questionnaire/{componentId}/put`.
     func putStudiesStudyIdComponentsQuestionnaireComponentId(_ input: Operations.PutStudiesStudyIdComponentsQuestionnaireComponentId.Input) async throws -> Operations.PutStudiesStudyIdComponentsQuestionnaireComponentId.Output
     /// Add a health data component to a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/health-data`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/health-data/post`.
@@ -454,6 +466,8 @@ public protocol APIProtocol: Sendable {
     func getStudiesStudyIdComponentsHealthDataComponentId(_ input: Operations.GetStudiesStudyIdComponentsHealthDataComponentId.Input) async throws -> Operations.GetStudiesStudyIdComponentsHealthDataComponentId.Output
     /// Replace a health data component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/health-data/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/health-data/{componentId}/put`.
     func putStudiesStudyIdComponentsHealthDataComponentId(_ input: Operations.PutStudiesStudyIdComponentsHealthDataComponentId.Input) async throws -> Operations.PutStudiesStudyIdComponentsHealthDataComponentId.Output
@@ -463,6 +477,8 @@ public protocol APIProtocol: Sendable {
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/get`.
     func getStudiesStudyIdComponentsComponentIdSchedules(_ input: Operations.GetStudiesStudyIdComponentsComponentIdSchedules.Input) async throws -> Operations.GetStudiesStudyIdComponentsComponentIdSchedules.Output
     /// Add a schedule to a component
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/schedules`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/post`.
@@ -474,10 +490,14 @@ public protocol APIProtocol: Sendable {
     func getStudiesStudyIdComponentsComponentIdSchedulesScheduleId(_ input: Operations.GetStudiesStudyIdComponentsComponentIdSchedulesScheduleId.Input) async throws -> Operations.GetStudiesStudyIdComponentsComponentIdSchedulesScheduleId.Output
     /// Replace a schedule
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/{componentId}/schedules/{scheduleId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/{scheduleId}/put`.
     func putStudiesStudyIdComponentsComponentIdSchedulesScheduleId(_ input: Operations.PutStudiesStudyIdComponentsComponentIdSchedulesScheduleId.Input) async throws -> Operations.PutStudiesStudyIdComponentsComponentIdSchedulesScheduleId.Output
     /// Remove a schedule
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `DELETE /studies/{studyId}/components/{componentId}/schedules/{scheduleId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/{scheduleId}/delete`.
@@ -796,6 +816,8 @@ public protocol APIProtocol: Sendable {
     func getStudyAccountAttribute(_ input: Operations.GetStudyAccountAttribute.Input) async throws -> Operations.GetStudyAccountAttribute.Output
     /// Admit a bounded source document at a reviewed study revision
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/post(createAuthoringJob)`.
     func createAuthoringJob(_ input: Operations.CreateAuthoringJob.Input) async throws -> Operations.CreateAuthoringJob.Output
@@ -806,15 +828,21 @@ public protocol APIProtocol: Sendable {
     func getAuthoringJob(_ input: Operations.GetAuthoringJob.Input) async throws -> Operations.GetAuthoringJob.Output
     /// Cancel the job and discard its source and extraction
     ///
+    /// Requires the job's owner, who cancels it also after losing edit access to the study.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/cancel`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/cancel/post(cancelAuthoringJob)`.
     func cancelAuthoringJob(_ input: Operations.CancelAuthoringJob.Input) async throws -> Operations.CancelAuthoringJob.Output
     /// Extract source passages for review
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/extraction`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/extraction/post(extractAuthoringJob)`.
     func extractAuthoringJob(_ input: Operations.ExtractAuthoringJob.Input) async throws -> Operations.ExtractAuthoringJob.Output
     /// Review an immutable proposed questionnaire against extracted passages and synthetic responses
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/candidate`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/candidate/post(createAuthoringCandidate)`.
@@ -1389,7 +1417,7 @@ extension APIProtocol {
     }
     /// Revoke a study grant
     ///
-    /// Revocation and protected draft operations use the same database ordering boundary. Later operations are denied. A retry returns the original revocation time. This does not retract data already delivered.
+    /// Requires the grantor, who revokes it also after losing edit access to the study, or the administrator role in the study's team. Revocation and protected draft operations use the same database ordering boundary. Later operations are denied. A retry returns the original revocation time. This does not retract data already delivered.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/delegations/{delegationId}/revoke`.
@@ -1792,6 +1820,8 @@ extension APIProtocol {
     }
     /// Remove a component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `DELETE /studies/{studyId}/components/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/delete`.
     public func deleteStudiesStudyIdComponentsComponentId(
@@ -1891,6 +1921,8 @@ extension APIProtocol {
     }
     /// Add an informational component to a study
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/informational`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/informational/post`.
     public func postStudiesStudyIdComponentsInformational(
@@ -1919,6 +1951,8 @@ extension APIProtocol {
     }
     /// Replace an informational component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/informational/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/informational/{componentId}/put`.
     public func putStudiesStudyIdComponentsInformationalComponentId(
@@ -1933,6 +1967,8 @@ extension APIProtocol {
         ))
     }
     /// Add a questionnaire component to a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/questionnaire`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/questionnaire/post`.
@@ -1962,6 +1998,8 @@ extension APIProtocol {
     }
     /// Replace a questionnaire component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/questionnaire/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/questionnaire/{componentId}/put`.
     public func putStudiesStudyIdComponentsQuestionnaireComponentId(
@@ -1976,6 +2014,8 @@ extension APIProtocol {
         ))
     }
     /// Add a health data component to a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/health-data`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/health-data/post`.
@@ -2005,6 +2045,8 @@ extension APIProtocol {
     }
     /// Replace a health data component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/health-data/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/health-data/{componentId}/put`.
     public func putStudiesStudyIdComponentsHealthDataComponentId(
@@ -2032,6 +2074,8 @@ extension APIProtocol {
         ))
     }
     /// Add a schedule to a component
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/schedules`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/post`.
@@ -2061,6 +2105,8 @@ extension APIProtocol {
     }
     /// Replace a schedule
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/{componentId}/schedules/{scheduleId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/{scheduleId}/put`.
     public func putStudiesStudyIdComponentsComponentIdSchedulesScheduleId(
@@ -2075,6 +2121,8 @@ extension APIProtocol {
         ))
     }
     /// Remove a schedule
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `DELETE /studies/{studyId}/components/{componentId}/schedules/{scheduleId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/{scheduleId}/delete`.
@@ -2797,6 +2845,8 @@ extension APIProtocol {
     }
     /// Admit a bounded source document at a reviewed study revision
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/post(createAuthoringJob)`.
     public func createAuthoringJob(
@@ -2825,6 +2875,8 @@ extension APIProtocol {
     }
     /// Cancel the job and discard its source and extraction
     ///
+    /// Requires the job's owner, who cancels it also after losing edit access to the study.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/cancel`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/cancel/post(cancelAuthoringJob)`.
     public func cancelAuthoringJob(
@@ -2838,6 +2890,8 @@ extension APIProtocol {
     }
     /// Extract source passages for review
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/extraction`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/extraction/post(extractAuthoringJob)`.
     public func extractAuthoringJob(
@@ -2850,6 +2904,8 @@ extension APIProtocol {
         ))
     }
     /// Review an immutable proposed questionnaire against extracted passages and synthetic responses
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/candidate`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/candidate/post(createAuthoringCandidate)`.

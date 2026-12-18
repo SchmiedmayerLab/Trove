@@ -4685,7 +4685,7 @@ public enum Operations {
     }
     /// Revoke a study grant
     ///
-    /// Revocation and protected draft operations use the same database ordering boundary. Later operations are denied. A retry returns the original revocation time. This does not retract data already delivered.
+    /// Requires the grantor, who revokes it also after losing edit access to the study, or the administrator role in the study's team. Revocation and protected draft operations use the same database ordering boundary. Later operations are denied. A retry returns the original revocation time. This does not retract data already delivered.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/delegations/{delegationId}/revoke`.
@@ -9733,6 +9733,8 @@ public enum Operations {
     }
     /// Remove a component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `DELETE /studies/{studyId}/components/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/delete`.
     public enum DeleteStudiesStudyIdComponentsComponentId {
@@ -10917,6 +10919,8 @@ public enum Operations {
     }
     /// Add an informational component to a study
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/informational`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/informational/post`.
     public enum PostStudiesStudyIdComponentsInformational {
@@ -11432,6 +11436,8 @@ public enum Operations {
     }
     /// Replace an informational component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/informational/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/informational/{componentId}/put`.
     public enum PutStudiesStudyIdComponentsInformationalComponentId {
@@ -11733,6 +11739,8 @@ public enum Operations {
         }
     }
     /// Add a questionnaire component to a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/questionnaire`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/questionnaire/post`.
@@ -12249,6 +12257,8 @@ public enum Operations {
     }
     /// Replace a questionnaire component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/questionnaire/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/questionnaire/{componentId}/put`.
     public enum PutStudiesStudyIdComponentsQuestionnaireComponentId {
@@ -12564,6 +12574,8 @@ public enum Operations {
         }
     }
     /// Add a health data component to a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/health-data`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/health-data/post`.
@@ -13079,6 +13091,8 @@ public enum Operations {
         }
     }
     /// Replace a health data component
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/health-data/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/health-data/{componentId}/put`.
@@ -13601,6 +13615,8 @@ public enum Operations {
         }
     }
     /// Add a schedule to a component
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/schedules`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/post`.
@@ -14152,6 +14168,8 @@ public enum Operations {
     }
     /// Replace a schedule
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/{componentId}/schedules/{scheduleId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/{scheduleId}/put`.
     public enum PutStudiesStudyIdComponentsComponentIdSchedulesScheduleId {
@@ -14481,6 +14499,8 @@ public enum Operations {
         }
     }
     /// Remove a schedule
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `DELETE /studies/{studyId}/components/{componentId}/schedules/{scheduleId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/{scheduleId}/delete`.
@@ -26871,6 +26891,8 @@ public enum Operations {
     }
     /// Admit a bounded source document at a reviewed study revision
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/post(createAuthoringJob)`.
     public enum CreateAuthoringJob {
@@ -27221,6 +27243,8 @@ public enum Operations {
     }
     /// Cancel the job and discard its source and extraction
     ///
+    /// Requires the job's owner, who cancels it also after losing edit access to the study.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/cancel`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/cancel/post(cancelAuthoringJob)`.
     public enum CancelAuthoringJob {
@@ -27391,6 +27415,8 @@ public enum Operations {
     }
     /// Extract source passages for review
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/extraction`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/extraction/post(extractAuthoringJob)`.
     public enum ExtractAuthoringJob {
@@ -27560,6 +27586,8 @@ public enum Operations {
         }
     }
     /// Review an immutable proposed questionnaire against extracted passages and synthetic responses
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/candidate`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/candidate/post(createAuthoringCandidate)`.

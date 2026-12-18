@@ -278,7 +278,10 @@ platform administrator role; its groups and other realm roles grant nothing in T
   browser downloads. A data page names a recording attachment without its bytes.
   Editing and publishing covers changes to the study draft and its components and
   schedules, validation, publication, language approvals, lifecycle transitions,
-  invitation codes, creating draft delegations and authoring jobs. The
+  invitation codes, creating draft delegations and authoring jobs. An administrator
+  of the study's team does all of these without a grant. The grantor of a delegation
+  and the owner of an authoring job revoke or cancel it also after losing edit access.
+  The
   `study-editor` and `principal-investigator` grants on a study of a team, like the
   administrator role, also approve and revoke the policy of the team's inference
   connections; other connection operations need the administrator role. Every
@@ -418,7 +421,8 @@ account is observed on the next live check, not atomically committed with the
 application database.
 
 Grant lists are cursor-paginated (default 50, maximum 100). Researchers see their
-own grants; study administrators can inspect and revoke all grants for that study.
+own grants; administrators of the study's team inspect and revoke all grants for that
+study. A grantor revokes their own delegations also after losing edit access.
 Each grant lists the operations its preset allows. Returned metadata never
 includes OAuth credentials.
 
