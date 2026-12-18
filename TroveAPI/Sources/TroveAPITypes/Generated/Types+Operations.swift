@@ -26550,7 +26550,7 @@ public enum Operations {
     }
     /// Read the current account attribute under this enrollment's accepted scope
     ///
-    /// Date of birth also requires deployment authorization for the study.
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. Date of birth also requires deployment authorization for the study.
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/enrollments/{enrollmentId}/account-attributes/{attribute}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/enrollments/{enrollmentId}/account-attributes/{attribute}/get(getStudyAccountAttribute)`.

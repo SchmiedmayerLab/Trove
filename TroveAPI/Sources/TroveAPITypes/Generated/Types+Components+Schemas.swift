@@ -6701,7 +6701,7 @@ extension Components {
                 case role
             }
         }
-        /// The caller's role in a team, from the caller's active Trove membership. `admin` administers the team and its studies; `researcher` works on its studies. Neither role grants access to collected data or audit records; see StudyGrant.
+        /// The caller's role in a team, from the caller's active Trove membership. `admin` administers the team and its studies and reads their audit records; `researcher` works on its studies. Neither role grants access to collected data; see StudyGrant.
         ///
         /// - Remark: Generated from `#/components/schemas/TeamRole`.
         @frozen public enum TeamRole: String, Codable, Hashable, Sendable, CaseIterable {
