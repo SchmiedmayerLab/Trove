@@ -84,6 +84,15 @@ extension HostedAuthoringFlowTests {
         for request in requests.existing {
             try await request.expectStatus(.notFound, on: app, token: teammate)
         }
+        // A member without edit access creates and works on no job; reading or cancelling another's job finds none.
+        let reader = try await TestApp.signToken(
+            keys: keys, subject: "reader", roles: [], groups: ["/Test Group/researcher", "/Test Group/data-reader"]
+        )
+        try await requests.create.expectStatus(.forbidden, on: app, token: reader)
+        for request in requests.existing {
+            let reads = request.method == .GET || request.path.hasSuffix("/cancel")
+            try await request.expectStatus(reads ? .notFound : .forbidden, on: app, token: reader)
+        }
         let read = try await AuthRouteRequest(.GET, target.item).send(on: app, token: owner)
         try #require(read.status == .ok)
         #expect(try Self.decoder().decode(Components.Schemas.AuthoringJob.self, from: Data(buffer: read.body)).status == .extracted)
