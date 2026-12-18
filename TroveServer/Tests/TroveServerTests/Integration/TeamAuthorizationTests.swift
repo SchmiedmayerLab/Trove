@@ -233,6 +233,24 @@ extension TeamAuthorizationTests {
         let id: String
     }
 
+    /// Creates a delegation of the study at `base` and revokes it, each answering success.
+    private static func createAndRevokeDelegation(at base: String, token: String?, on app: Application) async throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let input = try encoder.encode(Components.Schemas.StudyDelegationInput(
+            clientId: "trove-draft-editor", preset: .editStudyDraft, expiresAt: Date().addingTimeInterval(3600)
+        ))
+        let delegation = try await app.sendRequest(.POST, "\(base)/delegations") { request in
+            request.bearerAuth(token)
+            request.headers.contentType = .json
+            request.body = .init(data: input)
+        }
+        try #require(delegation.status == .created, "Delegation answered \(delegation.status.code)")
+        let grant = try delegation.content.decode(Identified.self)
+        let revoked = try await app.sendRequest(.POST, "\(base)/delegations/\(grant.id)/revoke") { $0.bearerAuth(token) }
+        #expect(revoked.status == .ok)
+    }
+
     /// The edit, delegation and enrollment rechecks read grants at read committed under a repeatable read default.
     @Test
     func editAndEnrollmentRechecksReadCommittedUnderARepeatableReadDefault() async throws {
@@ -263,16 +281,7 @@ extension TeamAuthorizationTests {
                 request.body = .init(string: #"{"details":{"sourceLanguage":"en","content":{"en":{"title":"Updated"}}}}"#)
             }
             #expect(edited.status == .ok)
-            let delegation = try await app.sendRequest(.POST, "\(base)/delegations") { request in
-                request.bearerAuth(token)
-                try request.encodeJSONBody(Components.Schemas.StudyDelegationInput(
-                    clientId: "trove-draft-editor", preset: .editStudyDraft, expiresAt: Date().addingTimeInterval(3600)
-                ))
-            }
-            try #require(delegation.status == .created)
-            let grant = try delegation.content.decode(Identified.self)
-            let revoked = try await app.sendRequest(.POST, "\(base)/delegations/\(grant.id)/revoke") { $0.bearerAuth(token) }
-            #expect(revoked.status == .ok)
+            try await Self.createAndRevokeDelegation(at: base, token: token, on: app)
         }
     }
 }
