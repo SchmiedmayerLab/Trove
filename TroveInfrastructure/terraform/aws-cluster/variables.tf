@@ -114,6 +114,16 @@ variable "identity_provider" {
     error_message = "The identity claim is a top-level claim name of letters, digits, underscores, colons and hyphens."
   }
 
+  # A provider may let the account holder edit the standard profile claims, so none of them names an account; the
+  # server refuses the same claims for KEYCLOAK_IDENTITY_CLAIM.
+  validation {
+    condition = var.identity_provider == null || !contains([
+      "email", "email_verified", "name", "given_name", "family_name", "middle_name", "nickname", "profile", "picture",
+      "website", "gender", "birthdate", "zoneinfo", "locale", "phone_number", "phone_number_verified", "address", "updated_at",
+    ], var.identity_provider.identity_claim)
+    error_message = "The identity claim is no standard profile claim, such as email, name, nickname, locale or phone_number."
+  }
+
   validation {
     condition     = var.identity_provider == null || length(var.identity_provider.administrators) > 0
     error_message = "The identity provider lists at least one administrator."

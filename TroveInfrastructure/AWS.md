@@ -601,7 +601,7 @@ The administrator of Keycloak's `master` realm from `keycloak-admin-credentials`
 | `administrators` | Values of the identity claim that receive `trove-platform-admin`. |
 
 Identities match as exact text.
-OpenTofu refuses an incomplete or malformed `identity_provider` at planning time, including values that contain `$(` or `${`.
+OpenTofu refuses an incomplete or malformed `identity_provider` at planning time, including values that contain `$(` or `${` and an `identity_claim` that is a standard profile claim of OpenID Connect, such as `email`, `name`, `nickname`, `locale` or `phone_number`.
 
 ```hcl
 identity_provider = {

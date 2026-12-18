@@ -503,6 +503,72 @@ run "identity_provider_rejects_nested_claims" {
   expect_failures = [var.identity_provider]
 }
 
+run "identity_provider_rejects_the_editable_profile_claim_email" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "email"
+      administrators    = ["admin1", "admin2"]
+    }
+  }
+
+  expect_failures = [var.identity_provider]
+}
+
+run "identity_provider_rejects_the_editable_profile_claim_nickname" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "nickname"
+      administrators    = ["admin1", "admin2"]
+    }
+  }
+
+  expect_failures = [var.identity_provider]
+}
+
+run "identity_provider_rejects_the_editable_profile_claim_locale" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "locale"
+      administrators    = ["admin1", "admin2"]
+    }
+  }
+
+  expect_failures = [var.identity_provider]
+}
+
 run "identity_provider_rejects_substitutions_in_administrators" {
   command = plan
 
