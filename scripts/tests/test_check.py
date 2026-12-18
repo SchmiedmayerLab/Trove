@@ -99,6 +99,11 @@ class VerificationInputTests(unittest.TestCase):
                 runtime = (ROOT / path).read_text().split(stage, 1)[1]
                 self.assertLess(runtime.index("apk upgrade --no-cache"), runtime.index("apk add --no-cache"))
 
+    def test_web_runtime_stops_nginx_gracefully(self):
+        # nginx finishes open requests on SIGQUIT; the default SIGTERM drops them.
+        runtime = (ROOT / "TroveWeb/Dockerfile").read_text().split("# ---- Serve stage ----", 1)[1]
+        self.assertEqual(re.findall(r"^STOPSIGNAL (\S+)$", runtime, re.MULTILINE), ["SIGQUIT"])
+
     def test_database_probes_require_final_tcp_server_not_initialization_socket(self):
         for relative_path, expected_count in (
             ("TroveInfrastructure/docker/docker-compose.yml", 2),
