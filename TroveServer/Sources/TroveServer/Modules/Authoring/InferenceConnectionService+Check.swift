@@ -153,9 +153,9 @@ extension InferenceConnectionService {
         // An inner transaction may return without committing independently.
         guard !database.inTransaction else { throw Failure.unavailable }
         let access = try await authorizedGroupAccess(.checkConnection, groupID: groupID)
+        // reserveCheck sets read committed as the transaction's first statement.
         let intent = try await database.transaction { transaction in
-            try await TeamRows.useReadCommitted(on: transaction)
-            return try await reserveCheck(groupID: groupID, connectionID: connectionID, access: access, on: transaction)
+            try await reserveCheck(groupID: groupID, connectionID: connectionID, access: access, on: transaction)
         }
         let evidence = await runCheck(intent, groupID: groupID, connectionID: connectionID)
         switch evidence {
