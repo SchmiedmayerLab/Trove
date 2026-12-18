@@ -29,6 +29,8 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 TRAEFIK = "traefik:v3.7.19@sha256:aa942a00bce033c909bf1f7e861d93761be4b31a035f10d2410d33e38a8f41cf"
 RENEWAL_SECONDS = 90
+# TLS 1.2 suites the dashboard may negotiate: ECDHE key exchange with an AEAD or SHA-2 cipher.
+TLS12_CIPHER = re.compile(r"ECDHE-(ECDSA|RSA)-(AES(128|256)-GCM-SHA(256|384)|CHACHA20-POLY1305|AES(128|256)-SHA(256|384))")
 SETTINGS = {"VITE_API_BASE_PATH": "https://localhost", "VITE_KEYCLOAK_URL": "https://localhost/auth",
             "VITE_KEYCLOAK_REALM": "synthetic-realm", "VITE_KEYCLOAK_CLIENT_ID": "synthetic-web",
             "VITE_DEVELOPMENT_PREVIEW": "false"}
@@ -178,6 +180,21 @@ class Verification:
             time.sleep(0.1)
         raise RuntimeError("Untrusted certificate was not rejected")
 
+    def handshake(self, port, version):
+        """Return the protocol and cipher that a client limited to one TLS version negotiates."""
+        context = ssl.create_default_context(cafile=str(self.fixtures.ca_file))
+        context.minimum_version = context.maximum_version = version
+        with socket.create_connection(("127.0.0.1", port), timeout=3) as connection:
+            with context.wrap_socket(connection, server_hostname="localhost") as secured:
+                return secured.version(), secured.cipher()[0]
+
+    def tls12(self, port):
+        """Require TLS 1.2 clients to connect with a forward-secret ECDHE suite."""
+        version, cipher = self.handshake(port, ssl.TLSVersion.TLSv1_2)
+        require(version == "TLSv1.2" and TLS12_CIPHER.fullmatch(cipher) is not None,
+                f"TLS 1.2 negotiated {version} with {cipher}")
+        self.results["checks"].append("production-tls12-forward-secret")
+
     def fingerprint(self, port):
         with socket.create_connection(("127.0.0.1", port), timeout=3) as connection:
             with self.context.wrap_socket(connection, server_hostname="localhost") as secured:
@@ -215,6 +232,7 @@ class Verification:
         else:
             raise RuntimeError("Production served plaintext dashboard content")
         self.results["checks"].append("production-https-content-and-plaintext-rejection")
+        self.tls12(port)
         self.renewal(web, port)
         self.ingress(valid)
         development, port = self.container("development", environment={"APP_ENVIRONMENT": "development"})
