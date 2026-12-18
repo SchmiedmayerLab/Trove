@@ -77,8 +77,8 @@ extension ConsentService {
     /// Requires the study-editor or principal-investigator grant; no team role implies it.
     func excuseTask(studyID: UUID, task: String, tag: String) async throws -> TaskOccurrenceStore.Item {
         let actor = try AuthContext.checkIsResearcher()
-        _ = try await authorizationService.checkResearcherHasStudyDataAccess(
-            studyID, actor: actor, on: repository.database, among: AuthContext.StudyGrant.studyEditing
+        _ = try await authorizationService.checkResearcherHoldsStudyGrant(
+            studyID, among: AuthContext.StudyGrant.studyEditing, actor: actor, on: repository.database
         )
         let expected = try Self.expectedVersion(tag)
         guard !repository.database.inTransaction else { throw AuditError.disclosureInsideTransaction }
@@ -88,8 +88,8 @@ extension ConsentService {
             guard enrollment.$study.id == studyID, let study = try await Study.find(studyID, on: transaction) else {
                 throw ServerError.notFound("Task not found")
             }
-            try await self.authorizationService.checkResearcherHasStudyDataAccess(
-                study, actor: actor, on: transaction, among: AuthContext.StudyGrant.studyEditing
+            try await self.authorizationService.checkResearcherHoldsStudyGrant(
+                study, among: AuthContext.StudyGrant.studyEditing, actor: actor, on: transaction
             )
             // A withdrawn or closed enrollment's stream ends with its closure removals; it takes no later outcome.
             guard enrollment.taskClosureBase == nil, enrollment.withdrawnAt == nil, enrollment.endsAt.map({ TaskClock.now() < $0 }) ?? true else {
