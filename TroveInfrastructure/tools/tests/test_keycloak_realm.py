@@ -64,7 +64,9 @@ class KeycloakRealmCheckTests(unittest.TestCase):
         client, = realm["clients"]
         self.assertEqual(client["clientId"], provider["config"]["clientId"])
         self.assertEqual(client["redirectUris"], ["http://localhost:2/auth/realms/trove/broker/institution/endpoint"])
-        self.assertEqual(client["secret"], keycloak_realm.CLIENT_SECRET)
+        # The secret and the passwords are set at run time, so the realm file holds none.
+        self.assertNotIn("secret", client)
+        self.assertFalse([user for user in realm["users"] if "credentials" in user])
         mapper, = json.loads(settings["IDENTITY_PROVIDER_MAPPERS"])
         self.assertEqual(mapper["config"]["role"], keycloak_realm.PLATFORM_ADMIN_ROLE)
         claim, = json.loads(mapper["config"]["claims"])

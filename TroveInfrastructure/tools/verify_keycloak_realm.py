@@ -35,8 +35,9 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 REALM = ROOT / "infrastructure/base/keycloak/realm/00-realm.json"
 SETTINGS = ROOT / "terraform/aws-cluster/tests/identity-provider-settings.json"
-ADMIN = ("fixture-admin", "fixture-admin-password")
-CLIENT_SECRET = "fixture-upstream-client-secret"
+# The administrator of both Keycloak containers. Its password and the client secret are generated for each run
+# and never written to a file of this machine or printed.
+ADMIN_USER = "fixture-admin"
 WEB_URL = "http://localhost:5173"
 WEB_REDIRECT = WEB_URL + "/callback"
 APP_REDIRECT = "trove://callback"
@@ -45,6 +46,8 @@ RESEARCHER_CLIENTS = {"trove-web": WEB_REDIRECT, "trove-cli": "http://127.0.0.1:
                       "trove-draft-editor": "http://127.0.0.1:8765/oauth/callback"}
 # The deployment reads the client secret from this file of Keycloak's vault.
 VAULT_FILE = "trove_identity-provider-client-secret"
+# Keycloak reads the vault from this folder in its container, which the check writes over standard input.
+VAULT_DIR = "/tmp/trove-vault"
 # The role that the administrators mapper grants.
 PLATFORM_ADMIN_ROLE = "trove-platform-admin"
 # Upstream accounts; the administrators mapper in SETTINGS lists admin1 and admin.two. The
@@ -82,7 +85,7 @@ def provider_settings(public_url, internal_url):
 
 
 def upstream_realm(provider, broker_endpoint):
-    """Return the upstream realm with the client that the settings name."""
+    """Return the upstream realm with the client that the settings name; setup sets the secret and the passwords."""
     return {
         "realm": "upstream",
         "enabled": True,
@@ -91,7 +94,6 @@ def upstream_realm(provider, broker_endpoint):
             "clientId": provider["config"]["clientId"],
             "enabled": True,
             "publicClient": False,
-            "secret": CLIENT_SECRET,
             "standardFlowEnabled": True,
             "directAccessGrantsEnabled": False,
             "attributes": {"pkce.code.challenge.method": "S256"},
@@ -100,7 +102,6 @@ def upstream_realm(provider, broker_endpoint):
         "users": [{
             "username": name, "enabled": True, "email": f"{name}@example.edu", "emailVerified": True,
             "firstName": name.title(), "lastName": "Example",
-            "credentials": [{"type": "password", "value": f"fixture-{name}", "temporary": False}],
         } for name in UPSTREAM_USERS],
     }
 
@@ -177,20 +178,27 @@ class Check:
         self.upstream = f"http://localhost:{upstream_port}"
         self.settings, self.provider = provider_settings(self.upstream, f"http://{self.name}-upstream:8080")
         self.ports = {"trove": trove_port, "upstream": upstream_port}
+        self.admin_password, self.client_secret = secrets.token_urlsafe(24), secrets.token_urlsafe(32)
+
+    def redact(self, text):
+        """Text without the generated administrator password and client secret."""
+        for secret in (self.admin_password, self.client_secret):
+            text = text.replace(secret, "[redacted]")
+        return text
 
     def record(self, name, passed, detail=""):
         self.results.append((name, passed))
-        print(("PASS " if passed else "FAIL ") + name + (f": {detail}" if detail and not passed else ""), flush=True)
+        print(("PASS " if passed else "FAIL ") + name + (f": {self.redact(detail)}" if detail and not passed else ""), flush=True)
 
-    def docker(self, *args, timeout=120, check=True):
-        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, check=check)
+    def docker(self, *args, timeout=120, check=True, stdin=None):
+        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, check=check, input=stdin)
 
     def start(self, role, port, *arguments, environment=(), mounts=()):
         name = f"{self.name}-{role}"
         # Recorded first, so that cleanup removes a container whose start failed or timed out.
         self.containers.append(name)
         options = ["run", "--detach", "--name", name, "--network", self.name, "--publish", f"127.0.0.1:{port}:8080",
-                   "--env", f"KC_BOOTSTRAP_ADMIN_USERNAME={ADMIN[0]}", "--env", f"KC_BOOTSTRAP_ADMIN_PASSWORD={ADMIN[1]}"]
+                   "--env", f"KC_BOOTSTRAP_ADMIN_USERNAME={ADMIN_USER}", "--env", f"KC_BOOTSTRAP_ADMIN_PASSWORD={self.admin_password}"]
         for item in environment:
             options += ["--env", item]
         for source, target in mounts:
@@ -210,12 +218,8 @@ class Check:
         raise RuntimeError(f"Keycloak did not answer at {url}")
 
     def setup(self):
-        vault = self.work / "vault"
-        vault.mkdir()
-        (vault / VAULT_FILE).write_text(CLIENT_SECRET)
-        # Keycloak runs as an unprivileged user in the container.
-        for path in (self.work, vault, vault / VAULT_FILE):
-            path.chmod(0o755 if path.is_dir() else 0o644)
+        # Keycloak runs as an unprivileged user in the container; the realm file holds no secret.
+        self.work.chmod(0o755)
         broker = f"{self.trove}/realms/trove/broker/{self.provider['alias']}/endpoint"
         realm = self.work / "upstream.json"
         realm.write_text(json.dumps(upstream_realm(self.provider, broker)))
@@ -225,14 +229,23 @@ class Check:
         self.start("upstream", self.ports["upstream"], "--import-realm", environment=[f"KC_HOSTNAME={self.upstream}"],
                    mounts=[(realm, "/opt/keycloak/data/import/upstream.json")])
         self.start("trove", self.ports["trove"], environment=[f"KC_HOSTNAME={self.trove}", "KC_HTTP_RELATIVE_PATH=/auth",
-                                                             "KC_VAULT=file", "KC_VAULT_DIR=/run/secrets/vault"],
-                   mounts=[(vault, "/run/secrets/vault")])
+                                                             "KC_VAULT=file", f"KC_VAULT_DIR={VAULT_DIR}"])
         self.wait(self.upstream + "/realms/upstream", f"{self.name}-upstream")
         self.wait(self.trove + "/realms/master", f"{self.name}-trove")
+        # The vault file is written over standard input, readable only by Keycloak's user.
+        self.docker("exec", "-i", f"{self.name}-trove", "bash", "-c",
+                    f"umask 077 && mkdir -p {VAULT_DIR} && cat > {VAULT_DIR}/{VAULT_FILE}", stdin=self.client_secret)
+        upstream = {"base": self.upstream, "realm": "upstream"}
+        client, = self.admin(f"clients?clientId={urllib.parse.quote(self.provider['config']['clientId'])}", **upstream)
+        self.admin(f"clients/{client['id']}", "PUT", {**client, "secret": self.client_secret}, **upstream)
+        for name in UPSTREAM_USERS:
+            user, = self.admin(f"users?username={urllib.parse.quote(name)}&exact=true", **upstream)
+            self.admin(f"users/{user['id']}/reset-password", "PUT",
+                       {"type": "password", "value": f"fixture-{name}", "temporary": False}, **upstream)
 
     def import_realm(self, with_provider):
-        environment = {"KEYCLOAK_URL": f"http://{self.name}-trove:8080/auth", "KEYCLOAK_USER": ADMIN[0],
-                       "KEYCLOAK_PASSWORD": ADMIN[1], "KEYCLOAK_AVAILABILITYCHECK_ENABLED": "true",
+        environment = {"KEYCLOAK_URL": f"http://{self.name}-trove:8080/auth", "KEYCLOAK_USER": ADMIN_USER,
+                       "KEYCLOAK_PASSWORD": self.admin_password, "KEYCLOAK_AVAILABILITYCHECK_ENABLED": "true",
                        "KEYCLOAK_AVAILABILITYCHECK_TIMEOUT": "120s", "IMPORT_FILES_LOCATIONS": "/config/*",
                        "IMPORT_VAR_SUBSTITUTION_ENABLED": "true", "SERVER_CLIENT_SECRET": "fixture-server-secret",
                        "WEB_URL": WEB_URL, **(self.settings if with_provider else {})}
@@ -243,13 +256,13 @@ class Check:
         result = self.docker(*options, self.config_cli, timeout=600, check=False)
         self.imports.append(result.stdout + result.stderr)
         if result.returncode:
-            print(result.stdout[-4000:] + result.stderr[-4000:], file=sys.stderr)
+            print(self.redact(result.stdout[-4000:] + result.stderr[-4000:]), file=sys.stderr)
         return result.returncode == 0
 
     def admin(self, path, method="GET", body=None, base=None, realm="trove"):
         base = base or self.trove
         data = urllib.parse.urlencode({"grant_type": "password", "client_id": "admin-cli",
-                                       "username": ADMIN[0], "password": ADMIN[1]}).encode()
+                                       "username": ADMIN_USER, "password": self.admin_password}).encode()
         with urllib.request.urlopen(f"{base}/realms/master/protocol/openid-connect/token", data, timeout=30) as response:
             token = json.load(response)["access_token"]
         request = urllib.request.Request(f"{base}/admin/realms/{realm}/{path}", method=method,
@@ -415,7 +428,7 @@ class Check:
                          lambda client=client, redirect=redirect: self.password_form(client, redirect))
 
         logs = self.docker("logs", f"{self.name}-trove", check=False)
-        exposed = any(CLIENT_SECRET in text for text in [logs.stdout, logs.stderr, *self.imports])
+        exposed = any(self.client_secret in text for text in [logs.stdout, logs.stderr, *self.imports])
         self.record("the client secret appears in no Keycloak or import log", not exposed)
 
         failed = [name for name, passed in self.results if not passed]
@@ -426,7 +439,7 @@ class Check:
         """Print the end of the Trove Keycloak log, which holds fixture values only."""
         if f"{self.name}-trove" in self.containers:
             logs = self.docker("logs", "--tail", "80", f"{self.name}-trove", check=False)
-            print("Trove Keycloak log:\n" + logs.stdout + logs.stderr, file=sys.stderr, flush=True)
+            print("Trove Keycloak log:\n" + self.redact(logs.stdout + logs.stderr), file=sys.stderr, flush=True)
 
     def cleanup(self):
         for name in [*reversed(self.containers), f"{self.name}-import"]:
