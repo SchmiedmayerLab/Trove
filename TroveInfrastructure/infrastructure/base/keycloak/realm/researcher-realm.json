@@ -225,6 +225,13 @@
       "enabled": $(env:RESEARCHER_UPDATE_PASSWORD:-true),
       "defaultAction": false,
       "priority": 30
+    },
+    {
+      "alias": "idp_link",
+      "name": "Linking Identity Provider",
+      "providerId": "idp_link",
+      "enabled": false,
+      "defaultAction": false
     }
   ],
   "authenticationFlows": $(env:AUTHENTICATION_FLOWS:-[]),

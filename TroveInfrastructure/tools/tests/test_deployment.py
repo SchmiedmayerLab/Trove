@@ -1100,6 +1100,10 @@ class DeploymentContractTests(unittest.TestCase):
         # Local accounts can be required to update their password.
         update_password, = [action for action in realm["requiredActions"] if action["alias"] == "UPDATE_PASSWORD"]
         self.assertIs(update_password["enabled"], True)
+        # No session links an account to an identity of the provider, with or without one configured.
+        linking = {"alias": "idp_link", "name": "Linking Identity Provider", "providerId": "idp_link", "enabled": False,
+                   "defaultAction": False}
+        self.assertIn(linking, realm["requiredActions"])
         # Groups that an operator creates outside the import stay.
         job = named(without["infrastructure"], "Job", "keycloak-config-cli")["spec"]["template"]["spec"]["containers"][0]
         self.assertIn({"name": "IMPORT_MANAGED_GROUP", "value": "no-delete"}, job["env"])
@@ -1162,6 +1166,7 @@ class DeploymentContractTests(unittest.TestCase):
         # Accounts of the provider have no password, and no required action lets them set one.
         update_password, = [action for action in realm["requiredActions"] if action["alias"] == "UPDATE_PASSWORD"]
         self.assertIs(update_password["enabled"], False)
+        self.assertIn(linking, realm["requiredActions"])
         roles = {role["name"] for role in realm["roles"]["realm"]}
         # The only mapper grants the platform administrator role; the provider grants no researcher role and no group.
         mapper, = realm["identityProviderMappers"]

@@ -387,6 +387,8 @@ class Check:
             "operator-group" in [group["name"] for group in self.admin("groups")], ""))
         self.attempt("no required action lets an account set a password", lambda: (
             self.admin("authentication/required-actions/UPDATE_PASSWORD")["enabled"] is False, ""))
+        self.attempt("account linking (idp_link) is disabled", lambda: (
+            self.admin("authentication/required-actions/idp_link")["enabled"] is False, ""))
         self.attempt("registration and password reset are refused, while the participant realm offers both", lambda: (
             not self.offers_form("registration", "kc-register-form")
             and not self.offers_form("reset-credentials", "kc-reset-password-form")
