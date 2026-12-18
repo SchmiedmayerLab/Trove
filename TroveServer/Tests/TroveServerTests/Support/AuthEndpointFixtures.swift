@@ -84,7 +84,7 @@ extension AuthIntegrationTests {
 
     static func investigator(_ method: HTTPMethod, _ path: String, successStatus: HTTPStatus, body: Data? = nil) -> AuthEndpoint {
         AuthEndpoint(
-            method: method, path: path, body: body, contentType: body != nil ? .json : nil, role: .investigator, successStatus: successStatus
+            method: method, path: path, body: body, contentType: body != nil ? .json : nil, role: .exporter, successStatus: successStatus
         )
     }
 

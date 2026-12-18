@@ -20,11 +20,13 @@ extension AuthorizationService {
         return study
     }
 
-    /// Recheck the exact locked study snapshot on the disclosure transaction. Reading collected data requires the
-    /// study's data-reader grant; no team role implies it.
+    /// Recheck the exact locked study snapshot on the disclosure transaction. Inspecting collected data requires the
+    /// study's data-reader, data-exporter or principal-investigator grant; no team role implies it.
     func checkResearcherHasStudyDataAccess(_ study: Study, actor: AuthContext, on database: any Database) async throws {
         guard actor.isResearcher,
-              try await TeamAuthority.studyGrants(of: actor.auditContext.actor, study: study, on: database).contains(.dataReader) else {
+              try await TeamAuthority.holdsStudyGrant(
+                of: actor.auditContext.actor, among: AuthContext.StudyGrant.dataInspection, study: study, on: database
+              ) else {
             throw ServerError.forbidden
         }
     }

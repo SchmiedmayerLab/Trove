@@ -17,7 +17,7 @@ import VaporTesting
 
 
 /// Administrators of the study's team grant every study grant; the study's principal investigator grants
-/// `data-reader` and `audit-reader`. Every grant and revocation is audited in the study's scope.
+/// `data-reader`, `data-exporter` and `audit-reader`. Every grant and revocation is audited in the study's scope.
 struct StudyAccessGrantTests {
     private struct Team {
         let id: UUID
@@ -55,7 +55,9 @@ struct StudyAccessGrantTests {
             let member = try await TeamFixtures.membership(of: "member", in: lab.id, on: app.db)
             let own = try await TeamFixtures.membership(of: "administrator", in: lab.id, on: app.db)
             var granted: [String] = []
-            for (kind, holder) in [(Components.Schemas.StudyGrant.dataReader, member), (.auditReader, member), (.principalInvestigator, own)] {
+            for (kind, holder) in [
+                (Components.Schemas.StudyGrant.dataReader, member), (.dataExporter, member), (.auditReader, member), (.principalInvestigator, own)
+            ] {
                 let response = try await Self.grant(kind, to: holder, study: lab.study, token: token, app: app)
                 #expect(response.status == .created)
                 let grant = try response.content.decode(Components.Schemas.StudyAccessGrant.self)
@@ -69,12 +71,12 @@ struct StudyAccessGrantTests {
             let listed = try await Self.list(study: lab.study, token: token, app: app).content.decode(Components.Schemas.StudyAccessGrantList.self)
             #expect(Set(listed.grants.map(\.id)) == Set(granted))
             let events = try await TeamFixtures.studyAuditRows(on: app.db)
-            #expect(events.map(\.action) == Array(repeating: "study.access.granted", count: 3))
+            #expect(events.map(\.action) == Array(repeating: "study.access.granted", count: 4))
             #expect(events.allSatisfy { $0.actor == "administrator" && $0.study == lab.study })
-            #expect(events.map(\.version) == ["data-reader", "audit-reader", "principal-investigator"])
+            #expect(events.map(\.version) == ["data-reader", "data-exporter", "audit-reader", "principal-investigator"])
             #expect(try await TeamAuthority.studyGrants(
                 of: .init(issuer: TestApp.researcherIssuer, subject: "member"), group: lab.id, study: lab.study, on: app.db
-            )[lab.study] == [.dataReader, .auditReader])
+            )[lab.study] == [.dataReader, .dataExporter, .auditReader])
         }
     }
 
@@ -96,9 +98,13 @@ struct StudyAccessGrantTests {
             let own = try await TeamFixtures.membership(of: "investigator", in: lab.id, on: app.db)
             let reader = try await Self.grant(.dataReader, to: member, study: lab.study, token: investigator, app: app)
             #expect(reader.status == .created)
+            let exporter = try await Self.grant(.dataExporter, to: member, study: lab.study, token: investigator, app: app)
+            #expect(exporter.status == .created)
             #expect(try await Self.grant(.auditReader, to: own, study: lab.study, token: investigator, app: app).status == .created)
             #expect(try await Self.grant(.principalInvestigator, to: member, study: lab.study, token: investigator, app: app).status == .forbidden)
+            // Outside the study the investigator grants nothing.
             #expect(try await Self.grant(.dataReader, to: member, study: elsewhere, token: investigator, app: app).status == .forbidden)
+            #expect(try await Self.grant(.dataExporter, to: member, study: elsewhere, token: investigator, app: app).status == .forbidden)
             #expect(try await Self.list(study: lab.study, token: investigator, app: app).status == .ok)
             let id = try reader.content.decode(Components.Schemas.StudyAccessGrant.self).id
             let revoked = try await Self.revoke(id, study: lab.study, token: investigator, app: app)
@@ -110,8 +116,10 @@ struct StudyAccessGrantTests {
             let active = try await StudyAccessRepository.active(study: lab.study, on: app.db)
             let principal = try #require(active.first { $0.kind == .principalInvestigator })
             #expect(try await Self.revoke(principal.id.uuidString, study: lab.study, token: investigator, app: app).status == .forbidden)
+            let exporterID = try exporter.content.decode(Components.Schemas.StudyAccessGrant.self).id
+            #expect(try await Self.revoke(exporterID, study: lab.study, token: investigator, app: app).status == .ok)
             #expect(try await TeamFixtures.studyAuditRows(on: app.db).map(\.action) == [
-                "study.access.granted", "study.access.granted", "study.access.revoked"
+                "study.access.granted", "study.access.granted", "study.access.granted", "study.access.revoked", "study.access.revoked"
             ])
         }
     }

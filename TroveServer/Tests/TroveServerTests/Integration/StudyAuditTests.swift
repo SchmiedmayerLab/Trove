@@ -49,12 +49,13 @@ struct StudyAuditTests {
 
     @Test(arguments: [
         TestApp.Token.none, .participant(subject: "participant"),
-        .researcher(), .researcher(groups: ["/Test Group/admin", "/Test Group/data-reader"]),
-        .researcher(groups: ["/Test Group/admin", "/Other Group/audit-reader"]),
+        .researcher(groups: ["/Test Group/researcher"]),
+        .researcher(groups: ["/Test Group/researcher", "/Test Group/data-reader", "/Test Group/data-exporter"]),
+        .researcher(groups: ["/Test Group/researcher", "/Other Group/audit-reader"]),
         .researcher(groups: ["/Other Group/admin", "/Other Group/audit-reader"]),
         .researcher(groups: ["/Test Group/audit-reader"])
     ])
-    func theAuditReaderGrantOfAMemberIsRequired(token: TestApp.Token) async throws {
+    func anAuditGrantOrTeamAdministrationIsRequired(token: TestApp.Token) async throws {
         try await TestApp.withApp(token: token) { app, bearer in
             let fixture = try await Self.fixture(on: app)
             try await Self.append(study: fixture.study, group: fixture.group, on: app.db)
@@ -63,6 +64,22 @@ struct StudyAuditTests {
                 #expect(!$0.body.string.contains("retained-sensitive-actor"))
             }
             #expect(try await Self.disclosureCount(on: app.db) == 0)
+        }
+    }
+
+    @Test(arguments: [
+        TestApp.Token.researcher(),
+        .researcher(groups: ["/Test Group/researcher", "/Test Group/audit-reader"]),
+        .researcher(groups: ["/Test Group/researcher", "/Test Group/principal-investigator"])
+    ])
+    func auditReadersPrincipalInvestigatorsAndTeamAdministratorsReadTheRecord(token: TestApp.Token) async throws {
+        try await TestApp.withApp(token: token) { app, bearer in
+            let fixture = try await Self.fixture(on: app)
+            try await Self.append(study: fixture.study, group: fixture.group, on: app.db)
+            try await app.test(.GET, "\(apiBasePath)/studies/\(fixture.study)/audit-events", beforeRequest: { $0.bearerAuth(bearer) }) {
+                #expect($0.status == .ok)
+            }
+            #expect(try await Self.disclosureCount(on: app.db) == 1)
         }
     }
 

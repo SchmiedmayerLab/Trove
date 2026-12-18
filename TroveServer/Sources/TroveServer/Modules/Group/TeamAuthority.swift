@@ -102,4 +102,12 @@ enum TeamAuthority {
         let id = try study.requireId()
         return try await studyGrants(of: member, group: study.$group.id, study: id, on: database)[id] ?? []
     }
+
+    /// Whether the researcher holds at least one of `kinds` on the study.
+    static func holdsStudyGrant(
+        of member: AuditActor, among kinds: Set<AuthContext.StudyGrant>, study: Study, on database: any Database
+    ) async throws -> Bool {
+        let grants = try await studyGrants(of: member, study: study, on: database)
+        return !grants.isDisjoint(with: kinds)
+    }
 }

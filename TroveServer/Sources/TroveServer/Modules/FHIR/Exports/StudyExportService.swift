@@ -29,13 +29,13 @@ extension StudyService {
     /// Runs first in the render transaction; tests use it to cancel a render in progress.
     @TaskLocal static var renderTransactionBegan: @Sendable () async throws -> Void = {}
 
-    /// The grants an export of a study requires.
-    static let exportGrants: Set<AuthContext.StudyGrant> = [.dataReader, .principalInvestigator]
-
+    /// An export, its execution and every read and download of it require the study's data-exporter or
+    /// principal-investigator grant, read on `database`.
     private static func exportAuthority(_ study: Study, actor: AuthContext, on database: any Database) async throws {
         guard actor.isResearcher, actor.tokenExpiresAt.map({ $0 > Date() }) ?? true,
-              try await TeamAuthority.studyGrants(of: actor.auditContext.actor, study: study, on: database)
-                .isSuperset(of: exportGrants) else { throw ServerError.forbidden }
+              try await TeamAuthority.holdsStudyGrant(
+                of: actor.auditContext.actor, among: AuthContext.StudyGrant.dataExport, study: study, on: database
+              ) else { throw ServerError.forbidden }
     }
 
     // swiftlint:disable:next function_parameter_count

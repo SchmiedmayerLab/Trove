@@ -83,7 +83,8 @@ final class AuthorizationService: Module, @unchecked Sendable {
         return study
     }
 
-    /// Reading a study's audit record requires its audit-reader grant; no team role implies it.
+    /// Reading a study's audit record requires its audit-reader or principal-investigator grant, or the administrator role
+    /// in the study's team.
     func checkResearcherHasStudyAuditAccess(_ studyId: UUID) async throws -> Study {
         let actor = try AuthContext.checkIsResearcher().auditContext.actor
         guard let study = try await studyRepository.find(id: studyId) else {
@@ -93,10 +94,15 @@ final class AuthorizationService: Module, @unchecked Sendable {
         return study
     }
 
-    /// Requires the researcher's audit-reader grant on the study, read on `database`.
+    /// Requires the researcher's administrator role in the study's team, or an audit-reader or principal-investigator grant
+    /// on the study, read on `database`.
     func requireStudyAuditAccess(_ study: Study, of actor: AuditActor, on database: any Database) async throws {
-        let grants = try await TeamAuthority.studyGrants(of: actor, study: study, on: database)
-        guard grants.contains(.auditReader) else { throw ServerError.forbidden }
+        if try await TeamAuthority.role(of: actor, in: study.$group.id, on: database) == .admin {
+            return
+        }
+        guard try await TeamAuthority.holdsStudyGrant(of: actor, among: AuthContext.StudyGrant.auditRecord, study: study, on: database) else {
+            throw ServerError.forbidden
+        }
     }
 
     /// Verifies the caller owns the enrollment with the given id. Returns the enrollment.

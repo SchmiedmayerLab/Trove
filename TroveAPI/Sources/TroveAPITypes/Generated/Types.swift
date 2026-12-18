@@ -155,14 +155,14 @@ public protocol APIProtocol: Sendable {
     func listStudyAccessGrants(_ input: Operations.ListStudyAccessGrants.Input) async throws -> Operations.ListStudyAccessGrants.Output
     /// Grant study access to a member of the study's team
     ///
-    /// An administrator of the study's team grants `data-reader`, `audit-reader` and `principal-investigator`. The study's principal investigator grants `data-reader` and `audit-reader`. Both may grant to themselves. The membership must be an active membership of the study's team; a removed membership returns 409. A study has one principal investigator: naming another revokes the current grant in the same transaction. Writes `study.access.granted`, and `study.access.revoked` for a replaced principal investigator, in the study's scope. Returns 200 with the existing grant when the member already holds it.
+    /// An administrator of the study's team grants `data-reader`, `data-exporter`, `audit-reader` and `principal-investigator`. The study's principal investigator grants `data-reader`, `data-exporter` and `audit-reader`. Both may grant to themselves. The membership must be an active membership of the study's team; a removed membership returns 409. A study has one principal investigator: naming another revokes the current grant in the same transaction. Writes `study.access.granted`, and `study.access.revoked` for a replaced principal investigator, in the study's scope. Returns 200 with the existing grant when the member already holds it.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/access-grants`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/post(grantStudyAccess)`.
     func grantStudyAccess(_ input: Operations.GrantStudyAccess.Input) async throws -> Operations.GrantStudyAccess.Output
     /// Revoke a study access grant
     ///
-    /// An administrator of the study's team revokes every grant; the study's principal investigator revokes `data-reader` and `audit-reader`. The member's next request no longer has the grant. Writes `study.access.revoked` in the study's scope. A retry returns the original revocation.
+    /// An administrator of the study's team revokes every grant; the study's principal investigator revokes `data-reader`, `data-exporter` and `audit-reader`. The member's next request no longer has the grant. Writes `study.access.revoked` in the study's scope. A retry returns the original revocation.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/access-grants/{accessGrantId}/revoke`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/{accessGrantId}/revoke/post(revokeStudyAccess)`.
@@ -192,7 +192,7 @@ public protocol APIProtocol: Sendable {
     func revokeStudyDelegation(_ input: Operations.RevokeStudyDelegation.Input) async throws -> Operations.RevokeStudyDelegation.Output
     /// Capture the membership of a frozen study export
     ///
-    /// Requires the caller's data-reader and principal-investigator grants on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A repeated requestId with the same versions and normalized scope returns the same export. Reusing the ID with different versions or scope returns 409.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A repeated requestId with the same versions and normalized scope returns the same export. Reusing the ID with different versions or scope returns 409.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports`.
@@ -200,7 +200,7 @@ public protocol APIProtocol: Sendable {
     func createStudyExport(_ input: Operations.CreateStudyExport.Input) async throws -> Operations.CreateStudyExport.Output
     /// Read the manifest of a study export
     ///
-    /// Requires the caller's data-reader and principal-investigator grants on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}`.
@@ -208,7 +208,7 @@ public protocol APIProtocol: Sendable {
     func getStudyExport(_ input: Operations.GetStudyExport.Input) async throws -> Operations.GetStudyExport.Output
     /// Prepare the archive of a captured study export
     ///
-    /// Requires the caller's data-reader and principal-investigator grants on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. Executing a ready export returns its manifest without writing again. With background preparation the server commits the request and returns before archive creation. Read the export manifest for preparation status. The worker rechecks the requester's current authority on each attempt and before making the archive available.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. Executing a ready export returns its manifest without writing again. With background preparation the server commits the request and returns before archive creation. Read the export manifest for preparation status. The worker rechecks the requester's current authority on each attempt and before making the archive available.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/execution`.
@@ -216,7 +216,7 @@ public protocol APIProtocol: Sendable {
     func executeStudyExport(_ input: Operations.ExecuteStudyExport.Input) async throws -> Operations.ExecuteStudyExport.Output
     /// Page the line index of a ready study export
     ///
-    /// Requires the caller's data-reader and principal-investigator grants on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A queued export receives 409.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A queued export receives 409.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}/records`.
@@ -224,7 +224,7 @@ public protocol APIProtocol: Sendable {
     func getStudyExportPage(_ input: Operations.GetStudyExportPage.Input) async throws -> Operations.GetStudyExportPage.Output
     /// Download the tar archive of a ready study export
     ///
-    /// Requires the caller's data-reader and principal-investigator grants on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A queued export receives 409. The download streams a stored tar archive with typed NDJSON, study definitions, a codebook, and a manifest of file checksums. Each stored segment is verified before it is streamed.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A queued export receives 409. The download streams a stored tar archive with typed NDJSON, study definitions, a codebook, and a manifest of file checksums. Each stored segment is verified before it is streamed.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}/download`.
@@ -271,7 +271,7 @@ public protocol APIProtocol: Sendable {
     func releaseStudyExportBrowserDownload(_ input: Operations.ReleaseStudyExportBrowserDownload.Input) async throws -> Operations.ReleaseStudyExportBrowserDownload.Output
     /// Read an authorized page of derived study data
     ///
-    /// Requires the caller's data-reader grant on the study, held through an active membership in the study's team. No team role grants data access by itself. Selects each granted point output once, with current versions by default. History includes superseded versions with isCurrent false; neither mode includes withdrawn or retracted data. Enrollment end alone preserves history. Each record is a derived FHIR collection Bundle with exact clinical numeric tokens, study-specific subject/context and derivation Provenance. It is not the original custody Bundle. Original profile names describe source lineage, not conformance claims for derived resources. Records are Base64 encoded to prevent JSON clients from rounding FHIR numeric values. The server holds the current-authority fence through committed disclosure intent. A page contains up to 100 records and 1024 outputs, without splitting a record. The configured response budget defaults to 24 MiB and cannot exceed 96 MiB of encoded response data; a byte-capacity failure returns no partial page. Request fewer records to reduce page size. before is an opaque cursor scoped to this study and version view, not an authorization token. Changed eligibility can require restarting from the first page. Newly attributed historical data also requires a fresh first page. This is a live view, not a frozen dataset snapshot. Observation mode selects Observation resources. A source or coding filter also enables Observation mode. Primary coding matches the exact system and code. A component code does not select its parent panel. Start from the first page when changing the filters. Device unit identifiers are withheld from a record unless every grant of this study for the record comes from a publication that receives them; the derivation Provenance then names the withholding policy.
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study, held through an active membership in the study's team. No team role grants data access by itself. Selects each granted point output once, with current versions by default. History includes superseded versions with isCurrent false; neither mode includes withdrawn or retracted data. Enrollment end alone preserves history. Each record is a derived FHIR collection Bundle with exact clinical numeric tokens, study-specific subject/context and derivation Provenance. It is not the original custody Bundle. Original profile names describe source lineage, not conformance claims for derived resources. Records are Base64 encoded to prevent JSON clients from rounding FHIR numeric values. The server holds the current-authority fence through committed disclosure intent. A page contains up to 100 records and 1024 outputs, without splitting a record. The configured response budget defaults to 24 MiB and cannot exceed 96 MiB of encoded response data; a byte-capacity failure returns no partial page. Request fewer records to reduce page size. before is an opaque cursor scoped to this study and version view, not an authorization token. Changed eligibility can require restarting from the first page. Newly attributed historical data also requires a fresh first page. This is a live view, not a frozen dataset snapshot. Observation mode selects Observation resources. A source or coding filter also enables Observation mode. Primary coding matches the exact system and code. A component code does not select its parent panel. Start from the first page when changing the filters. Device unit identifiers are withheld from a record unless every grant of this study for the record comes from a publication that receives them; the derivation Provenance then names the withholding policy.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/data`.
@@ -279,7 +279,7 @@ public protocol APIProtocol: Sendable {
     func getStudyData(_ input: Operations.GetStudyData.Input) async throws -> Operations.GetStudyData.Output
     /// Download an authorized recording's original source bytes
     ///
-    /// Requires the same data-reader grant on the study as study data pages. The grant identifier is an exact study grant from export Provenance, not an authorization token. Current and history selection exclude withdrawn and retracted data. The server checks authority before storage access and again after preparing the complete verified file, then commits disclosure intent before returning any bytes. The response is the original decoded source bytes in binary transport, matching its FHIR hash and size even when the stored transport representation is compressed. X-Recording-Content-Type preserves the validated original attachment media type. Transfer expiry does not expire retained clinical custody. Storage, integrity or configured capacity failures return no partial successful response and can be retried. A native, provider or FHIR collection recording returns 403 unless every grant of this study for the record comes from a publication that receives device unit identifiers.
+    /// Requires the same grant on the study as study data pages. The grant identifier is an exact study grant from export Provenance, not an authorization token. Current and history selection exclude withdrawn and retracted data. The server checks authority before storage access and again after preparing the complete verified file, then commits disclosure intent before returning any bytes. The response is the original decoded source bytes in binary transport, matching its FHIR hash and size even when the stored transport representation is compressed. X-Recording-Content-Type preserves the validated original attachment media type. Transfer expiry does not expire retained clinical custody. Storage, integrity or configured capacity failures return no partial successful response and can be retried. A native, provider or FHIR collection recording returns 403 unless every grant of this study for the record comes from a publication that receives device unit identifiers.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/data/recordings/{grantId}`.
@@ -287,7 +287,7 @@ public protocol APIProtocol: Sendable {
     func getStudyRecording(_ input: Operations.GetStudyRecording.Input) async throws -> Operations.GetStudyRecording.Output
     /// Read the source records omitted from a study's data
     ///
-    /// Requires the same data-reader grant on the study as study data pages. An omission states that collection refused a source record it could not convert, or kept a record while a converter could not carry some of its fields. It names the source record, its stream, its measured interval and the registered reasons, never the record's clinical content. The summary counts every omission of the study by stream, kind and reason; the page lists up to 100 entries, newest first. Omissions of a withdrawn enrollment are excluded, like its data. Withdrawals, retractions and capacity refusals are not omissions and do not appear here. The server commits disclosure intent before returning the page. before is an opaque cursor scoped to this study.
+    /// Requires the same grant on the study as study data pages. An omission states that collection refused a source record it could not convert, or kept a record while a converter could not carry some of its fields. It names the source record, its stream, its measured interval and the registered reasons, never the record's clinical content. The summary counts every omission of the study by stream, kind and reason; the page lists up to 100 entries, newest first. Omissions of a withdrawn enrollment are excluded, like its data. Withdrawals, retractions and capacity refusals are not omissions and do not appear here. The server commits disclosure intent before returning the page. before is an opaque cursor scoped to this study.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/data/omissions`.
@@ -295,7 +295,7 @@ public protocol APIProtocol: Sendable {
     func getStudyOmissions(_ input: Operations.GetStudyOmissions.Input) async throws -> Operations.GetStudyOmissions.Output
     /// Read a bounded page of study audit history
     ///
-    /// Requires the caller's audit-reader grant on the study, held through an active membership in the study's team. No team role grants audit access by itself. Includes only that study's group-scoped history, never participant/source history. Ordered by occurredAt and id descending. A cursor is an existing event ID in the same scope, not an authorization token. Each page requires committed disclosure intent before release; identifiers remain governed study data. New records require a fresh first page; this is not a frozen export snapshot.
+    /// Requires the caller's audit-reader or principal-investigator grant on the study, held through an active membership in the study's team, or the administrator role in that team. Includes only that study's group-scoped history, never participant/source history. Ordered by occurredAt and id descending. A cursor is an existing event ID in the same scope, not an authorization token. Each page requires committed disclosure intent before release; identifiers remain governed study data. New records require a fresh first page; this is not a frozen export snapshot.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/audit-events`.
@@ -344,7 +344,7 @@ public protocol APIProtocol: Sendable {
     func getStudiesStudyIdEnrollments(_ input: Operations.GetStudiesStudyIdEnrollments.Input) async throws -> Operations.GetStudiesStudyIdEnrollments.Output
     /// Read participant status for study operations
     ///
-    /// Requires the caller's data-reader grant on the study. Ordered by enrollment ID. Pass nextAfter as after on the same study. Each page is a live, audited projection of task counts and collection delivery for the study. It reports only outputs, omissions and assignments of this study, and states no adherence judgment about collection.
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. Ordered by enrollment ID. Pass nextAfter as after on the same study. Each page is a live, audited projection of task counts and collection delivery for the study. It reports only outputs, omissions and assignments of this study, and states no adherence judgment about collection.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/participants`.
@@ -629,7 +629,7 @@ public protocol APIProtocol: Sendable {
     func postParticipantEnrollmentsEnrollmentIdWithdraw(_ input: Operations.PostParticipantEnrollmentsEnrollmentIdWithdraw.Input) async throws -> Operations.PostParticipantEnrollmentsEnrollmentIdWithdraw.Output
     /// Read current materialized questionnaire assignments for a study
     ///
-    /// Requires the caller's data-reader grant on the study. Returns assignments for active enrollments, ordered by occurrence ID. Each page reflects current assignments. Pass nextAfter as after on the same study.
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. Returns assignments for active enrollments, ordered by occurrence ID. Each page reflects current assignments. Pass nextAfter as after on the same study.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/tasks`.
@@ -637,7 +637,7 @@ public protocol APIProtocol: Sendable {
     func getStudyTasks(_ input: Operations.GetStudyTasks.Input) async throws -> Operations.GetStudyTasks.Output
     /// Excuse an open or missed questionnaire assignment
     ///
-    /// Requires the caller's data-reader grant on the study. Cancels the occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the participant's task stream. A completed, failed or already cancelled occurrence cannot be excused.
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. Cancels the occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the participant's task stream. A completed, failed or already cancelled occurrence cannot be excused.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/tasks/{taskId}/excusal`.
@@ -1308,7 +1308,7 @@ extension APIProtocol {
     }
     /// Grant study access to a member of the study's team
     ///
-    /// An administrator of the study's team grants `data-reader`, `audit-reader` and `principal-investigator`. The study's principal investigator grants `data-reader` and `audit-reader`. Both may grant to themselves. The membership must be an active membership of the study's team; a removed membership returns 409. A study has one principal investigator: naming another revokes the current grant in the same transaction. Writes `study.access.granted`, and `study.access.revoked` for a replaced principal investigator, in the study's scope. Returns 200 with the existing grant when the member already holds it.
+    /// An administrator of the study's team grants `data-reader`, `data-exporter`, `audit-reader` and `principal-investigator`. The study's principal investigator grants `data-reader`, `data-exporter` and `audit-reader`. Both may grant to themselves. The membership must be an active membership of the study's team; a removed membership returns 409. A study has one principal investigator: naming another revokes the current grant in the same transaction. Writes `study.access.granted`, and `study.access.revoked` for a replaced principal investigator, in the study's scope. Returns 200 with the existing grant when the member already holds it.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/access-grants`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/post(grantStudyAccess)`.
@@ -1325,7 +1325,7 @@ extension APIProtocol {
     }
     /// Revoke a study access grant
     ///
-    /// An administrator of the study's team revokes every grant; the study's principal investigator revokes `data-reader` and `audit-reader`. The member's next request no longer has the grant. Writes `study.access.revoked` in the study's scope. A retry returns the original revocation.
+    /// An administrator of the study's team revokes every grant; the study's principal investigator revokes `data-reader`, `data-exporter` and `audit-reader`. The member's next request no longer has the grant. Writes `study.access.revoked` in the study's scope. A retry returns the original revocation.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/access-grants/{accessGrantId}/revoke`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/{accessGrantId}/revoke/post(revokeStudyAccess)`.
@@ -1391,7 +1391,7 @@ extension APIProtocol {
     }
     /// Capture the membership of a frozen study export
     ///
-    /// Requires the caller's data-reader and principal-investigator grants on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A repeated requestId with the same versions and normalized scope returns the same export. Reusing the ID with different versions or scope returns 409.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A repeated requestId with the same versions and normalized scope returns the same export. Reusing the ID with different versions or scope returns 409.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports`.
@@ -1409,7 +1409,7 @@ extension APIProtocol {
     }
     /// Read the manifest of a study export
     ///
-    /// Requires the caller's data-reader and principal-investigator grants on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}`.
@@ -1425,7 +1425,7 @@ extension APIProtocol {
     }
     /// Prepare the archive of a captured study export
     ///
-    /// Requires the caller's data-reader and principal-investigator grants on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. Executing a ready export returns its manifest without writing again. With background preparation the server commits the request and returns before archive creation. Read the export manifest for preparation status. The worker rechecks the requester's current authority on each attempt and before making the archive available.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. Executing a ready export returns its manifest without writing again. With background preparation the server commits the request and returns before archive creation. Read the export manifest for preparation status. The worker rechecks the requester's current authority on each attempt and before making the archive available.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/execution`.
@@ -1443,7 +1443,7 @@ extension APIProtocol {
     }
     /// Page the line index of a ready study export
     ///
-    /// Requires the caller's data-reader and principal-investigator grants on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A queued export receives 409.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A queued export receives 409.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}/records`.
@@ -1461,7 +1461,7 @@ extension APIProtocol {
     }
     /// Download the tar archive of a ready study export
     ///
-    /// Requires the caller's data-reader and principal-investigator grants on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A queued export receives 409. The download streams a stored tar archive with typed NDJSON, study definitions, a codebook, and a manifest of file checksums. Each stored segment is verified before it is streamed.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A queued export receives 409. The download streams a stored tar archive with typed NDJSON, study definitions, a codebook, and a manifest of file checksums. Each stored segment is verified before it is streamed.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}/download`.
@@ -1564,7 +1564,7 @@ extension APIProtocol {
     }
     /// Read an authorized page of derived study data
     ///
-    /// Requires the caller's data-reader grant on the study, held through an active membership in the study's team. No team role grants data access by itself. Selects each granted point output once, with current versions by default. History includes superseded versions with isCurrent false; neither mode includes withdrawn or retracted data. Enrollment end alone preserves history. Each record is a derived FHIR collection Bundle with exact clinical numeric tokens, study-specific subject/context and derivation Provenance. It is not the original custody Bundle. Original profile names describe source lineage, not conformance claims for derived resources. Records are Base64 encoded to prevent JSON clients from rounding FHIR numeric values. The server holds the current-authority fence through committed disclosure intent. A page contains up to 100 records and 1024 outputs, without splitting a record. The configured response budget defaults to 24 MiB and cannot exceed 96 MiB of encoded response data; a byte-capacity failure returns no partial page. Request fewer records to reduce page size. before is an opaque cursor scoped to this study and version view, not an authorization token. Changed eligibility can require restarting from the first page. Newly attributed historical data also requires a fresh first page. This is a live view, not a frozen dataset snapshot. Observation mode selects Observation resources. A source or coding filter also enables Observation mode. Primary coding matches the exact system and code. A component code does not select its parent panel. Start from the first page when changing the filters. Device unit identifiers are withheld from a record unless every grant of this study for the record comes from a publication that receives them; the derivation Provenance then names the withholding policy.
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study, held through an active membership in the study's team. No team role grants data access by itself. Selects each granted point output once, with current versions by default. History includes superseded versions with isCurrent false; neither mode includes withdrawn or retracted data. Enrollment end alone preserves history. Each record is a derived FHIR collection Bundle with exact clinical numeric tokens, study-specific subject/context and derivation Provenance. It is not the original custody Bundle. Original profile names describe source lineage, not conformance claims for derived resources. Records are Base64 encoded to prevent JSON clients from rounding FHIR numeric values. The server holds the current-authority fence through committed disclosure intent. A page contains up to 100 records and 1024 outputs, without splitting a record. The configured response budget defaults to 24 MiB and cannot exceed 96 MiB of encoded response data; a byte-capacity failure returns no partial page. Request fewer records to reduce page size. before is an opaque cursor scoped to this study and version view, not an authorization token. Changed eligibility can require restarting from the first page. Newly attributed historical data also requires a fresh first page. This is a live view, not a frozen dataset snapshot. Observation mode selects Observation resources. A source or coding filter also enables Observation mode. Primary coding matches the exact system and code. A component code does not select its parent panel. Start from the first page when changing the filters. Device unit identifiers are withheld from a record unless every grant of this study for the record comes from a publication that receives them; the derivation Provenance then names the withholding policy.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/data`.
@@ -1582,7 +1582,7 @@ extension APIProtocol {
     }
     /// Download an authorized recording's original source bytes
     ///
-    /// Requires the same data-reader grant on the study as study data pages. The grant identifier is an exact study grant from export Provenance, not an authorization token. Current and history selection exclude withdrawn and retracted data. The server checks authority before storage access and again after preparing the complete verified file, then commits disclosure intent before returning any bytes. The response is the original decoded source bytes in binary transport, matching its FHIR hash and size even when the stored transport representation is compressed. X-Recording-Content-Type preserves the validated original attachment media type. Transfer expiry does not expire retained clinical custody. Storage, integrity or configured capacity failures return no partial successful response and can be retried. A native, provider or FHIR collection recording returns 403 unless every grant of this study for the record comes from a publication that receives device unit identifiers.
+    /// Requires the same grant on the study as study data pages. The grant identifier is an exact study grant from export Provenance, not an authorization token. Current and history selection exclude withdrawn and retracted data. The server checks authority before storage access and again after preparing the complete verified file, then commits disclosure intent before returning any bytes. The response is the original decoded source bytes in binary transport, matching its FHIR hash and size even when the stored transport representation is compressed. X-Recording-Content-Type preserves the validated original attachment media type. Transfer expiry does not expire retained clinical custody. Storage, integrity or configured capacity failures return no partial successful response and can be retried. A native, provider or FHIR collection recording returns 403 unless every grant of this study for the record comes from a publication that receives device unit identifiers.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/data/recordings/{grantId}`.
@@ -1600,7 +1600,7 @@ extension APIProtocol {
     }
     /// Read the source records omitted from a study's data
     ///
-    /// Requires the same data-reader grant on the study as study data pages. An omission states that collection refused a source record it could not convert, or kept a record while a converter could not carry some of its fields. It names the source record, its stream, its measured interval and the registered reasons, never the record's clinical content. The summary counts every omission of the study by stream, kind and reason; the page lists up to 100 entries, newest first. Omissions of a withdrawn enrollment are excluded, like its data. Withdrawals, retractions and capacity refusals are not omissions and do not appear here. The server commits disclosure intent before returning the page. before is an opaque cursor scoped to this study.
+    /// Requires the same grant on the study as study data pages. An omission states that collection refused a source record it could not convert, or kept a record while a converter could not carry some of its fields. It names the source record, its stream, its measured interval and the registered reasons, never the record's clinical content. The summary counts every omission of the study by stream, kind and reason; the page lists up to 100 entries, newest first. Omissions of a withdrawn enrollment are excluded, like its data. Withdrawals, retractions and capacity refusals are not omissions and do not appear here. The server commits disclosure intent before returning the page. before is an opaque cursor scoped to this study.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/data/omissions`.
@@ -1618,7 +1618,7 @@ extension APIProtocol {
     }
     /// Read a bounded page of study audit history
     ///
-    /// Requires the caller's audit-reader grant on the study, held through an active membership in the study's team. No team role grants audit access by itself. Includes only that study's group-scoped history, never participant/source history. Ordered by occurredAt and id descending. A cursor is an existing event ID in the same scope, not an authorization token. Each page requires committed disclosure intent before release; identifiers remain governed study data. New records require a fresh first page; this is not a frozen export snapshot.
+    /// Requires the caller's audit-reader or principal-investigator grant on the study, held through an active membership in the study's team, or the administrator role in that team. Includes only that study's group-scoped history, never participant/source history. Ordered by occurredAt and id descending. A cursor is an existing event ID in the same scope, not an authorization token. Each page requires committed disclosure intent before release; identifiers remain governed study data. New records require a fresh first page; this is not a frozen export snapshot.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/audit-events`.
@@ -1737,7 +1737,7 @@ extension APIProtocol {
     }
     /// Read participant status for study operations
     ///
-    /// Requires the caller's data-reader grant on the study. Ordered by enrollment ID. Pass nextAfter as after on the same study. Each page is a live, audited projection of task counts and collection delivery for the study. It reports only outputs, omissions and assignments of this study, and states no adherence judgment about collection.
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. Ordered by enrollment ID. Pass nextAfter as after on the same study. Each page is a live, audited projection of task counts and collection delivery for the study. It reports only outputs, omissions and assignments of this study, and states no adherence judgment about collection.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/participants`.
@@ -2414,7 +2414,7 @@ extension APIProtocol {
     }
     /// Read current materialized questionnaire assignments for a study
     ///
-    /// Requires the caller's data-reader grant on the study. Returns assignments for active enrollments, ordered by occurrence ID. Each page reflects current assignments. Pass nextAfter as after on the same study.
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. Returns assignments for active enrollments, ordered by occurrence ID. Each page reflects current assignments. Pass nextAfter as after on the same study.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/tasks`.
@@ -2432,7 +2432,7 @@ extension APIProtocol {
     }
     /// Excuse an open or missed questionnaire assignment
     ///
-    /// Requires the caller's data-reader grant on the study. Cancels the occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the participant's task stream. A completed, failed or already cancelled occurrence cannot be excused.
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. Cancels the occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the participant's task stream. A completed, failed or already cancelled occurrence cannot be excused.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/tasks/{taskId}/excusal`.

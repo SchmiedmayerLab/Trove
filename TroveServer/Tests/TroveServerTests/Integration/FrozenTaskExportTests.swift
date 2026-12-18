@@ -238,7 +238,7 @@ struct FrozenTaskExportTests {
     }
 
     @Test
-    func revokedInvestigatorOrReaderRoleDeniesEveryRead() async throws {
+    func revokedExportGrantsDenyEveryRead() async throws {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
             let assignment = try await Fixture.assign(app: app, researcher: researcher)
             let exporter = try await Self.exporter()
@@ -246,8 +246,11 @@ struct FrozenTaskExportTests {
             _ = try await Self.execute(path, app: app, bearer: exporter)
             let sql = try #require(app.db as? any SQLDatabase)
             let disclosures = try await sql.raw("SELECT id FROM audit_events WHERE action = 'study.export.disclosure'").all().count
-            // The same token loses access when either grant is revoked.
-            for groups in [["/Test Group/researcher", "/Test Group/data-reader"], ["/Test Group/researcher", "/Test Group/principal-investigator"]] {
+            // The same token loses access when its export grants are revoked, whatever else it keeps.
+            let remaining = [
+                ["/Test Group/researcher", "/Test Group/data-reader"], ["/Test Group/researcher", "/Test Group/audit-reader"], ["/Test Group/admin"]
+            ]
+            for groups in remaining {
                 try await TeamFixtures.synchronize(subject: TeamFixtures.researcherSubject, paths: groups, on: app.db)
                 try await Self.checkDenied(path, study: assignment.study, request: UUID(), app: app, bearer: exporter)
             }
