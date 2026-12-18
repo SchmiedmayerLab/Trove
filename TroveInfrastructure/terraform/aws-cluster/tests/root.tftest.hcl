@@ -254,6 +254,46 @@ run "team_invitation_domains_have_two_labels" {
   expect_failures = [var.team_invitation_domains]
 }
 
+run "team_invitation_domains_are_at_most_64" {
+  command = plan
+
+  variables {
+    team_invitation_domains = [for index in range(65) : "domain${index}.example.edu"]
+  }
+
+  expect_failures = [var.team_invitation_domains]
+}
+
+run "team_invitation_domains_have_labels_of_at_most_63_characters" {
+  command = plan
+
+  variables {
+    team_invitation_domains = ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example.edu"]
+  }
+
+  expect_failures = [var.team_invitation_domains]
+}
+
+run "team_invitation_domains_refuse_a_leading_hyphen" {
+  command = plan
+
+  variables {
+    team_invitation_domains = ["-lab.example.edu"]
+  }
+
+  expect_failures = [var.team_invitation_domains]
+}
+
+run "team_invitation_domains_refuse_a_trailing_hyphen" {
+  command = plan
+
+  variables {
+    team_invitation_domains = ["lab-.example.edu"]
+  }
+
+  expect_failures = [var.team_invitation_domains]
+}
+
 # identity-provider-settings.json is the expectation of the deployment tests
 # (tools/tests/test_deployment.py) for these values.
 run "identity_provider_reaches_the_realm_import" {

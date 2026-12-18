@@ -131,7 +131,7 @@ variable "identity_provider" {
 }
 
 variable "team_invitation_domains" {
-  description = "Email domains that team invitations may name, as described in AWS.md under Team Invitations. Empty, an invited value with @ must be the identity of a person who has signed in before."
+  description = "Email domains that team invitations may name, as described in AWS.md under Team Invitations. When empty, an invited value with @ must be the identity of a person who has signed in before."
   type        = list(string)
   default     = []
 
