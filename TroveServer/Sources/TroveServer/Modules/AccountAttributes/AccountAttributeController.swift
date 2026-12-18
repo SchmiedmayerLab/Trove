@@ -55,15 +55,6 @@ extension StudyService {
         return attribute != .dateOfBirth || birthDateStudies.contains(studyID)
     }
 
-    private static func checkAccountAttributeDataAccess(_ study: Study, actor: AuthContext, on database: any Database) async throws {
-        guard actor.isResearcher,
-              try await TeamAuthority.holdsStudyGrant(
-                of: actor.auditContext.actor, among: AuthContext.StudyGrant.dataInspection, study: study, on: database
-              ) else {
-            throw ServerError.forbidden
-        }
-    }
-
     /// Links one current value to the accepted consent before disclosure.
     func currentAccountAttribute(
         _ attribute: Components.Schemas.AccountAttribute, studyID: UUID, enrollmentID: UUID, birthDateStudies: Set<UUID>
@@ -73,7 +64,7 @@ extension StudyService {
         guard let study = try await Study.find(studyID, on: database) else {
             throw ServerError.notFound(resource: "Study", identifier: studyID.uuidString)
         }
-        try await Self.checkAccountAttributeDataAccess(study, actor: actor, on: database)
+        try await authorizationService.checkResearcherHasStudyDataAccess(study, actor: actor, on: database)
         guard !database.inTransaction else { throw AuditError.disclosureInsideTransaction }
         return try await database.transaction { transaction in
             guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
@@ -84,7 +75,7 @@ extension StudyService {
             _ = try await consents.lockParticipant(id: participantID, on: transaction)
             let enrollment = try await consents.lockEnrollment(id: enrollmentID, on: transaction)
             let study = try await self.repository.lockStudy(id: studyID, on: transaction)
-            try await Self.checkAccountAttributeDataAccess(study, actor: actor, on: transaction)
+            try await self.authorizationService.checkResearcherHasStudyDataAccess(study, actor: actor, on: transaction)
             guard enrollment.$study.id == studyID, enrollment.$participant.id == participantID else { throw unavailable }
             // Follow the participant, enrollment and study locks with the owning lifecycle's disclosure fence.
             let lifecycle = try await StudyLifecycle.current(studyID: studyID, on: transaction, lock: .share, requireStored: true)
