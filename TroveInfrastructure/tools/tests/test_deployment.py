@@ -265,6 +265,10 @@ class DeploymentContractTests(unittest.TestCase):
                 # Keycloak's command line client issues no token for a password in the researcher realm.
                 admin_cli, = [client for client in researcher["clients"] if client["clientId"] == "admin-cli"]
                 self.assertIs(admin_cli["directAccessGrantsEnabled"], False)
+                # The provider or an operator owns the email address of a researcher account; its holder cannot change it.
+                profile, = researcher["components"]["org.keycloak.userprofile.UserProfileProvider"]
+                attributes = {item["name"]: item for item in json.loads(profile["config"]["kc.user.profile.config"][0])["attributes"]}
+                self.assertEqual(attributes["email"]["permissions"]["edit"], ["admin"])
                 # No researcher client can request an offline token, which would outlive the realm's session limit.
                 self.assertFalse([client["clientId"] for client in researcher["clients"]
                                   if "offline_access" in client.get("defaultClientScopes", []) + client.get("optionalClientScopes", [])])

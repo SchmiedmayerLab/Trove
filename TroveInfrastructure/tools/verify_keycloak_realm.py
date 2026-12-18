@@ -317,6 +317,24 @@ class Check:
                               **parameters)
         return token_claims(tokens["access_token"])
 
+    def account(self, username):
+        """The researcher realm's account with a username."""
+        account, = self.admin(f"users?username={urllib.parse.quote(username)}&exact=true")
+        return account
+
+    def account_api(self, token, body=None):
+        """Read or update the signed-in account through Keycloak's account API; return the status and the body."""
+        request = urllib.request.Request(f"{self.trove}/realms/{RESEARCHER_REALM}/account/", method="GET" if body is None else "POST",
+                                         data=None if body is None else json.dumps(body).encode(),
+                                         headers={"Authorization": f"Bearer {token}", "Accept": "application/json",
+                                                  "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                text = response.read()
+                return response.status, json.loads(text) if text else None
+        except urllib.error.HTTPError as error:
+            return error.code, error.read().decode(errors="replace")
+
     def attempt(self, name, function):
         try:
             passed, detail = function()
@@ -476,6 +494,22 @@ class Check:
                 details[client] = token_claims(refresh).get("typ") if refresh else "no refresh token"
             return all(result in ("invalid_scope", "Refresh", "no refresh token") for result in details.values()), json.dumps(details)
         self.attempt("no researcher client issues an offline token", no_offline_tokens)
+
+        def email_change_refused():
+            # The provider owns the email address: the account API refuses a change by the account holder.
+            browser = Browser()
+            self.provider_sign_in(OUTSIDER, browser)
+            # The session continues for the account console, whose token the account API accepts.
+            console = f"{self.trove}/realms/{RESEARCHER_REALM}/account/"
+            token = self.sign_in(browser, "account-console", console, OUTSIDER, "")["access_token"]
+            status, representation = self.account_api(token)
+            if status != 200:
+                return False, f"{status} {str(representation)[:300]}"
+            unchanged, _ = self.account_api(token, representation)
+            changed, body = self.account_api(token, {**representation, "email": "someone-else@example.edu"})
+            return (unchanged == 204 and changed == 400 and "email" in str(body)
+                    and self.account(OUTSIDER)["email"] == f"{OUTSIDER}@example.edu"), f"{unchanged} {changed} {str(body)[:300]}"
+        self.attempt("the account API refuses an email change and accepts the unchanged account", email_change_refused)
 
         def provider_accounts_only():
             users = [user for user in self.admin("users") if not user["username"].startswith("service-account-")]
