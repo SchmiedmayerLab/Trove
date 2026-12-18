@@ -58,9 +58,15 @@ ADMINISTRATOR, OUTSIDER = "admin1", "adminxtwo"
 # Accounts without names. The upstream realm releases no email_verified claim, except for the
 # unverified account, whose attribute STATED_EMAIL_VERIFIED releases email_verified false.
 RESEARCHER, UNVERIFIED = "researcher1", "researcher2"
+# The upstream realm releases the identity claim preferred_username from the attribute ACCOUNT_NAME,
+# which holds each account's username, except for the nameless account, which has none.
+NAMELESS = "researcher3"
 NAMED_USERS = (ADMINISTRATOR, OUTSIDER)
-UPSTREAM_USERS = (ADMINISTRATOR, OUTSIDER, RESEARCHER, UNVERIFIED)
+UPSTREAM_USERS = (ADMINISTRATOR, OUTSIDER, RESEARCHER, UNVERIFIED, NAMELESS)
 STATED_EMAIL_VERIFIED = "stated_email_verified"
+ACCOUNT_NAME = "account_name"
+# The account name that the provider releases for the researcher account after its first sign-in.
+RENAMED = "Researcher1.Renamed"
 # The upstream user profile: names are optional, so an account without names signs in without a profile page.
 UPSTREAM_PROFILE = {
     "attributes": [
@@ -119,13 +125,15 @@ def upstream_realm(provider, broker_endpoint):
             "directAccessGrantsEnabled": False,
             "attributes": {"pkce.code.challenge.method": "S256"},
             "redirectUris": [broker_endpoint],
-            # Releases email_verified only for an account with the attribute; setup removes the built-in mapper.
+            # Release email_verified and preferred_username only for an account with the attribute; setup removes
+            # the built-in mappers of the two claims.
             "protocolMappers": [{
-                "name": "stated email verification", "protocol": "openid-connect",
-                "protocolMapper": "oidc-usermodel-attribute-mapper",
-                "config": {"user.attribute": STATED_EMAIL_VERIFIED, "claim.name": "email_verified", "jsonType.label": "boolean",
+                "name": name, "protocol": "openid-connect", "protocolMapper": "oidc-usermodel-attribute-mapper",
+                "config": {"user.attribute": attribute, "claim.name": claim, "jsonType.label": kind,
                            "id.token.claim": "true", "access.token.claim": "true", "userinfo.token.claim": "true"},
-            }],
+            } for name, attribute, claim, kind in (
+                ("stated email verification", STATED_EMAIL_VERIFIED, "email_verified", "boolean"),
+                ("account name", ACCOUNT_NAME, "preferred_username", "String"))],
         }],
         "components": {"org.keycloak.userprofile.UserProfileProvider": [{
             "providerId": "declarative-user-profile", "config": {"kc.user.profile.config": [json.dumps(UPSTREAM_PROFILE)]},
@@ -133,7 +141,8 @@ def upstream_realm(provider, broker_endpoint):
         "users": [{
             "username": name, "enabled": True, "email": f"{name}@example.edu", "emailVerified": True,
             **({"firstName": name.title(), "lastName": "Example"} if name in NAMED_USERS else {}),
-            **({"attributes": {STATED_EMAIL_VERIFIED: ["false"]}} if name == UNVERIFIED else {}),
+            "attributes": {**({ACCOUNT_NAME: [name]} if name != NAMELESS else {}),
+                           **({STATED_EMAIL_VERIFIED: ["false"]} if name == UNVERIFIED else {})},
             "credentials": [{"type": "password", "value": f"fixture-{name}", "temporary": False}],
         } for name in UPSTREAM_USERS],
     }
@@ -271,11 +280,21 @@ class Check:
                    mounts=[(vault, "/run/secrets/vault")])
         self.wait(self.upstream + "/realms/upstream", f"{self.name}-upstream")
         self.wait(self.trove + "/realms/master", f"{self.name}-trove")
-        # The built-in email scope releases email_verified for every account; without it, only the client's mapper does.
+        # The built-in email and profile scopes release email_verified and preferred_username for every account;
+        # without them, only the client's mappers do.
         upstream = {"base": self.upstream, "realm": "upstream"}
-        scope, = [item for item in self.admin("client-scopes", **upstream) if item["name"] == "email"]
-        mapper, = [item for item in scope["protocolMappers"] if item["config"].get("claim.name") == "email_verified"]
-        self.admin(f"client-scopes/{scope['id']}/protocol-mappers/models/{mapper['id']}", "DELETE", **upstream)
+        scopes = {item["name"]: item for item in self.admin("client-scopes", **upstream)}
+        for scope, claim in (("email", "email_verified"), ("profile", "preferred_username")):
+            mapper, = [item for item in scopes[scope]["protocolMappers"] if item["config"].get("claim.name") == claim]
+            self.admin(f"client-scopes/{scopes[scope]['id']}/protocol-mappers/models/{mapper['id']}", "DELETE", **upstream)
+
+    def rename_upstream(self, name, account_name):
+        """Change the account name that the provider releases for an upstream account."""
+        upstream = {"base": self.upstream, "realm": "upstream"}
+        user, = self.admin(f"users?username={urllib.parse.quote(name)}&exact=true", **upstream)
+        user = self.admin(f"users/{user['id']}", **upstream)
+        self.admin(f"users/{user['id']}", "PUT", {**user, "attributes": {**user.get("attributes", {}), ACCOUNT_NAME: [account_name]}},
+                   **upstream)
 
     def import_realm(self, with_provider):
         environment = {"KEYCLOAK_URL": f"http://{self.name}-trove:8080/auth", "KEYCLOAK_USER": ADMIN[0],
@@ -521,24 +540,31 @@ class Check:
             return PLATFORM_ADMIN_ROLE not in roles, str(roles)
         self.attempt(f"an unlisted identity does not receive {PLATFORM_ADMIN_ROLE}", outsider)
 
-        def signs_in_twice(name, verified):
+        def signs_in_twice(name, verified, renamed=None):
             # Each sign-in starts at the provider and updates the account (syncMode FORCE). A verification or profile
-            # step would stop it before the authorization code.
-            details = []
-            for _ in range(2):
+            # step would stop it before the authorization code. With renamed, the provider releases that account name
+            # at the second sign-in, which the same account then holds in lowercase.
+            details, identity = [], None
+            for account_name in (name, renamed or name):
+                if account_name != name:
+                    self.rename_upstream(name, account_name)
                 claims = self.provider_sign_in(name)
-                account = self.account(name)
-                details.append({"verified": account["emailVerified"], "actions": account.get("requiredActions"),
+                account = self.account(account_name.lower())
+                links = [(link["identityProvider"], link["userId"]) for link in self.admin(f"users/{account['id']}/federated-identity")]
+                identity = identity or (account["id"], links)
+                details.append({"id": account["id"], "links": links, "username": account["username"],
+                                "verified": account["emailVerified"], "actions": account.get("requiredActions"),
                                 "claims": {key: claims.get(key) for key in ("preferred_username", "email_verified", "name")}})
-                if not (api_claims(claims, "trove-web") and account["username"] == name and account["emailVerified"] is verified
-                        and not account.get("requiredActions") and claims.get("preferred_username") == name
+                if not (api_claims(claims, "trove-web") and (account["id"], links) == identity and len(links) == 1
+                        and account["username"] == account_name.lower() and account["emailVerified"] is verified
+                        and not account.get("requiredActions") and claims.get("preferred_username") == account_name.lower()
                         and claims.get("email_verified") is verified
                         and not {"given_name", "family_name", "name"} & set(claims)):
                     return False, json.dumps(details)
             return True, ""
         self.attempt("an account whose provider releases no email_verified claim and no name signs in twice without a "
-                     "verification step, with a verified email address and the identity claim as username",
-                     lambda: signs_in_twice(RESEARCHER, True))
+                     "verification step, with a verified email address and the identity claim as username, also after "
+                     "the provider renames it", lambda: signs_in_twice(RESEARCHER, True, RENAMED))
         self.attempt("an account whose provider states an unverified email address signs in twice without a verification step",
                      lambda: signs_in_twice(UNVERIFIED, False))
 
@@ -553,6 +579,17 @@ class Check:
         self.attempt("an account with a stored verification action and an unverified email address signs in without a "
                      "verification step", stored_verification_skipped)
 
+        def nameless_refused():
+            # The username mapper has no fallback: without the identity claim, the first sign-in creates no account.
+            try:
+                claims = self.provider_sign_in(NAMELESS)
+                return False, f"signed in as {claims.get('preferred_username')!r}"
+            except RuntimeError as error:
+                detail = str(error)
+            created = self.admin(f"users?email={urllib.parse.quote(NAMELESS)}%40example.edu&exact=true")
+            return created == [], f"{len(created)} {detail[:300]}"
+        self.attempt("the first sign-in of an account without the identity claim fails and creates no account", nameless_refused)
+
         def username_change_refused():
             browser = Browser()
             self.provider_sign_in(RESEARCHER, browser)
@@ -565,13 +602,14 @@ class Check:
             unchanged, _ = self.account_api(token, representation)
             changed, body = self.account_api(token, {**representation, "username": "someone-else"})
             return (unchanged == 204 and changed == 400 and "username" in str(body)
-                    and self.account(RESEARCHER)["username"] == RESEARCHER), f"{unchanged} {changed} {str(body)[:300]}"
+                    and self.account(RENAMED.lower())["username"] == RENAMED.lower()), f"{unchanged} {changed} {str(body)[:300]}"
         self.attempt("the account API refuses a username change and accepts the unchanged account", username_change_refused)
 
         def provider_accounts_only():
             users = [user for user in self.admin("users") if not user["username"].startswith("service-account-")]
             linked = [self.admin(f"users/{user['id']}/federated-identity") for user in users]
-            return (sorted(user["username"] for user in users) == sorted(UPSTREAM_USERS)
+            expected = [RENAMED.lower() if name == RESEARCHER else name for name in UPSTREAM_USERS if name != NAMELESS]
+            return (sorted(user["username"] for user in users) == sorted(expected)
                     and all([link["identityProvider"] for link in links] == [alias] for links in linked)), str(len(users))
         self.attempt("every account of the researcher realm comes from the identity provider", provider_accounts_only)
 
