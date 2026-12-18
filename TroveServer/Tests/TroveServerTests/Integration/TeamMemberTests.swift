@@ -260,3 +260,61 @@ struct TeamMemberTests {
         }
     }
 }
+
+
+extension TeamMemberTests {
+    /// Inserts a pending invitation that an administrator of the team created.
+    private static func invitation(
+        by creator: String, for identity: String, to team: UUID, on database: any Database
+    ) async throws -> UUID {
+        let sql = try #require(database as? any SQLDatabase)
+        let id = UUID()
+        try await sql.raw("""
+            INSERT INTO team_invitations (id, group_id, identity_kind, identity, role, created_by_issuer, created_by_subject,
+                created_at, expires_at)
+            VALUES (\(bind: id), \(bind: team), 'email', \(bind: identity), 'admin', \(bind: TestApp.researcherIssuer), \(bind: creator),
+                \(bind: Date()), \(bind: Date().addingTimeInterval(86_400)))
+            """)
+            .run()
+        return id
+    }
+
+    private static func pendingInvitations(on database: any Database) async throws -> Set<UUID> {
+        let sql = try #require(database as? any SQLDatabase)
+        return Set(try await sql.raw("SELECT id FROM team_invitations WHERE revoked_at IS NULL AND accepted_at IS NULL")
+            .all(decodingColumn: "id", as: UUID.self))
+    }
+
+    /// An invitation outlives no authority of its creator: a demotion from administrator and a removal revoke the
+    /// team's pending invitations that the member created, each with an audit event.
+    @Test
+    func aDemotionOrRemovalRevokesTheInvitationsThatTheMemberCreated() async throws {
+        try await TeamFixtures.withApp { app in
+            let token = try await TeamFixtures.token("administrator", groups: ["/Lab/admin"])
+            try await TeamFixtures.assign(["/Lab/admin"], to: "deputy")
+            try await TeamFixtures.assign(["/Lab/admin"], to: "leaving")
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            let deputy = try await TeamFixtures.membership(of: "deputy", in: team, on: app.db)
+            let leaving = try await TeamFixtures.membership(of: "leaving", in: team, on: app.db)
+            let byDeputy = try await Self.invitation(by: "deputy", for: "colleague@example.com", to: team, on: app.db)
+            let byLeaving = try await Self.invitation(by: "leaving", for: "second@example.com", to: team, on: app.db)
+            let byAdministrator = try await Self.invitation(by: "administrator", for: "third@example.com", to: team, on: app.db)
+
+            #expect(try await Self.setRole(.researcher, of: deputy, in: team, token: token, app: app).status == .ok)
+            #expect(try await Self.pendingInvitations(on: app.db) == [byLeaving, byAdministrator])
+            #expect(try await Self.remove(leaving, from: team, token: token, app: app).status == .ok)
+            #expect(try await Self.pendingInvitations(on: app.db) == [byAdministrator])
+            // Events of one transaction share their time, so their order is not compared.
+            let events = try await TeamFixtures.auditRows(on: app.db)
+            #expect(events.count == 4)
+            for expected in [
+                TeamFixtures.AuditRow(action: "team.invitation.revoked", actor: "administrator", group: team, target: byDeputy, version: nil),
+                .init(action: "team.member.role.changed", actor: "administrator", group: team, target: deputy, version: "researcher"),
+                .init(action: "team.invitation.revoked", actor: "administrator", group: team, target: byLeaving, version: nil),
+                .init(action: "team.member.removed", actor: "administrator", group: team, target: leaving, version: nil)
+            ] {
+                #expect(events.contains(expected))
+            }
+        }
+    }
+}

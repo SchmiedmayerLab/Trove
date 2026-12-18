@@ -98,6 +98,7 @@ extension StudyService {
         guard !database.inTransaction else { throw AuditError.disclosureInsideTransaction }
         let access = try await prepareHostedDraftAccess(.execution)
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let study = try await self.repository.lockStudy(id: target.studyID, on: transaction)
             let authorize: @Sendable (any Database, Bool) async throws -> AuditEvent.Context = { database, refresh in
                 try Task.checkCancellation()

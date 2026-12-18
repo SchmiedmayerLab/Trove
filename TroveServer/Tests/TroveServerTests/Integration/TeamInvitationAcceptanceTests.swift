@@ -142,6 +142,10 @@ struct TeamInvitationAcceptanceTests {
             #expect(Set(accepted.map { "\($0.groupId):\($0.role.rawValue)" }) == ["\(lab):admin", "\(core):admin"])
             let roles = Dictionary(uniqueKeysWithValues: try await Self.groups(token: jane, app: app).map { ($0.id, $0.role) })
             #expect(roles == [lab.uuidString: .admin, core.uuidString: .admin])
+            // The raise in Lab is also a role change of Jane's membership, with the inviting administrator as initiator.
+            let membership = try await TeamFixtures.membership(of: "jane", in: lab, on: app.db)
+            let changes = try await TeamFixtures.auditRows(on: app.db).filter { $0.action == "team.member.role.changed" }
+            #expect(changes == [.init(action: "team.member.role.changed", actor: "jane", group: lab, target: membership, version: "admin")])
         }
     }
 

@@ -49,3 +49,21 @@ variable "authorized_networks" {
     }
   ]
 }
+
+variable "identity_provider" {
+  description = "OpenID Connect identity provider for researcher sign-in, as described in TroveInfrastructure/README.md under Identity Provider. Null keeps local accounts. The identity-provider module validates it."
+  type = object({
+    alias             = string
+    display_name      = string
+    issuer            = string
+    authorization_url = string
+    token_url         = string
+    jwks_url          = string
+    user_info_url     = string
+    client_id         = string
+    scopes            = list(string)
+    identity_claim    = string
+    administrators    = list(string)
+  })
+  default = null
+}

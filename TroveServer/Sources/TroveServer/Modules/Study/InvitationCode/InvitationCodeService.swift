@@ -51,6 +51,7 @@ final class InvitationCodeService: Module, @unchecked Sendable {
 
         let generated = codes
         return try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             try await self.authorizationService.requireTeamRole(.researcher, in: study.$group.id, of: actor, on: transaction)
             return try await self.repository.create(generated, on: transaction)
         }
@@ -69,6 +70,7 @@ final class InvitationCodeService: Module, @unchecked Sendable {
         }
 
         try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             try await self.authorizationService.requireTeamRole(.researcher, in: study.$group.id, of: actor, on: transaction)
             try await self.repository.delete(code, on: transaction)
         }

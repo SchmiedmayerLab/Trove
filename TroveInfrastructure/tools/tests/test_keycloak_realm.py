@@ -42,7 +42,7 @@ class KeycloakRealmCheckTests(unittest.TestCase):
                         keycloak_realm.pinned_image(manifest, "quay.io/keycloak/keycloak")
 
     def test_provider_settings_change_only_the_endpoints_of_the_rendered_settings(self):
-        rendered = json.loads((ROOT / "terraform/aws-cluster/tests/identity-provider-settings.json").read_text())
+        rendered = json.loads((ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json").read_text())
         settings, provider = keycloak_realm.provider_settings("http://localhost:1", "http://upstream:8080")
         self.assertEqual({key: value for key, value in settings.items() if key != "IDENTITY_PROVIDERS"},
                          {key: value for key, value in rendered.items() if key != "IDENTITY_PROVIDERS"})

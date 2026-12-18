@@ -7,7 +7,7 @@
 Starts a Keycloak container for the Trove realms and a second one as the upstream
 identity provider, both at the image the deployment pins, and imports the realms of
 infrastructure/base/keycloak/realm with the pinned keycloak-config-cli. The identity
-provider settings are those that terraform/aws-cluster renders for its test values,
+provider settings are those that terraform/modules/identity-provider renders for its test values,
 with the endpoints of the upstream container. Fixture credentials only.
 """
 
@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REALMS = ROOT / "infrastructure/base/keycloak/realm"
 REALM_FILES = ("participant-realm.json", "researcher-realm.json")
 PARTICIPANT_REALM, RESEARCHER_REALM = "trove", "trove-researchers"
-SETTINGS = ROOT / "terraform/aws-cluster/tests/identity-provider-settings.json"
+SETTINGS = ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json"
 ADMIN = ("fixture-admin", "fixture-admin-password")
 CLIENT_SECRET = "fixture-upstream-client-secret"
 WEB_URL = "http://localhost:5173"
@@ -463,6 +463,8 @@ class Check:
             self.admin("authentication/required-actions/UPDATE_PASSWORD")["enabled"] is False, ""))
         self.attempt("the import disables the built-in verification action", lambda: (
             self.admin("authentication/required-actions/VERIFY_EMAIL")["enabled"] is False, ""))
+        self.attempt("account linking (idp_link) is disabled", lambda: (
+            self.admin("authentication/required-actions/idp_link")["enabled"] is False, ""))
         self.attempt("registration and password reset are refused, while the participant realm offers both", lambda: (
             not self.offers_form("registration", "kc-register-form")
             and not self.offers_form("reset-credentials", "kc-reset-password-form")
@@ -536,6 +538,29 @@ class Check:
                                 "family_name": "Example", "name": f"{ADMINISTRATOR.title()} Example"}, json.dumps(released)
         self.attempt("a researcher token carries the identity claim, the verified email address and the provider's names",
                      named_identity)
+
+        def first_sign_in_collides(username, email):
+            # A local account of the researcher realm with the same username or email address as the provider's account:
+            # the first sign-in fails in the researcher realm, after the provider's sign-in, and links nothing.
+            self.admin("users", "POST", {"username": username, "email": email, "emailVerified": True, "firstName": "Local",
+                                         "lastName": "Example", "enabled": True})
+            local_account = self.account(username)
+            try:
+                try:
+                    claims = self.provider_sign_in(OUTSIDER)
+                    return False, f"signed in as {claims.get('preferred_username')!r}"
+                except RuntimeError as error:
+                    detail = str(error)
+                links = self.admin(f"users/{local_account['id']}/federated-identity")
+                created = [user for user in self.admin(f"users?search={urllib.parse.quote(OUTSIDER)}") if user["id"] != local_account["id"]]
+                return (detail.startswith(f"No authorization code: {self.trove}/realms/{RESEARCHER_REALM}/")
+                        and links == [] and created == []), f"{len(links)} {len(created)} {detail[:300]}"
+            finally:
+                self.admin(f"users/{local_account['id']}", "DELETE")
+        self.attempt("a first sign-in fails and links nothing when a researcher account has the same email address",
+                     lambda: first_sign_in_collides("colliding-email", f"{OUTSIDER}@example.edu"))
+        self.attempt("a first sign-in fails and links nothing when a researcher account has the same username",
+                     lambda: first_sign_in_collides(OUTSIDER, "colliding-username@example.org"))
 
         def outsider():
             claims = self.provider_sign_in(OUTSIDER)
@@ -641,6 +666,50 @@ class Check:
             return (unchanged == 204 and changed == 400 and "username" in str(body)
                     and self.account(RENAMED.lower())["username"] == RENAMED.lower()), f"{unchanged} {changed} {str(body)[:300]}"
         self.attempt("the account API refuses a username change and accepts the unchanged account", username_change_refused)
+
+        def granted_role_removed():
+            # An operator grants the role in the console; the mapper removes it at the next sign-in through the provider.
+            account = self.account(OUTSIDER)
+            role = self.admin(f"roles/{PLATFORM_ADMIN_ROLE}")
+            self.admin(f"users/{account['id']}/role-mappings/realm", "POST", [role])
+            claims = self.provider_sign_in(OUTSIDER)
+            stored = [item["name"] for item in self.admin(f"users/{account['id']}/role-mappings/realm")]
+            return (PLATFORM_ADMIN_ROLE not in claims.get("roles", []) and PLATFORM_ADMIN_ROLE not in stored
+                    and api_claims(claims, "trove-web")), json.dumps({"token": claims.get("roles"), "stored": stored})
+        self.attempt(f"the next sign-in of an unlisted identity removes {PLATFORM_ADMIN_ROLE} that an operator granted",
+                     granted_role_removed)
+
+        def no_offline_tokens():
+            # A client without the offline_access scope either refuses the request as an invalid scope or issues an
+            # ordinary refresh token, which ends with the session.
+            details = {}
+            for client, redirect in {**RESEARCHER_CLIENTS, "argocd": WEB_URL + "/argo/auth/callback"}.items():
+                url, _ = Browser().follow(self.authorization(client, redirect, scope="openid offline_access")[0], until=redirect)
+                if url.startswith(redirect):
+                    details[client] = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("error", ["code"])[0]
+                    continue
+                tokens = self.sign_in(Browser(), client, redirect, ADMINISTRATOR, f"fixture-{ADMINISTRATOR}", at=self.upstream,
+                                      scope="openid offline_access")
+                refresh = tokens.get("refresh_token")
+                details[client] = token_claims(refresh).get("typ") if refresh else "no refresh token"
+            return all(result in ("invalid_scope", "Refresh", "no refresh token") for result in details.values()), json.dumps(details)
+        self.attempt("no researcher client issues an offline token", no_offline_tokens)
+
+        def email_change_refused():
+            # The provider owns the email address: the account API refuses a change by the account holder.
+            browser = Browser()
+            self.provider_sign_in(OUTSIDER, browser)
+            # The session continues for the account console, whose token the account API accepts.
+            console = f"{self.trove}/realms/{RESEARCHER_REALM}/account/"
+            token = self.sign_in(browser, "account-console", console, OUTSIDER, "")["access_token"]
+            status, representation = self.account_api(token)
+            if status != 200:
+                return False, f"{status} {str(representation)[:300]}"
+            unchanged, _ = self.account_api(token, representation)
+            changed, body = self.account_api(token, {**representation, "email": "someone-else@example.edu"})
+            return (unchanged == 204 and changed == 400 and "email" in str(body)
+                    and self.account(OUTSIDER)["email"] == f"{OUTSIDER}@example.edu"), f"{unchanged} {changed} {str(body)[:300]}"
+        self.attempt("the account API refuses an email change and accepts the unchanged account", email_change_refused)
 
         def provider_accounts_only():
             users = [user for user in self.admin("users") if not user["username"].startswith("service-account-")]

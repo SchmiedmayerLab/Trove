@@ -25,6 +25,7 @@ final class PublishedStudyService: Module, @unchecked Sendable {
     func publish(studyId: UUID, validationID: UUID, expectedRevision: UUID) async throws -> PublishedStudy {
         let access = try await authorizationService.delegation.prepare(.apply, operation: .publish)
         let (published, created) = try await repository.database.transaction { transaction -> (PublishedStudy, Bool) in
+            try await TeamRows.useReadCommitted(on: transaction)
             let study = try await self.studyRepository.lockStudy(id: studyId, on: transaction)
             let context = try await self.authorizationService.delegation.recheck(access, stage: .apply, study: study, on: transaction)
             guard let candidate = try await StudyPublicationCandidate.find(validationID, on: transaction),

@@ -2,9 +2,10 @@
 # SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 # SPDX-License-Identifier: MIT
 
-# Sign-in of researchers through an OpenID Connect identity provider. The site
-# values add this component to the AWS infrastructure and replace the settings
-# in settings.yaml (terraform/aws-cluster/identity-provider.tf).
+# Sign-in of researchers through an OpenID Connect identity provider. An
+# overlay adds this component and replaces the settings in settings.yaml with
+# those that terraform/modules/identity-provider renders; on AWS the site values
+# do both (README.md, Identity Provider).
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 resources:

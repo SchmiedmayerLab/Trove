@@ -59,7 +59,9 @@ struct CreateStudyGrants: AsyncMigration {
             CREATE UNIQUE INDEX study_grants_active ON study_grants (study_id, membership_id, kind) WHERE revoked_at IS NULL
             """)
             .run()
-        // A study has at most one principal investigator at a time.
+        // A study has at most one principal investigator at a time. An index cannot read the membership, so a writer that
+        // removes a membership revokes its grants in the same transaction; a grant of a removed membership then never
+        // holds this place.
         try await sql.raw("""
             CREATE UNIQUE INDEX study_grants_principal_investigator ON study_grants (study_id)
             WHERE kind = 'principal-investigator' AND revoked_at IS NULL

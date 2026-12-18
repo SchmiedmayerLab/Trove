@@ -51,7 +51,9 @@ class OpenTofuContractTests(unittest.TestCase):
         matrix = re.search(r"tofu-validate:.*?configuration: \[([^\]]+)\]", workflow, re.DOTALL)
         self.assertIsNotNone(matrix)
         validated = [item.strip() for item in matrix.group(1).split(",")]
-        self.assertEqual(validated, [directory.name for directory in configurations()])
+        # Shared modules are validated and tested too; they have no providers and so no lock.
+        modules = sorted(f"modules/{path.name}" for path in (TERRAFORM / "modules").iterdir() if list(path.glob("*.tf")))
+        self.assertEqual(validated, [directory.name for directory in configurations()] + modules)
         for directory in configurations():
             with self.subTest(configuration=directory.name):
                 self.assertTrue((directory / ".terraform.lock.hcl").is_file())
@@ -61,9 +63,9 @@ class OpenTofuContractTests(unittest.TestCase):
             source = (TERRAFORM / configuration / "secrets.tf").read_text()
             return set(re.findall(r'^    "([a-z-]+)",$', source, re.MULTILINE))
 
-        # Only the AWS identity provider component reads identity-provider-credentials.
-        self.assertEqual(len(names("gke")), 6)
-        self.assertEqual(names("aws"), names("gke") | {"identity-provider-credentials"})
+        # Both create the client secret of the identity provider, which only the identity-provider component reads.
+        self.assertEqual(len(names("gke")), 7)
+        self.assertEqual(names("aws"), names("gke"))
 
     def test_aws_configuration_avoids_what_the_account_denies_or_cannot_bound(self):
         source = "\n".join(path.read_text() for path in sorted((TERRAFORM / "aws").glob("*.tf")))
