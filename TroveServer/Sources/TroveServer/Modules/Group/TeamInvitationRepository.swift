@@ -65,14 +65,15 @@ enum TeamInvitationRepository {
         let expiresAt: Date
     }
 
-    /// The columns of an invitation with the database's time of the read, read once per statement, which decides its
-    /// state and the pending filter of a page.
+    /// The columns of an invitation with the database's time of the read, which decides its state and the pending filter
+    /// of a page. The time is a common table expression, so PostgreSQL reads the clock once per statement.
     private static func selection(_ sql: any SQLDatabase) -> SQLQueryString {
         """
+        WITH t AS (SELECT \(TeamRows.now(on: sql)) AS observed_at)
         SELECT t.observed_at, i.id, i.group_id, i.identity_kind, i.identity, i.role,
             i.created_by_issuer, i.created_by_subject, i.created_at, i.expires_at, i.revoked_at, i.accepted_at,
             p.display_name AS inviter_name, p.identity AS inviter_identity, p.email AS inviter_email
-        FROM (SELECT \(TeamRows.now(on: sql)) AS observed_at) t
+        FROM t
         CROSS JOIN team_invitations i
         LEFT JOIN researcher_identities p ON p.issuer = i.created_by_issuer AND p.subject = i.created_by_subject
         """

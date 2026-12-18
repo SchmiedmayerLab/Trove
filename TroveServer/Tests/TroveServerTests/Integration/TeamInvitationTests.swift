@@ -70,6 +70,14 @@ struct TeamInvitationTests {
             let all = try await Self.invitations(team, token: token, app: app, query: "?state=all").content
                 .decode(Components.Schemas.TeamInvitationPage.self)
             #expect(all.items.map(\.state) == [.revoked])
+            // An expired invitation is not pending, and the full list reports it as expired.
+            let past = Date().addingTimeInterval(-60)
+            let expired = try await TeamFixtures.invite("inviter", identity: "late@example.com", to: team, on: app.db, expiresAt: past)
+            let listed = try await Self.invitations(team, token: token, app: app).content.decode(Components.Schemas.TeamInvitationPage.self)
+            #expect(!listed.items.contains { $0.id.lowercased() == expired.uuidString.lowercased() })
+            let everything = try await Self.invitations(team, token: token, app: app, query: "?state=all").content
+                .decode(Components.Schemas.TeamInvitationPage.self)
+            #expect(everything.items.first { $0.id.lowercased() == expired.uuidString.lowercased() }?.state == .expired)
             // After the revocation the identity can be invited again.
             #expect(try await Self.invite("jane@example.com", to: team, token: token, app: app).status == .created)
             #expect(try await TeamFixtures.auditRows(on: app.db).map(\.action) == [

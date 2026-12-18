@@ -263,12 +263,15 @@ struct TeamInvitationAcceptanceTests {
         }
     }
 
-    @Test(arguments: ["Ra\u{200D}m", "\u{200F}Dana", "A\u{061C}B"])
+    @Test(arguments: ["Ra\u{200D}m", "\u{200F}Dana", "A\u{061C}B", "\u{200E}Dana", "\u{182A}\u{180E}\u{1820}"])
     func namesKeepTheirJoinersAndDirectionMarks(name: String) {
         #expect(GroupService.isRecordableName(name))
     }
 
-    @Test(arguments: ["Jane\u{2066}X", "Ja\u{200B}ne", "\u{FEFF}Jane", "Ja\u{2060}ne", "Jane\u{2028}Doe", "Jane\u{00AD}", "Jane\u{E0041}"])
+    @Test(arguments: [
+        "Jane\u{2066}X", "Ja\u{200B}ne", "\u{FEFF}Jane", "Ja\u{2060}ne", "Jane\u{2028}Doe", "Jane\u{00AD}", "Jane\u{E0041}",
+        "Jane\u{E000}"
+    ] + [0xFDD0, 0x10FFFF].compactMap { Unicode.Scalar($0).map { "Jane" + String($0) } })
     func namesWithHiddenCharactersAreNotRecorded(name: String) {
         #expect(!GroupService.isRecordableName(name))
     }

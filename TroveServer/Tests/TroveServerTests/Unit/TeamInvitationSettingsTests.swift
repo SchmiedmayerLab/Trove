@@ -23,6 +23,7 @@ struct TeamInvitationSettingsTests {
         #expect(try TeamInvitationSettings.configured(environment: ["KEYCLOAK_IDENTITY_CLAIM": ""]).kind == .email)
         // The researcher realm takes the username from the identity provider, such as a Stanford SUNet ID.
         #expect(try TeamInvitationSettings.configured(environment: ["KEYCLOAK_IDENTITY_CLAIM": "preferred_username"]).kind == .account)
+        #expect(try TeamInvitationSettings.configured(environment: ["KEYCLOAK_IDENTITY_CLAIM": "upn"]).kind == .account)
     }
 
     @Test(arguments: [

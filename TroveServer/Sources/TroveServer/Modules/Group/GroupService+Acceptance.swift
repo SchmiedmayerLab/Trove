@@ -17,12 +17,13 @@ extension GroupService {
     /// joiner, the left-to-right, right-to-left and Arabic letter marks, and the Mongolian vowel separator.
     private static let nameFormatScalars: Set<Unicode.Scalar> = ["\u{200C}", "\u{200D}", "\u{200E}", "\u{200F}", "\u{061C}", "\u{180E}"]
 
-    /// Whether a name is recorded: it has no control character or line or paragraph separator, and no format character
-    /// other than those names need, so no character reorders or hides part of it.
+    /// Whether a name is recorded: it has no control character, line or paragraph separator, unassigned or private-use
+    /// scalar, and no format character other than those names need, so no character reorders or hides part of it.
     static func isRecordableName(_ name: String) -> Bool {
         !name.unicodeScalars.contains { scalar in
             switch scalar.properties.generalCategory {
-            case .control, .lineSeparator, .paragraphSeparator: true
+            // Unassigned scalars include format characters newer than the runtime's Unicode tables.
+            case .control, .lineSeparator, .paragraphSeparator, .unassigned, .privateUse, .surrogate: true
             case .format: !nameFormatScalars.contains(scalar)
             default: false
             }
