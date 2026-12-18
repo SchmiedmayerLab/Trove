@@ -117,4 +117,32 @@ struct TeamInvitationConcurrencyTests {
             #expect(try await TeamAuthority.role(of: .init(issuer: TestApp.researcherIssuer, subject: "jane"), in: team, on: app.db) == .researcher)
         }
     }
+
+    @Test
+    func aDraftDeletionWaitingForTheTeamLockSeesADemotion() async throws {
+        try await TeamFixtures.withApp(repeatableReadDefault: true) { app in
+            try await TeamFixtures.assign(["/Lab/admin"], to: "administrator")
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: team)
+            let (id, revision) = (try study.requireId(), study.draftRevision)
+            let studies = app.grove[StudyService.self]
+            let (waiting, blocked) = try await app.db.transaction { held -> (Task<Int, Never>, Bool) in
+                guard let sql = held as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+                try await sql.raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").run()
+                guard try await TeamRows.lock(team, on: held) != nil else { throw ServerError.unexpectedError }
+                try await TeamFixtures.changeRole(in: team, to: .researcher, on: held, of: "administrator")
+                let waiting = Task {
+                    await Shared.status {
+                        try await AuthContext.$current.withValue(TeamFixtures.context("administrator")) {
+                            try await studies.deleteStudy(id: id, expectedRevision: revision)
+                        }
+                    }
+                }
+                return (waiting, try await Shared.blocksAnotherTransaction(on: sql))
+            }
+            #expect(blocked, "The deletion waits for the team lock")
+            #expect(await waiting.value == 403)
+            #expect(try await Study.find(id, on: app.db) != nil)
+        }
+    }
 }

@@ -84,9 +84,9 @@ extension GroupService {
         guard (1...100).contains(limit) else { throw ServerError.badRequest("Invalid invitation page size") }
         let rows = try await repository.database.transaction { transaction in
             _ = try await self.authorizationService.authorizeTeamAdministration(access, on: transaction, lock: false)
-            return try await TeamInvitationRepository.page(
-                group: groupID, pendingAt: all ? nil : Date(), before: before, limit: limit, on: transaction
-            )
+            guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+            let pendingAt = all ? nil : try await TeamRows.currentTime(on: sql)
+            return try await TeamInvitationRepository.page(group: groupID, pendingAt: pendingAt, before: before, limit: limit, on: transaction)
         }
         let invitations = Array(rows.prefix(limit))
         return (invitations, rows.count > limit ? invitations.last?.id : nil)
@@ -145,8 +145,10 @@ extension GroupService {
                 throw ServerError.notFound(resource: "Team invitation", identifier: invitationID.uuidString)
             }
             guard invitation.acceptedAt == nil else { throw ServerError.conflict("The invitation was accepted; remove the member instead") }
-            // A retry returns the original revocation; an expired invitation stays expired.
-            guard invitation.revokedAt == nil, invitation.state(at: Date()) == .pending else {
+            // A retry returns the original revocation; an expired invitation stays expired. The expiry is compared with
+            // the database clock, like the acceptance compares it.
+            guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+            guard invitation.revokedAt == nil, try await invitation.state(at: TeamRows.currentTime(on: sql)) == .pending else {
                 return invitation
             }
             let revoked = try await TeamInvitationRepository.revoke(invitation, by: administration.actor.actor, on: transaction)

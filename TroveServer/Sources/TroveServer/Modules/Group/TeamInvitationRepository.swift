@@ -122,14 +122,16 @@ enum TeamInvitationRepository {
             .map(record)
     }
 
-    /// The IDs and teams of the invitations for the identity that are pending at `now`, without locks.
+    /// The IDs and teams of up to 100 invitations for the identity that are pending at `now` and that another person
+    /// created, without locks.
     static func pendingForIdentity(
-        _ identity: String, kind: TeamInvitationSettings.Kind, at now: Date, on database: any Database
+        _ identity: String, kind: TeamInvitationSettings.Kind, excludingCreator creator: AuditActor, at now: Date, on database: any Database
     ) async throws -> [(id: UUID, group: UUID)] {
         try await sqlDatabase(database).raw("""
             SELECT id, group_id FROM team_invitations
             WHERE identity_kind = \(bind: kind.rawValue) AND identity = \(bind: identity)
                 AND revoked_at IS NULL AND accepted_at IS NULL AND expires_at > \(bind: now)
+                AND NOT (created_by_issuer = \(bind: creator.issuer) AND created_by_subject = \(bind: creator.subject))
             ORDER BY group_id, created_at, id LIMIT 100
             """)
             .all()

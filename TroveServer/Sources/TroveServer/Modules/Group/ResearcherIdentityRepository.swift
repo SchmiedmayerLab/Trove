@@ -27,7 +27,7 @@ enum ResearcherIdentityRepository {
     /// Records the caller, or refreshes the row of an earlier sign-in. The time comes from the database's clock.
     static func record(_ actor: AuditActor, as person: Person, kind: TeamInvitationSettings.Kind, on database: any Database) async throws {
         let sql = try sqlDatabase(database)
-        let now = TeamRows.now(on: sql)
+        let now = try await TeamRows.currentTime(on: sql)
         let identity = person.identity
         let email = person.email.flatMap { (1...254).contains($0.utf8.count) ? $0 : nil }
         let name = person.displayName.flatMap { (1...255).contains($0.utf8.count) ? $0 : nil }
@@ -37,7 +37,7 @@ enum ResearcherIdentityRepository {
         try await sql.raw("""
             INSERT INTO researcher_identities (issuer, subject, identity_kind, identity, email, display_name, first_seen_at, last_seen_at)
             VALUES (\(bind: actor.issuer), \(bind: actor.subject), \(bind: kind.rawValue), \(bind: identity), \(bind: email), \(bind: name),
-                \(now), \(now))
+                \(bind: now), \(bind: now))
             ON CONFLICT (issuer, subject) DO UPDATE SET identity_kind = excluded.identity_kind, identity = excluded.identity,
                 email = excluded.email, display_name = excluded.display_name, last_seen_at = \(latest)
             """)

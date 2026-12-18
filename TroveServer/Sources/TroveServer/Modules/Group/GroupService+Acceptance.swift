@@ -79,7 +79,7 @@ extension GroupService {
         }
         let actor = context.auditContext.actor
         let database = repository.database
-        let pending = try await TeamInvitationRepository.pendingForIdentity(identity, kind: kind, at: Date(), on: database)
+        let pending = try await TeamInvitationRepository.pendingForIdentity(identity, kind: kind, excludingCreator: actor, at: Date(), on: database)
         if !pending.isEmpty {
             // A membership is granted only to an account that exists and is enabled.
             let authority = try await authorizationService.grantorAuthority.fetch(actor)
@@ -96,10 +96,10 @@ extension GroupService {
                 let invitations = pending.filter { $0.group == group }.map(\.id)
                 accepted += try await Self.accept(invitations, in: group, for: context, on: transaction)
             }
-            // Only a verified email address and a name without control characters are recorded.
+            // Only a verified email address and a name without control or format characters are recorded.
             let email = context.person.emailVerified ? TeamInvitationSettings.normalized(context.email, kind: .email) : nil
             let name = context.person.displayName.flatMap { name in
-                name.unicodeScalars.contains { $0.properties.generalCategory == .control } ? nil : name
+                name.unicodeScalars.contains { [.control, .format].contains($0.properties.generalCategory) } ? nil : name
             }
             let person = ResearcherIdentityRepository.Person(displayName: name, identity: identity, email: email)
             try await ResearcherIdentityRepository.record(actor, as: person, kind: kind, on: transaction)

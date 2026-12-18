@@ -231,4 +231,25 @@ struct TeamInvitationAcceptanceTests {
             #expect(try row.decode(column: "display_name", as: String?.self) == nil)
         }
     }
+
+    @Test
+    func aDisabledAccountAcceptsNothingAndAnExpiredInvitationStaysExpired() async throws {
+        try await TeamFixtures.withApp(teamInvitations: TeamInvitationTests.emailDomains) { app in
+            let administrator = try await TeamFixtures.token("administrator", groups: ["/Lab/admin"])
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            _ = try await Self.invite("disabled@example.com", role: .researcher, to: team, by: administrator, app: app)
+            let disabled = try await TeamFixtures.token(TeamFixtures.disabledAccount, email: "disabled@example.com", person: Self.verified)
+            let refused = try await app.sendRequest(.POST, "\(apiBasePath)/team-invitations/accept") { $0.bearerAuth(disabled) }
+            #expect(refused.status == .forbidden)
+            let account = AuditActor(issuer: TestApp.researcherIssuer, subject: TeamFixtures.disabledAccount)
+            #expect(try await TeamAuthority.isMember(account, on: app.db) == false)
+            let expired = try await TeamFixtures.invite(
+                "inviter", identity: "late@example.com", to: team, on: app.db, expiresAt: Date().addingTimeInterval(-60)
+            )
+            let response = try await TeamInvitationTests.revoke(expired.uuidString, in: team, token: administrator, app: app)
+            let invitation = try response.content.decode(Components.Schemas.TeamInvitation.self)
+            #expect(invitation.state == .expired && invitation.revokedAt == nil)
+            #expect(try await TeamFixtures.auditRows(on: app.db).map(\.action) == ["team.invitation.created"])
+        }
+    }
 }

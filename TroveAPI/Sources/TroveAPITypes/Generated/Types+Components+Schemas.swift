@@ -7211,6 +7211,8 @@ extension Components {
                 public var invitationId: Swift.String
                 /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance/AcceptedPayload/groupId`.
                 public var groupId: Swift.String
+                /// The caller's role in the team after the acceptance, which can be higher than the invited role.
+                ///
                 /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance/AcceptedPayload/role`.
                 public var role: Components.Schemas.TeamRole
                 /// Creates a new `AcceptedPayloadPayload`.
@@ -7218,7 +7220,7 @@ extension Components {
                 /// - Parameters:
                 ///   - invitationId:
                 ///   - groupId:
-                ///   - role:
+                ///   - role: The caller's role in the team after the acceptance, which can be higher than the invited role.
                 public init(
                     invitationId: Swift.String,
                     groupId: Swift.String,

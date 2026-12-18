@@ -15,7 +15,8 @@ import Vapor
 ///
 /// A deployment whose researchers sign in through an identity provider sets `KEYCLOAK_IDENTITY_CLAIM` to the claim of
 /// researcher tokens that holds the account name; invitations then name account names. The claim must come from the
-/// identity provider and must not be editable by the account holder, so standard and user-editable claims are refused. Without it, invitations name
+/// identity provider and must not be editable by the account holder, so registered, standard and user-editable claims
+/// are refused. It is a top-level claim of letters, digits, `_` and `-`. Without it, invitations name
 /// email addresses, which match only a token whose `email_verified` claim is true. `TEAM_INVITATION_DOMAINS` lists the
 /// domains that an invited value with `@` may name; without it, such a value must be the identity of a person who has
 /// signed in before.
@@ -27,8 +28,14 @@ final class TeamInvitationSettings: Module, Sendable {
 
     /// Claims that the token or the account holder controls, which never name the account.
     static let reservedClaims: Set<String> = [
-        "iss", "sub", "aud", "exp", "nbf", "iat", "jti", "typ", "azp", "sid", "acr", "scope", "session_state", "nonce",
-        "email", "email_verified", "name", "given_name", "family_name", "middle_name", "nickname", "preferred_username",
+        // Registered and protocol claims.
+        "iss", "sub", "aud", "exp", "nbf", "iat", "jti", "typ", "azp", "sid", "acr", "amr", "auth_time", "scope", "nonce",
+        "at_hash", "c_hash", "cnf", "session_state", "client_id", "allowed-origins", "realm_access", "resource_access",
+        // Standard profile claims, which the account holder can edit or which the realm derives from the username.
+        "email", "email_verified", "name", "given_name", "family_name", "middle_name", "nickname", "preferred_username", "upn",
+        "profile", "picture", "website", "gender", "birthdate", "zoneinfo", "locale", "phone_number", "phone_number_verified",
+        "address", "updated_at",
+        // Claims that Trove reads for other purposes.
         "roles", "groups", "identity_provider"
     ]
 
@@ -102,7 +109,7 @@ final class TeamInvitationSettings: Module, Sendable {
 
     private static func isClaimNameByte(_ byte: UInt8) -> Bool {
         isLowercaseAlphanumeric(byte) || (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte)
-            || [UInt8(ascii: "_"), UInt8(ascii: "-"), UInt8(ascii: ".")].contains(byte)
+            || [UInt8(ascii: "_"), UInt8(ascii: "-")].contains(byte)
     }
 
     /// A lowercase ASCII domain of labels of letters, digits and inner hyphens, with at least two labels.
