@@ -58,22 +58,18 @@ export const ComponentsCardRowLabel = ({
           />
         </FeaturedIconContainer>
       </div>
-      <StudyEditOnly
-        denied={<span className="min-w-0 truncate">{label.text}</span>}
+      <Link
+        to="/$group/$study/configuration/components/$componentType/$component"
+        params={{
+          group,
+          study,
+          componentType,
+          component: componentId,
+        }}
+        className="focus-ring hover:text-text decoration-text-tertiary min-w-0 truncate rounded-sm underline-offset-2 hover:underline"
       >
-        <Link
-          to="/$group/$study/configuration/components/$componentType/$component"
-          params={{
-            group,
-            study,
-            componentType,
-            component: componentId,
-          }}
-          className="focus-ring hover:text-text decoration-text-tertiary min-w-0 truncate rounded-sm underline-offset-2 hover:underline"
-        >
-          {label.text}
-        </Link>
-      </StudyEditOnly>
+        {label.text}
+      </Link>
     </div>
   );
 };

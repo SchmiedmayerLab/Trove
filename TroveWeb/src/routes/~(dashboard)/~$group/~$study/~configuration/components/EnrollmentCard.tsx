@@ -14,6 +14,7 @@ import { StudyEditOnly } from "@/components/interfaces/StudyEditAccess/StudyEdit
 import { EditButtonLink } from "@/components/ui/EditButton";
 import type { StudyResponse } from "@/lib/api/generated/types.gen";
 import { invitationCodeListQueryOptions } from "@/lib/queries/invitationCode";
+import { useStudyEditAccess } from "@/lib/studyEditAccess";
 import { enrollmentPeriodSummary } from "../lib/enrollmentPeriod";
 
 const enrollmentModeLabel: Record<
@@ -40,9 +41,11 @@ export const EnrollmentCard = ({ study, isLoading }: EnrollmentCardProps) => {
   });
   const requiresCodes =
     study?.enrollmentConditions === "requiresInvitationCode";
+  // Invitation codes need edit access; without it the summary leaves them out.
+  const editAccess = useStudyEditAccess(params.group, params.study);
   const { data: codes } = useQuery({
     ...invitationCodeListQueryOptions({ studyId: params.study }),
-    enabled: requiresCodes,
+    enabled: requiresCodes && editAccess === true,
   });
 
   return (

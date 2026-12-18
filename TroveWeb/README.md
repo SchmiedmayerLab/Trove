@@ -212,5 +212,6 @@ audit access needs the `audit-reader` or `principal-investigator` grant or the
 administrator role in the study's team; editing and publishing the study, its
 invitation codes and its language approvals need the `study-editor` or
 `principal-investigator` grant or the administrator role; the enrollment list needs a
-data grant. The dashboard hides the edit forms, the edit links and the publish button
-from a caller without edit access to the study.
+data grant. For a caller without edit access to the study, the dashboard shows the edit
+pages read-only and hides the edit links, component actions, invitation codes and the
+publish button.

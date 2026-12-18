@@ -9,7 +9,10 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useHotkeys } from "react-hotkeys-hook";
 import { NavigationBlocker } from "@/components/interfaces/NavigationBlocker";
-import { StudyEditForm } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
+import {
+  StudyEditableView,
+  StudyEditOnly,
+} from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { SaveButton } from "@/components/ui/SaveButton";
 import { useUpdateStudyMutation } from "@/lib/queries/study";
 import { EnrollmentForm } from "./components/EnrollmentForm";
@@ -75,7 +78,11 @@ const EnrollmentRouteComponent = () => {
     >
       <div className="flex max-w-7xl flex-col gap-8 p-6">
         <EnrollmentForm form={form} onSubmit={handleSubmit} />
-        {requiresCodes && <InvitationCodesCard studyId={params.study} />}
+        {requiresCodes && (
+          <StudyEditOnly>
+            <InvitationCodesCard studyId={params.study} />
+          </StudyEditOnly>
+        )}
       </div>
       <NavigationBlocker shouldBlock={form.formState.isDirty} />
     </EnrollmentLayout>
@@ -86,8 +93,8 @@ export const Route = createFileRoute(
   "/(dashboard)/$group/$study/configuration/enrollment",
 )({
   component: () => (
-    <StudyEditForm>
+    <StudyEditableView>
       <EnrollmentRouteComponent />
-    </StudyEditForm>
+    </StudyEditableView>
   ),
 });

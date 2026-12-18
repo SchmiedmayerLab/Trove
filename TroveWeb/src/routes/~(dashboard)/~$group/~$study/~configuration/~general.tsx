@@ -15,7 +15,7 @@ import { useEffect, useState } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { NavigationBlocker } from "@/components/interfaces/NavigationBlocker";
 import { PhonePreview } from "@/components/interfaces/PhonePreview";
-import { StudyEditForm } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
+import { StudyEditableView } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { Card } from "@/components/ui/Card";
 import { SaveButton } from "@/components/ui/SaveButton";
 import type {
@@ -211,8 +211,8 @@ export const Route = createFileRoute(
       { language: search.language }
     : {},
   component: () => (
-    <StudyEditForm>
+    <StudyEditableView>
       <GeneralRouteComponent />
-    </StudyEditForm>
+    </StudyEditableView>
   ),
 });
