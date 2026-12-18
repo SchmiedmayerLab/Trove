@@ -34,11 +34,12 @@ const RootComponent = () => {
       <GroveProvider router={routerProps} colorScheme="system">
         {/* The colour-scheme tokens live on the provider's element, which sits inside body,
             so the app paints its own background rather than inheriting body's light default. */}
+        {/* The bottom padding keeps the end of every page above the fixed preview notice. */}
         <div
           data-testid="app-surface"
-          className="bg-bg text-text grid min-h-svh grid-rows-[1fr_auto]"
+          className="bg-bg text-text grid min-h-svh grid-rows-[1fr] pb-(--development-preview-height,0px)"
         >
-          {/* First in reading order; its grid row keeps it at the bottom of the page. */}
+          {/* First in reading order; it is fixed to the bottom edge of the viewport. */}
           <DevelopmentPreviewNotice enabled={isDevelopmentPreview} />
           <Outlet />
         </div>

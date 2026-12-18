@@ -80,6 +80,40 @@ test.describe("development preview", () => {
     );
   });
 
+  test("stays at the bottom edge above the end of a long page", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await enablePreview(page);
+    const notice = await open(page);
+    await page.evaluate(() => {
+      const surface = document.querySelector('[data-testid="app-surface"]');
+      const end = document.createElement("p");
+      end.id = "page-end";
+      end.textContent = "End of the page";
+      end.style.paddingTop = "3000px";
+      surface?.append(end);
+      window.scrollTo(0, document.documentElement.scrollHeight);
+    });
+    await expect(notice).toBeInViewport({ ratio: 1 });
+    const layout = await page.evaluate(() => {
+      const end = document.getElementById("page-end")?.getBoundingClientRect();
+      const notice = document
+        .querySelector('[data-testid="development-preview"]')
+        ?.getBoundingClientRect();
+      if (!end || !notice) throw new Error("layout not found");
+      return {
+        endBottom: end.bottom,
+        noticeTop: notice.top,
+        noticeBottom: notice.bottom,
+        viewportHeight: window.innerHeight,
+      };
+    });
+    // The notice sits on the bottom edge, and the surface keeps the last content above it.
+    expect(layout.noticeBottom).toBeCloseTo(layout.viewportHeight, 0);
+    expect(layout.endBottom).toBeLessThanOrEqual(layout.noticeTop);
+  });
+
   test("stays in view in right-to-left layout", async ({ page }) => {
     await enablePreview(page);
     const notice = await open(page);
