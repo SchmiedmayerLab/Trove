@@ -20,6 +20,13 @@
   "roles": {
     "realm": [
       {
+        "name": "default-roles-trove-researchers",
+        "description": "Composite role for default realm roles",
+        "composite": true,
+        "composites": { "client": { "account": ["view-profile", "manage-account"] } },
+        "clientRole": false
+      },
+      {
         "name": "trove-researcher",
         "description": "Researchers authorized to manage studies",
         "clientRole": false
@@ -35,6 +42,13 @@
         "clientRole": false
       }
     ]
+  },
+  "defaultRole": {
+    "name": "default-roles-trove-researchers",
+    "description": "Composite role for default realm roles",
+    "composite": true,
+    "composites": { "client": { "account": ["view-profile", "manage-account"] } },
+    "clientRole": false
   },
   "clientScopes": [
     {

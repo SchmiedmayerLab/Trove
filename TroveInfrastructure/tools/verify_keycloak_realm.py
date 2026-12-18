@@ -421,6 +421,19 @@ class Check:
         self.attempt("an existing session of a local account continues after the provider is configured",
                      local_session_continues)
 
+        def legacy_link_refused():
+            # The client-initiated link endpoint, older than the idp_link action, links nothing for a local session.
+            tokens = self.sign_in(local_session, "trove-web", WEB_REDIRECT, *local)
+            session = token_claims(tokens["access_token"])["sid"]
+            nonce = secrets.token_urlsafe(16)
+            digest = hashlib.sha256((nonce + session + "trove-web" + alias).encode()).digest()
+            query = urllib.parse.urlencode({"client_id": "trove-web", "redirect_uri": WEB_REDIRECT, "nonce": nonce,
+                                            "hash": base64.urlsafe_b64encode(digest).rstrip(b"=").decode()})
+            url, _ = local_session.follow(f"{self.trove}/realms/{RESEARCHER_REALM}/broker/{alias}/link?{query}", until=self.upstream)
+            user, = self.admin(f"users?username={urllib.parse.quote(local[0])}&exact=true")
+            return (not url.startswith(self.upstream) and self.admin(f"users/{user['id']}/federated-identity") == []), url.split("?")[0]
+        self.attempt("the client-initiated link endpoint links no local account to the provider", legacy_link_refused)
+
         def deleting_the_account_ends_its_session():
             user, = self.admin(f"users?username={urllib.parse.quote(local[0])}&exact=true")
             self.admin(f"users/{user['id']}", "DELETE")
@@ -518,16 +531,25 @@ class Check:
             # A client without the offline_access scope either refuses the request as an invalid scope or issues an
             # ordinary refresh token, which ends with the session.
             details = {}
-            for client, redirect in {**RESEARCHER_CLIENTS, "argocd": WEB_URL + "/argo/auth/callback"}.items():
+            # Keycloak creates the account console itself, with the offline_access scope.
+            clients = {**RESEARCHER_CLIENTS, "argocd": WEB_URL + "/argo/auth/callback",
+                       "account-console": f"{self.trove}/realms/{RESEARCHER_REALM}/account/"}
+            for client, redirect in clients.items():
                 url, _ = Browser().follow(self.authorization(client, redirect, scope="openid offline_access")[0], until=redirect)
                 if url.startswith(redirect):
                     details[client] = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("error", ["code"])[0]
                     continue
-                tokens = self.sign_in(Browser(), client, redirect, ADMINISTRATOR, f"fixture-{ADMINISTRATOR}", at=self.upstream,
-                                      scope="openid offline_access")
+                try:
+                    tokens = self.sign_in(Browser(), client, redirect, ADMINISTRATOR, f"fixture-{ADMINISTRATOR}", at=self.upstream,
+                                          scope="openid offline_access")
+                except urllib.error.HTTPError as error:
+                    body = error.read().decode(errors="replace")
+                    details[client] = "not allowed" if error.code == 400 and "offline" in body.lower() else f"HTTP {error.code}"
+                    continue
                 refresh = tokens.get("refresh_token")
                 details[client] = token_claims(refresh).get("typ") if refresh else "no refresh token"
-            return all(result in ("invalid_scope", "Refresh", "no refresh token") for result in details.values()), json.dumps(details)
+            # Without the offline_access role, a client with the scope refuses the code exchange or omits the offline token.
+            return all(result in ("invalid_scope", "Refresh", "no refresh token", "not allowed") for result in details.values()), json.dumps(details)
         self.attempt("no researcher client issues an offline token", no_offline_tokens)
 
         def email_change_refused():
