@@ -139,7 +139,8 @@ class CIPathTests(unittest.TestCase):
         self.assertTrue(" ".join(jobs["coverage"]["if"].split()).startswith("always() && !inputs.revision && "))
         self.assertEqual(jobs["native-line-coverage"]["needs"], ["ios", "ios-ui"])
         gate = next(step for step in jobs["verification"]["steps"] if step.get("uses", "").startswith("actions/checkout@"))
-        self.assertNotIn("with", gate)
+        # The gate checks out the workflow revision, without a ref and without keeping the token.
+        self.assertEqual(gate.get("with"), {"persist-credentials": False})
 
         stack = yaml.safe_load((workflows / "dev-stack.yml").read_text())["jobs"]["smoke-test"]
         self.assertEqual(stack["env"]["SOURCE_REVISION"], "${{ inputs.revision || github.sha }}")
