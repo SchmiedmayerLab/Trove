@@ -101,6 +101,7 @@ final class ProviderRegistrationService: Module, Sendable {
     func registrations(studyID: UUID) async throws -> [Available] {
         let access = try await authorization.delegation.prepare(.disclosure, operation: .edit)
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let study = try await self.studies.lockStudy(id: studyID, on: transaction)
             let context = try await self.authorization.delegation.recheck(access, stage: .disclosure, study: study, on: transaction)
             let rows = try await ProviderSQL.sql(transaction)

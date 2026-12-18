@@ -215,7 +215,7 @@
         "$(env:WEB_URL)/argo/auth/login"
       ],
       "defaultClientScopes": ["web-origins", "acr", "profile", "email", "groups"],
-      "optionalClientScopes": ["address", "microprofile-jwt", "offline_access", "phone"]
+      "optionalClientScopes": ["address", "microprofile-jwt", "phone"]
     },
     {
       "clientId": "trove-web",
@@ -229,7 +229,7 @@
       "webOrigins": ["$(env:WEB_URL)"],
       "protocol": "openid-connect",
       "defaultClientScopes": ["web-origins", "acr", "profile", "email", "trove-identity", "trove-api"],
-      "optionalClientScopes": ["address", "microprofile-jwt", "offline_access", "phone"],
+      "optionalClientScopes": ["address", "microprofile-jwt", "phone"],
       "protocolMappers": [
         {
           "name": "realm roles -> roles",
@@ -258,7 +258,7 @@
       "directAccessGrantsEnabled": false,
       "protocol": "openid-connect",
       "defaultClientScopes": ["web-origins", "acr", "profile", "email", "trove-identity", "kc-admin-api"],
-      "optionalClientScopes": ["address", "microprofile-jwt", "offline_access", "phone"]
+      "optionalClientScopes": ["address", "microprofile-jwt", "phone"]
     }
   ],
   "requiredActions": [
@@ -269,6 +269,13 @@
       "enabled": $(env:RESEARCHER_UPDATE_PASSWORD:-true),
       "defaultAction": false,
       "priority": 30
+    },
+    {
+      "alias": "idp_link",
+      "name": "Linking Identity Provider",
+      "providerId": "idp_link",
+      "enabled": false,
+      "defaultAction": false
     }
   ],
   "authenticationFlows": $(env:AUTHENTICATION_FLOWS:-[]),
@@ -281,7 +288,7 @@
         "providerId": "declarative-user-profile",
         "config": {
           "kc.user.profile.config": [
-            "{\"attributes\":[{\"name\":\"username\",\"displayName\":\"${username}\",\"validations\":{\"length\":{\"min\":3,\"max\":255},\"username-prohibited-characters\":{},\"up-username-not-idn-homograph\":{}},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]}},{\"name\":\"email\",\"displayName\":\"${email}\",\"validations\":{\"email\":{},\"length\":{\"max\":255}},\"required\":{\"roles\":[\"user\"]},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]}}],\"unmanagedAttributePolicy\":\"ADMIN_VIEW\"}"
+            "{\"attributes\":[{\"name\":\"username\",\"displayName\":\"${username}\",\"validations\":{\"length\":{\"min\":3,\"max\":255},\"username-prohibited-characters\":{},\"up-username-not-idn-homograph\":{}},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]}},{\"name\":\"email\",\"displayName\":\"${email}\",\"validations\":{\"email\":{},\"length\":{\"max\":255}},\"required\":{\"roles\":[\"user\"]},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\"]}}],\"unmanagedAttributePolicy\":\"ADMIN_VIEW\"}"
           ]
         }
       }

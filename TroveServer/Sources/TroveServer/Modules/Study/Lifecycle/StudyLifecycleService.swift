@@ -57,6 +57,7 @@ extension StudyService {
         }
         let access = try await authorizationService.delegation.prepare(.apply, operation: .publish)
         return try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let study = try await Study.find(studyID, on: transaction) else {
                 throw ServerError.notFound(resource: "Study", identifier: studyID.uuidString)
             }
@@ -94,6 +95,7 @@ extension StudyService {
         guard (1...100).contains(limit) else { throw ServerError.badRequest("Invalid lifecycle page size") }
         let access = try await authorizationService.delegation.prepare(.disclosure, operation: .inspect)
         return try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let study = try await Study.find(studyID, on: transaction) else {
                 throw ServerError.notFound(resource: "Study", identifier: studyID.uuidString)
             }
