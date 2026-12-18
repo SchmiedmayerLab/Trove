@@ -97,9 +97,10 @@ A manual run of Build and Test with a full commit SHA as `revision` verifies tha
 commit on GitHub-hosted runners, for example one on a feature branch of this
 repository, and with `publish` set publishes it as a development candidate under the
 same tags. The publication job runs the scripts of the workflow's own revision,
-verifies the tested archives and pushes them; it never checks out the requested
-commit. The requested commit's code runs in the jobs that scan and package its
-images, so their results are only as trustworthy as that commit. These jobs also
+verifies the tested archives, scans the loaded images again and pushes them; it never
+checks out the requested commit. The requested commit's code runs in the jobs that
+build, scan and package its images, so the publication job does not rely on their
+scan result. These jobs also
 share the default branch's cache scope before approval; the publication job uses no
 cache.
 

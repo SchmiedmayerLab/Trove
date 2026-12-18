@@ -55,13 +55,15 @@ final class TroveUITests: XCTestCase {
         // Return submits the web form without relying on a button that the software keyboard can obscure.
         passwordField.typeText("password123\n") // Local development realm fixture; not a production credential.
 
-        // A fresh simulator can pause the authentication callback to offer password storage.
-        let savePassword = authenticationSession.alerts["Save Password?"]
-        if savePassword.waitForExistence(timeout: 5) {
-            savePassword.buttons["Not Now"].tap()
-        }
-
+        // A fresh simulator can offer password storage after the form is sent. The offer can dismiss itself, or XCTest's
+        // interruption handling dismisses it, so it is declined only while it still blocks the authentication callback.
         let studies = app.navigationBars["Studies"]
+        if !studies.waitForExistence(timeout: 10) {
+            let notNow = authenticationSession.alerts["Save Password?"].buttons["Not Now"]
+            if notNow.exists, notNow.isHittable {
+                notNow.tap()
+            }
+        }
         XCTAssertTrue(studies.waitForExistence(timeout: 30), "The app did not reach the study list after sign-in.")
         return app
     }
