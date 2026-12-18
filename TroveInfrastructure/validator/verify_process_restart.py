@@ -356,8 +356,8 @@ class Checkpoint:
         existing = {user["username"] for realm in (researchers, participants) for user in realm["users"]}
         require(len(set(participant_usernames)) == len(participant_usernames)
                 and not (existing | {"audit-reader@example.com"}).intersection(participant_usernames), "Duplicate synthetic participant")
-        # Only this owned verification realm receives a dedicated reader; `prepare_studies` grants it audit access.
-        # The repository's ordinary administrator fixture remains without audit access.
+        # Only this owned verification realm receives a dedicated reader; `prepare_studies` grants it audit access to
+        # one study. The team administrator reads every study's audit record without a grant.
         require("audit-reader@example.com" not in existing, "Duplicate synthetic audit reader")
         reader = copy.deepcopy(next(user for user in researchers["users"] if user["username"] == "leland@example.com"))
         reader.pop("id", None)
@@ -633,9 +633,9 @@ class Checkpoint:
             require(actual == PDF, "Retained consent PDF changed across process restart")
         restored_audit = self.check_study_audit(studies, researcher, participant)
         require(prior_audit.issubset(restored_audit), "Scoped audit history did not survive backend replacement")
-        self.summary["studyAuditReader"] = {"explicitCapabilityRequired": True, "administratorDenied": True,
+        self.summary["studyAuditReader"] = {"memberWithoutGrantDenied": True, "administratorReads": True,
             "participantDenied": True, "foreignCursorDenied": True, "retainedAcrossRestart": len(prior_audit),
-            "scopedDisclosureIntents": 2}
+            "scopedDisclosureIntents": 4}
         self.summary["participantIdentityRecovery"] = {
             "sameSyntheticRecordAcrossInstallationsAndRestart": True, "independentInstallationRevocation": True,
             "recoveryResponsesNotCacheable": True, "keyringRetainedOutsideEvidence": True,
@@ -676,12 +676,15 @@ class Checkpoint:
     def check_study_audit(self, studies, researcher, participant):
         study, other = (str(uuid.UUID(value)) for value in studies)
         path = f"/studies/{study}/audit-events?limit=100"
-        for token in (researcher, participant):
-            request(self.api + path, token=token, expected=403)
+        reader = self.token("audit-reader@example.com")
+        request(self.api + path, token=participant, expected=403)
+        # A member without a grant on the study is refused; the team administrator reads it without one.
+        request(self.api + f"/studies/{other}/audit-events?limit=1", token=reader, expected=403)
+        administrator = self.api_json(path, researcher)
+        require(str(uuid.UUID(administrator["studyId"])) == study, "Administrator audit page has the wrong study")
         expected = self.sql(f"""SELECT a.id FROM audit_events a JOIN studies s ON s.id=a.study_id AND s.group_id=a.group_id
             WHERE a.scope_kind='study' AND a.study_id='{study}' ORDER BY a.occurred_at DESC, a.id DESC LIMIT 100;""").splitlines()
         require(bool(expected) and len(expected) < 100, "Unexpected synthetic audit fixture size")
-        reader = self.token("audit-reader@example.com")
         page = self.api_json(path, reader)
         require(str(uuid.UUID(page["studyId"])) == study and page.get("nextBefore") is None,
                 "Audit page has the wrong study or unexpected truncation")
