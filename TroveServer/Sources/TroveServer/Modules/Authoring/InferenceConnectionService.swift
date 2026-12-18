@@ -165,7 +165,8 @@ struct InferenceConnectionService: Sendable {
     ) async throws -> InferenceConnectionAccess {
         let access = try await authorization.prepareInferenceConnectionAccess(permission, groupID: groupID)
         _ = try await database.transaction { transaction in
-            try await authorization.authorizeInferenceConnection(access, permission: permission, groupID: groupID, on: transaction)
+            try await TeamRows.useReadCommitted(on: transaction)
+            return try await authorization.authorizeInferenceConnection(access, permission: permission, groupID: groupID, on: transaction)
         }
         return access
     }
@@ -175,6 +176,7 @@ struct InferenceConnectionService: Sendable {
         let label = try Self.normalizedLabel(label)
         let access = try await authorization.prepareInferenceConnectionAccess(.manageCredentials, groupID: groupID)
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let actor = try await authorizeCredentialMaintenance(
                 access, groupID: groupID, routeID: routeID, defaultGrant: defaultGrant, on: transaction
             )
@@ -201,6 +203,7 @@ struct InferenceConnectionService: Sendable {
     func rotate(groupID: UUID, connectionID: UUID, credential: Data) async throws -> UUID {
         let access = try await authorization.prepareInferenceConnectionAccess(.manageCredentials, groupID: groupID)
         let connection = try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
             _ = try await authorization.authorizeInferenceConnection(access, permission: .manageCredentials, groupID: groupID, on: transaction)
             let connection = try await sql.raw("""
@@ -238,6 +241,7 @@ struct InferenceConnectionService: Sendable {
     func disable(groupID: UUID, connectionID: UUID) async throws {
         let access = try await authorizedGroupAccess(.manageCredentials, groupID: groupID)
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
             _ = try await Self.lockConnection(groupID: groupID, connectionID: connectionID, on: sql)
             let current = try await authorization.refreshInferenceConnectionAccess(access)
@@ -369,6 +373,7 @@ extension InferenceConnectionService {
         let principalScope = try Self.encodePrincipalScope(request.allowedActors)
         let approvalID = UUID()
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
             let connection = try await Self.lockConnection(groupID: groupID, connectionID: connectionID, on: sql)
             try await InferenceRouteRegistration.lock(connection.routeID, on: transaction)
@@ -406,6 +411,7 @@ extension InferenceConnectionService {
     func revokePolicy(groupID: UUID, connectionID: UUID, approvalID: UUID) async throws {
         let access = try await authorizedGroupAccess(.approvePolicy, groupID: groupID)
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
             _ = try await Self.lockConnection(groupID: groupID, connectionID: connectionID, on: sql)
             let current = try await authorization.refreshInferenceConnectionAccess(access)

@@ -14,9 +14,17 @@ import SQLKit
 /// Reads the team roles and study grants that Trove stores for a researcher.
 /// Checks that guard an effect read on the transaction of that effect.
 enum TeamAuthority {
+    /// The SQL database of a read. A read on an effect's PostgreSQL transaction requires read committed, so that a
+    /// removal, demotion or revocation that committed while the transaction waited for a lock is seen.
+    private static func sqlDatabase(_ database: any Database) async throws -> any SQLDatabase {
+        guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        try await TeamRows.requireReadCommittedRecheck(on: database)
+        return sql
+    }
+
     /// The roles of the researcher's active memberships, keyed by team ID.
     static func roles(of member: AuditActor, on database: any Database) async throws -> [UUID: AuthContext.GroupRole] {
-        guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        let sql = try await sqlDatabase(database)
         let rows = try await sql.raw("""
             SELECT group_id, role FROM team_memberships
             WHERE member_issuer = \(bind: member.issuer) AND member_subject = \(bind: member.subject) AND removed_at IS NULL
@@ -34,7 +42,7 @@ enum TeamAuthority {
 
     /// Whether the researcher has an active membership in any team.
     static func isMember(_ member: AuditActor, on database: any Database) async throws -> Bool {
-        guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        let sql = try await sqlDatabase(database)
         let membership = try await sql.raw("""
             SELECT 1 AS member FROM team_memberships
             WHERE member_issuer = \(bind: member.issuer) AND member_subject = \(bind: member.subject) AND removed_at IS NULL
@@ -55,7 +63,7 @@ enum TeamAuthority {
         in group: UUID,
         on database: any Database
     ) async throws -> (role: AuthContext.GroupRole, since: Date)? {
-        guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        let sql = try await sqlDatabase(database)
         let row = try await sql.raw("""
             SELECT role, created_at FROM team_memberships
             WHERE group_id = \(bind: group) AND member_issuer = \(bind: member.issuer) AND member_subject = \(bind: member.subject)
@@ -78,7 +86,7 @@ enum TeamAuthority {
         study: UUID?,
         on database: any Database
     ) async throws -> [UUID: Set<AuthContext.StudyGrant>] {
-        guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        let sql = try await sqlDatabase(database)
         let studyFilter: SQLQueryString = study.map { "AND g.study_id = \(bind: $0)" } ?? ""
         let rows = try await sql.raw("""
             SELECT g.study_id, g.kind FROM study_grants g

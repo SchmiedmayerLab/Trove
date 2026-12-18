@@ -125,6 +125,7 @@ extension InferenceConnectionService {
         try Task.checkCancellation()
         let access = try await authorization.prepareInferenceConnectionAccess(.checkConnection, groupID: groupID)
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
             let connection = try await Self.lockConnection(groupID: groupID, connectionID: connectionID, on: sql)
             try await InferenceRouteRegistration.lock(connection.routeID, on: transaction)
@@ -153,7 +154,8 @@ extension InferenceConnectionService {
         guard !database.inTransaction else { throw Failure.unavailable }
         let access = try await authorizedGroupAccess(.checkConnection, groupID: groupID)
         let intent = try await database.transaction { transaction in
-            try await reserveCheck(groupID: groupID, connectionID: connectionID, access: access, on: transaction)
+            try await TeamRows.useReadCommitted(on: transaction)
+            return try await reserveCheck(groupID: groupID, connectionID: connectionID, access: access, on: transaction)
         }
         let evidence = await runCheck(intent, groupID: groupID, connectionID: connectionID)
         switch evidence {
