@@ -175,7 +175,7 @@ struct StudyExportBrowserDownloadTests {
         return try await FrozenTaskExportTests.execute(path, app: app, bearer: owner)
     }
 
-    private static func mint(
+    static func mint(
         on app: Application, export: FrozenTaskExportTests.Export, owner: String?, second: Bool = false, mismatched: Bool = false
     ) async throws -> TestingHTTPResponse {
         let base = export.path + "/browser-downloads"

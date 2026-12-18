@@ -125,10 +125,33 @@ struct StudyAccessGrantTests {
     }
 
     @Test
+    func thePrincipalInvestigatorRevokesEveryKindItGrants() async throws {
+        try await TeamFixtures.withApp { app in
+            let investigator = try await TeamFixtures.token("investigator", groups: ["/Lab/researcher", "/Lab/principal-investigator"])
+            try await TeamFixtures.assign(["/Lab/researcher"], to: "member")
+            let lab = try await Self.lab(on: app)
+            let member = try await TeamFixtures.membership(of: "member", in: lab.id, on: app.db)
+            for kind in [Components.Schemas.StudyGrant.dataReader, .dataExporter, .auditReader] {
+                let granted = try await Self.grant(kind, to: member, study: lab.study, token: investigator, app: app)
+                #expect(granted.status == .created)
+                let id = try granted.content.decode(Components.Schemas.StudyAccessGrant.self).id
+                #expect(try await Self.revoke(id, study: lab.study, token: investigator, app: app).status == .ok)
+            }
+            let events = try await TeamFixtures.studyAuditRows(on: app.db)
+            #expect(events.map(\.action) == Array(repeating: ["study.access.granted", "study.access.revoked"], count: 3).flatMap(\.self))
+            #expect(events.map(\.version) == ["data-reader", "data-reader", "data-exporter", "data-exporter", "audit-reader", "audit-reader"])
+            #expect(try await TeamAuthority.studyGrants(
+                of: .init(issuer: TestApp.researcherIssuer, subject: "member"), group: lab.id, study: lab.study, on: app.db
+            )[lab.study] == nil)
+        }
+    }
+
+    @Test
     func othersGrantAndReadNothing() async throws {
         try await TeamFixtures.withApp { app in
             let tokens = [
                 try await TeamFixtures.token("member", groups: ["/Lab/researcher", "/Lab/data-reader", "/Lab/audit-reader"]),
+                try await TeamFixtures.token("exporter", groups: ["/Lab/researcher", "/Lab/data-exporter"]),
                 try await TeamFixtures.token("other-administrator", groups: ["/Other/admin"]),
                 // The platform administrator role grants no study access.
                 try await TeamFixtures.platformToken()
@@ -144,7 +167,7 @@ struct StudyAccessGrantTests {
             }
             #expect(try await Self.list(study: UUID(), token: tokens[0], app: app).status == .notFound)
             #expect(try await TeamFixtures.studyAuditRows(on: app.db).isEmpty)
-            #expect(try await StudyAccessRepository.active(study: lab.study, on: app.db).count == 2)
+            #expect(try await StudyAccessRepository.active(study: lab.study, on: app.db).count == 3)
         }
     }
 
