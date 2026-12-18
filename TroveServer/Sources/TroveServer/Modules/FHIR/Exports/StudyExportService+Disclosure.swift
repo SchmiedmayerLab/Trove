@@ -63,12 +63,11 @@ extension StudyService {
         studyID: UUID,
         id: UUID,
         part: String?,
-        readCommitted: Bool = false,
         commit: (@Sendable (AuthorizedExport) async throws -> Void)? = nil,
         read: @escaping @Sendable (AuthorizedExport) async throws -> Value
     ) async throws -> Value {
         try await exportTransaction(
-            studyID: studyID, checkLiveBeforeRead: true, readCommitted: readCommitted || commit != nil
+            studyID: studyID, checkLiveBeforeRead: true
         ) { actor, database, sql, _ in
             let job = try await self.loadExport(studyID: studyID, id: id, actor: actor, on: database, sql: sql)
             let value = try await read(job)
@@ -90,7 +89,7 @@ extension StudyService {
     ) async throws -> (body: HTTPBody, authorizeSegment: @Sendable () async throws -> Void) {
         let actor = try AuthContext.checkIsResearcher()
         // Early authorization reads precede the owner locks. Recheck the committed state after taking those locks.
-        return try await withStudyExport(studyID: studyID, id: id, part: "download", readCommitted: true) { job in
+        return try await withStudyExport(studyID: studyID, id: id, part: "download") { job in
             let descriptor = try await job.archiveDescriptor()
             guard expectedDescriptor.map({ $0 == descriptor }) ?? true else { throw ServerError.forbidden }
             return try await self.authorizedArchiveDownload(descriptor, job: job, actor: actor)

@@ -284,6 +284,12 @@ class DeploymentContractTests(unittest.TestCase):
                 profile, = researcher["components"]["org.keycloak.userprofile.UserProfileProvider"]
                 attributes = {item["name"]: item for item in json.loads(profile["config"]["kc.user.profile.config"][0])["attributes"]}
                 self.assertEqual(attributes["email"]["permissions"]["edit"], ["admin"])
+                # The default role gives no account the offline_access role, so no client of the realm, also none that
+                # Keycloak creates itself, issues an offline token.
+                self.assertEqual(researcher["defaultRole"]["name"], "default-roles-trove-researchers")
+                self.assertNotIn("offline_access", json.dumps(researcher["defaultRole"]))
+                default_role, = [role for role in researcher["roles"]["realm"] if role["name"] == researcher["defaultRole"]["name"]]
+                self.assertEqual(default_role["composites"], researcher["defaultRole"]["composites"])
                 # No researcher client can request an offline token, which would outlive the realm's session limit.
                 self.assertFalse([client["clientId"] for client in researcher["clients"]
                                   if "offline_access" in client.get("defaultClientScopes", []) + client.get("optionalClientScopes", [])])
