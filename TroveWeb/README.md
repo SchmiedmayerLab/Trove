@@ -207,5 +207,6 @@ credentials and UI access are closed even if navigation fails. This does not
 claim that the identity provider completed logout while it was unreachable.
 
 The dashboard takes the caller's group role from the group response. The server
-authorizes every protected operation, including audit access,
-which it grants to `audit-reader`, `principal-investigator` and the team administrator.
+authorizes every protected operation, including audit access, which needs the
+`audit-reader` or `principal-investigator` grant or the administrator role in the
+study's team.

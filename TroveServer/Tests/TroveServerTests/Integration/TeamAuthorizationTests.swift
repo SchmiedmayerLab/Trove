@@ -139,7 +139,7 @@ struct TeamAuthorizationTests {
             }
             #expect(try await Self.get("/studies/\(foreign)/audit-events", token, on: app).status == .forbidden)
 
-            // The check reads the role on the transaction it is given, so a demotion that committed first is seen.
+            // The check reads the role on the database it is given, here a transaction, and sees a committed demotion.
             let authorization = app.grove[AuthorizationService.self]
             let actor = AuditActor(issuer: TestApp.researcherIssuer, subject: TeamFixtures.researcherSubject)
             let study = try #require(try await Study.find(first, on: app.db))

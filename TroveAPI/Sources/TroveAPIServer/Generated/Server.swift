@@ -4786,6 +4786,8 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
     }
     /// Create a one-use browser archive grant
     ///
+    /// Requires the caller's data-exporter or principal-investigator grant on the study, checked again before the final archive bytes are released.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/post(createStudyExportBrowserDownload)`.
     func createStudyExportBrowserDownload(

@@ -240,6 +240,8 @@ public protocol APIProtocol: Sendable {
     func closeStudyExportBrowserDownloadSession(_ input: Operations.CloseStudyExportBrowserDownloadSession.Input) async throws -> Operations.CloseStudyExportBrowserDownloadSession.Output
     /// Create a one-use browser archive grant
     ///
+    /// Requires the caller's data-exporter or principal-investigator grant on the study, checked again before the final archive bytes are released.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/post(createStudyExportBrowserDownload)`.
     func createStudyExportBrowserDownload(_ input: Operations.CreateStudyExportBrowserDownload.Input) async throws -> Operations.CreateStudyExportBrowserDownload.Output
@@ -1486,6 +1488,8 @@ extension APIProtocol {
         try await closeStudyExportBrowserDownloadSession(Operations.CloseStudyExportBrowserDownloadSession.Input(headers: headers))
     }
     /// Create a one-use browser archive grant
+    ///
+    /// Requires the caller's data-exporter or principal-investigator grant on the study, checked again before the final archive bytes are released.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/post(createStudyExportBrowserDownload)`.
