@@ -15,7 +15,9 @@ final class EnrollmentService: Module, @unchecked Sendable {
     @Dependency(AuthorizationService.self) var authorizationService
 
     func listEnrollments(studyId: UUID) async throws -> [Enrollment] {
-        try await authorizationService.checkResearcherHasStudyAccess(studyId, role: .researcher)
+        let actor = try AuthContext.checkIsResearcher()
+        // The list names the study's participants, so it is collected data.
+        try await authorizationService.checkResearcherHasStudyDataAccess(studyId, actor: actor, on: repository.database)
         return try await repository.listByStudyId(studyId)
     }
 }

@@ -117,6 +117,7 @@ struct StudyParticipantTaskStatusTests {
             try await TaskClock.$now.withValue({ cutoff.addingTimeInterval(30) }) {
                 let before = try await Self.taskStatus(studyID: fixture.study, on: app)
                 #expect(before.missed == 1 && before.excused == 0)
+                _ = try await Fixture.editor()
                 try await AuthContext.$current.withValue(StudyParticipantStatusTests.reader) {
                     _ = try await app.grove[ConsentService.self].excuseTask(studyID: fixture.study, task: missed.id, tag: "\"\(missed.version)\"")
                 }

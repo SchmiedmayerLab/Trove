@@ -51,7 +51,7 @@ final class StudyBundleService: Module, @unchecked Sendable {
         guard revision > 0 else {
             throw ServerError.badRequest("Study revision must be positive")
         }
-        try await authorizationService.checkResearcherHasStudyAccess(studyId, role: .researcher)
+        try await authorizationService.checkResearcherHasStudyEditAccess(studyId)
         guard let study = try await studyRepository.findWithComponentsAndSchedules(id: studyId) else {
             throw ServerError.notFound(resource: "Study", identifier: studyId.uuidString)
         }

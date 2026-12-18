@@ -155,9 +155,10 @@ struct DelegationStorageTests {
         )
     }
 
-    /// A researcher of the test team, stored with the given role.
+    /// An administrator of the test team, or a researcher of it with the study-editor grant on its studies.
     private func context(subject: String, admin: Bool, on database: any Database) async throws -> AuthContext {
-        try await TeamFixtures.grant([admin ? "/Test Group/admin" : "/Test Group/researcher"], on: database, to: subject)
+        let paths = admin ? ["/Test Group/admin"] : ["/Test Group/researcher", "/Test Group/study-editor"]
+        try await TeamFixtures.grant(paths, on: database, to: subject)
         return .init(
             issuer: TestApp.researcherIssuer,
             subject: subject,

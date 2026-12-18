@@ -238,13 +238,19 @@ struct PublicationReadinessTests {
         }
     }
 
-    @Test
-    func researchersWithoutAdministratorAuthorityCannotApprove() async throws {
+    /// Approving needs the study-editor or principal-investigator grant, or the administrator role in the study's team.
+    @Test(arguments: [
+        (["/Test Group/researcher"], HTTPStatus.forbidden),
+        (["/Test Group/researcher", "/Test Group/data-exporter"], HTTPStatus.forbidden),
+        (["/Test Group/researcher", "/Test Group/study-editor"], HTTPStatus.created),
+        (["/Test Group/researcher", "/Test Group/principal-investigator"], HTTPStatus.created)
+    ])
+    func approvingNeedsEditAuthority(groups: [String], expected: HTTPStatus) async throws {
         let authority = GrantorAuthorityProvider { actor in
             .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [])
         }
         try await TestApp.withApp(
-            token: .researcher(groups: ["/Test Group/researcher"]), validator: QuestionnaireWorkerReply.validator(), grantorAuthority: authority
+            token: .researcher(groups: groups), validator: QuestionnaireWorkerReply.validator(), grantorAuthority: authority
         ) { app, token in
             let group = try await GroupFixtures.createGroup(on: app.db)
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
@@ -256,8 +262,8 @@ struct PublicationReadinessTests {
             let response = try await app.approveLanguage(
                 study.requireId(), component.requireId(), sha256: digest, language: "en-US", token: token
             )
-            #expect(response.status == .forbidden)
-            #expect(try await QuestionnaireLanguageApproval.query(on: app.db).count() == 0)
+            #expect(response.status == expected)
+            #expect(try await QuestionnaireLanguageApproval.query(on: app.db).count() == (expected == .created ? 1 : 0))
         }
     }
 }

@@ -14,11 +14,11 @@ import VaporTesting
 
 struct PublicationAuthorityTests {
     enum Authority: CaseIterable, Sendable {
-        case allowed, disabled, membershipRemoved, adminRemoved, wrongSubject, unavailable
+        case allowed, editor, investigator, disabled, membershipRemoved, adminRemoved, dataExporter, wrongSubject, unavailable
     }
 
     @Test(arguments: Authority.allCases)
-    func publicationRequiresCurrentAdministratorAuthority(authority: Authority) async throws {
+    func publicationRequiresCurrentEditAuthority(authority: Authority) async throws {
         let app = try await TestApp.makeApplication()
         do {
             let provider = authority == .unavailable ? GrantorAuthorityProvider.unavailable : .init { actor in
@@ -31,13 +31,17 @@ struct PublicationAuthorityTests {
             _ = try await TestApp.configureTesting(app, grantorAuthority: provider)
             let group = try await GroupFixtures.createGroup(on: app.db)
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
-            // Publication needs the administrator role that Trove stores for the publishing researcher.
-            switch authority {
-            case .membershipRemoved: break
-            case .adminRemoved: try await TeamFixtures.grant(["/Test Group/researcher"], on: app.db, to: "publishing-researcher")
-            default: try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "publishing-researcher")
+            // Publication needs the administrator role or an editing grant that Trove stores for the publishing researcher.
+            let groups: [String] = switch authority {
+            case .membershipRemoved: []
+            case .adminRemoved: ["/Test Group/researcher"]
+            case .editor: ["/Test Group/researcher", "/Test Group/study-editor"]
+            case .investigator: ["/Test Group/researcher", "/Test Group/principal-investigator"]
+            case .dataExporter: ["/Test Group/researcher", "/Test Group/data-exporter"]
+            default: ["/Test Group/admin"]
             }
-            if authority == .allowed {
+            try await TeamFixtures.grant(groups, on: app.db, to: "publishing-researcher")
+            if [.allowed, .editor, .investigator].contains(authority) {
                 try await authorizePublication(app: app, studyID: study.requireId())
             } else {
                 await #expect {

@@ -220,9 +220,9 @@ struct StudyLifecycleTests {
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 try await Self.expectClosedForParticipant(assignment, enrollment: enrollment, on: app)
             }
-            let reader = try await Fixture.reader()
+            let editor = try await Fixture.editor()
             let excusal = try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(assignment.study)/tasks/\(assignment.task.id)/excusal") {
-                $0.bearerAuth(reader)
+                $0.bearerAuth(editor)
                 $0.headers.replaceOrAdd(name: "If-Match", value: "\"\(assignment.task.version)\"")
             }
             #expect(excusal.status == .conflict)

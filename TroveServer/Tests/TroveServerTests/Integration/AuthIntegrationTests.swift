@@ -94,7 +94,7 @@ struct AuthIntegrationTests {
         let endpoints = Self.allEndpoints(.dummy)
         for index in endpoints.indices where endpoints[index].requiresAuthenticationOnly
             || endpoints[index].requiresGroupAccess && endpoints[index].minRole <= .researcher {
-            guard !endpoints[index].requiresDataReader, !endpoints[index].requiresExporter else { continue }
+            guard !endpoints[index].requiresDataReader, !endpoints[index].requiresExporter, !endpoints[index].requiresTaskExcusal else { continue }
             try await withFixtures(token: .researcher(groups: ["/Test Group/researcher"])) { app, token, endpoints in
                 let endpoint = endpoints[index]
                 try await self.expectStatus(endpoint.successStatus, for: endpoint, token: token, on: app)
@@ -282,6 +282,7 @@ extension AuthIntegrationTests {
         (["/Test Group/researcher", "/Test Group/principal-investigator"], HTTPStatus.ok),
         (["/Test Group/researcher", "/Test Group/data-reader"], HTTPStatus.forbidden),
         (["/Test Group/researcher", "/Test Group/data-exporter"], HTTPStatus.forbidden),
+        (["/Test Group/researcher", "/Test Group/study-editor"], HTTPStatus.forbidden),
         (["/Test Group/audit-reader", "/Test Group/researcher", "/Test Group/admin"], HTTPStatus.ok)
     ])
     func auditRecordNeedsAnAuditGrantOrTeamAdministration(groups: [String], expected: HTTPStatus) async throws {
@@ -299,6 +300,7 @@ extension AuthIntegrationTests {
         (["/Test Group/data-reader"], HTTPStatus.forbidden),
         (["/Test Group/researcher", "/Test Group/audit-reader"], HTTPStatus.forbidden),
         (["/Test Group/admin", "/Test Group/audit-reader"], HTTPStatus.forbidden),
+        (["/Test Group/researcher", "/Test Group/study-editor"], HTTPStatus.forbidden),
         (["/Test Group/admin", "/Test Group/data-reader"], HTTPStatus.ok),
         (["/Test Group/researcher", "/Test Group/data-reader"], HTTPStatus.ok),
         (["/Test Group/researcher", "/Test Group/data-exporter"], HTTPStatus.ok),
@@ -319,6 +321,7 @@ extension AuthIntegrationTests {
         (["/Test Group/researcher", "/Test Group/data-reader"], HTTPStatus.forbidden),
         (["/Test Group/researcher", "/Test Group/audit-reader"], HTTPStatus.forbidden),
         (["/Test Group/admin", "/Test Group/data-reader", "/Test Group/audit-reader"], HTTPStatus.forbidden),
+        (["/Test Group/researcher", "/Test Group/study-editor"], HTTPStatus.forbidden),
         (["/Test Group/data-exporter"], HTTPStatus.forbidden),
         // Grants without a membership in the team grant nothing.
         (["/Test Group/data-reader", "/Test Group/principal-investigator"], HTTPStatus.forbidden),
@@ -329,6 +332,60 @@ extension AuthIntegrationTests {
     func exportsNeedTheExporterOrInvestigatorGrant(groups: [String], expected: HTTPStatus) async throws {
         try await withFixtures(token: .researcher(groups: groups)) { app, token, endpoints in
             for endpoint in endpoints where endpoint.requiresExporter {
+                try await self.expectStatus(expected == .ok ? endpoint.successStatus : expected, for: endpoint, token: token, on: app)
+            }
+        }
+    }
+
+    /// Editing, validating and publishing the study definition and managing its invitation codes: `study-editor`,
+    /// `principal-investigator` or the administrator role in the study's team, which `adminAllowedActions` covers.
+    @Test(arguments: [
+        ["/Test Group/researcher", "/Test Group/study-editor"],
+        ["/Test Group/researcher", "/Test Group/principal-investigator"]
+    ])
+    func studyEditingAllowsTheEditorAndInvestigatorGrants(groups: [String]) async throws {
+        let endpoints = Self.allEndpoints(.dummy)
+        for index in endpoints.indices where endpoints[index].requiresStudyEditing {
+            try await withFixtures(token: .researcher(groups: groups), preparePublication: true) { app, token, endpoints in
+                let endpoint = endpoints[index]
+                try await self.expectStatus(endpoint.successStatus, for: endpoint, token: token, on: app)
+            }
+        }
+    }
+
+    /// Team members without an editing grant read the study definition but do not change it.
+    @Test(arguments: [
+        ["/Test Group/researcher"],
+        ["/Test Group/researcher", "/Test Group/data-reader"],
+        ["/Test Group/researcher", "/Test Group/data-exporter"],
+        ["/Test Group/researcher", "/Test Group/audit-reader"],
+        // Grants without a membership in the team grant nothing.
+        ["/Test Group/study-editor"]
+    ])
+    func studyEditingNeedsAnEditGrantOrTeamAdministration(groups: [String]) async throws {
+        try await withFixtures(token: .researcher(groups: groups)) { app, token, endpoints in
+            for endpoint in endpoints where endpoint.requiresStudyEditing {
+                try await self.expectStatus(.forbidden, for: endpoint, token: token, on: app)
+            }
+        }
+    }
+
+    /// Task excusal: `study-editor` or `principal-investigator`; no team role and no data grant.
+    @Test(arguments: [
+        (["/Test Group/admin"], HTTPStatus.forbidden),
+        (["/Test Group/researcher"], HTTPStatus.forbidden),
+        (["/Test Group/researcher", "/Test Group/data-reader"], HTTPStatus.forbidden),
+        (["/Test Group/researcher", "/Test Group/data-exporter"], HTTPStatus.forbidden),
+        (["/Test Group/researcher", "/Test Group/audit-reader"], HTTPStatus.forbidden),
+        (["/Test Group/admin", "/Test Group/data-exporter"], HTTPStatus.forbidden),
+        (["/Test Group/study-editor"], HTTPStatus.forbidden),
+        (["/Test Group/researcher", "/Test Group/study-editor"], HTTPStatus.ok),
+        (["/Test Group/researcher", "/Test Group/principal-investigator"], HTTPStatus.ok),
+        (["/Test Group/admin", "/Test Group/study-editor"], HTTPStatus.ok)
+    ])
+    func taskExcusalNeedsTheEditorOrInvestigatorGrant(groups: [String], expected: HTTPStatus) async throws {
+        try await withFixtures(token: .researcher(groups: groups)) { app, token, endpoints in
+            for endpoint in endpoints where endpoint.requiresTaskExcusal {
                 try await self.expectStatus(expected == .ok ? endpoint.successStatus : expected, for: endpoint, token: token, on: app)
             }
         }

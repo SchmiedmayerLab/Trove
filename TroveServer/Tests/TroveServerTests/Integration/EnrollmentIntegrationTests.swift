@@ -15,9 +15,12 @@ import VaporTesting
 
 @Suite(.serialized)
 struct EnrollmentIntegrationTests {
+    /// The enrollment list names the study's participants and needs a data grant.
+    private static let reader = TestApp.Token.researcher(groups: ["/Test Group/researcher", "/Test Group/data-reader"])
+
     @Test
     func listEnrollmentsEmpty() async throws {
-        try await TestApp.withApp { app, token in
+        try await TestApp.withApp(token: Self.reader) { app, token in
             let group = try await GroupFixtures.createGroup(on: app.db)
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
             let studyId = try study.requireId()
@@ -35,7 +38,7 @@ struct EnrollmentIntegrationTests {
 
     @Test
     func listEnrollmentsReturnsAll() async throws {
-        try await TestApp.withApp { app, token in
+        try await TestApp.withApp(token: Self.reader) { app, token in
             let group = try await GroupFixtures.createGroup(on: app.db)
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
             let studyId = try study.requireId()

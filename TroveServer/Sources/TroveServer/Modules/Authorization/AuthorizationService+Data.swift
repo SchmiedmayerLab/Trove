@@ -27,7 +27,8 @@ extension AuthorizationService {
 
     /// Recheck the exact locked study snapshot on the disclosure transaction. Inspecting collected data requires the
     /// study's data-reader, data-exporter or principal-investigator grant; downloading a recording passes
-    /// `AuthContext.StudyGrant.dataExport`. No team role implies either.
+    /// `AuthContext.StudyGrant.dataExport` and excusing a task `AuthContext.StudyGrant.studyEditing`. No team role implies
+    /// any of them.
     func checkResearcherHasStudyDataAccess(
         _ study: Study,
         actor: AuthContext,

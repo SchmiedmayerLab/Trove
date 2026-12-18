@@ -72,9 +72,11 @@ final class DelegationService: Module, @unchecked Sendable {
         }
     }
 
+    /// The grantor revokes its own delegation, also after losing edit access; an administrator of the study's team
+    /// revokes every delegation.
     func revoke(studyID: UUID, delegationID: UUID) async throws -> DelegationGrant {
         let context = try AuthContext.checkIsResearcher()
-        let access = try await authorizationService.delegation.prepare(.apply, operation: .edit)
+        let access = try await authorizationService.delegation.prepare(.apply, operation: .inspect)
         return try await studyRepository.database.transaction { transaction in
             let study = try await self.studyRepository.lockStudy(id: studyID, on: transaction)
             let audit = try await self.authorizationService.delegation.recheck(access, stage: .apply, study: study, on: transaction)

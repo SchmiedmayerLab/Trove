@@ -97,9 +97,10 @@ final class ProviderRegistrationService: Module, Sendable {
         return available
     }
 
-    /// Authoring capabilities require edit authority but do not change the draft revision or disclose connected accounts.
+    /// Every member of the study's team reads the authoring capabilities with the draft. They do not change the draft
+    /// revision or disclose connected accounts.
     func registrations(studyID: UUID) async throws -> [Available] {
-        let access = try await authorization.delegation.prepare(.disclosure, operation: .edit)
+        let access = try await authorization.delegation.prepare(.disclosure, operation: .inspect)
         return try await database.transaction { transaction in
             let study = try await self.studies.lockStudy(id: studyID, on: transaction)
             let context = try await self.authorization.delegation.recheck(access, stage: .disclosure, study: study, on: transaction)
