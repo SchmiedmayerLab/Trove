@@ -95,6 +95,17 @@ struct TeamSettingsTests {
         }
     }
 
+    /// A body without a name and an icon is refused only after the authorization.
+    @Test
+    func anEmptyBodyIsRefusedAfterTheAuthorization() async throws {
+        try await TeamFixtures.withApp { app in
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            let stranger = try await TeamFixtures.token("stranger", groups: [])
+            #expect(try await Self.update(team, .init(), token: stranger, app: app).status == .forbidden)
+            #expect(try await Self.update(team, .init(), token: try await TeamFixtures.platformToken(), app: app).status == .badRequest)
+        }
+    }
+
     @Test
     func platformAdministratorsRenameTeamsAndChangeIcons() async throws {
         try await TeamFixtures.withApp { app in
