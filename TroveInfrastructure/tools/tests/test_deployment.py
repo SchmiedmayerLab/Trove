@@ -1321,6 +1321,28 @@ class DeploymentContractTests(unittest.TestCase):
         templates = {name: json.dumps(deployment["spec"]["template"], sort_keys=True) for name, (_, deployment) in rendered.items()}
         self.assertEqual(len(set(templates.values())), len(templates))
 
+    def test_gke_overlay_takes_the_identity_provider_as_the_readme_describes(self):
+        # README.md, Identity Provider: add the component to infrastructure/prod and patch its ConfigMap with the
+        # module's settings; terraform/gke creates the secret.
+        with tempfile.TemporaryDirectory() as directory:
+            tree = copy_tree(directory)
+            overlay = tree / "infrastructure/prod/kustomization.yaml"
+            kustomization = yaml.safe_load(overlay.read_text())
+            kustomization["components"] = [*kustomization.get("components", []), "../components/identity-provider"]
+            patch = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "keycloak-identity-provider", "namespace": "trove"},
+                     "data": IDENTITY_PROVIDER_SETTINGS}
+            kustomization["patches"] = [*kustomization.get("patches", []), {"patch": yaml.safe_dump(patch)}]
+            overlay.write_text(yaml.safe_dump(kustomization))
+            documents = render(tree / "infrastructure/prod")
+        _, realm, _ = realm_import(documents)
+        provider, = realm["identityProviders"]
+        self.assertEqual(provider["alias"], "institution")
+        self.assertEqual(realm["browserFlow"], IDENTITY_PROVIDER_SETTINGS["RESEARCHER_SIGN_IN_FLOW"])
+        secret = named(documents, "ExternalSecret", "keycloak-identity-provider-secret")["spec"]
+        self.assertEqual([entry["remoteRef"]["key"] for entry in secret["data"]], ["identity-provider-credentials"])
+        self.assertIn('"identity-provider-credentials",', (ROOT / "terraform/gke/secrets.tf").read_text())
+        self.assertNotIn("REPLACE_", json.dumps(documents))
+
     def test_identity_provider_settings_match_the_realm_and_the_cluster_configuration(self):
         realm = (ROOT / "infrastructure/base/keycloak/realm/researcher-realm.json").read_text()
         participant = (ROOT / "infrastructure/base/keycloak/realm/participant-realm.json").read_text()
