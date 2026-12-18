@@ -197,6 +197,58 @@ run "local_accounts_without_an_identity_provider" {
     )
     error_message = "Without an identity provider the root adds no component and no realm settings."
   }
+
+  assert {
+    condition = (
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "KEYCLOAK_IDENTITY_CLAIM: \"\"") &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "TEAM_INVITATION_DOMAINS: \"\"")
+    )
+    error_message = "Without an identity provider team invitations name email addresses, and no domain is listed."
+  }
+}
+
+run "team_invitation_domains_reach_the_server" {
+  variables {
+    team_invitation_domains = ["example.edu", "med.example.edu"]
+  }
+
+  assert {
+    condition = (
+      jsondecode(terraform_data.site_values.input.team_invitation_domains) == "example.edu,med.example.edu" &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "TEAM_INVITATION_DOMAINS: \"example.edu,med.example.edu\"")
+    )
+    error_message = "The server receives the listed team invitation domains."
+  }
+}
+
+run "team_invitation_domains_refuse_patterns" {
+  command = plan
+
+  variables {
+    team_invitation_domains = ["example.edu", "*.example.edu"]
+  }
+
+  expect_failures = [var.team_invitation_domains]
+}
+
+run "team_invitation_domains_are_lowercase" {
+  command = plan
+
+  variables {
+    team_invitation_domains = ["Example.edu"]
+  }
+
+  expect_failures = [var.team_invitation_domains]
+}
+
+run "team_invitation_domains_have_two_labels" {
+  command = plan
+
+  variables {
+    team_invitation_domains = ["example"]
+  }
+
+  expect_failures = [var.team_invitation_domains]
 }
 
 # identity-provider-settings.json is the expectation of the deployment tests
@@ -255,6 +307,14 @@ run "identity_provider_reaches_the_realm_import" {
       for claim in jsondecode(jsondecode(local.identity_provider_settings.IDENTITY_PROVIDER_MAPPERS)[1].config.claims) : [claim.key, claim.value]
     ] == [["preferred_username", "^(?:admin1|admin\\.two)$"]]
     error_message = "The administrators mapper matches the listed identities literally."
+  }
+
+  assert {
+    condition = (
+      jsondecode(terraform_data.site_values.input.identity_claim) == "preferred_username" &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "KEYCLOAK_IDENTITY_CLAIM: \"preferred_username\"")
+    )
+    error_message = "The server reads team invitation identities from the username claim of researcher tokens."
   }
 
   assert {

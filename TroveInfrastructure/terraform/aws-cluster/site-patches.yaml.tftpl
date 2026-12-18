@@ -5,8 +5,8 @@
 # Kustomize patches with the site values on the children of root-aws. site.tf
 # renders this template into the root's spec.source.kustomize.patches; the
 # deployment tests render it with test values. The *_peers, default_tags,
-# infrastructure_components and identity_provider_settings values are JSON;
-# every other value is a plain string.
+# infrastructure_components, identity_provider_settings, identity_claim and
+# team_invitation_domains values are JSON; every other value is a plain string.
 
 - target:
     kind: Application
@@ -256,6 +256,8 @@
                   TROVE_STUDY_CANONICAL_BASE: "https://${hostname}/fhir"
                   S3_REGION: "${region}"
                   S3_BUCKET: "${artifact_bucket}"
+                  KEYCLOAK_IDENTITY_CLAIM: ${identity_claim}
+                  TEAM_INVITATION_DOMAINS: ${team_invitation_domains}
             - patch: |
                 apiVersion: v1
                 kind: ConfigMap

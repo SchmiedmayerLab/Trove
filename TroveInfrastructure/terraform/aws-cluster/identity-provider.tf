@@ -23,6 +23,11 @@ locals {
   # import.
   client_secret_vault_key = "identity-provider-client-secret"
 
+  # The server reads the identity of team invitations from this claim of
+  # researcher tokens. The trove-identity scope of the researcher realm carries
+  # the Keycloak username in it, which the username mapper below sets.
+  server_identity_claim = "preferred_username"
+
   # The first mapper sets the Keycloak username to the identity claim, without a
   # fallback to another claim such as the email address or the subject.
   # The second grants the platform administrator role to the listed identities,

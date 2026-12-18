@@ -114,6 +114,8 @@ SITE_VALUES = {
     "keyring_secret": "source-identity-keyring",
     "infrastructure_components": "[]",
     "identity_provider_settings": "{}",
+    "identity_claim": json.dumps(""),
+    "team_invitation_domains": json.dumps(""),
 }
 # What terraform/aws-cluster/identity-provider.tf renders for its test values; its tests compare the two.
 IDENTITY_PROVIDER_SETTINGS = json.loads((ROOT / "terraform/aws-cluster/tests/identity-provider-settings.json").read_text())
@@ -121,6 +123,8 @@ IDENTITY_PROVIDER_SITE_VALUES = {
     **SITE_VALUES,
     "infrastructure_components": json.dumps(["../components/identity-provider"]),
     "identity_provider_settings": json.dumps(IDENTITY_PROVIDER_SETTINGS),
+    "identity_claim": json.dumps("preferred_username"),
+    "team_invitation_domains": json.dumps("example.edu"),
 }
 # Committed placeholders of the AWS overlays; none may survive the site values and a deployment.
 PLACEHOLDERS = ("trove.example.org", "000000000000", "-REPLACE", "REPLACE_", "replace-me", "us-west-2", "192.0.2.", "198.51.100.",
@@ -1115,6 +1119,8 @@ class DeploymentContractTests(unittest.TestCase):
         server_config = named(apps, "ConfigMap", "trove-server-config")["data"]
         self.assertEqual((server_config["KEYCLOAK_RESEARCHER_ISSUER"], server_config["KEYCLOAK_PARTICIPANT_ISSUER"]),
                          (f"https://{host}/auth/realms/trove-researchers", f"https://{host}/auth/realms/trove"))
+        # Without an identity provider, team invitations name email addresses and no domain is listed; empty counts as unset.
+        self.assertEqual((server_config["KEYCLOAK_IDENTITY_CLAIM"], server_config["TEAM_INVITATION_DOMAINS"]), ("", ""))
         pod = named(apps, "Deployment", "trove-server")["spec"]["template"]
         server = pod["spec"]["containers"][0]
         self.assertEqual(server["image"], f"ghcr.io/schmiedmayerlab/trove-server@sha256:{'a' * 64}")
@@ -1195,14 +1201,19 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(block["cidr"], "0.0.0.0/0")
         for private in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"):
             self.assertIn(private, block["except"])
-        # Everything else is unchanged, also in content: the provider changes only Keycloak and its import.
-        changed = {"infrastructure": {("Job", "keycloak-config-cli"), ("Deployment", "keycloak")}, "apps": set()}
+        # Everything else is unchanged, also in content: the provider changes only Keycloak, its import and the
+        # server's invitation settings.
+        changed = {"infrastructure": {("Job", "keycloak-config-cli"), ("Deployment", "keycloak")},
+                   "apps": {("ConfigMap", "trove-server-config")}}
         for name in ("infrastructure", "apps"):
             before = {(item["kind"], item["metadata"]["name"]): item for item in without[name]}
             after = {(item["kind"], item["metadata"]["name"]): item for item in with_provider[name]}
             self.assertEqual(set(after) - set(before), component if name == "infrastructure" else set())
             self.assertEqual(set(before) - set(after), set())
             self.assertEqual({key for key in before if before[key] != after[key]}, changed[name])
+        before = named(without["apps"], "ConfigMap", "trove-server-config")["data"]
+        after = named(apps, "ConfigMap", "trove-server-config")["data"]
+        self.assertEqual({key for key in after if before.get(key) != after[key]}, {"KEYCLOAK_IDENTITY_CLAIM", "TEAM_INVITATION_DOMAINS"})
 
         provider_participant, realm, environment = realm_import(infrastructure)
         # The participant realm is the same with and without the provider.
@@ -1252,6 +1263,11 @@ class DeploymentContractTests(unittest.TestCase):
         claim, = json.loads(mapper["config"]["claims"])
         self.assertEqual((username["identityProviderMapper"], username["config"]),
                          ("oidc-username-idp-mapper", {"syncMode": "FORCE", "target": "LOCAL", "template": f"${{CLAIM.{claim['key']}}}"}))
+        # The server reads the username from the claim that researcher tokens carry it in.
+        identity = next(scope for scope in realm["clientScopes"] if scope["name"] == "trove-identity")
+        self.assertIn({"user.attribute": "username", "claim.name": server["KEYCLOAK_IDENTITY_CLAIM"]},
+                      [{key: item["config"].get(key) for key in ("user.attribute", "claim.name")} for item in identity["protocolMappers"]])
+        self.assertEqual(server["TEAM_INVITATION_DOMAINS"], "example.edu")
         self.assertIs(provider["trustEmail"], True)
         self.assertIs(realm["verifyEmail"], False)
 

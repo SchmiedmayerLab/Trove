@@ -325,9 +325,11 @@ platform administrator role; its groups and other realm roles grant nothing in T
   also revokes the pending invitations for the member's recorded identity. Recorded
   people are removed 365 days after their last call. `KEYCLOAK_IDENTITY_CLAIM` names a
   claim that the account holder cannot edit, such as `preferred_username`: the researcher
-  realm creates the username from the identity provider's claims at the first sign-in
-  and does not let the account holder change it. Registered claims and profile claims
-  that the account holder can edit, such as `email` and `name`, are refused.
+  realm sets the username from the identity provider's claim at every sign-in and does
+  not let the account holder change it. Registered claims and profile claims
+  that the account holder can edit, such as `email` and `name`, are refused. The AWS
+  cluster configuration sets `preferred_username` for a deployment with an identity
+  provider ([team invitations](../TroveInfrastructure/AWS.md#team-invitations)).
 - Every change of a member, a grant or an invitation is audited in its transaction
   with the acting identity: membership and invitation events in the team's scope,
   `study.access.granted` and `study.access.revoked` in the study's scope. Writers of

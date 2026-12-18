@@ -46,10 +46,13 @@ locals {
     keyring_secret                    = local.infrastructure.source_identity_keyring_secret
     infrastructure_components         = jsonencode(local.configured ? ["../components/identity-provider"] : [])
     identity_provider_settings        = jsonencode(local.identity_provider_settings)
+    # Settings of the server's team invitations; an empty value counts as unset.
+    identity_claim          = jsonencode(local.configured ? local.server_identity_claim : "")
+    team_invitation_domains = jsonencode(join(",", var.team_invitation_domains))
   }
 
   # Built here with jsonencode from validated variables; JSON on one line is valid YAML.
-  encoded_site_values = ["infrastructure_components", "identity_provider_settings"]
+  encoded_site_values = ["infrastructure_components", "identity_provider_settings", "identity_claim", "team_invitation_domains"]
 
   # Known at plan time, so a plan shows the changed patches. A value with
   # characters that break the YAML yields null here; the root depends on the

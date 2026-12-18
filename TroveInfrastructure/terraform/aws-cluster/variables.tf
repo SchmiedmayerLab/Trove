@@ -56,7 +56,7 @@ variable "kubernetes_api_url" {
 }
 
 variable "identity_provider" {
-  description = "OpenID Connect identity provider for researcher sign-in, as described in AWS.md under Identity Provider. Null keeps local accounts."
+  description = "OpenID Connect identity provider for researcher sign-in, as described in AWS.md under Identity Provider. The value of identity_claim becomes the Keycloak username, which the server reads for team invitations from the preferred_username claim of researcher tokens. Null keeps local accounts."
   type = object({
     alias             = string
     display_name      = string
@@ -117,5 +117,19 @@ variable "identity_provider" {
   validation {
     condition     = var.identity_provider == null || length(var.identity_provider.administrators) > 0
     error_message = "The identity provider lists at least one administrator."
+  }
+}
+
+variable "team_invitation_domains" {
+  description = "Email domains that team invitations may name, as described in AWS.md under Team Invitations. Empty, an invited value with @ must be the identity of a person who has signed in before."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition = length(var.team_invitation_domains) <= 64 && alltrue([
+      for domain in var.team_invitation_domains :
+      length(domain) <= 253 && can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$", domain))
+    ])
+    error_message = "The team invitation domains are at most 64 lowercase domain names with at least two labels, such as example.edu."
   }
 }

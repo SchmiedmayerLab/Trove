@@ -548,7 +548,7 @@ The AWS health check for the CloudNativePG `Database` waits for the database ext
 The committed AWS overlays hold placeholders for every account-specific value.
 The cluster configuration reads the values from the outputs of the infrastructure configuration's state and writes them into the root's `spec.source.kustomize.patches`, rendered from [`site-patches.yaml.tftpl`](terraform/aws-cluster/site-patches.yaml.tftpl): hostname, region, hosted zone, VPC, cluster name, role ARNs, buckets, subnets and Elastic IP allocations, the NetworkPolicy addresses and the overlay paths.
 The variable `overlay` selects `aws-dev`, the development sizing, or `aws`.
-The variable `identity_provider` adds sign-in through an identity provider, as described under [Identity Provider](#identity-provider).
+The variable `identity_provider` adds sign-in through an identity provider, as described under [Identity Provider](#identity-provider), and the variable `team_invitation_domains` lists the email domains of [team invitations](#team-invitations).
 
 From `TroveInfrastructure/terraform/aws-cluster`, with credentials of the provisioning role, after the [provisioning](#provisioning) steps:
 
@@ -579,7 +579,7 @@ With the variable, the root adds the [identity provider component](infrastructur
 - At every sign-in, Keycloak takes the email address and, where the provider releases them, the first and last name. The email address counts as verified unless the provider's `email_verified` claim states otherwise: without the claim, Keycloak marks the address verified when it creates the account and when the address changes. A provider that releases `email_verified: false` leaves the address unverified at every sign-in, and the server then records no verified email address for that person. The researcher realm does not verify email addresses itself (`verifyEmail` is off) and sends no mail, so a sign-in never stops at a verification step.
 - At each sign-in through the identity provider, a mapper sets `trove-platform-admin` when the identity claim is one of `administrators`, and removes it when the claim no longer is, also when it was granted in the Keycloak console. The provider grants no other role. The server holds team memberships and study access.
 
-The participant realm and the server's settings are the same with and without the provider.
+The participant realm is the same with and without the provider.
 In both cases the server receives `KEYCLOAK_PLATFORM_ADMIN_ROLE=trove-platform-admin`: accounts of the researcher realm with that role administer all teams and the inference routes of the deployment. The role grants no access to studies or collected data. Without the provider, an operator assigns the role in the Keycloak console.
 
 Authority that a provider removes upstream lasts until Keycloak next evaluates the mapper. An existing session keeps its roles in new tokens until it ends, at the latest after `ssoSessionMaxLifespan` of the realm, 24 hours. A user who does not sign in again keeps the role stored in Keycloak, which the server reads live for platform administration. An operator ends such access by removing the role in the Keycloak console and signing out the user's sessions. Disabling the account in the console also stops the queued work of that account, such as exports. Access tokens that are already issued stay valid until `accessTokenLifespan` of the realm ends, five minutes.
@@ -619,6 +619,14 @@ identity_provider = {
 }
 ```
 
+### Team Invitations
+
+Team invitations name one identity per invited person, as the [server](../TroveServer/README.md#teams-and-study-grants) describes.
+With `identity_provider`, the server always receives `KEYCLOAK_IDENTITY_CLAIM=preferred_username`, whatever claim `identity_claim` names: the username mapper writes the value of `identity_claim` into the Keycloak username, and researcher tokens carry the username as `preferred_username`. Invitations then name these account names.
+Without `identity_provider`, `KEYCLOAK_IDENTITY_CLAIM` is empty, and invitations name email addresses, which match only an account whose email address is verified. Create local accounts with Email verified switched on in the Keycloak console.
+
+The variable `team_invitation_domains` lists lowercase email domains, such as `["example.edu"]`, which the server receives as `TEAM_INVITATION_DOMAINS`. An invited value with `@` must then be in one of these domains. Without the variable, such a value must be the identity of a researcher who has signed in before.
+
 ### Registration
 
 Register the deployment with the identity provider as a confidential client:
@@ -652,7 +660,7 @@ When the provider or its settings fail, researchers cannot sign in; Keycloak's o
 1. Sign in to `https://HOSTNAME/auth/admin/` with the username and password from `keycloak-admin-credentials`.
 2. To correct the settings, change `identity_provider`, plan and apply the cluster configuration again, and let the `infrastructure` Application synchronize.
 3. When a researcher's first sign-in fails because an account with the same email address or username exists in the `trove-researchers` realm, for example a local account from before the provider, check that this account belongs to the researcher. Delete it, and the next sign-in through the provider creates the researcher's account.
-4. To return to local accounts, remove `identity_provider` and apply. The next import removes the provider, its mappers and the flow `trove-researcher-sign-in` and sets the realm's browser flow back to Keycloak's built-in `browser`, so the researcher clients show the password form again. The flow `trove-identity-provider-first-sign-in` remains until it is deleted under Authentication in the Keycloak console; without the provider it is not used. In the `trove-researchers` realm, give each researcher a local account with a password. The server keys memberships by account, so a new account holds none of the team memberships or study grants of the account it replaces. Accounts created through the provider keep the platform administrator role that the mapper last set, and no sign-in removes it any more. Review these accounts and remove the role where it should not continue, or delete the accounts.
+4. To return to local accounts, remove `identity_provider` and apply. The next import removes the provider, its mappers and the flow `trove-researcher-sign-in` and sets the realm's browser flow back to Keycloak's built-in `browser`, so the researcher clients show the password form again. The flow `trove-identity-provider-first-sign-in` remains until it is deleted under Authentication in the Keycloak console; without the provider it is not used. In the `trove-researchers` realm, give each researcher a local account with a password. The server keys memberships by account, so a new account holds none of the team memberships or study grants of the account it replaces. Accounts created through the provider keep the platform administrator role that the mapper last set, and no sign-in removes it any more. Review these accounts and remove the role where it should not continue, or delete the accounts. Team invitations name email addresses again, so pending invitations that name an account name match no one; revoke them.
 
 ## Revision and Image Digests
 
