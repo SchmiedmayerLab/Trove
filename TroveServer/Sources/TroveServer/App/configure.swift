@@ -160,6 +160,8 @@ public func configure(_ app: Application) async throws {
     // Validate the trusted token boundary before connecting services or accepting traffic.
     let tokenPolicy = try keycloakConfig?.tokenPolicy
     _ = try keycloakConfig?.platformAdminRole
+    // A malformed list of initial teams prevents startup before services connect.
+    let initialTeams = app.environment.isServing ? try InitialTeams.configured(invitations: .configured()) : nil
     let keycloak = try keycloakConfig.map { try KeycloakClient(application: app, config: $0) }
     logger.info("Starting server configuration (\(Environment.appEnvironment))...")
 
@@ -177,9 +179,7 @@ public func configure(_ app: Application) async throws {
     try await configureRetention(for: app)
     configureDevelopmentCORS(for: app)
     try await configureObjectStorage(for: app, ephemeral: usesEphemeralServices, keycloak: keycloak, sourceKeyring: sourceKeyring)
-    if usesEphemeralServices {
-        try await seedUITestTeam(app, keycloak: keycloak, audit: auditConfiguration)
-    }
+    try await configureTeams(for: app, initialTeams: initialTeams, ephemeral: usesEphemeralServices, keycloak: keycloak, audit: auditConfiguration)
 
     // Each realm signs with its own keys; a key of one realm never verifies a token of the other.
     let researcherKeys = try await KeycloakSigningKeys(initialJWKS: keycloak.fetchJWKS(of: .researcher)) {
@@ -460,6 +460,24 @@ private func seedUITestTeam(_ app: Application, keycloak: KeycloakClient, audit:
     let member = try await keycloak.researcherAccount(named: account)
     _ = try await TeamMembershipSeed(database: app.db, auditContext: .developmentSeed(configuration: audit))
         .seed(team: team, member: member, role: .admin)
+}
+
+/// Seeds the UI-test team of the ephemeral services, then creates the initial teams that no earlier start provisioned.
+/// The log names counts, not identities.
+private func configureTeams(
+    for app: Application, initialTeams: InitialTeams?, ephemeral: Bool, keycloak: KeycloakClient, audit: AuditConfiguration
+) async throws {
+    if ephemeral {
+        try await seedUITestTeam(app, keycloak: keycloak, audit: audit)
+    }
+    guard let initialTeams else {
+        return
+    }
+    let outcomes = try await initialTeams.provision(on: app.db, auditContext: .initialTeams(configuration: audit))
+    let created = outcomes.filter { if case .created = $0 { true } else { false } }.count
+    let existing = outcomes.filter { $0 == .existing }.count
+    let earlier = outcomes.count - created - existing
+    app.logger.info("Initial teams: \(created) created, \(existing) existing teams recorded, \(earlier) provisioned before.")
 }
 
 private func configuredSourceIdentityKeyring(_ app: Application, ephemeral: Bool) throws -> SourceIdentityKeyring? {

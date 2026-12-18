@@ -364,6 +364,19 @@ platform administrator role; its groups and other realm roles grant nothing in T
   cluster configuration sets `preferred_username` for a deployment with an identity
   provider ([team invitations](../TroveInfrastructure/AWS.md#team-invitations)). The
   local stacks name email addresses and list `example.com`, the domain of their accounts.
+- A deployment names initial teams in `INITIAL_TEAMS`, a JSON array such as
+  `[{"name": "Example Lab", "administrators": ["jdoe"]}]` with up to 50 teams of 1 to 20
+  administrators each. The administrators are identities as invitations name them, and the
+  server does not start when a name or an identity is invalid or repeated, or an identity with
+  `@` is outside `TEAM_INVITATION_DOMAINS` when the setting lists domains. At each start, the
+  server creates every listed team that it has not provisioned before, with a pending
+  invitation with the role `admin` for each identity that expires after 30 days, and records
+  the name in `initial_teams`. A team with the name that exists already is recorded without a
+  change. Replicas that start together create each team once. The changes are audited with
+  the actor `urn:trove:system`/`initial-teams`. A recorded name is never provisioned again,
+  so renaming or deleting the team, revoking an invitation, removing a member, or removing
+  the team or changing its administrators in the list has no effect at later starts. A name
+  added to the list is provisioned at the next start.
 - Every change of a member, a grant or an invitation is audited in its transaction
   with the acting identity: membership and invitation events in the team's scope,
   `study.access.granted` and `study.access.revoked` in the study's scope. Writers of
