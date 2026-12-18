@@ -55,7 +55,7 @@ struct TeamMembershipSeedTests {
             let granted = try await seed.seed(
                 team: "Lab", member: Self.member, role: .admin, study: study, grants: [.principalInvestigator, .dataReader]
             )
-            #expect(granted == .init(membership: .unchanged, grantsAdded: [.dataReader, .principalInvestigator]))
+            #expect(granted == .init(membership: .existing, grantsAdded: [.dataReader, .principalInvestigator]))
             #expect(try await seed.seed(team: "Lab", member: Self.member, role: .admin, study: study, grants: [.dataReader]) == .init())
 
             #expect(try await Self.auditTrail(on: app) == [
@@ -68,14 +68,30 @@ struct TeamMembershipSeedTests {
     }
 
     @Test
-    func seedChangesTheRoleOfAnActiveMembership() async throws {
+    func seedKeepsTheRoleOfAnActiveMembershipAndDoesNotAddARemovedMember() async throws {
         try await TestApp.withApp { app, _ in
             let seed = Self.seed(on: app)
-            try await GroupFixtures.createGroup(on: app.db, name: "Lab")
+            let group = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: group).requireId()
             #expect(try await seed.seed(team: "Lab", member: Self.member, role: .researcher).membership == .added)
-            #expect(try await seed.seed(team: "Lab", member: Self.member, role: .admin).membership == .roleChanged)
-            #expect(try await Self.auditTrail(on: app) == ["team.member.added group researcher", "team.member.role.changed group admin"])
+            #expect(try await seed.seed(team: "Lab", member: Self.member, role: .admin).membership == .existing)
+
+            // An administrator removed the member; the next seed, as at every start of the development server, adds
+            // neither the membership nor a grant.
+            let sql = try #require(app.db as? any SQLDatabase)
+            try await sql.raw("""
+                UPDATE team_memberships SET removed_at = \(bind: Date()), removed_by_issuer = 'urn:trove:test', removed_by_subject = 'administrator'
+                WHERE member_subject = \(bind: Self.member.subject)
+                """)
+                .run()
+            let removed = try await seed.seed(team: "Lab", member: Self.member, role: .admin, study: study, grants: [.dataReader])
+            #expect(removed == .init(membership: .removed))
+
+            #expect(try await Self.auditTrail(on: app) == ["team.member.added group researcher"])
             #expect(try await Self.count("team_memberships", on: app) == 1)
+            #expect(try await Self.count("study_grants", on: app) == 0)
+            let role = try await sql.raw("SELECT role FROM team_memberships").first(decodingColumn: "role", as: String.self)
+            #expect(role == "researcher")
         }
     }
 

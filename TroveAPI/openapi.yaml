@@ -7964,6 +7964,7 @@ components:
         characters, no default ignorable code points, no spaces other than U+0020 and no two spaces
         in a row.
       minLength: 1
+      maxLength: 100
       pattern: '^[^/]+$'
 
     TeamIcon:
