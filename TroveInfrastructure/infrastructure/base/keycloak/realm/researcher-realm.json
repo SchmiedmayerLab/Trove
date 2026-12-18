@@ -171,7 +171,7 @@
         "$(env:WEB_URL)/argo/auth/login"
       ],
       "defaultClientScopes": ["web-origins", "acr", "profile", "email", "groups"],
-      "optionalClientScopes": ["address", "microprofile-jwt", "offline_access", "phone"]
+      "optionalClientScopes": ["address", "microprofile-jwt", "phone"]
     },
     {
       "clientId": "trove-web",
@@ -185,7 +185,7 @@
       "webOrigins": ["$(env:WEB_URL)"],
       "protocol": "openid-connect",
       "defaultClientScopes": ["web-origins", "acr", "profile", "email", "groups", "trove-api"],
-      "optionalClientScopes": ["address", "microprofile-jwt", "offline_access", "phone"],
+      "optionalClientScopes": ["address", "microprofile-jwt", "phone"],
       "protocolMappers": [
         {
           "name": "realm roles -> roles",
@@ -214,7 +214,7 @@
       "directAccessGrantsEnabled": false,
       "protocol": "openid-connect",
       "defaultClientScopes": ["web-origins", "acr", "profile", "email", "groups", "kc-admin-api"],
-      "optionalClientScopes": ["address", "microprofile-jwt", "offline_access", "phone"]
+      "optionalClientScopes": ["address", "microprofile-jwt", "phone"]
     }
   ],
   "requiredActions": [

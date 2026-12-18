@@ -459,6 +459,22 @@ class Check:
             return PLATFORM_ADMIN_ROLE not in roles and "trove-researcher" not in roles, str(roles)
         self.attempt(f"an unlisted identity receives neither {PLATFORM_ADMIN_ROLE} nor trove-researcher", outsider)
 
+        def no_offline_tokens():
+            # A client without the offline_access scope either refuses the request as an invalid scope or issues an
+            # ordinary refresh token, which ends with the session.
+            details = {}
+            for client, redirect in {**RESEARCHER_CLIENTS, "argocd": WEB_URL + "/argo/auth/callback"}.items():
+                url, _ = Browser().follow(self.authorization(client, redirect, scope="openid offline_access")[0], until=redirect)
+                if url.startswith(redirect):
+                    details[client] = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("error", ["code"])[0]
+                    continue
+                tokens = self.sign_in(Browser(), client, redirect, ADMINISTRATOR, f"fixture-{ADMINISTRATOR}", at=self.upstream,
+                                      scope="openid offline_access")
+                refresh = tokens.get("refresh_token")
+                details[client] = token_claims(refresh).get("typ") if refresh else "no refresh token"
+            return all(result in ("invalid_scope", "Refresh", "no refresh token") for result in details.values()), json.dumps(details)
+        self.attempt("no researcher client issues an offline token", no_offline_tokens)
+
         def provider_accounts_only():
             users = [user for user in self.admin("users") if not user["username"].startswith("service-account-")]
             linked = [self.admin(f"users/{user['id']}/federated-identity") for user in users]

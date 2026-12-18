@@ -225,7 +225,6 @@
       "optionalClientScopes": [
         "address",
         "microprofile-jwt",
-        "offline_access",
         "phone"
       ]
     },
@@ -257,7 +256,6 @@
       "optionalClientScopes": [
         "address",
         "microprofile-jwt",
-        "offline_access",
         "phone"
       ],
       "protocolMappers": [
@@ -298,7 +296,6 @@
       "optionalClientScopes": [
         "address",
         "microprofile-jwt",
-        "offline_access",
         "phone"
       ]
     }
