@@ -606,8 +606,9 @@ class Check:
             details, restored = [], True
             try:
                 for account_name in (None, RENAMED):
-                    restored = account_name is not None
+                    restored = False
                     self.rename_upstream(RESEARCHER, account_name)
+                    restored = account_name is not None
                     claims = self.provider_sign_in(RESEARCHER)
                     account = self.admin(f"users/{identity[0]}")
                     expected = "" if account_name is None else account_name.lower()
