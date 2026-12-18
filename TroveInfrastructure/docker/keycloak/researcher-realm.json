@@ -227,7 +227,6 @@
       "optionalClientScopes": [
         "address",
         "microprofile-jwt",
-        "offline_access",
         "phone"
       ]
     },
@@ -259,7 +258,6 @@
       "optionalClientScopes": [
         "address",
         "microprofile-jwt",
-        "offline_access",
         "phone"
       ],
       "protocolMappers": [
@@ -300,7 +298,6 @@
       "optionalClientScopes": [
         "address",
         "microprofile-jwt",
-        "offline_access",
         "phone"
       ]
     },
@@ -328,7 +325,6 @@
       "optionalClientScopes": [
         "address",
         "microprofile-jwt",
-        "offline_access",
         "phone"
       ],
       "protocolMappers": [
@@ -355,7 +351,7 @@
         "providerId": "declarative-user-profile",
         "config": {
           "kc.user.profile.config": [
-            "{\"attributes\":[{\"name\":\"username\",\"displayName\":\"${username}\",\"validations\":{\"length\":{\"min\":3,\"max\":255},\"username-prohibited-characters\":{},\"up-username-not-idn-homograph\":{}},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]}},{\"name\":\"email\",\"displayName\":\"${email}\",\"validations\":{\"email\":{},\"length\":{\"max\":255}},\"required\":{\"roles\":[\"user\"]},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]}}],\"unmanagedAttributePolicy\":\"ADMIN_VIEW\"}"
+            "{\"attributes\":[{\"name\":\"username\",\"displayName\":\"${username}\",\"validations\":{\"length\":{\"min\":3,\"max\":255},\"username-prohibited-characters\":{},\"up-username-not-idn-homograph\":{}},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]}},{\"name\":\"email\",\"displayName\":\"${email}\",\"validations\":{\"email\":{},\"length\":{\"max\":255}},\"required\":{\"roles\":[\"user\"]},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\"]}}],\"unmanagedAttributePolicy\":\"ADMIN_VIEW\"}"
           ]
         }
       }

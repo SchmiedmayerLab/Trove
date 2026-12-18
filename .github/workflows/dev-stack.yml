@@ -46,7 +46,8 @@ jobs:
           persist-credentials: false
       - name: Use the evidence scripts of the workflow revision
         # A manual candidate run builds and tests a requested commit. The image scan and packaging
-        # scripts come from the workflow's revision, whose scripts also verify them before publication.
+        # scripts come from the workflow's revision. The requested commit's code runs in this job too,
+        # so the publication job scans the archives again before it pushes them.
         run: |
           set -euo pipefail
           if ! git cat-file -e "$GITHUB_SHA^{commit}" 2>/dev/null; then

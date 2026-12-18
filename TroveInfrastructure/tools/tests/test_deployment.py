@@ -280,6 +280,13 @@ class DeploymentContractTests(unittest.TestCase):
                 # Keycloak's command line client issues no token for a password in the researcher realm.
                 admin_cli, = [client for client in researcher["clients"] if client["clientId"] == "admin-cli"]
                 self.assertIs(admin_cli["directAccessGrantsEnabled"], False)
+                # The provider or an operator owns the email address of a researcher account; its holder cannot change it.
+                profile, = researcher["components"]["org.keycloak.userprofile.UserProfileProvider"]
+                attributes = {item["name"]: item for item in json.loads(profile["config"]["kc.user.profile.config"][0])["attributes"]}
+                self.assertEqual(attributes["email"]["permissions"]["edit"], ["admin"])
+                # No researcher client can request an offline token, which would outlive the realm's session limit.
+                self.assertFalse([client["clientId"] for client in researcher["clients"]
+                                  if "offline_access" in client.get("defaultClientScopes", []) + client.get("optionalClientScopes", [])])
                 for realm in (participant, researcher):
                     self.assertFalse([client for client in realm["clients"] if "authenticationFlowBindingOverrides" in client])
                     api = next(scope for scope in realm["clientScopes"] if scope["name"] == "trove-api")
@@ -1112,6 +1119,10 @@ class DeploymentContractTests(unittest.TestCase):
         # Local accounts can be required to update their password.
         update_password, = [action for action in realm["requiredActions"] if action["alias"] == "UPDATE_PASSWORD"]
         self.assertIs(update_password["enabled"], True)
+        # No session links an account to an identity of the provider, with or without one configured.
+        linking = {"alias": "idp_link", "name": "Linking Identity Provider", "providerId": "idp_link", "enabled": False,
+                   "defaultAction": False}
+        self.assertIn(linking, realm["requiredActions"])
         # Groups that an operator creates outside the import stay.
         job = named(without["infrastructure"], "Job", "keycloak-config-cli")["spec"]["template"]["spec"]["containers"][0]
         self.assertIn({"name": "IMPORT_MANAGED_GROUP", "value": "no-delete"}, job["env"])
@@ -1174,6 +1185,7 @@ class DeploymentContractTests(unittest.TestCase):
         # Accounts of the provider have no password, and no required action lets them set one.
         update_password, = [action for action in realm["requiredActions"] if action["alias"] == "UPDATE_PASSWORD"]
         self.assertIs(update_password["enabled"], False)
+        self.assertIn(linking, realm["requiredActions"])
         roles = {role["name"] for role in realm["roles"]["realm"]}
         # The only mapper grants the platform administrator role; the provider grants no researcher role and no group.
         mapper, = realm["identityProviderMappers"]

@@ -575,7 +575,7 @@ Without the variable `identity_provider` of the [cluster configuration](terrafor
 With the variable, the root adds the [identity provider component](infrastructure/components/identity-provider) to the infrastructure, and the researcher realm works as follows:
 
 - Its browser sign-in flow sends every sign-in to the identity provider and has no password form, also for Keycloak's account console. The realm has no registration and no password reset, the update-password action is disabled, and Keycloak's `admin-cli` client of the realm has no password grant, so an account has no way to obtain or use a password.
-- The first sign-in through the identity provider creates the account from its claims, with the email address marked as verified. When an account with the same username or email address exists in the researcher realm, the sign-in fails and does not link the two. Participant accounts are in the other realm and do not collide.
+- The first sign-in through the identity provider creates the account from its claims, with the email address marked as verified. When an account with the same username or email address exists in the researcher realm, the sign-in fails and does not link the two. The realm disables the account-linking action (`idp_link`), so a session of a local account cannot link itself to an identity of the provider either. Participant accounts are in the other realm and do not collide.
 - At each sign-in through the identity provider, a mapper sets `trove-platform-admin` when the identity claim is one of `administrators`, and removes it when the claim no longer is, also when it was granted in the Keycloak console. The provider grants no other role. The server holds team memberships and study access.
 
 The participant realm and the server's settings are the same with and without the provider.
@@ -600,6 +600,7 @@ The administrator of Keycloak's `master` realm from `keycloak-admin-credentials`
 | `administrators` | Values of the identity claim that receive `trove-platform-admin`. |
 
 Identities match as exact text.
+Choose for `identity_claim` a stable identifier that the institution does not reassign to another person and that the account holder cannot edit at the provider, such as an account name. A person who receives a listed value, by reassignment or by editing it, receives `trove-platform-admin` at the next sign-in.
 OpenTofu refuses an incomplete or malformed `identity_provider` at planning time, including values that contain `$(` or `${`.
 
 ```hcl
