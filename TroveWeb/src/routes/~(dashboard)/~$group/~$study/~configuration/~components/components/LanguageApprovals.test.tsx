@@ -6,14 +6,20 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { QuestionnaireComponentResponse } from "@/lib/api/generated/types.gen";
 import { LanguageApprovals } from "./LanguageApprovals";
 
-const session = vi.hoisted(() => ({ role: "researcher", study: "study" }));
+const session = vi.hoisted(() => ({
+  role: "researcher",
+  study: "study",
+  grants: [] as string[],
+}));
 vi.mock("@/lib/queries/group", () => ({
   groupRetrieveQueryOptions: () => ({
     data: { name: "Lab", id: "group", role: session.role },
   }),
 }));
 vi.mock("@/lib/queries/study", () => ({
-  studyListQueryOptions: () => ({ data: [{ id: session.study }] }),
+  studyListQueryOptions: () => ({
+    data: [{ id: session.study, grants: session.grants }],
+  }),
 }));
 vi.mock("@tanstack/react-query", () => ({
   useQuery: (options: unknown) => options,
@@ -54,6 +60,7 @@ describe("saved instrument approvals", () => {
   beforeEach(() => {
     session.role = "admin";
     session.study = "study";
+    session.grants = [];
   });
   it("shows only approvals in force for this digest, instrument and language", () => {
     const html = render({ ...component, languageApprovals: [approval] });
@@ -74,6 +81,15 @@ describe("saved instrument approvals", () => {
     const html = render({ ...component, languageApprovals: [approval] });
     expect(html).toContain("Approved");
     expect(html).not.toContain("<button");
+  });
+  it("offers mutation controls to researchers with an editing grant", () => {
+    session.role = "researcher";
+    for (const grant of ["study-editor", "principal-investigator"]) {
+      session.grants = [grant];
+      expect(render()).toContain("Approve en");
+    }
+    session.grants = ["data-reader", "data-exporter", "audit-reader"];
+    expect(render()).not.toContain("<button");
   });
   it("requires the study to belong to the administrator's group", () => {
     session.study = "other";

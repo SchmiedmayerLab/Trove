@@ -78,10 +78,35 @@ const columns = [
 const ParticipantsRoute = () => {
   const params = Route.useParams();
   const [showStatus, setShowStatus] = useState(false);
-  const { data: enrollments, isLoading } = useQuery({
+  const {
+    data: enrollments,
+    isLoading,
+    isError,
+  } = useQuery({
     ...enrollmentListQueryOptions({ studyId: params.study }),
     enabled: !showStatus,
   });
+
+  // The list requires a data grant on the study.
+  const enrollmentList =
+    isError ?
+      <Card className="p-4">
+        <p role="alert">Enrollments could not be loaded.</p>
+      </Card>
+    : <Card className="overflow-hidden">
+        <DataTable
+          loading={isLoading}
+          entityName="enrollments"
+          columns={columns}
+          data={enrollments ?? []}
+          bordered={false}
+          className={cn(
+            "!bg-layer",
+            "[&_th]:bg-fill-secondary",
+            "[&_th:last-of-type_button]:!hidden",
+          )}
+        />
+      </Card>;
 
   return (
     <div>
@@ -116,21 +141,7 @@ const ParticipantsRoute = () => {
         </div>
         {showStatus ?
           <ParticipantStatusPanel key={params.study} studyId={params.study} />
-        : <Card className="overflow-hidden">
-            <DataTable
-              loading={isLoading}
-              entityName="enrollments"
-              columns={columns}
-              data={enrollments ?? []}
-              bordered={false}
-              className={cn(
-                "!bg-layer",
-                "[&_th]:bg-fill-secondary",
-                "[&_th:last-of-type_button]:!hidden",
-              )}
-            />
-          </Card>
-        }
+        : enrollmentList}
       </div>
     </div>
   );
