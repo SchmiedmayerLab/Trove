@@ -84,6 +84,7 @@ extension ConsentService {
         guard !repository.database.inTransaction else { throw AuditError.disclosureInsideTransaction }
         let enrollmentID = try await enrollment(of: task, study: studyID)
         return try await TaskClock.transaction(on: repository.database) { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let enrollment = try await self.repository.lockEnrollment(id: enrollmentID, on: transaction)
             guard enrollment.$study.id == studyID, let study = try await Study.find(studyID, on: transaction) else {
                 throw ServerError.notFound("Task not found")

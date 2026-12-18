@@ -81,11 +81,11 @@ extension StudyService {
         return actor
     }
 
-    /// Capture may prefetch objects after checking live authority and before taking the capture locks.
+    /// Capture may prefetch objects after checking live authority and before taking the capture locks. The transaction
+    /// reads at read committed, so the export grant that it rechecks after waiting for a lock is the committed one.
     func exportTransaction<Value: Sendable>(
         studyID: UUID,
         checkLiveBeforeRead: Bool = false,
-        readCommitted: Bool = false,
         relaysCancellation: Bool = false,
         prefetch: (@Sendable (StudyArtifactScope) async throws -> TaskExportObjects)? = nil,
         operation: @escaping @Sendable (AuthContext, any Database, any SQLDatabase, TaskExportObjects) async throws -> Value
@@ -97,9 +97,9 @@ extension StudyService {
         let objects: TaskExportObjects
         if let prefetch {
             try Task.checkCancellation()
-            _ = try await repository.database.withConnection { database in
-                try await self.liveExportActor(study, actor: actor, on: database)
-            }
+            // Outside a transaction: the driver marks a pinned connection as being in one, which the grant check would
+            // then require to read at read committed.
+            _ = try await self.liveExportActor(study, actor: actor, on: repository.database)
             objects = try await prefetch(.init(studyID: studyID, groupID: study.$group.id))
             try Task.checkCancellation()
         } else {
@@ -107,9 +107,7 @@ extension StudyService {
         }
         let run: @Sendable (any Database) async throws -> Value = { database in
             guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
-            if readCommitted, sql.dialect.name == "postgresql" {
-                try await sql.raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").run()
-            }
+            try await TeamRows.useReadCommitted(on: database)
             if checkLiveBeforeRead {
                 _ = try await self.liveExportActor(study, actor: actor, on: database)
             }
@@ -128,7 +126,7 @@ extension StudyService {
         let scope = try ExportScope(input.scope)
         let versions: StudyDataQuery.Versions = input.versions == .history ? .history : .current
         let prefetch = creationPrefetch(studyID: studyID, request: request, scope: scope)
-        return try await exportTransaction(studyID: studyID, readCommitted: true, prefetch: prefetch) { actor, database, sql, objects in
+        return try await exportTransaction(studyID: studyID, prefetch: prefetch) { actor, database, sql, objects in
             if let id = try await Self.exportID(studyID: studyID, request: request, on: sql) {
                 return try await self.replayCapture(studyID: studyID, id: id, input: input, scope: scope, actor: actor, database: database)
             }

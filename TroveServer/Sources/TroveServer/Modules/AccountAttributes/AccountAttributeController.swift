@@ -67,6 +67,7 @@ extension StudyService {
         try await authorizationService.checkResearcherHasStudyDataAccess(study, actor: actor, on: database)
         guard !database.inTransaction else { throw AuditError.disclosureInsideTransaction }
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
             let unavailable = ServerError.notFound("Account attribute unavailable")
             guard let owner = try await Enrollment.find(enrollmentID, on: transaction), owner.$study.id == studyID else { throw unavailable }

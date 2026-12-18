@@ -40,13 +40,15 @@ public struct KeycloakConfiguration: Sendable {
 
     /// The realm role of the researcher realm whose holders administer the teams and inference routes of the
     /// deployment. The server does not start without it, or when it is empty, longer than 255 bytes, has surrounding
-    /// white space or control characters, or equals the participant role.
+    /// white space or control characters, equals the participant role, or is one of the roles that Keycloak gives every
+    /// account of a realm by default.
     var platformAdminRole: String {
         get throws {
+            let defaultRoles: Set<String> = ["offline_access", "uma_authorization", "default-roles-\(researcherRealm)"]
             guard let role = configuredPlatformAdminRole, !role.isEmpty, role.utf8.count <= 255,
                   role == role.trimmingCharacters(in: .whitespacesAndNewlines),
                   !role.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-                  role != participantRole else {
+                  role != participantRole, !defaultRoles.contains(role) else {
                 throw ServerError.internalServerError("Invalid platform administrator role configuration")
             }
             return role

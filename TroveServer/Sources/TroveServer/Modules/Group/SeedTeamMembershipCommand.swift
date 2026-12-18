@@ -57,8 +57,8 @@ struct SeedTeamMembershipCommand: AsyncCommand {
         .seed(team: team, member: member, role: role, study: study, grants: grants)
         let membership = switch outcome.membership {
         case .added: "Added \(account) as \(role.rawValue)."
-        case .roleChanged: "Changed the role of \(account) to \(role.rawValue)."
-        case .unchanged: "\(account) is already \(role.rawValue)."
+        case .existing: "\(account) is already a member and keeps its role."
+        case .removed: "\(account) was removed from the team and was not added again."
         }
         let lines: [String?] = [
             outcome.teamCreated ? "Created team \(team)." : nil,

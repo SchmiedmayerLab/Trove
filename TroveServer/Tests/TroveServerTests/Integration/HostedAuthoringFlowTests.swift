@@ -420,6 +420,7 @@ extension HostedAuthoringFlowTests {
             roles: [],
             realm: .researcher,
             participantRole: TestApp.participantRole,
+            isTeamMember: true,
             tokenExpiresAt: .distantFuture
         )
     }

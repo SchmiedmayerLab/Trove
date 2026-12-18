@@ -109,6 +109,7 @@ extension InferenceConnectionService {
     func selectCredential(_ request: CredentialSelectionRequest) async throws -> UUID? {
         let access = try await authorization.prepareInferenceConnectionAccess(.manageCredentials, groupID: request.groupID)
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
             _ = try await authorization.authorizeInferenceConnection(
                 access, permission: .manageCredentials, groupID: request.groupID, on: transaction

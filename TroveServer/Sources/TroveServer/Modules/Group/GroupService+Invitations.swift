@@ -112,7 +112,11 @@ extension GroupService {
                 throw ServerError.badRequest("Invitations expire within 30 days")
             }
             if let existing = try await TeamInvitationRepository.pending(identity, kind: kind, in: groupID, at: now, on: transaction) {
-                throw ServerError.conflict("A pending invitation for this identity exists: \(existing.id.uuidString.lowercased())")
+                // An invitation from before the person's removal stays pending but cannot be accepted; revoking it allows a
+                // new one.
+                throw ServerError.conflict(
+                    "A pending invitation for this identity exists: \(existing.id.uuidString.lowercased()). Revoke it to invite again."
+                )
             }
             guard try await !Self.isActiveMember(identity, kind: kind, in: groupID, on: transaction) else {
                 throw ServerError.conflict("The person is a member of the team")

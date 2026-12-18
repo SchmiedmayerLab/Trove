@@ -17,12 +17,14 @@ struct TeamMembershipSeed: Sendable {
     struct Outcome: Equatable, Sendable {
         enum Membership: Equatable, Sendable {
             case added
-            case roleChanged
-            case unchanged
+            /// The member has an active membership, whose role stays as it is.
+            case existing
+            /// The member's latest membership was removed; the seed does not add the member again.
+            case removed
         }
 
         var teamCreated = false
-        var membership = Membership.unchanged
+        var membership = Membership.existing
         var grantsAdded: [AuthContext.StudyGrant] = []
     }
 
@@ -34,8 +36,9 @@ struct TeamMembershipSeed: Sendable {
     let database: any Database
     let auditContext: AuditEvent.Context
 
-    /// Creates the team when no team has this name, under the name rules of `TeamSettings`, then grants the role and the
-    /// study grants that the member lacks.
+    /// Creates the team when no team has this name, under the name rules of `TeamSettings`, adds a membership with the role
+    /// when the member never had one, and adds the study grants that an active membership lacks. It changes no role and
+    /// does not add a removed member again.
     func seed(
         team name: String,
         member: AuditActor,
@@ -68,15 +71,13 @@ struct TeamMembershipSeed: Sendable {
             if let study {
                 try await TeamRows.lockStudy(study, on: transaction)
             }
-            let membership: UUID
+            let membership: UUID?
             (membership, outcome.membership) = try await grantMembership(group: group, member: member, role: role, now: now, sql: sql)
-            switch outcome.membership {
-            case .added:
+            guard let membership else {
+                return outcome
+            }
+            if outcome.membership == .added {
                 try await record(.teamMemberAdded, scope: .group(groupID: group), target: membership, on: transaction, version: role.rawValue)
-            case .roleChanged:
-                try await record(.teamMemberRoleChanged, scope: .group(groupID: group), target: membership, on: transaction, version: role.rawValue)
-            case .unchanged:
-                break
             }
             if let study {
                 let member = Grantee(group: group, membership: membership)
@@ -88,23 +89,19 @@ struct TeamMembershipSeed: Sendable {
 
     private func grantMembership(
         group: UUID, member: AuditActor, role: AuthContext.GroupRole, now: Date, sql: any SQLDatabase
-    ) async throws -> (UUID, Outcome.Membership) {
-        let active = try await sql.raw("""
-            SELECT id, role FROM team_memberships
+    ) async throws -> (UUID?, Outcome.Membership) {
+        let latest = try await sql.raw("""
+            SELECT id, removed_at FROM team_memberships
             WHERE group_id = \(bind: group) AND member_issuer = \(bind: member.issuer) AND member_subject = \(bind: member.subject)
-                AND removed_at IS NULL
+            ORDER BY removed_at IS NULL DESC, created_at DESC
+            LIMIT 1
             """)
             .first()
-        if let active {
-            let id = try active.decode(column: "id", as: UUID.self)
-            guard try active.decode(column: "role", as: String.self) != role.rawValue else {
-                return (id, .unchanged)
+        if let latest {
+            guard try latest.decode(column: "removed_at", as: Date?.self) == nil else {
+                return (nil, .removed)
             }
-            try await sql.raw("""
-                UPDATE team_memberships SET role = \(bind: role.rawValue), updated_at = \(bind: now) WHERE id = \(bind: id)
-                """)
-                .run()
-            return (id, .roleChanged)
+            return (try latest.decode(column: "id", as: UUID.self), .existing)
         }
         let id = UUID()
         try await sql.raw("""
@@ -126,16 +123,25 @@ struct TeamMembershipSeed: Sendable {
         }
         var added: [AuthContext.StudyGrant] = []
         for grant in AuthContext.StudyGrant.allCases where grants.contains(grant) {
+            // A grant counts only while the membership it names is active.
             let holders = try await sql.raw("""
-                SELECT membership_id FROM study_grants
-                WHERE study_id = \(bind: study) AND kind = \(bind: grant.rawValue) AND revoked_at IS NULL
+                SELECT g.membership_id FROM study_grants g
+                JOIN team_memberships m ON m.id = g.membership_id AND m.group_id = g.group_id
+                WHERE g.study_id = \(bind: study) AND g.kind = \(bind: grant.rawValue) AND g.revoked_at IS NULL AND m.removed_at IS NULL
                 """)
                 .all(decodingColumn: "membership_id", as: UUID.self)
             if holders.contains(membership) {
                 continue
             }
-            if grant == .principalInvestigator, !holders.isEmpty {
-                throw ServerError.conflict("The study already has a principal investigator")
+            // The index allows one unrevoked principal investigator grant per study, also one of a removed membership,
+            // which only fixtures leave behind; either holder answers 409 instead of failing on the index.
+            if grant == .principalInvestigator {
+                let unrevoked = try await sql.raw("""
+                    SELECT count(*) AS held FROM study_grants
+                    WHERE study_id = \(bind: study) AND kind = \(bind: grant.rawValue) AND revoked_at IS NULL
+                    """)
+                    .first(decodingColumn: "held", as: Int.self) ?? 0
+                guard unrevoked == 0 else { throw ServerError.conflict("The study already has a principal investigator") }
             }
             let id = UUID()
             try await sql.raw("""

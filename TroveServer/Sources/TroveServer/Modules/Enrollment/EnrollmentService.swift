@@ -23,6 +23,7 @@ final class EnrollmentService: Module, @unchecked Sendable {
         _ = try await authorizationService.checkResearcherHasStudyDataAccess(studyId, actor: actor, on: repository.database)
         guard !repository.database.inTransaction else { throw AuditError.disclosureInsideTransaction }
         return try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let study = try await self.studyRepository.lockStudy(id: studyId, on: transaction)
             try await self.authorizationService.checkResearcherHasStudyDataAccess(study, actor: actor, on: transaction)
             let enrollments = try await self.repository.listByStudyId(studyId, on: transaction)

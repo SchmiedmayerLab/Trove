@@ -112,6 +112,7 @@ extension InferenceConnectionCheckDispatchTests {
             roles: [],
             realm: .researcher,
             participantRole: "participant",
+            isTeamMember: true,
             tokenExpiresAt: expiresAt
         )
     }

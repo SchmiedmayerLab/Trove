@@ -11,6 +11,13 @@ import Foundation
 
 
 extension GroupService {
+    /// The changed fields as JSON with sorted keys, such as `{"name":{"from":"Lab","to":"Renamed Lab"}}`.
+    private static func settingsChange(_ changed: [String: [String: String]]) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return String(decoding: try encoder.encode(changed), as: UTF8.self)
+    }
+
     /// A page of all teams in ascending ID order, for platform administrators. The cursor and the page size are
     /// checked after the authorization.
     func listPlatformTeams(after cursor: String?, limit: Int) async throws -> (teams: [Group], next: UUID?) {
@@ -43,25 +50,27 @@ extension GroupService {
     }
 
     /// Changes a team's name or icon. Administrators of the team and platform administrators change the icon; only
-    /// platform administrators send a name. A value equal to the stored one changes nothing.
+    /// platform administrators send a name. A value equal to the stored one changes nothing. The body is checked after
+    /// the authorization, so a caller without authority learns nothing from it.
     func updateTeam(id: UUID, name nameInput: String?, icon iconInput: String?) async throws -> Group {
-        guard nameInput != nil || iconInput != nil else { throw ServerError.badRequest("Send a name or an icon") }
         let access = try await authorizationService.prepareTeamAdministration(groupID: id, platformOnly: nameInput != nil)
+        guard nameInput != nil || iconInput != nil else { throw ServerError.badRequest("Send a name or an icon") }
         let name = try nameInput.map(TeamSettings.name)
         let icon = try iconInput.map(TeamSettings.icon)
         return try await repository.database.transaction { transaction in
             let administration = try await self.authorizationService.authorizeTeamAdministration(access, on: transaction)
             let group = administration.group
-            var changed: [String] = []
+            // The audit event records each changed field with its previous and new value.
+            var changed: [String: [String: String]] = [:]
             if let name, !name.utf8.elementsEqual(group.name.utf8) {
                 try await GroupRepository.lockNames(on: transaction)
                 try await GroupRepository.requireAvailable(name: name, on: transaction, except: id)
+                changed["name"] = ["from": group.name, "to": name]
                 group.name = name
-                changed.append("name")
             }
             if let icon, !icon.utf8.elementsEqual(group.icon.utf8) {
+                changed["icon"] = ["from": group.icon, "to": icon]
                 group.icon = icon
-                changed.append("icon")
             }
             guard !changed.isEmpty else {
                 return group
@@ -72,7 +81,7 @@ extension GroupService {
                     context: administration.actor,
                     action: .teamSettingsChanged,
                     scope: .group(groupID: id),
-                    target: .init(id: id, version: changed.joined(separator: ","))
+                    target: .init(id: id, version: Self.settingsChange(changed))
                 ),
                 on: transaction
             )

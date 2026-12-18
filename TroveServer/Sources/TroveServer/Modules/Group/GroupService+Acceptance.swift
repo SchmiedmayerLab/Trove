@@ -51,9 +51,11 @@ extension GroupService {
         var accepted: [AcceptedInvitation] = []
         for invitation in locked.sorted(by: { ($0.createdAt, $0.id.uuidString) < ($1.createdAt, $1.id.uuidString) }) {
             var member = try await TeamMembershipRepository.lockActive(of: actor, in: group, on: transaction)
+            var raised = false
             if let current = member {
                 if invitation.role > current.role {
                     member = try await TeamMembershipRepository.setRole(invitation.role, of: current, on: transaction)
+                    raised = true
                 }
             } else {
                 member = try await TeamMembershipRepository.insert(actor, role: invitation.role, in: group, at: now, on: transaction)
@@ -62,15 +64,18 @@ extension GroupService {
             try await TeamInvitationRepository.accept(invitation, membership: member.id, by: actor, at: now, on: transaction)
             var audit = context.auditContext
             audit.initiator = invitation.createdBy
+            let (version, scope) = (member.role.rawValue, AuditEvent.Scope.group(groupID: group))
             try await AuditRepository.recordMutation(
-                .init(
-                    context: audit,
-                    action: .teamInvitationAccepted,
-                    scope: .group(groupID: group),
-                    target: .init(id: invitation.id, version: member.role.rawValue)
-                ),
+                .init(context: audit, action: .teamInvitationAccepted, scope: scope, target: .init(id: invitation.id, version: version)),
                 on: transaction
             )
+            // A raised role is also a role change, so a reader of the role changes finds it.
+            if raised {
+                try await AuditRepository.recordMutation(
+                    .init(context: audit, action: .teamMemberRoleChanged, scope: scope, target: .init(id: member.id, version: version)),
+                    on: transaction
+                )
+            }
             accepted.append(.init(invitationID: invitation.id, groupID: group, role: member.role))
         }
         return accepted
@@ -83,8 +88,8 @@ extension GroupService {
     /// Requires an interactive, undelegated and unexpired token of the researcher realm. Each accepted invitation adds
     /// a membership bound to the caller's issuer and subject, or raises the role of the caller's active membership to
     /// the invited role; an acceptance never lowers a role. The team rows are locked in ID order, then the invitations,
-    /// then the memberships. Each acceptance writes `team.invitation.accepted` with the inviter as initiator. Calling it
-    /// again accepts nothing more.
+    /// then the memberships. Each acceptance writes `team.invitation.accepted` with the inviter as initiator, and one that
+    /// raises a role also `team.member.role.changed`. Calling it again accepts nothing more.
     func acceptInvitations() async throws -> InvitationAcceptance {
         let context = try AuthContext.checkIsResearcher()
         guard context.delegationID == nil, let expiry = context.tokenExpiresAt, expiry > Date() else {

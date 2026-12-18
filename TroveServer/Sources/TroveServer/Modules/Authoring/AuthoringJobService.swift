@@ -122,6 +122,7 @@ extension StudyService {
         let stage = stage ?? (permission == .inspect ? .disclosure : .apply)
         let access = try await authorizationService.delegation.prepare(stage, operation: permission, requireLiveAuthority: true)
         return try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let study = try await self.repository.lockStudy(id: studyID, on: transaction)
             let audit = try await self.authorizationService.delegation.recheck(access, stage: stage, study: study, on: transaction)
             let owner = try Self.authoringOwner(audit)

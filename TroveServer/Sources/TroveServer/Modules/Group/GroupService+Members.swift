@@ -20,17 +20,24 @@ extension GroupService {
         }
     }
 
-    /// Records the revoked invitations, the revoked study grants, each in its study's scope, and the removal.
-    private static func recordRemoval(
-        of member: TeamMemberRecord, invitations: [UUID], grants: [StudyAccessGrantRecord], actor: AuditEvent.Context, on transaction: any Database
+    /// Records the revocation of each invitation in the team's scope.
+    private static func recordRevocations(
+        of invitations: [UUID], in group: UUID, actor: AuditEvent.Context, on transaction: any Database
     ) async throws {
-        let group = member.groupID
         for invitation in invitations {
             try await AuditRepository.recordMutation(
                 .init(context: actor, action: .teamInvitationRevoked, scope: .group(groupID: group), target: .init(id: invitation)),
                 on: transaction
             )
         }
+    }
+
+    /// Records the revoked invitations, the revoked study grants, each in its study's scope, and the removal.
+    private static func recordRemoval(
+        of member: TeamMemberRecord, invitations: [UUID], grants: [StudyAccessGrantRecord], actor: AuditEvent.Context, on transaction: any Database
+    ) async throws {
+        let group = member.groupID
+        try await recordRevocations(of: invitations, in: group, actor: actor, on: transaction)
         for grant in grants {
             try await AuditRepository.recordMutation(
                 .init(
@@ -63,7 +70,8 @@ extension GroupService {
     }
 
     /// Sets the role of an active membership; the member's next request uses it. Setting the current role changes
-    /// nothing.
+    /// nothing. A demotion from administrator revokes, in the same transaction, the team's pending invitations that the
+    /// member created.
     func setMemberRole(groupID: UUID, membershipID: UUID, role: AuthContext.GroupRole) async throws -> TeamMemberRecord {
         let access = try await authorizationService.prepareTeamAdministration(groupID: groupID)
         return try await repository.database.transaction { transaction in
@@ -84,7 +92,13 @@ extension GroupService {
             if member.role == .admin {
                 try await Self.requireAnotherAdministrator(besides: member, on: transaction)
             }
+            let invitations = member.role == .admin
+                ? try await TeamMembershipRepository.revokeInvitations(
+                    createdBy: member.member, in: groupID, by: caller, on: transaction
+                )
+                : []
             let updated = try await TeamMembershipRepository.setRole(role, of: member, on: transaction)
+            try await Self.recordRevocations(of: invitations, in: groupID, actor: administration.actor, on: transaction)
             try await AuditRepository.recordMutation(
                 .init(
                     context: administration.actor,
@@ -99,7 +113,8 @@ extension GroupService {
     }
 
     /// Removes an active membership; the member's next request no longer has it. In the same transaction the
-    /// membership's study grants and the team's pending invitations for the member's recorded identity are revoked.
+    /// membership's study grants, the team's pending invitations for the member's recorded identity and those that the
+    /// member created are revoked.
     /// A retry returns the original removal.
     func removeMember(groupID: UUID, membershipID: UUID) async throws -> TeamMemberRecord {
         let access = try await authorizationService.prepareTeamAdministration(groupID: groupID)
@@ -113,9 +128,14 @@ extension GroupService {
             guard found.removedAt == nil else {
                 return found
             }
-            let invitations = try await TeamMembershipRepository.revokePendingInvitations(
+            let invited = try await TeamMembershipRepository.revokePendingInvitations(
                 of: found.member, in: groupID, by: actor.actor, on: transaction
             )
+            let created = try await TeamMembershipRepository.revokeInvitations(
+                createdBy: found.member, in: groupID, by: actor.actor, on: transaction
+            )
+            // The first revocation already ended the invitations for the member, so the two lists do not overlap.
+            let invitations = invited + created
             guard let member = try await TeamMembershipRepository.lock(membershipID, in: groupID, on: transaction), member.removedAt == nil else {
                 throw ServerError.unexpectedError
             }

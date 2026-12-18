@@ -23,6 +23,7 @@ extension StudyService {
         )
         guard !repository.database.inTransaction else { throw AuditError.disclosureInsideTransaction }
         let (candidate, attachment, media) = try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let query = StudyDataQuery(database: transaction)
             let candidate = try await query.recording(grantID: grantID, studyID: studyID, versions: versions)
             let fence = try await query.fence(candidate, studyID: studyID, versions: versions)
@@ -45,6 +46,7 @@ extension StudyService {
         // Do not hold participant/enrollment locks during object reads and complete byte verification.
         let file = try await recordingDownloads.prepare(attachment)
         try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let fence = try await StudyDataQuery(database: transaction).fence(candidate, studyID: studyID, versions: versions)
             let study = try await self.repository.lockStudy(id: studyID, on: transaction)
             try await self.authorizationService.checkResearcherHasStudyDataAccess(study, actor: actor, on: transaction, among: Self.recordingGrants)

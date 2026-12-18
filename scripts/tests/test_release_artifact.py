@@ -363,6 +363,10 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertIn("docker image load", commands)
         self.assertIn("docker image push", commands)
         self.assertLess(commands.index("release-artifact.py verify"), commands.index("docker image push"))
+        # The candidate job runs the requested commit's code, so the loaded bytes are scanned again before the push.
+        self.assertIn("./.github/actions/setup-trivy", [step.get("uses") for step in job["steps"]])
+        self.assertLess(commands.index("release-artifact.py verify"), commands.index("scripts/check-vulnerabilities.py image"))
+        self.assertLess(commands.index("scripts/check-vulnerabilities.py image"), commands.index("docker image push"))
         artifacts = [step["with"]["name"] for step in job["steps"] if step.get("uses", "").startswith("actions/download-artifact@")]
         self.assertEqual(set(artifacts), {"Trove-Candidates-amd64", "Trove-Candidates-arm64"})
         stack = yaml.safe_load((ROOT / ".github/workflows/dev-stack.yml").read_text())["jobs"]["smoke-test"]

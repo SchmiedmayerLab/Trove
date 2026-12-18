@@ -117,8 +117,8 @@ SITE_VALUES = {
     "identity_claim": json.dumps(""),
     "team_invitation_domains": json.dumps(""),
 }
-# What terraform/aws-cluster/identity-provider.tf renders for its test values; its tests compare the two.
-IDENTITY_PROVIDER_SETTINGS = json.loads((ROOT / "terraform/aws-cluster/tests/identity-provider-settings.json").read_text())
+# What terraform/modules/identity-provider renders for its test values; its tests compare the two.
+IDENTITY_PROVIDER_SETTINGS = json.loads((ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json").read_text())
 IDENTITY_PROVIDER_SITE_VALUES = {
     **SITE_VALUES,
     "infrastructure_components": json.dumps(["../components/identity-provider"]),
@@ -331,6 +331,19 @@ class DeploymentContractTests(unittest.TestCase):
                 # Keycloak's command line client issues no token for a password in the researcher realm.
                 admin_cli, = [client for client in researcher["clients"] if client["clientId"] == "admin-cli"]
                 self.assertIs(admin_cli["directAccessGrantsEnabled"], False)
+                # The provider or an operator owns the email address of a researcher account; its holder cannot change it.
+                profile, = researcher["components"]["org.keycloak.userprofile.UserProfileProvider"]
+                attributes = {item["name"]: item for item in json.loads(profile["config"]["kc.user.profile.config"][0])["attributes"]}
+                self.assertEqual(attributes["email"]["permissions"]["edit"], ["admin"])
+                # The default role gives no account the offline_access role, so no client of the realm, also none that
+                # Keycloak creates itself, issues an offline token.
+                self.assertEqual(researcher["defaultRole"]["name"], "default-roles-trove-researchers")
+                self.assertNotIn("offline_access", json.dumps(researcher["defaultRole"]))
+                default_role, = [role for role in researcher["roles"]["realm"] if role["name"] == researcher["defaultRole"]["name"]]
+                self.assertEqual(default_role["composites"], researcher["defaultRole"]["composites"])
+                # No researcher client can request an offline token, which would outlive the realm's session limit.
+                self.assertFalse([client["clientId"] for client in researcher["clients"]
+                                  if "offline_access" in client.get("defaultClientScopes", []) + client.get("optionalClientScopes", [])])
                 for realm in (participant, researcher):
                     self.assertFalse([client for client in realm["clients"] if "authenticationFlowBindingOverrides" in client])
                     api = next(scope for scope in realm["clientScopes"] if scope["name"] == "trove-api")
@@ -639,7 +652,8 @@ class DeploymentContractTests(unittest.TestCase):
         }
         provider_names = set(re.findall(r'^    "([a-z-]+)",$', (ROOT / "terraform/gke/secrets.tf").read_text(),
                                         re.MULTILINE))
-        self.assertEqual(provider_names, set(expected))
+        # The identity-provider component, which an overlay adds with a provider, reads the client secret.
+        self.assertEqual(provider_names, set(expected) | {"identity-provider-credentials"})
         references = {}
         for document in self.rendered["infrastructure", "prod"]:
             if document["kind"] == "ExternalSecret":
@@ -1193,6 +1207,10 @@ class DeploymentContractTests(unittest.TestCase):
         # Local accounts can be required to update their password.
         update_password, = [action for action in realm["requiredActions"] if action["alias"] == "UPDATE_PASSWORD"]
         self.assertIs(update_password["enabled"], True)
+        # No session links an account to an identity of the provider, with or without one configured.
+        linking = {"alias": "idp_link", "name": "Linking Identity Provider", "providerId": "idp_link", "enabled": False,
+                   "defaultAction": False}
+        self.assertIn(linking, realm["requiredActions"])
         # Groups that an operator creates outside the import stay.
         job = named(without["infrastructure"], "Job", "keycloak-config-cli")["spec"]["template"]["spec"]["containers"][0]
         self.assertIn({"name": "IMPORT_MANAGED_GROUP", "value": "no-delete"}, job["env"])
@@ -1264,6 +1282,7 @@ class DeploymentContractTests(unittest.TestCase):
         # Accounts of the provider have no password, and no required action lets them set one.
         update_password, = [action for action in realm["requiredActions"] if action["alias"] == "UPDATE_PASSWORD"]
         self.assertIs(update_password["enabled"], False)
+        self.assertIn(linking, realm["requiredActions"])
         roles = {role["name"] for role in realm["roles"]["realm"]}
         # One mapper sets the username to the identity claim, the other grants the platform administrator role; the
         # provider grants no researcher role and no group.
@@ -1308,12 +1327,34 @@ class DeploymentContractTests(unittest.TestCase):
         templates = {name: json.dumps(deployment["spec"]["template"], sort_keys=True) for name, (_, deployment) in rendered.items()}
         self.assertEqual(len(set(templates.values())), len(templates))
 
+    def test_gke_overlay_takes_the_identity_provider_as_the_readme_describes(self):
+        # README.md, Identity Provider: add the component to infrastructure/prod and patch its ConfigMap with the
+        # module's settings; terraform/gke creates the secret.
+        with tempfile.TemporaryDirectory() as directory:
+            tree = copy_tree(directory)
+            overlay = tree / "infrastructure/prod/kustomization.yaml"
+            kustomization = yaml.safe_load(overlay.read_text())
+            kustomization["components"] = [*kustomization.get("components", []), "../components/identity-provider"]
+            patch = {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "keycloak-identity-provider", "namespace": "trove"},
+                     "data": IDENTITY_PROVIDER_SETTINGS}
+            kustomization["patches"] = [*kustomization.get("patches", []), {"patch": yaml.safe_dump(patch)}]
+            overlay.write_text(yaml.safe_dump(kustomization))
+            documents = render(tree / "infrastructure/prod")
+        _, realm, _ = realm_import(documents)
+        provider, = realm["identityProviders"]
+        self.assertEqual(provider["alias"], "institution")
+        self.assertEqual(realm["browserFlow"], IDENTITY_PROVIDER_SETTINGS["RESEARCHER_SIGN_IN_FLOW"])
+        secret = named(documents, "ExternalSecret", "keycloak-identity-provider-secret")["spec"]
+        self.assertEqual([entry["remoteRef"]["key"] for entry in secret["data"]], ["identity-provider-credentials"])
+        self.assertIn('"identity-provider-credentials",', (ROOT / "terraform/gke/secrets.tf").read_text())
+        self.assertNotIn("REPLACE_", json.dumps(documents))
+
     def test_identity_provider_settings_match_the_realm_and_the_cluster_configuration(self):
         realm = (ROOT / "infrastructure/base/keycloak/realm/researcher-realm.json").read_text()
         participant = (ROOT / "infrastructure/base/keycloak/realm/participant-realm.json").read_text()
         component = ROOT / "infrastructure/components/identity-provider"
         settings = yaml.safe_load((component / "settings.yaml").read_text())["data"]
-        configuration = (ROOT / "terraform/aws-cluster/identity-provider.tf").read_text()
+        configuration = (ROOT / "terraform/modules/identity-provider/main.tf").read_text()
         rendered = set(re.findall(r"^    ([A-Z_]+) += ", configuration, re.MULTILINE))
         read = set(re.findall(r"\$\(env:([A-Z_]+)", realm)) - {"WEB_URL", "SERVER_CLIENT_SECRET"}
         self.assertEqual(set(settings), rendered)

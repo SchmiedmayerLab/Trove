@@ -31,6 +31,7 @@ final class DelegationService: Module, @unchecked Sendable {
         }
         let access = try await authorizationService.delegation.prepare(.apply, operation: .edit)
         return try await studyRepository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let study = try await self.studyRepository.lockStudy(id: studyID, on: transaction)
             let audit = try await self.authorizationService.delegation.recheck(access, stage: .apply, study: study, on: transaction)
             let grant = DelegationGrant(
@@ -57,6 +58,7 @@ final class DelegationService: Module, @unchecked Sendable {
         let context = try AuthContext.checkIsResearcher()
         let access = try await authorizationService.delegation.prepare(.disclosure, operation: .inspect)
         return try await studyRepository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let study = try await self.studyRepository.lockStudy(id: studyID, on: transaction)
             let audit = try await self.authorizationService.delegation.recheck(access, stage: .disclosure, study: study, on: transaction)
             let role = try await TeamAuthority.role(of: context.auditContext.actor, in: study.$group.id, on: transaction)
@@ -78,6 +80,7 @@ final class DelegationService: Module, @unchecked Sendable {
         let context = try AuthContext.checkIsResearcher()
         let access = try await authorizationService.delegation.prepare(.apply, operation: .inspect)
         return try await studyRepository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let study = try await self.studyRepository.lockStudy(id: studyID, on: transaction)
             let audit = try await self.authorizationService.delegation.recheck(access, stage: .apply, study: study, on: transaction)
             let role = try await TeamAuthority.role(of: context.auditContext.actor, in: study.$group.id, on: transaction)

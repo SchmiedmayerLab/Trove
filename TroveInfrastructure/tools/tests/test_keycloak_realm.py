@@ -42,7 +42,7 @@ class KeycloakRealmCheckTests(unittest.TestCase):
                         keycloak_realm.pinned_image(manifest, "quay.io/keycloak/keycloak")
 
     def test_provider_settings_change_only_the_endpoints_of_the_rendered_settings(self):
-        rendered = json.loads((ROOT / "terraform/aws-cluster/tests/identity-provider-settings.json").read_text())
+        rendered = json.loads((ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json").read_text())
         settings, provider = keycloak_realm.provider_settings("http://localhost:1", "http://upstream:8080")
         self.assertEqual({key: value for key, value in settings.items() if key != "IDENTITY_PROVIDERS"},
                          {key: value for key, value in rendered.items() if key != "IDENTITY_PROVIDERS"})
@@ -66,7 +66,9 @@ class KeycloakRealmCheckTests(unittest.TestCase):
         client, = realm["clients"]
         self.assertEqual(client["clientId"], provider["config"]["clientId"])
         self.assertEqual(client["redirectUris"], ["http://localhost:2/auth/realms/trove-researchers/broker/institution/endpoint"])
-        self.assertEqual(client["secret"], keycloak_realm.CLIENT_SECRET)
+        # The secret and the passwords are set at run time, so the realm file holds none.
+        self.assertNotIn("secret", client)
+        self.assertFalse([user for user in realm["users"] if "credentials" in user])
         username, mapper = json.loads(settings["IDENTITY_PROVIDER_MAPPERS"])
         self.assertEqual(mapper["config"]["role"], keycloak_realm.PLATFORM_ADMIN_ROLE)
         claim, = json.loads(mapper["config"]["claims"])

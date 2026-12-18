@@ -130,6 +130,33 @@ test.describe("development preview", () => {
     expect(layout.endBottom).toBeLessThanOrEqual(layout.noticeTop);
   });
 
+  test("prints after the page at its own height", async ({ page }) => {
+    await enablePreview(page);
+    const notice = await open(page);
+    const screenHeight = await notice.evaluate(
+      (element) => element.getBoundingClientRect().height,
+    );
+    await page.emulateMedia({ media: "print" });
+    await expect(notice).toHaveCSS("position", "static");
+    const layout = await page.evaluate(() => {
+      const surface = document.querySelector('[data-testid="app-surface"]');
+      const routed = surface?.lastElementChild?.getBoundingClientRect();
+      const notice = document
+        .querySelector('[data-testid="development-preview"]')
+        ?.getBoundingClientRect();
+      if (!surface || !routed || !notice) throw new Error("layout not found");
+      return {
+        routedBottom: routed.bottom,
+        noticeTop: notice.top,
+        noticeHeight: notice.height,
+        padding: parseFloat(getComputedStyle(surface).paddingBottom),
+      };
+    });
+    expect(layout.noticeTop).toBeGreaterThanOrEqual(layout.routedBottom);
+    expect(layout.noticeHeight).toBeCloseTo(screenHeight, 0);
+    expect(layout.padding).toBe(0);
+  });
+
   test("stays in view in right-to-left layout", async ({ page }) => {
     await enablePreview(page);
     const notice = await open(page);

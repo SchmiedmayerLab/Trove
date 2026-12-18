@@ -61,6 +61,7 @@ extension FrozenStudyExportTests {
             roles: [],
             realm: .researcher,
             participantRole: TestApp.participantRole,
+            isTeamMember: true,
             tokenExpiresAt: Date().addingTimeInterval(300)
         )
         try await AuthContext.$current.withValue(administrator) {

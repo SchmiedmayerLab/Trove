@@ -195,4 +195,61 @@ struct TeamAuthorizationTests {
             #expect(try teams.content.decode([Components.Schemas.GroupResponse].self).map(\.name) == ["Test Group"])
         }
     }
+
+    /// A recheck on an effect's transaction reads memberships at read committed, also when the database defaults to
+    /// repeatable read; a recheck on a transaction at another level fails closed instead of reading an older snapshot.
+    @Test
+    func rechecksReadCommittedMembershipsUnderARepeatableReadDefault() async throws {
+        let token = TestApp.Token.researcher(groups: ["/Test Group/researcher", "/Test Group/audit-reader", "/Test Group/data-reader"])
+        try await TestApp.withApp(token: token, repeatableReadDefault: true) { app, token in
+            guard let sql = app.db as? any SQLDatabase, sql.dialect.name == "postgresql" else {
+                return
+            }
+            let group = try await GroupFixtures.createGroup(on: app.db).requireId()
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: group).requireId()
+            // The audit record is read on a transaction that sets read committed first.
+            #expect(try await Self.get("/studies/\(study)/audit-events", token, on: app).status == .ok)
+            // A data page rechecks the data-reader grant on its disclosure transaction, which sets read committed first.
+            #expect(try await Self.get("/studies/\(study)/data", token, on: app).status == .ok)
+
+            let actor = AuditActor(issuer: TestApp.researcherIssuer, subject: TeamFixtures.researcherSubject)
+            let authorization = app.grove[AuthorizationService.self]
+            await #expect(throws: ServerError.self) {
+                try await app.db.transaction { transaction in
+                    try await authorization.requireTeamRole(.researcher, in: group, of: actor, on: transaction)
+                }
+            }
+            try await app.db.transaction { transaction in
+                try await TeamRows.useReadCommitted(on: transaction)
+                try await authorization.requireTeamRole(.researcher, in: group, of: actor, on: transaction)
+            }
+        }
+    }
+}
+
+
+extension TeamAuthorizationTests {
+    /// The edit and enrollment rechecks read grants at read committed under a repeatable read default.
+    @Test
+    func editAndEnrollmentRechecksReadCommittedUnderARepeatableReadDefault() async throws {
+        let token = TestApp.Token.researcher(groups: ["/Test Group/researcher", "/Test Group/study-editor", "/Test Group/data-reader"])
+        try await TestApp.withApp(token: token, repeatableReadDefault: true) { app, token in
+            guard let sql = app.db as? any SQLDatabase, sql.dialect.name == "postgresql" else {
+                return
+            }
+            let group = try await GroupFixtures.createGroup(on: app.db).requireId()
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: group).requireId()
+            let created = try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(study)/invitation-codes") { request in
+                request.bearerAuth(token)
+                try request.encodeJSONBody(["count": 1])
+            }
+            #expect(created.status == .created)
+            let unknown = try await app.sendRequest(.DELETE, "\(apiBasePath)/studies/\(study)/invitation-codes/\(UUID())") {
+                $0.bearerAuth(token)
+            }
+            #expect(unknown.status == .notFound)
+            #expect(try await Self.get("/studies/\(study)/invitation-codes", token, on: app).status == .ok)
+            #expect(try await Self.get("/studies/\(study)/enrollments", token, on: app).status == .ok)
+        }
+    }
 }

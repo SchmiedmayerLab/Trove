@@ -179,7 +179,9 @@ paths:
         returns 409, also for a platform administrator, who restores a team without an administrator by
         promoting a member. A platform administrator who is not an administrator of the team cannot change
         their own membership's role (403). Setting the current role changes nothing. A removed membership
-        returns 409. Writes the audit event `team.member.role.changed`.
+        returns 409. A demotion from administrator revokes, in the same transaction, the team's pending
+        invitations that the member created and that have not expired, each with `team.invitation.revoked`.
+        Writes the audit event `team.member.role.changed`.
       parameters:
         - $ref: '#/components/parameters/GroupId'
         - $ref: '#/components/parameters/MembershipId'
@@ -206,8 +208,8 @@ paths:
         Requires an administrator of the team or a platform administrator. The member's next request no
         longer has the membership. In the same transaction the membership's study grants are revoked, each
         with the audit event `study.access.revoked` in its study, and the team's pending invitations for the
-        identity recorded at the member's last sign-in that have not expired are revoked with
-        `team.invitation.revoked`. Removing the last active administrator returns 409 under the same rule
+        identity recorded at the member's last sign-in and those that the member created, each when it has
+        not expired, are revoked with `team.invitation.revoked`. Removing the last active administrator returns 409 under the same rule
         as a role change. Writes the audit event `team.member.removed`. A retry returns the original
         removal.
       parameters:
@@ -4321,8 +4323,8 @@ paths:
         invitations for the identity that another person created after the caller's last removal from the
         team. An acceptance adds a membership bound to the caller's account, or raises the role of the
         caller's membership to the invited role; it never lowers a role. Writes `team.invitation.accepted`
-        with the inviting administrator as initiator and the role in effect as its version. A second call
-        accepts nothing more.
+        with the inviting administrator as initiator and the role in effect as its version, and for a raised
+        role also `team.member.role.changed`. A second call accepts nothing more.
       responses:
         '200':
           description: The caller's identity and the invitations accepted by this call
@@ -8194,6 +8196,7 @@ components:
         characters, no default ignorable code points, no spaces other than U+0020 and no two spaces
         in a row.
       minLength: 1
+      maxLength: 100
       pattern: '^[^/]+$'
 
     TeamIcon:
@@ -8401,16 +8404,17 @@ components:
       type: string
       description: >-
         Access to one study, granted to a member of the study's team and ended when that membership ends.
-        `data-reader` inspects the data collected in the study, including its enrollment list. `data-exporter`
-        inspects, downloads and exports it. `audit-reader` reads the study's audit record. `study-editor` edits,
-        validates and publishes the study definition, approves the administration languages of its
-        questionnaires, changes its lifecycle, manages its invitation codes and excuses participants from tasks.
-        It also approves and revokes the policy of the inference connections of the study's team.
-        `principal-investigator` names the study's principal investigator, who holds every permission of the
-        other kinds and grants `data-reader`, `data-exporter`, `audit-reader` and `study-editor` within the
-        study. Administrators of the study's team read its audit record and, without a grant, do everything a
-        study-editor does except excuse participants from tasks; they inspect data and excuse participants
-        only with a grant.
+        `data-reader` inspects the data collected in the study, including its enrollment list: it receives
+        every data page, each audited as a disclosure, but no original recording files or frozen export
+        archives. `data-exporter` inspects, downloads and exports it. `audit-reader` reads the study's audit
+        record. `study-editor` edits, validates and publishes the study definition, approves the
+        administration languages of its questionnaires, changes its lifecycle, manages its invitation codes
+        and excuses participants from tasks. It also approves and revokes the policy of the inference
+        connections of the study's team. `principal-investigator` names the study's principal investigator,
+        who holds every permission of the other kinds and grants `data-reader`, `data-exporter`,
+        `audit-reader` and `study-editor` within the study. Administrators of the study's team read its audit
+        record and, without a grant, do everything a study-editor does except excuse participants from tasks;
+        they inspect data and excuse participants only with a grant.
       enum:
         - data-reader
         - data-exporter
