@@ -142,7 +142,8 @@ class WolfiDispatchTests(unittest.TestCase):
                             "TroveInfrastructure/authoring/Dockerfile",
                             "TroveInfrastructure/validator/manifest.json",
                             "TroveInfrastructure/validator/runtime/Dockerfile",
-                            "TroveServer/Dockerfile"
+                            "TroveServer/Dockerfile",
+                            "TroveWeb/Dockerfile"
                         ]' >/dev/null
                         printf '%040d\n' 3
                         ;;

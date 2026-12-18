@@ -6,7 +6,7 @@ COPY ExtractWord.swift /src/ExtractWord.swift
 # The Swift runtime and Foundation are linked statically; the reader needs only libxml2 and the C++ runtime.
 RUN swiftc -O -static-stdlib /src/ExtractWord.swift -o /extract-word
 
-# The same minimal base as the server image; the Wolfi Runtime Refresh workflow moves both together.
+# The same minimal base as the server and web images; the Wolfi Runtime Refresh workflow moves them together.
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:349d1adbd25aa286f696c7b98fecf82e61949dffb6bc10f408958125ef678464
 RUN apk upgrade --no-cache \
     && apk add --no-cache glibc libstdc++ libgcc "so:libxml2.so.2" python-3.13 poppler-utils \
