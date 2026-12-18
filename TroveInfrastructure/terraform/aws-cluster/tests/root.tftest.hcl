@@ -47,6 +47,10 @@ override_data {
       storage_endpoint_ips              = ["10.20.32.20", "10.20.32.21", "10.20.64.20", "10.20.64.21"]
       secrets_manager_endpoint_ips      = ["10.20.32.30", "10.20.64.30"]
       source_identity_keyring_secret    = "source-identity-keyring"
+      account_id                        = "111122223333"
+      database_operator_role_arn        = "arn:aws:iam::111122223333:role/trove-test-database-operator"
+      inference_provider_key_secret     = "inference-provider-key"
+      inference_platform_namespace      = "trove-test-inference-platform"
       tags                              = { Project = "Trove", Environment = "test" }
     }
   }
@@ -107,6 +111,7 @@ run "creates_the_root_with_the_site_values" {
         "s3://trove-test-backups-20260101/databases", "role/trove-test-trove-db-backup",
         "role/trove-test-keycloak-db-backup", "role/trove-test-artifact-backup",
         "{\"ipBlock\":{\"cidr\":\"10.20.64.30/32\"}}", "value: \"source-identity-keyring\"",
+        "value: \"arn:aws:iam::111122223333:role/trove-test-database-operator\"",
       ] : strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), value)
     ])
     error_message = "The root patches carry every site value."
@@ -230,6 +235,57 @@ run "initial_teams_reach_the_server" {
     )
     error_message = "The server receives the initial teams as JSON, and its pod template changes with them."
   }
+}
+
+run "without_an_inference_provider" {
+  assert {
+    condition = (
+      terraform_data.site_values.input.apps_components == "[]" &&
+      terraform_data.site_values.input.inference_provider_settings == "{}" &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "troveplatform.org/inference-routes-digest: \"${sha256("")}\"")
+    )
+    error_message = "Without an inference provider the apps get no component and no settings."
+  }
+}
+
+run "inference_provider_reaches_the_server_and_the_operator" {
+  variables {
+    initial_teams = [{ name = "Lab", administrators = ["jane@example.edu"] }]
+    inference_provider = {
+      base_url             = "https://gateway.example.edu/v1"
+      model                = "gpt-example"
+      data_handling_policy = "Requests stay within the institution's agreement with the provider."
+    }
+  }
+
+  assert {
+    condition = (
+      jsondecode(terraform_data.site_values.input.apps_components) == ["../components/inference-provider"] &&
+      jsondecode(jsondecode(terraform_data.site_values.input.inference_provider_settings)["routes.json"]).routes[0].platformAWSSecret == {
+        partition = "aws", region = "eu-central-1", accountID = "111122223333", secretNamespace = "trove-test-inference-platform"
+      } &&
+      jsondecode(jsondecode(terraform_data.site_values.input.inference_provider_settings)["routes.json"]).routes[0].platformTeamIDs == ["96e143f8-bcb0-5dea-9614-309f83667f04"] &&
+      jsondecode(terraform_data.site_values.input.inference_provider_settings).INFERENCE_CREDENTIAL_SOURCE == "aws-secrets-manager/eu-central-1/inference-provider-key" &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "value: ${terraform_data.site_values.input.inference_provider_settings}") &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "components: [\"../components/inference-provider\"]") &&
+      terraform_data.site_values.input.inference_routes_digest == sha256(jsondecode(terraform_data.site_values.input.inference_provider_settings)["routes.json"])
+    )
+    error_message = "The provider's route file, allowance and key source reach the inference provider component, and the server pods follow the route file."
+  }
+}
+
+run "inference_provider_needs_initial_teams" {
+  command = plan
+
+  variables {
+    inference_provider = {
+      base_url             = "https://gateway.example.edu/v1"
+      model                = "gpt-example"
+      data_handling_policy = "Policy"
+    }
+  }
+
+  expect_failures = [var.inference_provider]
 }
 
 run "initial_teams_are_in_the_invitation_domains" {

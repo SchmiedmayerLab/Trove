@@ -6,8 +6,9 @@
 # renders this template into the root's spec.source.kustomize.patches; the
 # deployment tests render it with test values. The *_peers, default_tags,
 # infrastructure_components, identity_provider_settings, identity_claim,
-# team_invitation_domains and initial_teams values are JSON; every other value
-# is a plain string.
+# team_invitation_domains, initial_teams, apps_components and
+# inference_provider_settings values are JSON; every other value is a plain
+# string.
 
 - target:
     kind: Application
@@ -235,7 +236,43 @@
       source:
         path: TroveInfrastructure/apps/${overlay}
         kustomize:
+          # The inference provider component, when the site has a provider.
+          components: ${apps_components}
           patches:
+            # No match without the inference provider component.
+            - target:
+                kind: ConfigMap
+                name: trove-inference-provider
+              patch: |
+                - op: replace
+                  path: /data
+                  value: ${inference_provider_settings}
+            - target:
+                kind: ServiceAccount
+                name: trove-database-operator
+                annotationSelector: eks.amazonaws.com/sts-regional-endpoints=true
+              patch: |
+                - op: replace
+                  path: /metadata/annotations/eks.amazonaws.com~1role-arn
+                  value: "${database_operator_role_arn}"
+            # Secrets Manager interface endpoint addresses, and the STS ones for the operator.
+            - target:
+                kind: NetworkPolicy
+                name: allow-server-to-credential-vault
+              patch: |
+                - op: replace
+                  path: /spec/egress/0/to
+                  value: ${secrets_manager_peers}
+            - target:
+                kind: NetworkPolicy
+                name: allow-database-operator-to-credential-vault
+              patch: |
+                - op: replace
+                  path: /spec/egress/0/to
+                  value: ${storage_endpoint_peers}
+                - op: replace
+                  path: /spec/egress/1/to
+                  value: ${secrets_manager_peers}
             - patch: |
                 apiVersion: v1
                 kind: ServiceAccount
@@ -260,8 +297,8 @@
                   KEYCLOAK_IDENTITY_CLAIM: ${identity_claim}
                   TEAM_INVITATION_DOMAINS: ${team_invitation_domains}
                   INITIAL_TEAMS: ${initial_teams}
-            # The server reads trove-server-config at start; a changed invitation setting or list of initial teams
-            # changes its pod template, so the Deployment replaces the server pods.
+            # The server reads trove-server-config and the inference route file at start; a changed invitation setting,
+            # list of initial teams or route file changes its pod template, so the Deployment replaces the server pods.
             - patch: |
                 apiVersion: apps/v1
                 kind: Deployment
@@ -275,6 +312,7 @@
                         troveplatform.org/identity-claim: ${identity_claim}
                         troveplatform.org/team-invitation-domains: ${team_invitation_domains}
                         troveplatform.org/initial-teams-digest: "${initial_teams_digest}"
+                        troveplatform.org/inference-routes-digest: "${inference_routes_digest}"
             - patch: |
                 apiVersion: v1
                 kind: ConfigMap

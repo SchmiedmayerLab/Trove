@@ -119,6 +119,10 @@ SITE_VALUES = {
     "team_invitation_domains": json.dumps(""),
     "initial_teams": json.dumps(""),
     "initial_teams_digest": hashlib.sha256(b"").hexdigest(),
+    "apps_components": "[]",
+    "inference_provider_settings": "{}",
+    "database_operator_role_arn": "arn:aws:iam::111122223333:role/trove-test-database-operator",
+    "inference_routes_digest": hashlib.sha256(b"").hexdigest(),
 }
 # What terraform/modules/identity-provider renders for its test values; its tests compare the two.
 IDENTITY_PROVIDER_SETTINGS = json.loads((ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json").read_text())
@@ -1192,6 +1196,69 @@ class DeploymentContractTests(unittest.TestCase):
                          SITE_VALUES["load_balancer_allocations"])
         controller = named(applications, "Application", "aws-load-balancer-controller")["spec"]["source"]["helm"]
         self.assertEqual(controller["valuesObject"]["defaultTags"], {"Environment": "test", "Project": "Trove"})
+
+    def test_aws_inference_provider_renders_only_with_its_site_values(self):
+        component = {("ConfigMap", "trove-inference-provider"), ("ExternalSecret", "trove-inference-keyring"),
+                     ("NetworkPolicy", "allow-server-to-inference-provider-egress"),
+                     ("NetworkPolicy", "allow-server-to-credential-vault"),
+                     ("NetworkPolicy", "allow-database-operator-to-credential-vault")}
+        without = render_site(SITE_VALUES, deployment_annotations())[2]["apps"]
+        self.assertFalse(component & {(item["kind"], item["metadata"]["name"]) for item in without})
+        job = named(without, "Job", "trove-database-operator")["spec"]["template"]
+        self.assertEqual([container["name"] for container in job["spec"]["initContainers"]], ["initialize-schema"])
+        self.assertNotIn("eks.amazonaws.com/role-arn",
+                         named(without, "ServiceAccount", "trove-database-operator")["metadata"].get("annotations", {}))
+
+        routes = json.dumps({"version": 1, "routes": [{"id": "provider", "generation": 1}]}, separators=(",", ":"))
+        settings = {"routes.json": routes, "INFERENCE_ALLOWANCE_LIMITS": '[{"dailyInput":5,"dailyOutput":1,"id":"deployment-provider"}]',
+                    "INFERENCE_CREDENTIAL_SOURCE": "aws-secrets-manager/eu-central-1/inference-provider-key"}
+        values = {**SITE_VALUES, "apps_components": json.dumps(["../components/inference-provider"]),
+                  "inference_provider_settings": json.dumps(settings),
+                  "inference_routes_digest": hashlib.sha256(routes.encode()).hexdigest()}
+        apps = render_site(values, deployment_annotations())[2]["apps"]
+        self.assertLessEqual(component, {(item["kind"], item["metadata"]["name"]) for item in apps})
+        for placeholder in PLACEHOLDERS:
+            with self.subTest(placeholder=placeholder):
+                self.assertNotIn(placeholder, json.dumps(apps))
+        self.assertEqual(named(apps, "ConfigMap", "trove-inference-provider")["data"], settings)
+        self.assertEqual(named(apps, "ExternalSecret", "trove-inference-keyring")["spec"]["data"][0]["remoteRef"]["key"],
+                         "inference-keyring")
+        account = named(apps, "ServiceAccount", "trove-database-operator")["metadata"]["annotations"]
+        self.assertEqual(account["eks.amazonaws.com/role-arn"], values["database_operator_role_arn"])
+
+        # The provisioning step runs after schema initialization and before the grants, and alone receives the
+        # operator's workload credentials.
+        job = named(apps, "Job", "trove-database-operator")["spec"]["template"]
+        self.assertEqual([container["name"] for container in job["spec"]["initContainers"]],
+                         ["initialize-schema", "provision-inference"])
+        self.assertEqual([container["name"] for container in job["spec"]["containers"]], ["grant-runtime"])
+        self.assertEqual(job["metadata"]["annotations"]["eks.amazonaws.com/skip-containers"], "initialize-schema,grant-runtime")
+        provision = job["spec"]["initContainers"][1]
+        self.assertEqual(provision["image"], f"ghcr.io/schmiedmayerlab/trove-server@sha256:{'a' * 64}")
+        self.assertEqual(provision["command"], ["./TroveServer", "provision-inference"])
+        self.assertEqual(secrets(provision), {"trove-postgres-credentials"})
+        environment = {entry["name"]: entry.get("value", entry.get("valueFrom")) for entry in provision["env"]}
+        self.assertEqual(environment["INFERENCE_CREDENTIAL_SOURCE"],
+                         {"configMapKeyRef": {"name": "trove-inference-provider", "key": "INFERENCE_CREDENTIAL_SOURCE"}})
+        self.assertEqual(environment["INITIAL_TEAMS"],
+                         {"configMapKeyRef": {"name": "trove-server-config", "key": "INITIAL_TEAMS", "optional": True}})
+        volumes = {volume["name"]: volume for volume in job["spec"]["volumes"]}
+        self.assertEqual(volumes["inference-keyring"]["secret"]["defaultMode"], 0o440)
+        self.assertEqual(job["spec"]["securityContext"]["fsGroup"], 999)
+
+        # The server reads the route file and the keyring, and the pods follow the route file.
+        pod = named(apps, "Deployment", "trove-server")["spec"]["template"]
+        server = pod["spec"]["containers"][0]
+        self.assertEqual({entry["name"]: entry.get("value") for entry in server["env"] if entry["name"].startswith("INFERENCE_")},
+                         {"INFERENCE_CONFIGURATION_FILE": "/run/trove/inference/routes.json",
+                          "INFERENCE_KEYS_FILE": "/run/secrets/inference-keyring/keyring.json"})
+        self.assertNotIn("trove-postgres-credentials", secrets(server))
+        self.assertEqual(pod["metadata"]["annotations"]["troveplatform.org/inference-routes-digest"], values["inference_routes_digest"])
+        peers = {name: [rule["to"] for rule in named(apps, "NetworkPolicy", name)["spec"]["egress"]] for name in (
+            "allow-server-to-credential-vault", "allow-database-operator-to-credential-vault")}
+        self.assertEqual(peers["allow-server-to-credential-vault"], [json.loads(values["secrets_manager_peers"])])
+        self.assertEqual(peers["allow-database-operator-to-credential-vault"],
+                         [json.loads(values["storage_endpoint_peers"]), json.loads(values["secrets_manager_peers"])])
 
     def test_aws_identity_provider_renders_only_with_its_site_values(self):
         component = {("ConfigMap", "keycloak-identity-provider"), ("ExternalSecret", "keycloak-identity-provider-secret"),

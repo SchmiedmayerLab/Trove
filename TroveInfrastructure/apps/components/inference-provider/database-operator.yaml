@@ -1,0 +1,45 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# After schema initialization, provision-inference creates the initial teams
+# and applies the inference provider with the schema owner's login, as
+# TroveServer/README.md describes under Inference Provider. Only this
+# container receives the workload credentials of the operator's service
+# account; the site values set its role.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: trove-database-operator
+  namespace: trove
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/trove-database-operator
+    eks.amazonaws.com/sts-regional-endpoints: "true"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: trove-database-operator
+  namespace: trove
+spec:
+  template:
+    metadata:
+      annotations:
+        eks.amazonaws.com/skip-containers: initialize-schema,grant-runtime
+    spec:
+      securityContext:
+        fsGroup: 999
+      volumes:
+        - name: inference-routes
+          configMap:
+            name: trove-inference-provider
+            items:
+              - key: routes.json
+                path: routes.json
+        - name: inference-keyring
+          secret:
+            secretName: trove-inference-keyring
+            defaultMode: 0440
+            items:
+              - key: keyring.json
+                path: keyring.json
