@@ -117,8 +117,8 @@ SITE_VALUES = {
     "identity_claim": json.dumps(""),
     "team_invitation_domains": json.dumps(""),
 }
-# What terraform/aws-cluster/identity-provider.tf renders for its test values; its tests compare the two.
-IDENTITY_PROVIDER_SETTINGS = json.loads((ROOT / "terraform/aws-cluster/tests/identity-provider-settings.json").read_text())
+# What terraform/modules/identity-provider renders for its test values; its tests compare the two.
+IDENTITY_PROVIDER_SETTINGS = json.loads((ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json").read_text())
 IDENTITY_PROVIDER_SITE_VALUES = {
     **SITE_VALUES,
     "infrastructure_components": json.dumps(["../components/identity-provider"]),
@@ -639,7 +639,8 @@ class DeploymentContractTests(unittest.TestCase):
         }
         provider_names = set(re.findall(r'^    "([a-z-]+)",$', (ROOT / "terraform/gke/secrets.tf").read_text(),
                                         re.MULTILINE))
-        self.assertEqual(provider_names, set(expected))
+        # The identity-provider component, which an overlay adds with a provider, reads the client secret.
+        self.assertEqual(provider_names, set(expected) | {"identity-provider-credentials"})
         references = {}
         for document in self.rendered["infrastructure", "prod"]:
             if document["kind"] == "ExternalSecret":
@@ -1313,7 +1314,7 @@ class DeploymentContractTests(unittest.TestCase):
         participant = (ROOT / "infrastructure/base/keycloak/realm/participant-realm.json").read_text()
         component = ROOT / "infrastructure/components/identity-provider"
         settings = yaml.safe_load((component / "settings.yaml").read_text())["data"]
-        configuration = (ROOT / "terraform/aws-cluster/identity-provider.tf").read_text()
+        configuration = (ROOT / "terraform/modules/identity-provider/main.tf").read_text()
         rendered = set(re.findall(r"^    ([A-Z_]+) += ", configuration, re.MULTILINE))
         read = set(re.findall(r"\$\(env:([A-Z_]+)", realm)) - {"WEB_URL", "SERVER_CLIENT_SECRET"}
         self.assertEqual(set(settings), rendered)

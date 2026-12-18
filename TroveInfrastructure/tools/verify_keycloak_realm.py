@@ -7,7 +7,7 @@
 Starts a Keycloak container for the Trove realms and a second one as the upstream
 identity provider, both at the image the deployment pins, and imports the realms of
 infrastructure/base/keycloak/realm with the pinned keycloak-config-cli. The identity
-provider settings are those that terraform/aws-cluster renders for its test values,
+provider settings are those that terraform/modules/identity-provider renders for its test values,
 with the endpoints of the upstream container. Fixture credentials only.
 """
 
@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REALMS = ROOT / "infrastructure/base/keycloak/realm"
 REALM_FILES = ("participant-realm.json", "researcher-realm.json")
 PARTICIPANT_REALM, RESEARCHER_REALM = "trove", "trove-researchers"
-SETTINGS = ROOT / "terraform/aws-cluster/tests/identity-provider-settings.json"
+SETTINGS = ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json"
 ADMIN = ("fixture-admin", "fixture-admin-password")
 CLIENT_SECRET = "fixture-upstream-client-secret"
 WEB_URL = "http://localhost:5173"
