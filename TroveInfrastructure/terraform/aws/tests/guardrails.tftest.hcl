@@ -59,6 +59,11 @@ mock_provider "aws" {
 }
 
 override_resource {
+  target = aws_secretsmanager_secret.inference_provider_key
+  values = { arn = "arn:aws:secretsmanager:us-west-2:111122223333:secret:inference-provider-key-AbCdEf" }
+}
+
+override_resource {
   target = aws_s3_bucket.backups
   values = { id = "trove-dev-backups-example", arn = "arn:aws:s3:::trove-dev-backups-example" }
 }
@@ -256,8 +261,33 @@ run "development" {
     condition = jsondecode(aws_iam_role_policy.workload["server"].policy).Statement == [
       { Effect = "Allow", Action = ["s3:ListBucket", "s3:GetBucketVersioning"], Resource = "arn:aws:s3:::trove-dev-artifacts-example" },
       { Effect = "Allow", Action = ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"], Resource = "arn:aws:s3:::trove-dev-artifacts-example/*" },
+      {
+        Effect   = "Allow",
+        Action   = ["secretsmanager:CreateSecret", "secretsmanager:PutSecretValue", "secretsmanager:GetSecretValue"],
+        Resource = "arn:aws:secretsmanager:us-west-2:111122223333:secret:trove-dev-inference-platform-*",
+      },
     ]
-    error_message = "The server role has exactly the bucket permissions from AWS.md."
+    error_message = "The server role has exactly the bucket and platform credential permissions from AWS.md."
+  }
+
+  assert {
+    condition = (
+      local.workloads["database-operator"].service_account == "trove:trove-database-operator" &&
+      jsondecode(aws_iam_role_policy.workload["database-operator"].policy).Statement == [
+        {
+          Effect   = "Allow",
+          Action   = "secretsmanager:GetSecretValue",
+          Resource = "arn:aws:secretsmanager:us-west-2:111122223333:secret:inference-provider-key-AbCdEf",
+        },
+        {
+          Effect   = "Allow",
+          Action   = "secretsmanager:CreateSecret",
+          Resource = "arn:aws:secretsmanager:us-west-2:111122223333:secret:trove-dev-inference-platform-*",
+        },
+      ] &&
+      !contains(jsondecode(aws_iam_role_policy.workload["secret-reader"].policy).Statement[0].Resource, aws_secretsmanager_secret.inference_provider_key.arn)
+    )
+    error_message = "The database operator reads only the inference provider's key and creates platform credentials; External Secrets cannot read the key."
   }
 
   assert {
@@ -405,8 +435,9 @@ run "development" {
     condition = toset(keys(aws_secretsmanager_secret.deployment)) == toset([
       "server-db-credentials", "server-runtime-db-credentials", "keycloak-db-credentials",
       "keycloak-admin-credentials", "server-credentials", "source-identity-keyring", "identity-provider-credentials",
-    ])
-    error_message = "The seven secrets from AWS.md exist."
+      "inference-keyring",
+    ]) && aws_secretsmanager_secret.inference_provider_key.name == "inference-provider-key"
+    error_message = "The nine secrets from AWS.md exist."
   }
 
   assert {
@@ -444,6 +475,10 @@ run "development" {
       output.keycloak_db_backup_role_arn != null,
       output.artifact_backup_role_arn != null,
       output.source_identity_keyring_secret == "source-identity-keyring",
+      output.account_id == "111122223333",
+      output.database_operator_role_arn != null,
+      output.inference_provider_key_secret == "inference-provider-key",
+      output.inference_platform_namespace == "trove-dev-inference-platform",
     ])
     error_message = "The shared and site outputs are set."
   }

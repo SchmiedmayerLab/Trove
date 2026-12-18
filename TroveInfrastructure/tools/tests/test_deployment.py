@@ -656,8 +656,9 @@ class DeploymentContractTests(unittest.TestCase):
         }
         provider_names = set(re.findall(r'^    "([a-z-]+)",$', (ROOT / "terraform/gke/secrets.tf").read_text(),
                                         re.MULTILINE))
-        # The identity-provider component, which an overlay adds with a provider, reads the client secret.
-        self.assertEqual(provider_names, set(expected) | {"identity-provider-credentials"})
+        # The identity-provider component, which an overlay adds with a provider, reads the client secret, and the
+        # inference-provider component of the apps reads the inference keyring.
+        self.assertEqual(provider_names, set(expected) | {"identity-provider-credentials", "inference-keyring"})
         references = {}
         for document in self.rendered["infrastructure", "prod"]:
             if document["kind"] == "ExternalSecret":

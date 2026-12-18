@@ -50,7 +50,14 @@ locals {
       service_account = "trove:trove-artifact-backup"
       managed         = []
     }
+    # The provisioning step of the database operator Job.
+    database-operator = {
+      service_account = "trove:trove-database-operator"
+      managed         = []
+    }
   }
+
+  inference_platform_secrets = "arn:aws:secretsmanager:${var.region}:${local.account_id}:secret:${local.inference_platform_namespace}-*"
 
   # The roles that may write the backup bucket.
   backup_workloads = ["trove-db-backup", "keycloak-db-backup", "artifact-backup"]
@@ -96,6 +103,31 @@ locals {
           Effect   = "Allow"
           Action   = ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"]
           Resource = "${aws_s3_bucket.artifacts.arn}/*"
+        },
+        # The platform inference credentials that administrators register
+        # and rotate, and that inference requests read.
+        {
+          Effect   = "Allow"
+          Action   = ["secretsmanager:CreateSecret", "secretsmanager:PutSecretValue", "secretsmanager:GetSecretValue"]
+          Resource = local.inference_platform_secrets
+        },
+      ]
+    })
+
+    # Reads the inference provider's key and creates the platform credential
+    # that holds it, sealed. It cannot read or change existing credentials.
+    database-operator = jsonencode({
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Effect   = "Allow"
+          Action   = "secretsmanager:GetSecretValue"
+          Resource = aws_secretsmanager_secret.inference_provider_key.arn
+        },
+        {
+          Effect   = "Allow"
+          Action   = "secretsmanager:CreateSecret"
+          Resource = local.inference_platform_secrets
         },
       ]
     })
