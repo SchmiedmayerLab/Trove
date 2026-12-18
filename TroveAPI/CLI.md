@@ -14,9 +14,9 @@ validating a multilingual questionnaire component, validating a draft into a
 publication candidate, explicitly publishing that candidate, and granting and
 revoking scoped draft access for a registered client.
 Researchers with clinical data access can also retrieve study measurement pages,
-participant status pages and omitted-record summaries and download authorized
-recordings. Researchers with the `data-exporter` grant and principal investigators
-can create and download frozen study exports.
+participant status pages and omitted-record summaries. Researchers with the
+`data-exporter` grant and principal investigators can also download authorized
+recordings and create and download frozen study exports.
 It does not provide participant access.
 
 Build with `swift build --package-path TroveAPI --product trove`. Use `trove --help`
@@ -205,8 +205,8 @@ no details.
 connection and credential options. Take both IDs from the `DocumentReference`
 attachment URL in the derived study Bundle. Use `--history` if that URL selects
 `versions=history`; the default selects current versions. The grant ID is not a
-credential. The server independently verifies current researcher and study access
-for every download and audits the release.
+credential. The download requires the `data-exporter` or `principal-investigator`
+grant on the study. The server verifies it for every download and audits the release.
 
 The output contains the original bytes described by the attachment, including
 when the server stores a compressed representation. The CLI requests identity HTTP

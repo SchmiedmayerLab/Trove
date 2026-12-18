@@ -269,9 +269,10 @@ platform administrator role; its groups and other realm roles grant nothing in T
   | `principal-investigator` | yes | yes | yes |
   | Administrator of the study's team | only with a grant | only with a grant | yes |
 
-  Inspecting data covers data pages, recordings, omissions, tasks and their excusal,
-  participant status and account attributes. Downloading and exporting covers frozen
-  exports, their execution, manifests, indexes and downloads, and browser downloads.
+  Inspecting data covers data pages, omissions, tasks and their excusal, participant
+  status and account attributes. Downloading and exporting covers recording downloads,
+  frozen exports, their execution, manifests, indexes and downloads, and browser
+  downloads. A data page names a recording attachment without its bytes.
   No team role grants data access by itself.
 - Removing a membership ends its grants; a member added again starts without them.
 - Every access check reads the stored membership and grant. Checks that guard an
@@ -561,8 +562,8 @@ target that is authorized at that time.
 
 File-backed recording attachments in a derived Bundle point to a study recording
 download route, using one of that output's exact grant identifiers and the page's
-current/history selection. These locations require the same authenticated researcher
-and grant as the page. They are not bearer links. Original custody
+current/history selection. These locations require an authenticated researcher with
+the `data-exporter` or `principal-investigator` grant on the study. They are not bearer links. Original custody
 documents and their attachment paths remain unchanged.
 
 A recording download checks study eligibility before reading storage. For a query

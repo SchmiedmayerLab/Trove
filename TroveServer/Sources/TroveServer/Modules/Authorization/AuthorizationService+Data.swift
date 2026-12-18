@@ -11,22 +11,31 @@ import Foundation
 
 
 extension AuthorizationService {
-    func checkResearcherHasStudyDataAccess(_ id: UUID, actor: AuthContext, on database: any Database) async throws -> Study {
+    func checkResearcherHasStudyDataAccess(
+        _ id: UUID,
+        actor: AuthContext,
+        on database: any Database,
+        among grants: Set<AuthContext.StudyGrant> = AuthContext.StudyGrant.dataInspection
+    ) async throws -> Study {
         guard actor.isResearcher else { throw ServerError.forbidden }
         guard let study = try await Study.find(id, on: database) else {
             throw ServerError.notFound(resource: "Study", identifier: id.uuidString)
         }
-        try await checkResearcherHasStudyDataAccess(study, actor: actor, on: database)
+        try await checkResearcherHasStudyDataAccess(study, actor: actor, on: database, among: grants)
         return study
     }
 
     /// Recheck the exact locked study snapshot on the disclosure transaction. Inspecting collected data requires the
-    /// study's data-reader, data-exporter or principal-investigator grant; no team role implies it.
-    func checkResearcherHasStudyDataAccess(_ study: Study, actor: AuthContext, on database: any Database) async throws {
+    /// study's data-reader, data-exporter or principal-investigator grant; downloading a recording passes
+    /// `AuthContext.StudyGrant.dataExport`. No team role implies either.
+    func checkResearcherHasStudyDataAccess(
+        _ study: Study,
+        actor: AuthContext,
+        on database: any Database,
+        among grants: Set<AuthContext.StudyGrant> = AuthContext.StudyGrant.dataInspection
+    ) async throws {
         guard actor.isResearcher,
-              try await TeamAuthority.holdsStudyGrant(
-                of: actor.auditContext.actor, among: AuthContext.StudyGrant.dataInspection, study: study, on: database
-              ) else {
+              try await TeamAuthority.holdsStudyGrant(of: actor.auditContext.actor, among: grants, study: study, on: database) else {
             throw ServerError.forbidden
         }
     }

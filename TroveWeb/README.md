@@ -91,7 +91,8 @@ previous page, and cancellation cannot restore it. Session termination unmounts
 the view through the existing authentication boundary. Downloads already saved by
 the researcher remain governed study data.
 
-External original recordings have a separate **Save recording** action. It requests the
+External original recordings have a separate **Save recording** action, which needs the
+`data-exporter` or `principal-investigator` grant. It requests the
 generated, authenticated study-recording endpoint for the selected grant and
 version view; attachment URLs cannot redirect credentials to other endpoints.
 The server verifies the original recording before disclosure. The browser checks
@@ -207,5 +208,5 @@ claim that the identity provider completed logout while it was unreachable.
 
 The dashboard takes the caller's group role from the group response and the
 caller's study grants from the study list. These values support the UI; the
-server independently authorizes every protected operation. Audit access is not
-inferred from a dashboard role.
+server independently authorizes every protected operation, including audit access,
+which it grants to `audit-reader`, `principal-investigator` and the team administrator.

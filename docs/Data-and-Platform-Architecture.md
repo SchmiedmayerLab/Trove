@@ -146,7 +146,7 @@ Profile validation and graph-consistency checks establish different properties. 
 
 ## Artifact Storage
 
-Bundles, consent PDFs and collected recordings use object storage. A participant client declares a recording transfer, uploads the file and binds it to its clinical record only after the server verifies the content against the declaration and returns a receipt. Authorized study readers download recordings through the study data API under the same grant and audit checks as other study data.
+Bundles, consent PDFs and collected recordings use object storage. A participant client declares a recording transfer, uploads the file and binds it to its clinical record only after the server verifies the content against the declaration and returns a receipt. Researchers with the `data-exporter` or `principal-investigator` grant download recordings through the study data API under the same audit checks as other study data.
 
 Consent PDFs and recordings share this storage without sharing readers. Each feature module decides which permissions apply.
 

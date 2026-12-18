@@ -1090,7 +1090,8 @@ paths:
       tags: [Studies]
       summary: Download an authorized recording's original source bytes
       description: >
-        Requires the same grant on the study as study data pages. The grant identifier is an exact study grant
+        Requires the caller's data-exporter or principal-investigator grant on the study; data-reader
+        does not download recordings. The grant identifier is an exact study grant
         from export Provenance, not an authorization token. Current and history
         selection exclude withdrawn and retracted data. The server checks authority
         before storage access and again after preparing the complete verified file,

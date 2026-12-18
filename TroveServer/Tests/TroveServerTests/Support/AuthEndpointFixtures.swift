@@ -82,7 +82,7 @@ extension AuthIntegrationTests {
         )
     }
 
-    static func investigator(_ method: HTTPMethod, _ path: String, successStatus: HTTPStatus, body: Data? = nil) -> AuthEndpoint {
+    static func exporter(_ method: HTTPMethod, _ path: String, successStatus: HTTPStatus, body: Data? = nil) -> AuthEndpoint {
         AuthEndpoint(
             method: method, path: path, body: body, contentType: body != nil ? .json : nil, role: .exporter, successStatus: successStatus
         )
@@ -219,18 +219,18 @@ extension AuthIntegrationTests {
             ),
             dataRead("\(base)/studies/\(studyId)/tasks"),
             dataRead("\(base)/studies/\(studyId)/participants"),
-            investigator(
+            exporter(
                 .POST, "\(base)/studies/\(studyId)/exports", successStatus: .ok, body: jsonData(["requestId": UUID().uuidString, "versions": "current"])
             ),
-            investigator(.GET, "\(base)/studies/\(studyId)/exports/\(dummyId)", successStatus: .notFound),
-            investigator(.POST, "\(base)/studies/\(studyId)/exports/\(dummyId)/execution", successStatus: .notFound),
-            investigator(.POST, "\(base)/studies/\(studyId)/exports/\(dummyId)/execution?background=false", successStatus: .notFound),
+            exporter(.GET, "\(base)/studies/\(studyId)/exports/\(dummyId)", successStatus: .notFound),
+            exporter(.POST, "\(base)/studies/\(studyId)/exports/\(dummyId)/execution", successStatus: .notFound),
+            exporter(.POST, "\(base)/studies/\(studyId)/exports/\(dummyId)/execution?background=false", successStatus: .notFound),
             AuthEndpoint(
                 method: .POST, path: "\(base)/exports/browser-downloads/close-session", body: nil, contentType: nil, role: .authenticated, successStatus: .noContent
             ),
-            investigator(.GET, "\(base)/studies/\(studyId)/exports/\(dummyId)/records", successStatus: .notFound),
-            investigator(.GET, "\(base)/studies/\(studyId)/exports/\(dummyId)/download", successStatus: .notFound),
-            dataRead("\(base)/studies/\(studyId)/data/recordings/\(dummyId)", success: .notFound),
+            exporter(.GET, "\(base)/studies/\(studyId)/exports/\(dummyId)/records", successStatus: .notFound),
+            exporter(.GET, "\(base)/studies/\(studyId)/exports/\(dummyId)/download", successStatus: .notFound),
+            exporter(.GET, "\(base)/studies/\(studyId)/data/recordings/\(dummyId)", successStatus: .notFound),
 
             // The positive administrator fixture has an accepted publication.
             researcher(.DELETE, "\(base)/studies/\(studyId)", draftRevision: ids.draftRevision, minRole: .admin, successStatus: .conflict),

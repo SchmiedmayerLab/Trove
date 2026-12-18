@@ -154,7 +154,7 @@ struct ClinicalRecordAttachmentTests {
             let (fixture, grants) = try await Self.admitted(on: app, token: token)
             if reason == "withdrawn" { try await fixture.withdraw(on: app) }
             if reason == "retracted" { try await fixture.retract(on: app) }
-            let groups = reason == "no-capability" ? ["/Test Group/admin"] : ["/Test Group/researcher", "/Test Group/data-reader"]
+            let groups = reason == "no-capability" ? ["/Test Group/admin"] : ["/Test Group/researcher", "/Test Group/data-exporter"]
             let reader = try await reason == "participant" ? token : StudyRecordingFixture.readerToken(groups: groups)
             let study = fixture.source.studyIDs[reason == "foreign-study" ? 1 : 0]
             await storage.reset()
