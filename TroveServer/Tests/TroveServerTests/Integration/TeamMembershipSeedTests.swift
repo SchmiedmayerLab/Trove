@@ -121,6 +121,28 @@ struct TeamMembershipSeedTests {
         }
     }
 
+    /// A principal investigator grant of a removed membership, which only fixtures leave unrevoked, still holds the
+    /// study's place: the seed answers 409 instead of failing on the unique index.
+    @Test
+    func seedRefusesASecondPrincipalInvestigatorBesideAnUnrevokedGrantOfARemovedMembership() async throws {
+        try await TestApp.withApp { app, _ in
+            let seed = Self.seed(on: app)
+            let lab = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: lab).requireId()
+            _ = try await seed.seed(team: "Lab", member: Self.member, role: .admin, study: study, grants: [.principalInvestigator])
+            let sql = try #require(app.db as? any SQLDatabase)
+            try await sql.raw("""
+                UPDATE team_memberships SET removed_at = \(bind: Date()), removed_by_issuer = 'urn:trove:test', removed_by_subject = 'administrator'
+                WHERE member_subject = \(bind: Self.member.subject)
+                """)
+                .run()
+            await #expect {
+                try await seed.seed(team: "Lab", member: Self.colleague, role: .admin, study: study, grants: [.principalInvestigator])
+            } throws: { ($0 as? ServerError)?.status == .conflict }
+            #expect(try await Self.count("study_grants", on: app) == 1)
+        }
+    }
+
     @Test
     func fixturesWriteTheTokenPathsOfTheirOwnTeam() async throws {
         let groups = ["/Lab/admin", "/Lab/data-reader", "/Lab/audit-reader", "/Other/principal-investigator", "/Unrelated/researcher"]
