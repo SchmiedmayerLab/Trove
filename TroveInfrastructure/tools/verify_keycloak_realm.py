@@ -440,8 +440,16 @@ class Check:
         self.attempt("an existing session of a local account continues after the provider is configured",
                      local_session_continues)
 
+        def linking_refusals():
+            """Keycloak's logged refusals of the client-initiated link endpoint."""
+            logs = self.docker("logs", f"{self.name}-trove", check=False)
+            return len(re.findall(r'type="CLIENT_INITIATED_ACCOUNT_LINKING_ERROR".*error="not_allowed"', logs.stdout + logs.stderr))
+
         def legacy_link_refused():
-            # The client-initiated link endpoint, older than the idp_link action, links nothing for a local session.
+            # The client-initiated link endpoint, older than the idp_link action, links nothing for a local session:
+            # Keycloak 26.8 refuses it outright and logs the refusal. A link would redirect to the provider instead and
+            # log no refusal, so the check fails if the endpoint starts linking again.
+            before = linking_refusals()
             tokens = self.sign_in(local_session, "trove-web", WEB_REDIRECT, *local)
             session = token_claims(tokens["access_token"])["sid"]
             nonce = secrets.token_urlsafe(16)
@@ -450,7 +458,9 @@ class Check:
                                             "hash": base64.urlsafe_b64encode(digest).rstrip(b"=").decode()})
             url, _ = local_session.follow(f"{self.trove}/realms/{RESEARCHER_REALM}/broker/{alias}/link?{query}", until=self.upstream)
             user, = self.admin(f"users?username={urllib.parse.quote(local[0])}&exact=true")
-            return (not url.startswith(self.upstream) and self.admin(f"users/{user['id']}/federated-identity") == []), url.split("?")[0]
+            refused = linking_refusals() - before
+            return (not url.startswith(self.upstream) and refused == 1
+                    and self.admin(f"users/{user['id']}/federated-identity") == []), f"{url.split('?')[0]} refusals={refused}"
         self.attempt("the client-initiated link endpoint links no local account to the provider", legacy_link_refused)
 
         def deleting_the_account_ends_its_session():
