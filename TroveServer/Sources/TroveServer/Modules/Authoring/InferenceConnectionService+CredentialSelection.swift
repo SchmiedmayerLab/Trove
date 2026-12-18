@@ -101,6 +101,7 @@ extension InferenceConnectionService {
     private func readCredentialSelectionState(groupID: UUID, connectionID: UUID, page: CredentialPage) async throws -> CredentialSelectionState {
         let access = try await authorization.prepareInferenceConnectionAccess(.manageCredentials, groupID: groupID)
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
             try await IntegrationCredentialRepository.lockSQLiteCredentialWriter(on: sql)
             _ = try await authorization.authorizeInferenceConnection(access, permission: .manageCredentials, groupID: groupID, on: transaction)

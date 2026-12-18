@@ -158,6 +158,7 @@ extension InferenceCredentialWrites {
         let context = reservation.context
         guard !database.inTransaction else { throw Failure.unavailable }
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
             let locked = try await Self.lockEnabledConnection(context, routeID: registeredRouteID, on: sql)
             let actor = try await authorize(transaction, context.groupID)
@@ -195,6 +196,7 @@ extension InferenceCredentialWrites {
         guard !database.inTransaction else { throw Failure.unavailable }
         let context = reservation.context
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase,
                   try await Self.lockEnabledConnection(context, routeID: registeredRouteID, on: sql) else { throw Failure.unavailable }
             let lock: SQLQueryString = sql.dialect.name == "postgresql" ? " FOR UPDATE" : ""
@@ -216,6 +218,7 @@ extension InferenceCredentialWrites {
     func recordUnconfirmed(_ state: UnconfirmedState, for reservation: Reservation) async throws {
         guard !database.inTransaction else { throw Failure.unavailable }
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
             let updated = try await sql.raw("""
                 UPDATE inference_credential_versions
@@ -235,6 +238,7 @@ extension InferenceCredentialWrites {
     func recordConfirmation(_ confirmed: ManagedInferenceCredentialStore.ConfirmedWrite) async throws {
         guard !database.inTransaction else { throw Failure.unavailable }
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
             try await Self.recordConfirmation(confirmed, recovering: false, on: sql)
         }
@@ -257,6 +261,7 @@ extension InferenceCredentialWrites {
         guard !database.inTransaction else { throw Failure.unavailable }
         let context = confirmed.reservation.context
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
             let locked = try await Self.lockEnabledConnection(context, routeID: registeredRouteID, on: sql)
             let actor = try await authorize(transaction, context.groupID)
@@ -284,6 +289,7 @@ extension InferenceCredentialWrites {
     func recordOrphan(_ confirmed: ManagedInferenceCredentialStore.ConfirmedWrite) async throws {
         guard !database.inTransaction else { throw Failure.unavailable }
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase,
                   try await Self.resolve(confirmed, resolution: .orphan, on: sql) else { throw Failure.unavailable }
         }
@@ -332,6 +338,7 @@ extension InferenceCredentialWrites {
     ) async throws -> Result {
         guard !database.inTransaction else { throw Failure.unavailable }
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase,
                   try await Self.lockEnabledConnection(context, routeID: routeID, on: sql) else { throw Failure.unavailable }
             let plan = try await Self.awsPlan(context, aws: aws, on: sql)

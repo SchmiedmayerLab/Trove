@@ -50,10 +50,11 @@ extension GroupService {
     }
 
     /// Changes a team's name or icon. Administrators of the team and platform administrators change the icon; only
-    /// platform administrators send a name. A value equal to the stored one changes nothing.
+    /// platform administrators send a name. A value equal to the stored one changes nothing. The body is checked after
+    /// the authorization, so a caller without authority learns nothing from it.
     func updateTeam(id: UUID, name nameInput: String?, icon iconInput: String?) async throws -> Group {
-        guard nameInput != nil || iconInput != nil else { throw ServerError.badRequest("Send a name or an icon") }
         let access = try await authorizationService.prepareTeamAdministration(groupID: id, platformOnly: nameInput != nil)
+        guard nameInput != nil || iconInput != nil else { throw ServerError.badRequest("Send a name or an icon") }
         let name = try nameInput.map(TeamSettings.name)
         let icon = try iconInput.map(TeamSettings.icon)
         return try await repository.database.transaction { transaction in

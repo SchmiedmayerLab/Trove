@@ -181,6 +181,7 @@ extension Controller {
             let service = runtime.service
             let access = try await service.authorization.prepareInferenceConnectionAccess(.manageCredentials, groupID: groupID)
             let routes = try await service.database.transaction { transaction in
+                try await TeamRows.useReadCommitted(on: transaction)
                 _ = try await service.authorization.authorizeInferenceConnection(
                     access, permission: .manageCredentials, groupID: groupID, on: transaction
                 )

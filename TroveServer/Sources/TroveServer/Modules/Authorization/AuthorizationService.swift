@@ -65,7 +65,6 @@ final class AuthorizationService: Module, @unchecked Sendable {
     /// Requires the researcher's active membership in the team, read on `database`, to hold at least `role`. An effect
     /// passes its own transaction, so that a removal or role change that committed first is seen.
     func requireTeamRole(_ role: AuthContext.GroupRole, in groupId: UUID, of actor: AuditActor, on database: any Database) async throws {
-        try await TeamRows.requireReadCommittedRecheck(on: database)
         guard let memberRole = try await TeamAuthority.role(of: actor, in: groupId, on: database), memberRole >= role else {
             throw ServerError.forbidden
         }
@@ -98,7 +97,6 @@ final class AuthorizationService: Module, @unchecked Sendable {
     /// Requires the researcher's administrator role in the study's team, or an audit-reader or principal-investigator grant
     /// on the study, read on `database`.
     func requireStudyAuditAccess(_ study: Study, of actor: AuditActor, on database: any Database) async throws {
-        try await TeamRows.requireReadCommittedRecheck(on: database)
         if try await TeamAuthority.role(of: actor, in: study.$group.id, on: database) == .admin {
             return
         }
