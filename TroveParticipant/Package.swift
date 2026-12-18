@@ -22,8 +22,8 @@ let package = Package(
         .package(path: "../TroveAPI"),
         .package(url: "https://github.com/SchmiedmayerLab/Grove.git", revision: "b828e06601503cde68734dc10de50bf3d19ffb25"),
         .package(url: "https://github.com/apple/FHIRModels.git", .upToNextMinor(from: "0.9.4")),
-        .package(url: "https://github.com/apple/swift-crypto.git", exact: "5.1.2"),
-        .package(url: "https://github.com/weichsel/ZIPFoundation.git", exact: "0.9.20")
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "5.1.2"),
+        .package(url: "https://github.com/weichsel/ZIPFoundation.git", from: "0.9.20")
     ],
     targets: [
         .target(
