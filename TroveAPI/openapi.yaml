@@ -179,7 +179,9 @@ paths:
         returns 409, also for a platform administrator, who restores a team without an administrator by
         promoting a member. A platform administrator who is not an administrator of the team cannot change
         their own membership's role (403). Setting the current role changes nothing. A removed membership
-        returns 409. Writes the audit event `team.member.role.changed`.
+        returns 409. A demotion from administrator revokes, in the same transaction, the team's pending
+        invitations that the member created and that have not expired, each with `team.invitation.revoked`.
+        Writes the audit event `team.member.role.changed`.
       parameters:
         - $ref: '#/components/parameters/GroupId'
         - $ref: '#/components/parameters/MembershipId'
@@ -206,8 +208,8 @@ paths:
         Requires an administrator of the team or a platform administrator. The member's next request no
         longer has the membership. In the same transaction the membership's study grants are revoked, each
         with the audit event `study.access.revoked` in its study, and the team's pending invitations for the
-        identity recorded at the member's last sign-in that have not expired are revoked with
-        `team.invitation.revoked`. Removing the last active administrator returns 409 under the same rule
+        identity recorded at the member's last sign-in and those that the member created, each when it has
+        not expired, are revoked with `team.invitation.revoked`. Removing the last active administrator returns 409 under the same rule
         as a role change. Writes the audit event `team.member.removed`. A retry returns the original
         removal.
       parameters:

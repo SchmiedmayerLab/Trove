@@ -298,7 +298,8 @@ platform administrator role; its groups and other realm roles grant nothing in T
   administrator of the team does not change the role of their own membership. A
   removal revokes the membership's study grants and the team's pending, unexpired
   invitations for the identity recorded at the member's last sign-in, in the same
-  transaction.
+  transaction. A removal and a demotion from administrator also revoke the team's
+  pending, unexpired invitations that the member created.
 - An administrator of a study's team grants and revokes all three study grants
   (`/api/v0/studies/{studyId}/access-grants`); the study's principal investigator
   grants and revokes `data-reader` and `audit-reader`. Both may grant to themselves.
