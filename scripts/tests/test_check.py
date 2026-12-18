@@ -69,10 +69,17 @@ class VerificationInputTests(unittest.TestCase):
     def test_linux_verification_and_release_use_the_same_pinned_swift_image(self):
         dockerfile = (ROOT / "TroveServer/Dockerfile").read_text()
         workflow = (ROOT / ".github/workflows/swift-package.yml").read_text()
-        image_pattern = r"swift:6\.4\.2-noble@sha256:[a-f0-9]{64}"
+        image_pattern = r"swift:6\.4\.\d+-noble@sha256:[a-f0-9]{64}"
         build_images = re.findall(image_pattern, dockerfile)
         self.assertEqual(len(build_images), 1)
         self.assertEqual(re.findall(image_pattern, workflow), build_images * 2)
+        # The authoring worker and the other Linux workflows use the same image.
+        found = subprocess.run(
+            ["git", "grep", "-I", "-o", "-E", r"swift:[^\"'[:space:]]+", "--", ".", ":!*.md", ":!*/tests/*"],
+            cwd=ROOT, check=True, capture_output=True, text=True,
+        ).stdout.splitlines()
+        self.assertEqual(len(found), 6)
+        self.assertEqual({line.split(":", 1)[1] for line in found}, set(build_images))
 
     def test_server_image_records_its_source_revision(self):
         runtime = (ROOT / "TroveServer/Dockerfile").read_text().split("# Run image", 1)[1]
