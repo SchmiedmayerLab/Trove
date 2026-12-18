@@ -329,7 +329,8 @@ platform administrator role; its groups and other realm roles grant nothing in T
   not let the account holder change it. Registered claims and profile claims
   that the account holder can edit, such as `email` and `name`, are refused. The AWS
   cluster configuration sets `preferred_username` for a deployment with an identity
-  provider ([team invitations](../TroveInfrastructure/AWS.md#team-invitations)).
+  provider ([team invitations](../TroveInfrastructure/AWS.md#team-invitations)). The
+  local stacks name email addresses and list `example.com`, the domain of their accounts.
 - Every change of a member, a grant or an invitation is audited in its transaction
   with the acting identity: membership and invitation events in the team's scope,
   `study.access.granted` and `study.access.revoked` in the study's scope. Writers of

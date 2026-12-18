@@ -283,6 +283,15 @@ class DeploymentContractTests(unittest.TestCase):
                     if not user.get("serviceAccountClientId"):
                         self.assertTrue(user["email"].endswith("@example.com") and user["emailVerified"], user["username"])
 
+    def test_local_stacks_list_the_domain_of_their_accounts_for_invitations(self):
+        compose = yaml.safe_load((ROOT / "docker/docker-compose.yml").read_text())
+        self.assertEqual(compose["services"]["server"]["environment"]["TEAM_INVITATION_DOMAINS"], "${TEAM_INVITATION_DOMAINS}")
+        self.assertIn("TEAM_INVITATION_DOMAINS=example.com\n", (ROOT / "docker/.env.example").read_text())
+        server = named(self.rendered["apps", "dev"], "ConfigMap", "trove-server-config")["data"]
+        self.assertEqual(server["TEAM_INVITATION_DOMAINS"], "example.com")
+        self.assertNotIn("KEYCLOAK_IDENTITY_CLAIM", server)
+        self.assertIn("TEAM_INVITATION_DOMAINS=example.com \\\n", (ROOT.parent / "TroveiOS/scripts/start-ui-test-stack.sh").read_text())
+
     def test_participants_and_researchers_sign_in_to_separate_realms(self):
         environment = {"WEB_URL": "https://example.org", "SERVER_CLIENT_SECRET": "x"}
         researcher_clients = {"trove-web", "trove-cli", "trove-draft-editor", "trove-server", "argocd", "admin-cli"}
