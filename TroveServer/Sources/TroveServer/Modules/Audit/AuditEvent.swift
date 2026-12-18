@@ -276,6 +276,8 @@ struct AuditEvent: Sendable {
         let targetVersionLimit = switch action {
         case .inferenceCredentialSelectionChanged: 700
         case .inferencePlatformDefaultChanged: 242
+        // The previous and new name and icon of a team as JSON: two names of 100 scalars, escaped, and two icons.
+        case .teamSettingsChanged: 2048
         default: 128
         }
         let actors = [context.actor] + (context.initiator.map { [$0] } ?? [])

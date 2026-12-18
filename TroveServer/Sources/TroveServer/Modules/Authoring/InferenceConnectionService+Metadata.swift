@@ -205,6 +205,7 @@ extension InferenceConnectionService {
     func metadata(groupID: UUID, connectionID: UUID) async throws -> Metadata {
         let access = try await authorization.prepareInferenceConnectionAccess(.readMetadata, groupID: groupID)
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             _ = try await authorization.authorizeInferenceConnection(access, permission: .readMetadata, groupID: groupID, on: transaction)
             return try await metadata(groupID: groupID, connectionID: connectionID, on: transaction)
         }
