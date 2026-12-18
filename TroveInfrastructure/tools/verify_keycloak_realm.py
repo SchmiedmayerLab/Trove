@@ -317,6 +317,24 @@ class Check:
                               **parameters)
         return token_claims(tokens["access_token"])
 
+    def account(self, username):
+        """The researcher realm's account with a username."""
+        account, = self.admin(f"users?username={urllib.parse.quote(username)}&exact=true")
+        return account
+
+    def account_api(self, token, body=None):
+        """Read or update the signed-in account through Keycloak's account API; return the status and the body."""
+        request = urllib.request.Request(f"{self.trove}/realms/{RESEARCHER_REALM}/account/", method="GET" if body is None else "POST",
+                                         data=None if body is None else json.dumps(body).encode(),
+                                         headers={"Authorization": f"Bearer {token}", "Accept": "application/json",
+                                                  "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                text = response.read()
+                return response.status, json.loads(text) if text else None
+        except urllib.error.HTTPError as error:
+            return error.code, error.read().decode(errors="replace")
+
     def attempt(self, name, function):
         try:
             passed, detail = function()
@@ -387,6 +405,8 @@ class Check:
             "operator-group" in [group["name"] for group in self.admin("groups")], ""))
         self.attempt("no required action lets an account set a password", lambda: (
             self.admin("authentication/required-actions/UPDATE_PASSWORD")["enabled"] is False, ""))
+        self.attempt("account linking (idp_link) is disabled", lambda: (
+            self.admin("authentication/required-actions/idp_link")["enabled"] is False, ""))
         self.attempt("registration and password reset are refused, while the participant realm offers both", lambda: (
             not self.offers_form("registration", "kc-register-form")
             and not self.offers_form("reset-credentials", "kc-reset-password-form")
@@ -453,11 +473,78 @@ class Check:
         self.attempt(f"a listed identity, also with a participant account of the same email address, receives "
                      f"{PLATFORM_ADMIN_ROLE} from the researcher realm", administrator)
 
+        def first_sign_in_collides(username, email):
+            # A local account of the researcher realm with the same username or email address as the provider's account:
+            # the first sign-in fails in the researcher realm, after the provider's sign-in, and links nothing.
+            self.admin("users", "POST", {"username": username, "email": email, "emailVerified": True, "firstName": "Local",
+                                         "lastName": "Example", "enabled": True})
+            local_account = self.account(username)
+            try:
+                try:
+                    claims = self.provider_sign_in(OUTSIDER)
+                    return False, f"signed in as {claims.get('preferred_username')!r}"
+                except RuntimeError as error:
+                    detail = str(error)
+                links = self.admin(f"users/{local_account['id']}/federated-identity")
+                created = [user for user in self.admin(f"users?search={urllib.parse.quote(OUTSIDER)}") if user["id"] != local_account["id"]]
+                return (detail.startswith(f"No authorization code: {self.trove}/realms/{RESEARCHER_REALM}/")
+                        and links == [] and created == []), f"{len(links)} {len(created)} {detail[:300]}"
+            finally:
+                self.admin(f"users/{local_account['id']}", "DELETE")
+        self.attempt("a first sign-in fails and links nothing when a researcher account has the same email address",
+                     lambda: first_sign_in_collides("colliding-email", f"{OUTSIDER}@example.edu"))
+        self.attempt("a first sign-in fails and links nothing when a researcher account has the same username",
+                     lambda: first_sign_in_collides(OUTSIDER, "colliding-username@example.org"))
+
         def outsider():
             claims = self.provider_sign_in(OUTSIDER)
             roles = claims.get("roles", [])
             return PLATFORM_ADMIN_ROLE not in roles and "trove-researcher" not in roles, str(roles)
         self.attempt(f"an unlisted identity receives neither {PLATFORM_ADMIN_ROLE} nor trove-researcher", outsider)
+
+        def granted_role_removed():
+            # An operator grants the role in the console; the mapper removes it at the next sign-in through the provider.
+            account = self.account(OUTSIDER)
+            role = self.admin(f"roles/{PLATFORM_ADMIN_ROLE}")
+            self.admin(f"users/{account['id']}/role-mappings/realm", "POST", [role])
+            claims = self.provider_sign_in(OUTSIDER)
+            stored = [item["name"] for item in self.admin(f"users/{account['id']}/role-mappings/realm")]
+            return (PLATFORM_ADMIN_ROLE not in claims.get("roles", []) and PLATFORM_ADMIN_ROLE not in stored
+                    and api_claims(claims, "trove-web")), json.dumps({"token": claims.get("roles"), "stored": stored})
+        self.attempt(f"the next sign-in of an unlisted identity removes {PLATFORM_ADMIN_ROLE} that an operator granted",
+                     granted_role_removed)
+
+        def no_offline_tokens():
+            # A client without the offline_access scope either refuses the request as an invalid scope or issues an
+            # ordinary refresh token, which ends with the session.
+            details = {}
+            for client, redirect in {**RESEARCHER_CLIENTS, "argocd": WEB_URL + "/argo/auth/callback"}.items():
+                url, _ = Browser().follow(self.authorization(client, redirect, scope="openid offline_access")[0], until=redirect)
+                if url.startswith(redirect):
+                    details[client] = urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("error", ["code"])[0]
+                    continue
+                tokens = self.sign_in(Browser(), client, redirect, ADMINISTRATOR, f"fixture-{ADMINISTRATOR}", at=self.upstream,
+                                      scope="openid offline_access")
+                refresh = tokens.get("refresh_token")
+                details[client] = token_claims(refresh).get("typ") if refresh else "no refresh token"
+            return all(result in ("invalid_scope", "Refresh", "no refresh token") for result in details.values()), json.dumps(details)
+        self.attempt("no researcher client issues an offline token", no_offline_tokens)
+
+        def email_change_refused():
+            # The provider owns the email address: the account API refuses a change by the account holder.
+            browser = Browser()
+            self.provider_sign_in(OUTSIDER, browser)
+            # The session continues for the account console, whose token the account API accepts.
+            console = f"{self.trove}/realms/{RESEARCHER_REALM}/account/"
+            token = self.sign_in(browser, "account-console", console, OUTSIDER, "")["access_token"]
+            status, representation = self.account_api(token)
+            if status != 200:
+                return False, f"{status} {str(representation)[:300]}"
+            unchanged, _ = self.account_api(token, representation)
+            changed, body = self.account_api(token, {**representation, "email": "someone-else@example.edu"})
+            return (unchanged == 204 and changed == 400 and "email" in str(body)
+                    and self.account(OUTSIDER)["email"] == f"{OUTSIDER}@example.edu"), f"{unchanged} {changed} {str(body)[:300]}"
+        self.attempt("the account API refuses an email change and accepts the unchanged account", email_change_refused)
 
         def provider_accounts_only():
             users = [user for user in self.admin("users") if not user["username"].startswith("service-account-")]
