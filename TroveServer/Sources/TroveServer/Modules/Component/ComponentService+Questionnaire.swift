@@ -141,6 +141,7 @@ extension ComponentService {
         }
         let access = try await studyService.authorizationService.delegation.prepare(.apply, operation: .publish)
         return try await studyService.repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let study = try await self.studyService.repository.lockStudy(id: studyID, on: transaction)
             let context = try await self.studyService.authorizationService.delegation.recheck(access, stage: .apply, study: study, on: transaction)
             let component = try await Self.questionnaire(id: componentID, studyID: studyID, on: transaction)
@@ -175,6 +176,7 @@ extension ComponentService {
     func revokeLanguageApproval(studyID: UUID, componentID: UUID, approvalID: UUID) async throws -> QuestionnaireLanguageApproval {
         let access = try await studyService.authorizationService.delegation.prepare(.apply, operation: .publish)
         return try await studyService.repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let study = try await self.studyService.repository.lockStudy(id: studyID, on: transaction)
             let context = try await self.studyService.authorizationService.delegation.recheck(access, stage: .apply, study: study, on: transaction)
             guard let approval = try await QuestionnaireLanguageApproval.find(approvalID, on: transaction),
