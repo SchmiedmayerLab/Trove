@@ -275,7 +275,9 @@ platform administrator role; its groups and other realm roles grant nothing in T
 - Platform administrators hold the researcher realm role that
   `KEYCLOAK_PLATFORM_ADMIN_ROLE` names. The server reads it with the other Keycloak
   settings and does not start without it, or when it is empty, longer than 255 bytes,
-  has surrounding white space or control characters, or equals the participant role.
+  has surrounding white space or control characters, equals the participant role, or is
+  one of the roles that Keycloak gives every account of the realm (`offline_access`,
+  `uma_authorization`, `default-roles-<realm>`).
   A platform administrator's request needs an interactive, undelegated and unexpired
   researcher realm token with the role, and a live read that shows the account
   enabled and holding the role. The role also authorizes the platform administration
