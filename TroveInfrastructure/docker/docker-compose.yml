@@ -32,7 +32,7 @@ services:
       retries: 5
 
   keycloak-db:
-    image: postgres:18.7-alpine@sha256:b6972e1115a4ff8eba5d7f7d19184926d1e16d7d1136ae1e1a7ebf286da0f015
+    image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
     volumes:
       - keycloak_db_data:/var/lib/postgresql
     environment:
@@ -46,7 +46,7 @@ services:
       retries: 5
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.2-3@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
+    image: quay.io/keycloak/keycloak:26.8.3-0@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222
     command: start-dev --health-enabled=true
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME}
@@ -74,7 +74,7 @@ services:
       retries: 12
 
   seaweedfs:
-    image: chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15
+    image: chrislusf/seaweedfs:4.58@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168
     command: "server -s3 -dir=/data -master.volumeSizeLimitMB=100 -volume.port=8081 -volume.max=32 -master.telemetry=false"
     environment:
       AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}

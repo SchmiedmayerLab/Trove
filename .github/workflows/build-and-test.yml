@@ -291,8 +291,8 @@ jobs:
       - name: Install the native test stack
         shell: bash
         env:
-          KEYCLOAK_VERSION: 26.8.2
-          KEYCLOAK_SHA256: dd124787283918bc597628887168333465ee2a811a389e0003569e52be7e487f
+          KEYCLOAK_VERSION: 26.8.3
+          KEYCLOAK_SHA256: 93c1f35fe34d210332c54f16ce7feb6e01b4da456baa5d6700d18125b98e2641
         run: |
           if ! brew list --versions openjdk@21 >/dev/null; then
             brew install openjdk@21

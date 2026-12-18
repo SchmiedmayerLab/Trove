@@ -12,7 +12,7 @@ description = "Public Keycloak release archive checksum, verified before extract
 targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''(?:^|/)(?:\.github/workflows/build-and-test\.yml|TroveInfrastructure/validator/verify_process_restart\.py)$''']
-regexes = ['''^dd124787283918bc597628887168333465ee2a811a389e0003569e52be7e487f$''']
+regexes = ['''^93c1f35fe34d210332c54f16ce7feb6e01b4da456baa5d6700d18125b98e2641$''']
 
 [[allowlists]]
 description = "Public development-only Vault token; never used by production overlays"
