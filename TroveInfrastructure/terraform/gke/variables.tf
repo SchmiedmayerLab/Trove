@@ -67,3 +67,13 @@ variable "identity_provider" {
   })
   default = null
 }
+
+variable "initial_teams" {
+  description = "Teams that the server creates at the first start after they are listed, each with the identities of its first administrators, as described in TroveInfrastructure/README.md under Identity Provider. The identity-provider module validates it."
+  type = list(object({
+    name           = string
+    administrators = list(string)
+  }))
+  default  = []
+  nullable = false
+}

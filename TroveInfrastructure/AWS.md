@@ -640,6 +640,20 @@ The variable `team_invitation_domains` lists lowercase email domains, such as `[
 
 The server reads both settings from `trove-server-config` at start. The site values also write them into the annotations `troveplatform.org/identity-claim` and `troveplatform.org/team-invitation-domains` of the server's pod template. Adding or removing `identity_provider` or changing `team_invitation_domains` therefore changes the pod template, and the synchronization of the `apps` Application replaces the server pods.
 
+### Initial Teams
+
+The variable `initial_teams` names teams that the server creates at start, each with the identities of its first administrators:
+
+```hcl
+initial_teams = [
+  { name = "Example Lab", administrators = ["jdoe", "asmith"] },
+]
+```
+
+With `identity_provider` the administrators are values of `identity_claim`; without it they are email addresses. The identity-provider module validates the list, `terraform/aws-cluster` checks its email addresses against `team_invitation_domains`, and the server checks it again at start. The server receives it as JSON in `INITIAL_TEAMS` of `trove-server-config`, and the site values write its SHA-256 digest into the annotation `troveplatform.org/initial-teams-digest` of the server's pod template, so a changed list replaces the server pods.
+
+At start, the server creates each listed team that it has not provisioned before and invites each listed identity as administrator for 30 days, as the [server](../TroveServer/README.md#teams-and-study-grants) describes. An administrator joins at their first sign-in within that time. A team is provisioned once: removing it from the list, renaming or deleting it, or changing its administrators in the list changes nothing at later starts. Invite further administrators, and invite again after an invitation expired, through team administration.
+
 ### Registration
 
 Register the deployment with the identity provider as a confidential client:

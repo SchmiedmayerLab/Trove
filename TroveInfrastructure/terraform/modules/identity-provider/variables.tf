@@ -81,3 +81,51 @@ variable "identity_provider" {
     error_message = "The identity provider lists at least one administrator."
   }
 }
+
+variable "initial_teams" {
+  description = "Teams that the server creates at the first start after they are listed, each with the identities of its first administrators, as described in TroveServer/README.md under Teams and Study Grants. With an identity provider the identities are values of its identity_claim; without one they are email addresses. Each listed identity receives a pending administrator invitation. Empty names no team."
+  type = list(object({
+    name           = string
+    administrators = list(string)
+  }))
+  default  = []
+  nullable = false
+
+  validation {
+    condition     = length(var.initial_teams) <= 50
+    error_message = "At most 50 initial teams are listed."
+  }
+
+  # The server applies the same rules to team names and compares them in Unicode NFC.
+  validation {
+    condition = alltrue([
+      for team in var.initial_teams :
+      length(team.name) >= 1 && length(team.name) <= 100 && trimspace(team.name) == team.name && !strcontains(team.name, "  ") &&
+      can(regex("^(?:[^\\p{C}\\p{Z}/]| )+$", team.name))
+    ])
+    error_message = "Each initial team name has 1 to 100 characters, single spaces, no surrounding spaces, no slash, and no control, format or other space characters."
+  }
+
+  validation {
+    condition     = length(distinct([for team in var.initial_teams : team.name])) == length(var.initial_teams)
+    error_message = "Each initial team has its own name."
+  }
+
+  # Identities are ASCII and compared in lowercase, as the server compares invitations.
+  validation {
+    condition = alltrue([
+      for team in var.initial_teams :
+      length(team.administrators) >= 1 && length(team.administrators) <= 20 &&
+      length(distinct([for identity in team.administrators : lower(identity)])) == length(team.administrators) &&
+      alltrue([for identity in team.administrators : can(regex("^[!-~]{1,254}$", identity))])
+    ])
+    error_message = "Each initial team lists 1 to 20 distinct administrators, each of printable ASCII characters without spaces."
+  }
+
+  validation {
+    condition = var.identity_provider != null || alltrue([
+      for team in var.initial_teams : alltrue([for identity in team.administrators : can(regex("^[^@]{1,64}@[^@]+$", identity))])
+    ])
+    error_message = "Without an identity provider the administrators of initial teams are email addresses."
+  }
+}

@@ -86,3 +86,24 @@ variable "team_invitation_domains" {
     error_message = "The team invitation domains are at most 64 lowercase domain names with at least two labels, such as example.edu."
   }
 }
+
+variable "initial_teams" {
+  description = "Teams that the server creates at the first start after they are listed, each with the identities of its first administrators, as described in AWS.md under Initial Teams. The identity-provider module validates it."
+  type = list(object({
+    name           = string
+    administrators = list(string)
+  }))
+  default  = []
+  nullable = false
+
+  # The server refuses an administrator with @ outside the listed domains; check it before the rollout.
+  validation {
+    condition = length(var.team_invitation_domains) == 0 || alltrue(flatten([
+      for team in var.initial_teams : [
+        for identity in team.administrators :
+        !strcontains(identity, "@") || contains(var.team_invitation_domains, lower(element(split("@", identity), length(split("@", identity)) - 1)))
+      ]
+    ]))
+    error_message = "With team_invitation_domains, every administrator of an initial team with @ is in one of the listed domains."
+  }
+}

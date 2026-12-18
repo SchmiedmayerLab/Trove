@@ -332,3 +332,274 @@ run "identity_provider_rejects_substitutions_in_scopes" {
 
   expect_failures = [var.identity_provider]
 }
+
+run "initial_teams_reach_the_server_as_json" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "preferred_username"
+      administrators    = ["admin1"]
+    }
+    initial_teams = [
+      { name = "Cardiology Lab", administrators = ["jdoe", "asmith"] },
+      { name = "Sleep", administrators = ["bchen"] },
+    ]
+  }
+
+  assert {
+    condition = jsondecode(output.server_initial_teams) == [
+      { name = "Cardiology Lab", administrators = ["jdoe", "asmith"] },
+      { name = "Sleep", administrators = ["bchen"] },
+    ]
+    error_message = "The server receives the initial teams as a JSON array of names and administrators."
+  }
+}
+
+run "no_initial_teams_by_default" {
+  command = plan
+
+  assert {
+    condition     = output.server_initial_teams == ""
+    error_message = "Without initial teams the server receives an empty value."
+  }
+}
+
+run "initial_teams_name_email_addresses_without_an_identity_provider" {
+  command = plan
+
+  variables {
+    initial_teams = [{ name = "Lab", administrators = ["jane@example.edu"] }]
+  }
+
+  assert {
+    condition     = jsondecode(output.server_initial_teams)[0].administrators == ["jane@example.edu"]
+    error_message = "Without an identity provider the administrators are email addresses."
+  }
+}
+
+run "initial_teams_require_email_addresses_without_an_identity_provider" {
+  command = plan
+
+  variables {
+    initial_teams = [{ name = "Lab", administrators = ["jdoe"] }]
+  }
+
+  expect_failures = [var.initial_teams]
+}
+
+run "initial_teams_require_an_administrator" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "preferred_username"
+      administrators    = ["admin1"]
+    }
+    initial_teams = [{ name = "Lab", administrators = [] }]
+  }
+
+  expect_failures = [var.initial_teams]
+}
+
+run "initial_teams_refuse_repeated_administrators" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "preferred_username"
+      administrators    = ["admin1"]
+    }
+    initial_teams = [{ name = "Lab", administrators = ["jdoe", "JDoe"] }]
+  }
+
+  expect_failures = [var.initial_teams]
+}
+
+run "initial_teams_refuse_spaces_in_identities" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "preferred_username"
+      administrators    = ["admin1"]
+    }
+    initial_teams = [{ name = "Lab", administrators = ["j doe"] }]
+  }
+
+  expect_failures = [var.initial_teams]
+}
+
+run "initial_teams_refuse_repeated_names" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "preferred_username"
+      administrators    = ["admin1"]
+    }
+    initial_teams = [{ name = "Lab", administrators = ["jdoe"] }, { name = "Lab", administrators = ["asmith"] }]
+  }
+
+  expect_failures = [var.initial_teams]
+}
+
+run "initial_teams_refuse_a_slash_in_names" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "preferred_username"
+      administrators    = ["admin1"]
+    }
+    initial_teams = [{ name = "A/B", administrators = ["jdoe"] }]
+  }
+
+  expect_failures = [var.initial_teams]
+}
+
+run "initial_teams_refuse_surrounding_spaces" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "preferred_username"
+      administrators    = ["admin1"]
+    }
+    initial_teams = [{ name = " Lab", administrators = ["jdoe"] }]
+  }
+
+  expect_failures = [var.initial_teams]
+}
+
+run "initial_teams_refuse_zero_width_characters_in_names" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "preferred_username"
+      administrators    = ["admin1"]
+    }
+    initial_teams = [{ name = "Zero\u200BWidth", administrators = ["jdoe"] }]
+  }
+
+  expect_failures = [var.initial_teams]
+}
+
+run "initial_teams_refuse_line_breaks_in_names" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "preferred_username"
+      administrators    = ["admin1"]
+    }
+    initial_teams = [{ name = "A\u0085B", administrators = ["jdoe"] }]
+  }
+
+  expect_failures = [var.initial_teams]
+}
+
+run "initial_teams_refuse_other_spaces_in_names" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "preferred_username"
+      administrators    = ["admin1"]
+    }
+    initial_teams = [{ name = "No\u00A0Break", administrators = ["jdoe"] }]
+  }
+
+  expect_failures = [var.initial_teams]
+}

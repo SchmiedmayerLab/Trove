@@ -207,6 +207,40 @@ run "local_accounts_without_an_identity_provider" {
     )
     error_message = "Without an identity provider team invitations name email addresses, and no domain is listed."
   }
+
+  assert {
+    condition = (
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "INITIAL_TEAMS: \"\"") &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "troveplatform.org/initial-teams-digest: \"${sha256("")}\"")
+    )
+    error_message = "Without initial teams the server receives an empty list."
+  }
+}
+
+run "initial_teams_reach_the_server" {
+  variables {
+    initial_teams = [{ name = "Cardiology Lab", administrators = ["jane@example.edu"] }]
+  }
+
+  assert {
+    condition = (
+      jsondecode(jsondecode(terraform_data.site_values.input.initial_teams)) == [{ name = "Cardiology Lab", administrators = ["jane@example.edu"] }] &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "INITIAL_TEAMS: ${terraform_data.site_values.input.initial_teams}") &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "troveplatform.org/initial-teams-digest: \"${sha256(jsondecode(terraform_data.site_values.input.initial_teams))}\"")
+    )
+    error_message = "The server receives the initial teams as JSON, and its pod template changes with them."
+  }
+}
+
+run "initial_teams_are_in_the_invitation_domains" {
+  command = plan
+
+  variables {
+    team_invitation_domains = ["example.edu"]
+    initial_teams           = [{ name = "Lab", administrators = ["jane@example.org"] }]
+  }
+
+  expect_failures = [var.initial_teams]
 }
 
 run "team_invitation_domains_reach_the_server" {
