@@ -30,6 +30,7 @@ extension StudyService {
         guard (1...100).contains(limit) else { throw ServerError.badRequest("Invalid task page size") }
         guard !repository.database.inTransaction else { throw AuditError.disclosureInsideTransaction }
         return try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let study = try await self.repository.lockStudy(id: studyID, on: transaction)
             try await self.authorizationService.checkResearcherHasStudyDataAccess(study, actor: actor, on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
@@ -58,12 +59,10 @@ extension StudyService {
                 """)
                 .all()
             let items = try rows.prefix(limit).map(Self.taskItem)
-            try await AuditRepository.recordDisclosureIntent(.init(
-                context: actor.auditContext,
-                action: .tasksDisclosure,
-                scope: .study(studyID: studyID, groupID: study.$group.id),
-                target: .init(id: studyID)
-            ), on: transaction)
+            let auditScope = AuditEvent.Scope.study(studyID: studyID, groupID: study.$group.id)
+            try await AuditRepository.recordDisclosureIntent(
+                .init(context: actor.auditContext, action: .tasksDisclosure, scope: auditScope, target: .init(id: studyID)), on: transaction
+            )
             return .init(studyId: studyID.uuidString, items: items, nextAfter: rows.count > limit ? items.last?.id : nil)
         }
     }

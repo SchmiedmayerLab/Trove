@@ -110,7 +110,6 @@ struct DelegationAuthority: Sendable {
     /// only this check grants authority. Returns the verified audit context for the effect.
     func recheck(_ access: DraftAccess, stage: Stage, study: Study, on transaction: any Database) async throws -> AuditEvent.Context {
         guard transaction.inTransaction else { throw AuditError.transactionRequired }
-        try await TeamRows.requireReadCommittedRecheck(on: transaction)
         let now = Date()
         let age = now.timeIntervalSince(access.preparedAt)
         let principal = access.principal
