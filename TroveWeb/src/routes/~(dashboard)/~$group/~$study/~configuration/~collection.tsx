@@ -4,6 +4,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useHotkeys } from "react-hotkeys-hook";
 import { NavigationBlocker } from "@/components/interfaces/NavigationBlocker";
+import { StudyEditForm } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { RouteHeader, RouteHeaderBackLink } from "@/components/ui/RouteHeader";
 import { SaveButton } from "@/components/ui/SaveButton";
 import { useUpdateStudyMutation } from "@/lib/queries/study";
@@ -98,4 +99,10 @@ const CollectionRoute = () => {
 
 export const Route = createFileRoute(
   "/(dashboard)/$group/$study/configuration/collection",
-)({ component: CollectionRoute });
+)({
+  component: () => (
+    <StudyEditForm>
+      <CollectionRoute />
+    </StudyEditForm>
+  ),
+});

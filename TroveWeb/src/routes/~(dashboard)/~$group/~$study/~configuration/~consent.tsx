@@ -9,6 +9,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useHotkeys } from "react-hotkeys-hook";
 import { NavigationBlocker } from "@/components/interfaces/NavigationBlocker";
+import { StudyEditForm } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { Card } from "@/components/ui/Card";
 import { SaveButton } from "@/components/ui/SaveButton";
 import type { ConsentContent } from "@/lib/api/generated/types.gen";
@@ -83,5 +84,9 @@ const ConsentRouteComponent = () => {
 export const Route = createFileRoute(
   "/(dashboard)/$group/$study/configuration/consent",
 )({
-  component: ConsentRouteComponent,
+  component: () => (
+    <StudyEditForm>
+      <ConsentRouteComponent />
+    </StudyEditForm>
+  ),
 });

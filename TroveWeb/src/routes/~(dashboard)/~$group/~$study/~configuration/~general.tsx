@@ -15,6 +15,7 @@ import { useEffect, useState } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { NavigationBlocker } from "@/components/interfaces/NavigationBlocker";
 import { PhonePreview } from "@/components/interfaces/PhonePreview";
+import { StudyEditForm } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { Card } from "@/components/ui/Card";
 import { SaveButton } from "@/components/ui/SaveButton";
 import type {
@@ -209,5 +210,9 @@ export const Route = createFileRoute(
     typeof search.language === "string" && isLanguageTag(search.language) ?
       { language: search.language }
     : {},
-  component: GeneralRouteComponent,
+  component: () => (
+    <StudyEditForm>
+      <GeneralRouteComponent />
+    </StudyEditForm>
+  ),
 });

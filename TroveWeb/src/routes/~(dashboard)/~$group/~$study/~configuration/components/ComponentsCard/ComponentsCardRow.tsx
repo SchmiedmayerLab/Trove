@@ -18,6 +18,7 @@ import {
 import { Link, useParams } from "@tanstack/react-router";
 import { Edit, Ellipsis, Trash } from "lucide-react";
 import { useState } from "react";
+import { StudyEditOnly } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { FeaturedIconContainer } from "@/components/ui/FeaturedIconContainer";
 import type { ComponentType } from "@/lib/api/types";
 import {
@@ -57,18 +58,22 @@ export const ComponentsCardRowLabel = ({
           />
         </FeaturedIconContainer>
       </div>
-      <Link
-        to="/$group/$study/configuration/components/$componentType/$component"
-        params={{
-          group,
-          study,
-          componentType,
-          component: componentId,
-        }}
-        className="focus-ring hover:text-text decoration-text-tertiary min-w-0 truncate rounded-sm underline-offset-2 hover:underline"
+      <StudyEditOnly
+        denied={<span className="min-w-0 truncate">{label.text}</span>}
       >
-        {label.text}
-      </Link>
+        <Link
+          to="/$group/$study/configuration/components/$componentType/$component"
+          params={{
+            group,
+            study,
+            componentType,
+            component: componentId,
+          }}
+          className="focus-ring hover:text-text decoration-text-tertiary min-w-0 truncate rounded-sm underline-offset-2 hover:underline"
+        >
+          {label.text}
+        </Link>
+      </StudyEditOnly>
     </div>
   );
 };
@@ -78,7 +83,15 @@ interface ComponentsCardRowActionsProps {
   componentType: ComponentType;
 }
 
-export const ComponentsCardRowActions = ({
+export const ComponentsCardRowActions = (
+  props: ComponentsCardRowActionsProps,
+) => (
+  <StudyEditOnly>
+    <EditableComponentsCardRowActions {...props} />
+  </StudyEditOnly>
+);
+
+const EditableComponentsCardRowActions = ({
   componentId,
   componentType,
 }: ComponentsCardRowActionsProps) => {

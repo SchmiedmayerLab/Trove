@@ -7,6 +7,7 @@ import type { QuestionnaireComponentResponse } from "@/lib/api/generated/types.g
 import { useApproveLanguage, useRevokeLanguage } from "@/lib/queries/component";
 import { groupRetrieveQueryOptions } from "@/lib/queries/group";
 import { studyListQueryOptions } from "@/lib/queries/study";
+import { canEditStudy } from "@/lib/studyEditAccess";
 
 export const LanguageApprovals = ({
   studyId,
@@ -21,16 +22,12 @@ export const LanguageApprovals = ({
 }) => {
   const { data: group } = useQuery(groupRetrieveQueryOptions({ groupId }));
   const { data: studies } = useQuery(studyListQueryOptions({ groupId }));
-  const study = studies?.find((study) => study.id === studyId);
   // Team administrators and holders of an editing grant approve and revoke.
-  const editor =
-    group?.id === groupId &&
-    study !== undefined &&
-    (group.role === "admin" ||
-      study.grants.some(
-        (grant) =>
-          grant === "study-editor" || grant === "principal-investigator",
-      ));
+  const editor = canEditStudy(
+    group,
+    studies?.find((study) => study.id === studyId),
+    groupId,
+  );
   const approve = useApproveLanguage();
   const revoke = useRevokeLanguage();
   const path = { studyId, componentId: component.id };

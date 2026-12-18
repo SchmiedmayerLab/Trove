@@ -9,6 +9,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useHotkeys } from "react-hotkeys-hook";
 import { NavigationBlocker } from "@/components/interfaces/NavigationBlocker";
+import { StudyEditForm } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { SaveButton } from "@/components/ui/SaveButton";
 import { useUpdateStudyMutation } from "@/lib/queries/study";
 import { EnrollmentForm } from "./components/EnrollmentForm";
@@ -84,5 +85,9 @@ const EnrollmentRouteComponent = () => {
 export const Route = createFileRoute(
   "/(dashboard)/$group/$study/configuration/enrollment",
 )({
-  component: EnrollmentRouteComponent,
+  component: () => (
+    <StudyEditForm>
+      <EnrollmentRouteComponent />
+    </StudyEditForm>
+  ),
 });

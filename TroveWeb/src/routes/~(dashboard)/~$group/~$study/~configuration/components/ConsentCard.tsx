@@ -8,6 +8,7 @@
 
 import { useParams } from "@tanstack/react-router";
 import { KeyValueCard } from "@/components/interfaces/KeyValueCard";
+import { StudyEditOnly } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { EditButtonLink } from "@/components/ui/EditButton";
 import type { StudyResponse } from "@/lib/api/generated/types.gen";
 import { useLocale } from "@/lib/locale";
@@ -54,14 +55,16 @@ export const ConsentCard = ({ study, isLoading }: ConsentCardProps) => {
       title="Consent"
       description="Author the consent document participants review before sharing study data."
       actions={
-        <EditButtonLink
-          aria-label="Edit consent"
-          data-testid="edit-consent"
-          from="/"
-          to="/$group/$study/configuration/consent"
-          params={params}
-          className="h-8 text-sm"
-        />
+        <StudyEditOnly>
+          <EditButtonLink
+            aria-label="Edit consent"
+            data-testid="edit-consent"
+            from="/"
+            to="/$group/$study/configuration/consent"
+            params={params}
+            className="h-8 text-sm"
+          />
+        </StudyEditOnly>
       }
       isLoading={isLoading}
       items={[
