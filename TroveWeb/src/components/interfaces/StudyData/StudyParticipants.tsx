@@ -149,6 +149,8 @@ export const StudyParticipants = ({
             size="xs"
             variant="outlineBg"
             aria-pressed={showStatus}
+            // Participant status is collected data; it opens once a data grant is known.
+            disabled={dataAccess !== true}
             onClick={() => {
               setShowStatus(true);
             }}

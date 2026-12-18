@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 // SPDX-License-Identifier: MIT
 
+import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { StudyParticipants } from "./StudyParticipants";
@@ -12,7 +13,17 @@ const session = vi.hoisted(
   }),
 );
 vi.mock("@schmiedmayerlab/grove-design-system", () => ({
-  Button: ({ children }: { children: unknown }) => children,
+  Button: ({
+    children,
+    disabled,
+  }: {
+    children: ReactNode;
+    disabled?: boolean;
+  }) => (
+    <button type="button" disabled={disabled}>
+      {children}
+    </button>
+  ),
   DataTable: ({ loading }: { loading: boolean }) =>
     loading ? "table loading" : "table ready",
 }));
@@ -47,7 +58,11 @@ const render = (access: boolean | undefined) => {
 
 describe("study participants", () => {
   it("shows a loading list while the grants load and does not request it", () => {
-    expect(render(undefined)).toContain("table loading");
+    const html = render(undefined);
+    expect(html).toContain("table loading");
+    expect(html).toContain(
+      '<button type="button" disabled="">Participant status</button>',
+    );
     expect(session.enabled).toEqual([false]);
   });
   it("names the grant without data access and does not request the list", () => {
@@ -59,7 +74,9 @@ describe("study participants", () => {
     expect(session.enabled).toEqual([false]);
   });
   it("requests the list with a data grant", () => {
-    expect(render(true)).toContain("table ready");
+    const html = render(true);
+    expect(html).toContain("table ready");
+    expect(html).toContain('<button type="button">Participant status</button>');
     expect(session.enabled).toEqual([true]);
   });
 });
