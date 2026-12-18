@@ -4251,8 +4251,8 @@ paths:
         invitations for the identity that another person created after the caller's last removal from the
         team. An acceptance adds a membership bound to the caller's account, or raises the role of the
         caller's membership to the invited role; it never lowers a role. Writes `team.invitation.accepted`
-        with the inviting administrator as initiator and the role in effect as its version. A second call
-        accepts nothing more.
+        with the inviting administrator as initiator and the role in effect as its version, and for a raised
+        role also `team.member.role.changed`. A second call accepts nothing more.
       responses:
         '200':
           description: The caller's identity and the invitations accepted by this call

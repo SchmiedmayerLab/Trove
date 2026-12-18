@@ -321,7 +321,7 @@ platform administrator role; its groups and other realm roles grant nothing in T
   name, then accepts the pending invitations for the identity: it adds a membership
   bound to the caller's issuer and subject, or raises the role of the caller's
   membership, and never lowers one. The acceptance is audited with the inviting
-  administrator as initiator. An invitation that the caller created, or that is not
+  administrator as initiator, and a raised role also as `team.member.role.changed`. An invitation that the caller created, or that is not
   newer than the caller's last removal from the team, grants nothing, and a removal
   also revokes the pending invitations for the member's recorded identity. Recorded
   people are removed 365 days after their last call. `KEYCLOAK_IDENTITY_CLAIM` names a
