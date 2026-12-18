@@ -591,7 +591,8 @@ class Check:
             except RuntimeError as error:
                 detail = str(error)
             created = self.admin(f"users?email={urllib.parse.quote(UNCLAIMED)}%40example.edu&exact=true")
-            return f"{self.trove}/realms/{RESEARCHER_REALM}/" in detail and created == [], f"{len(created)} {detail[:300]}"
+            return (detail.startswith(f"No authorization code: {self.trove}/realms/{RESEARCHER_REALM}/")
+                    and created == []), f"{len(created)} {detail[:300]}"
         self.attempt("the first sign-in of an account without the identity claim fails in the researcher realm and creates "
                      "no account", unclaimed_refused)
 
@@ -602,21 +603,26 @@ class Check:
                 return [(link["identityProvider"], link["userId"]) for link in self.admin(f"users/{account['id']}/federated-identity")]
             account = self.account(RENAMED.lower())
             identity = (account["id"], links(account))
-            details = []
-            for account_name in (None, RENAMED):
-                self.rename_upstream(RESEARCHER, account_name)
-                claims = self.provider_sign_in(RESEARCHER)
-                account = self.admin(f"users/{identity[0]}")
-                expected = "" if account_name is None else account_name.lower()
-                details.append({"username": account["username"], "claim": claims.get("preferred_username"), "links": links(account)})
-                if not ((account["id"], links(account)) == identity and len(identity[1]) == 1 and account["username"] == expected
-                        and claims.get("preferred_username") == expected):
-                    if account_name is None:
-                        # Restore the name for the later checks.
-                        self.rename_upstream(RESEARCHER, RENAMED)
+            details, restored = [], True
+            try:
+                for account_name in (None, RENAMED):
+                    restored = account_name is not None
+                    self.rename_upstream(RESEARCHER, account_name)
+                    claims = self.provider_sign_in(RESEARCHER)
+                    account = self.admin(f"users/{identity[0]}")
+                    expected = "" if account_name is None else account_name.lower()
+                    details.append({"username": account["username"], "claim": claims.get("preferred_username"),
+                                    "links": links(account)})
+                    if not ((account["id"], links(account)) == identity and len(identity[1]) == 1
+                            and account["username"] == expected and claims.get("preferred_username") == expected):
+                        return False, json.dumps(details)
+                return True, ""
+            finally:
+                if not restored:
+                    # Restore the name for the later checks.
+                    self.rename_upstream(RESEARCHER, RENAMED)
+                    with contextlib.suppress(RuntimeError, OSError):
                         self.provider_sign_in(RESEARCHER)
-                    return False, json.dumps(details)
-            return True, ""
         self.attempt("a later sign-in without the identity claim keeps the account with an empty username, and the next "
                      "sign-in with the claim sets it again", claim_disappears)
 
