@@ -58,7 +58,7 @@ extension Controller {
         let target = try StudyExportBrowserDownloads.Target(study: input.path.studyId.requireId(), export: input.path.exportId.requireId())
         let archive = try StudyExportBrowserDownloads.Archive(bytes: body.byteCount, sha256: body.sha256)
         try await browserDownloads.verifySession(.init(actor))
-        let descriptor = try await studyService.withStudyExport(studyID: target.study, id: target.export, part: nil, readCommitted: true) { job in
+        let descriptor = try await studyService.withStudyExport(studyID: target.study, id: target.export, part: nil) { job in
             let descriptor = try await job.archiveDescriptor()
             guard descriptor.byteCount == UInt64(archive.bytes), descriptor.contentSHA256 == archive.sha256 else {
                 throw ServerError.conflict("The archive does not match the requested capture")

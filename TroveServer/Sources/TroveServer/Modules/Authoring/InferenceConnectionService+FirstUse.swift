@@ -78,6 +78,7 @@ extension InferenceConnectionService {
         let routeID = request.route.id
         let access = try await authorizedGroupAccess(.manageCredentials, groupID: groupID)
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
             try await IntegrationCredentialRepository.lockSQLiteCredentialWriter(on: sql)
             try await InferenceRouteRegistration.lock(routeID, on: transaction)

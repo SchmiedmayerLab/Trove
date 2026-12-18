@@ -77,6 +77,35 @@ struct TeamSettingsTests {
         }
     }
 
+    /// The audit event of a rename between two names of the greatest length, together with an icon change, fits.
+    @Test
+    func renamesBetweenLongNamesAreAudited() async throws {
+        try await TeamFixtures.withApp { app in
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab", icon: "tree-pine").requireId()
+            let token = try await TeamFixtures.platformToken()
+            // Four-byte scalars, 100 of them in each name.
+            let first = String(repeating: "\u{10400}", count: 100)
+            let second = String(repeating: "\u{10401}", count: 100)
+            #expect(try await Self.update(team, .init(name: first), token: token, app: app).status == .ok)
+            #expect(try await Self.update(team, .init(name: second, icon: "flask-conical"), token: token, app: app).status == .ok)
+            let stored = try #require(try await Group.find(team, on: app.db))
+            #expect((stored.name, stored.icon) == (second, "flask-conical"))
+            let versions = try await TeamFixtures.auditRows(on: app.db).compactMap(\.version)
+            #expect(versions.count == 2 && versions.last?.contains(first) == true && versions.last?.contains(second) == true)
+        }
+    }
+
+    /// A body without a name and an icon is refused only after the authorization.
+    @Test
+    func anEmptyBodyIsRefusedAfterTheAuthorization() async throws {
+        try await TeamFixtures.withApp { app in
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            let stranger = try await TeamFixtures.token("stranger", groups: [])
+            #expect(try await Self.update(team, .init(), token: stranger, app: app).status == .forbidden)
+            #expect(try await Self.update(team, .init(), token: try await TeamFixtures.platformToken(), app: app).status == .badRequest)
+        }
+    }
+
     @Test
     func platformAdministratorsRenameTeamsAndChangeIcons() async throws {
         try await TeamFixtures.withApp { app in

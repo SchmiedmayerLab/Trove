@@ -18,6 +18,7 @@ extension StudyService {
         _ = try await authorizationService.checkResearcherHasStudyDataAccess(studyID, actor: actor, on: repository.database)
         guard !repository.database.inTransaction else { throw AuditError.disclosureInsideTransaction }
         return try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let query = StudyDataQuery(database: transaction)
             let candidates = try await query.page(studyID: studyID, versions: versions, before: before, limit: limit, filter: filter)
             let evidence = try await query.fence(candidates, studyID: studyID, versions: versions)

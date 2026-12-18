@@ -52,6 +52,7 @@ extension InferenceConnectionService {
         guard let route = configuredRoute(request.routeID), route.generation == request.generation,
               route.evidenceSHA256.utf8.elementsEqual(request.evidenceSHA256.utf8) else { throw Failure.policyChanged }
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
             try await InferenceRouteRegistration.lock(request.routeID, on: transaction)
             let actor = try access.currentActor()
