@@ -5755,6 +5755,7 @@ components:
         - study.data.disclosure
         - study.recording.disclosure
         - study.omissions.disclosure
+        - study.enrollments.disclosure
         - authoring.job.created
         - authoring.job.extraction
         - authoring.job.candidate

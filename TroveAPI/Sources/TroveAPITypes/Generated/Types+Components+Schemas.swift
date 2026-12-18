@@ -1283,6 +1283,7 @@ extension Components {
             case study_data_disclosure = "study.data.disclosure"
             case study_recording_disclosure = "study.recording.disclosure"
             case study_omissions_disclosure = "study.omissions.disclosure"
+            case study_enrollments_disclosure = "study.enrollments.disclosure"
             case authoring_job_created = "authoring.job.created"
             case authoring_job_extraction = "authoring.job.extraction"
             case authoring_job_candidate = "authoring.job.candidate"

@@ -272,7 +272,8 @@ platform administrator role; its groups and other realm roles grant nothing in T
   | Other member of the study's team | only with a grant | only with a grant | only with a grant | only with a grant | only with a grant |
 
   Inspecting data covers data pages, omissions, tasks, participant status, account
-  attributes and the enrollment list. Downloading and exporting covers recording
+  attributes and the enrollment list, which records `study.enrollments.disclosure`
+  with each read. Downloading and exporting covers recording
   downloads, frozen exports, their execution, manifests, indexes and downloads, and
   browser downloads. A data page names a recording attachment without its bytes.
   Editing and publishing covers changes to the study draft and its components and
