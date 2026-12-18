@@ -90,7 +90,11 @@ struct TeamSettingsTests {
             // Values equal to the stored ones change nothing.
             #expect(try await Self.update(team, .init(name: "Lab", icon: "flask-conical"), token: token, app: app).status == .ok)
             let rows = try await TeamFixtures.auditRows(on: app.db)
-            #expect(rows.map(\.version) == ["name", "name,icon"])
+            // Each event records the previous and the new value of every field it changed.
+            #expect(rows.map(\.version) == [
+                #"{"name":{"from":"Lab","to":"Caf\#u{00E9}"}}"#,
+                #"{"icon":{"from":"tree-pine","to":"flask-conical"},"name":{"from":"Caf\#u{00E9}","to":"Lab"}}"#
+            ])
             #expect(rows.allSatisfy { $0.actor == TeamFixtures.platformAdministrator && $0.group == team && $0.target == team })
         }
     }
