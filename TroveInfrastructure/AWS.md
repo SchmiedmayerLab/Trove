@@ -558,6 +558,7 @@ The administrator of Keycloak's `master` realm from `keycloak-admin-credentials`
 | `administrators` | Values of the identity claim that receive `trove-platform-admin`. |
 
 Identities match as exact text.
+Choose for `identity_claim` a stable identifier that the institution does not reassign to another person and that the account holder cannot edit at the provider, such as an account name. A person who receives a listed value, by reassignment or by editing it, receives `trove-platform-admin` at the next sign-in.
 OpenTofu refuses an incomplete or malformed `identity_provider` at planning time, including values that contain `$(` or `${`.
 
 ```hcl
