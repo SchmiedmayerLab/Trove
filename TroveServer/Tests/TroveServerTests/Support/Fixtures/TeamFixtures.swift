@@ -14,7 +14,8 @@ import SQLKit
 
 
 /// Team memberships and study grants written from group paths such as `/<team>/admin`, `/<team>/researcher`,
-/// `/<team>/data-reader`, `/<team>/data-exporter`, `/<team>/audit-reader` and `/<team>/principal-investigator`.
+/// `/<team>/data-reader`, `/<team>/data-exporter`, `/<team>/audit-reader`, `/<team>/study-editor` and
+/// `/<team>/principal-investigator`.
 ///
 /// A test states what a researcher may do with the group paths of its token. Signing a researcher token with group
 /// paths, or calling `assign(_:to:issuer:)`, adds them to that identity: its memberships and grants are written on the

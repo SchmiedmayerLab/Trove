@@ -77,8 +77,11 @@ struct ValidateStudy: AsyncParsableCommand {
 struct PublishStudy: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "publish",
-        abstract: "Publish only the exact reviewed validation candidate using administrator authority.",
-        discussion: "This never validates or selects the current draft implicitly. Retain the validation ID and revision for an exact retry."
+        abstract: "Publish only the exact reviewed validation candidate.",
+        discussion: """
+            Requires the study-editor or principal-investigator grant on the study, or the administrator role in its team. \
+            This never validates or selects the current draft implicitly. Retain the validation ID and revision for an exact retry.
+            """
     )
     @OptionGroup var connection: ConnectionOptions
     @Argument(transform: CLIInput.uuid) var study: UUID

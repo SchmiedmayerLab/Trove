@@ -105,7 +105,7 @@ struct StudyGrantSchemaTests {
                 try await Self.insertGrant(lab, on: sql, kind: kind.rawValue)
             }
             let kinds = try await sql.raw("SELECT kind FROM study_grants").all(decodingColumn: "kind", as: String.self)
-            #expect(Set(kinds) == ["data-reader", "data-exporter", "audit-reader", "principal-investigator"])
+            #expect(Set(kinds) == ["data-reader", "data-exporter", "audit-reader", "study-editor", "principal-investigator"])
         }
     }
 

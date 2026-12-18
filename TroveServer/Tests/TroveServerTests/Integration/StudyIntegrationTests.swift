@@ -24,8 +24,8 @@ struct StudyIntegrationTests { // swiftlint:disable:this type_body_length
         (["/Lab/admin", "/Lab/audit-reader", "/Lab/data-reader"], [.dataReader, .auditReader]),
         (["/Lab/researcher", "/Lab/data-exporter"], [.dataExporter]),
         (
-            ["/Lab/researcher", "/Lab/principal-investigator", "/Lab/audit-reader", "/Lab/data-exporter", "/Lab/data-reader"],
-            [.dataReader, .dataExporter, .auditReader, .principalInvestigator]
+            ["/Lab/researcher", "/Lab/principal-investigator", "/Lab/study-editor", "/Lab/audit-reader", "/Lab/data-exporter", "/Lab/data-reader"],
+            [.dataReader, .dataExporter, .auditReader, .studyEditor, .principalInvestigator]
         ),
         // Grants of another team grant nothing here.
         (["/Lab/admin", "/Other/data-reader", "/Other/audit-reader"], [])

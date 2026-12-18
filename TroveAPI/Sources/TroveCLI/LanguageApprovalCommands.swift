@@ -14,8 +14,11 @@ import TroveAPIClient
 struct RevokeLanguageApproval: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "revoke-language-approval",
-        abstract: "Revoke a questionnaire language approval using administrator authority.",
-        discussion: "A candidate validated with the approval can no longer be published. Accepted publications keep their evidence."
+        abstract: "Revoke a questionnaire language approval.",
+        discussion: """
+            Requires the study-editor or principal-investigator grant on the study, or the administrator role in its team. \
+            A candidate validated with the approval can no longer be published. Accepted publications keep their evidence.
+            """
     )
     @OptionGroup var connection: ConnectionOptions
     @Argument(transform: CLIInput.uuid) var study: UUID
@@ -32,8 +35,9 @@ struct RevokeLanguageApproval: AsyncParsableCommand {
 struct ApproveLanguage: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "approve-language",
-        abstract: "Approve one administration language of a questionnaire's exact stored resource using administrator authority.",
+        abstract: "Approve one administration language of a questionnaire's exact stored resource.",
         discussion: """
+            Requires the study-editor or principal-investigator grant on the study, or the administrator role in its team. \
             Name the SHA-256 of the resource you reviewed, as `trove study validate` or the component read reports it. \
             Any later edit of the resource requires a new approval. Approving does not change the draft revision; \
             validate the draft again before publishing.

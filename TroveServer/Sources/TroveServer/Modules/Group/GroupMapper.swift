@@ -55,6 +55,7 @@ extension AuthContext.StudyGrant {
         case .dataReader: self = .dataReader
         case .dataExporter: self = .dataExporter
         case .auditReader: self = .auditReader
+        case .studyEditor: self = .studyEditor
         case .principalInvestigator: self = .principalInvestigator
         }
     }

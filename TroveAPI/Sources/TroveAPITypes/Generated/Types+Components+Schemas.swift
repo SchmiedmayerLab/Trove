@@ -6701,7 +6701,7 @@ extension Components {
                 case role
             }
         }
-        /// The caller's role in a team, from the caller's active Trove membership. `admin` administers the team and its studies and reads their audit records; `researcher` works on its studies. Neither role grants access to collected data; see StudyGrant.
+        /// The caller's role in a team, from the caller's active Trove membership. `admin` administers the team and its studies and reads their audit records; `researcher` reads the team's studies and needs a study grant for anything else. Neither role grants access to collected data; see StudyGrant.
         ///
         /// - Remark: Generated from `#/components/schemas/TeamRole`.
         @frozen public enum TeamRole: String, Codable, Hashable, Sendable, CaseIterable {
@@ -7363,13 +7363,14 @@ extension Components {
                 case grants
             }
         }
-        /// Access to one study, granted to a member of the study's team and ended when that membership ends. `data-reader` inspects the data collected in the study. `data-exporter` inspects, downloads and exports it. `audit-reader` reads the study's audit record. `principal-investigator` names the study's principal investigator, who inspects, downloads and exports the study's data, reads its audit record and grants `data-reader`, `data-exporter` and `audit-reader` within the study. Administrators of the study's team read its audit record without a grant.
+        /// Access to one study, granted to a member of the study's team and ended when that membership ends. `data-reader` inspects the data collected in the study, including its enrollment list. `data-exporter` inspects, downloads and exports it. `audit-reader` reads the study's audit record. `study-editor` edits, validates and publishes the study definition, approves the administration languages of its questionnaires, changes its lifecycle, manages its invitation codes and excuses participants from tasks. It also approves and revokes the policy of the inference connections of the study's team. `principal-investigator` names the study's principal investigator, who holds every permission of the other kinds and grants `data-reader`, `data-exporter`, `audit-reader` and `study-editor` within the study. Administrators of the study's team read its audit record and edit, publish and manage its invitation codes without a grant; they inspect data and excuse participants from tasks only with one.
         ///
         /// - Remark: Generated from `#/components/schemas/StudyGrant`.
         @frozen public enum StudyGrant: String, Codable, Hashable, Sendable, CaseIterable {
             case dataReader = "data-reader"
             case dataExporter = "data-exporter"
             case auditReader = "audit-reader"
+            case studyEditor = "study-editor"
             case principalInvestigator = "principal-investigator"
         }
         /// Study detail fields in one language. Request bodies that add members are rejected; stored and response data may carry members a later version adds.

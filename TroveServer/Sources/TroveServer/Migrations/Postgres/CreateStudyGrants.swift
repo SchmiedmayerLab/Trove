@@ -41,7 +41,7 @@ struct CreateStudyGrants: AsyncMigration {
                 .foreignKey(["study_id", "group_id"], references: "studies", ["id", "group_id"], onDelete: .cascade)
                 .foreignKey(["membership_id", "group_id"], references: "team_memberships", ["id", "group_id"], onDelete: .cascade)
                 .constraint(.custom(SQLConstraint(algorithm: SQLTableConstraintAlgorithm.check(SQLRaw("""
-                    kind IN ('data-reader', 'data-exporter', 'audit-reader', 'principal-investigator')
+                    kind IN ('data-reader', 'data-exporter', 'audit-reader', 'study-editor', 'principal-investigator')
                     AND length(granted_by_issuer) BETWEEN 1 AND 2048 AND length(granted_by_subject) BETWEEN 1 AND 255
                     AND ((revoked_at IS NULL AND revoked_by_issuer IS NULL AND revoked_by_subject IS NULL)
                         OR (revoked_at >= granted_at AND revoked_by_issuer IS NOT NULL AND revoked_by_subject IS NOT NULL
