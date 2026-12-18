@@ -134,7 +134,7 @@ struct CreateTeamMemberships: AsyncMigration {
             .field("name", .string, .identifier(auto: false))
             .field("provisioned_at", .datetime, .required)
             .constraint(.custom(SQLConstraint(algorithm: SQLTableConstraintAlgorithm.check(SQLRaw("""
-                length(name) BETWEEN 1 AND 400
+                length(name) BETWEEN 1 AND 100
                 """)), name: SQLIdentifier("initial_teams_valid"))))
             .create()
     }

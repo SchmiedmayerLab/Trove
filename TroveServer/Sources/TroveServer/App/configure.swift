@@ -161,7 +161,7 @@ public func configure(_ app: Application) async throws {
     let tokenPolicy = try keycloakConfig?.tokenPolicy
     _ = try keycloakConfig?.platformAdminRole
     // A malformed list of initial teams prevents startup before services connect.
-    let initialTeams = app.environment.isServing ? try InitialTeams.configured(invitations: .configured()) : nil
+    let initialTeams = try InitialTeams.configured(for: app.environment, invitations: .configured())
     let keycloak = try keycloakConfig.map { try KeycloakClient(application: app, config: $0) }
     logger.info("Starting server configuration (\(Environment.appEnvironment))...")
 
@@ -464,10 +464,11 @@ private func seedUITestTeam(_ app: Application, keycloak: KeycloakClient, audit:
 
 /// Seeds the UI-test team of the ephemeral services, then creates the initial teams that no earlier start provisioned.
 /// The log names counts, not identities.
-private func configureTeams(
-    for app: Application, initialTeams: InitialTeams?, ephemeral: Bool, keycloak: KeycloakClient, audit: AuditConfiguration
+func configureTeams(
+    for app: Application, initialTeams: InitialTeams?, ephemeral: Bool, keycloak: KeycloakClient?, audit: AuditConfiguration
 ) async throws {
     if ephemeral {
+        guard let keycloak else { throw ServerError.internalServerError("Token verification is not configured") }
         try await seedUITestTeam(app, keycloak: keycloak, audit: audit)
     }
     guard let initialTeams else {

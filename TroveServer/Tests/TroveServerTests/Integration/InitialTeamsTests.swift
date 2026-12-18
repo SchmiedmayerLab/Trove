@@ -96,9 +96,10 @@ struct InitialTeamsTests {
         }
     }
 
-    @Test
-    func replicasThatStartTogetherCreateEachTeamOnce() async throws {
-        try await TeamFixtures.withApp(teamInvitations: Self.accounts) { app in
+    /// Provisioning sets read committed itself, also where the database defaults to repeatable read.
+    @Test(arguments: [false, true])
+    func replicasThatStartTogetherCreateEachTeamOnce(repeatableReadDefault: Bool) async throws {
+        try await TeamFixtures.withApp(teamInvitations: Self.accounts, repeatableReadDefault: repeatableReadDefault) { app in
             let json = #"[{"name": "Lab", "administrators": ["jdoe", "asmith"]}, {"name": "Sleep", "administrators": ["bchen"]}]"#
             async let first = Self.provision(json, on: app)
             async let second = Self.provision(json, on: app)
@@ -134,10 +135,13 @@ struct InitialTeamsTests {
     @Test
     func aTeamThatExistsBeforeIsRecordedAndLeftUnchanged() async throws {
         try await TeamFixtures.withApp(teamInvitations: Self.accounts) { app in
-            _ = try await GroupFixtures.createGroup(on: app.db, name: "Lab")
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
             #expect(try await Self.provision(#"[{"name": "Lab", "administrators": ["jdoe"]}]"#, on: app) == [.existing])
             #expect(try await Self.count("team_invitations", on: app) == 0)
-            #expect(try await TeamFixtures.auditRows(on: app.db).isEmpty)
+            #expect(try await Self.count("team_memberships", on: app) == 0)
+            #expect(try await TeamFixtures.auditRows(on: app.db) == [
+                .init(action: "team.initial.recorded", actor: "initial-teams", group: team, target: team, version: nil)
+            ])
             // Renaming the team afterwards does not create a team with the configured name.
             // swiftlint:disable:next first_where - Fluent query builder, not a Sequence
             let lab = try #require(try await Group.query(on: app.db).filter(\.$name == "Lab").first())
@@ -185,6 +189,39 @@ struct InitialTeamsTests {
             #expect(try await TeamAuthority.isMember(.init(issuer: TestApp.researcherIssuer, subject: "jdoe-subject"), on: app.db) == false)
             let all = try await Self.invitations(on: app)
             #expect(all.map(\.identity) == ["asmith", "bchen", "jdoe"])
+        }
+    }
+
+    @Test
+    func onlyAServingStartReadsTheList() throws {
+        let invalid = ["INITIAL_TEAMS": "not json"]
+        for command in ["migrate", "revert", "cleanup-artifacts"] {
+            let environment = Environment(name: "testing", arguments: ["TroveServer", command])
+            #expect(try InitialTeams.configured(for: environment, invitations: #require(Self.accounts), variables: invalid) == nil)
+        }
+        let serving = Environment(name: "testing", arguments: ["TroveServer", "serve"])
+        #expect(throws: InitialTeams.Failure.self) {
+            try InitialTeams.configured(for: serving, invitations: #require(Self.accounts), variables: invalid)
+        }
+        let json = #"[{"name": "Lab", "administrators": ["jdoe"]}]"#
+        let configured = try InitialTeams.configured(for: serving, invitations: #require(Self.accounts), variables: ["INITIAL_TEAMS": json])
+        #expect(configured?.teams.map(\.name) == ["Lab"])
+    }
+
+    @Test
+    func theServerStartProvisionsTheConfiguredTeams() async throws {
+        try await TeamFixtures.withApp(teamInvitations: Self.accounts) { app in
+            let audit = try AuditConfiguration(applicationRevision: "test-revision")
+            let teams = try Self.teams(#"[{"name": "Lab", "administrators": ["jdoe"]}]"#)
+            try await configureTeams(for: app, initialTeams: teams, ephemeral: false, keycloak: nil, audit: audit)
+            try await configureTeams(for: app, initialTeams: teams, ephemeral: false, keycloak: nil, audit: audit)
+            try await configureTeams(for: app, initialTeams: nil, ephemeral: false, keycloak: nil, audit: audit)
+            #expect(try await Group.query(on: app.db).all().map(\.name) == ["Lab"])
+            #expect(try await Self.invitations(on: app).map(\.identity) == ["jdoe"])
+            let sql = try #require(app.db as? any SQLDatabase)
+            let revisions = try await sql.raw("SELECT application_revision FROM audit_events")
+                .all(decodingColumn: "application_revision", as: String?.self)
+            #expect(revisions == ["test-revision", "test-revision"])
         }
     }
 

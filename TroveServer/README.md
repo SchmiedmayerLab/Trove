@@ -372,11 +372,14 @@ platform administrator role; its groups and other realm roles grant nothing in T
   server creates every listed team that it has not provisioned before, with a pending
   invitation with the role `admin` for each identity that expires after 30 days, and records
   the name in `initial_teams`. A team with the name that exists already is recorded without a
-  change. Replicas that start together create each team once. The changes are audited with
-  the actor `urn:trove:system`/`initial-teams`. A recorded name is never provisioned again,
-  so renaming or deleting the team, revoking an invitation, removing a member, or removing
-  the team or changing its administrators in the list has no effect at later starts. A name
-  added to the list is provisioned at the next start.
+  change and audited as `team.initial.recorded`. Replicas that start together create each team
+  once. The changes are audited with the actor `urn:trove:system`/`initial-teams`. A recorded
+  name is never provisioned again, so later starts leave a renamed or deleted team, a revoked
+  invitation and a removed member as they are, and ignore a team that was removed from the list
+  or whose administrators changed in the list. A name added to the list is provisioned at the
+  next start. Every start validates the whole list, also teams provisioned before, so remove a
+  provisioned team from the list before narrowing `TEAM_INVITATION_DOMAINS` to exclude one of
+  its administrators.
 - Every change of a member, a grant or an invitation is audited in its transaction
   with the acting identity: membership and invitation events in the team's scope,
   `study.access.granted` and `study.access.revoked` in the study's scope. Writers of

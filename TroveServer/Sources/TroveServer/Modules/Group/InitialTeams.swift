@@ -9,6 +9,7 @@
 import Fluent
 import Foundation
 import SQLKit
+import Vapor
 
 
 /// The teams that a deployment names in `INITIAL_TEAMS`, each with the identities of its first administrators.
@@ -29,7 +30,7 @@ struct InitialTeams: Sendable {
     enum Outcome: Hashable, Sendable {
         /// The team was created with this many invitations.
         case created(invitations: Int)
-        /// A team with the name existed before; it was recorded and left unchanged.
+        /// A team with the name existed before; it was recorded, audited as `team.initial.recorded`, and left unchanged.
         case existing
         /// The name was provisioned at an earlier start.
         case provisioned
@@ -107,6 +108,18 @@ struct InitialTeams: Sendable {
         return administrators
     }
 
+    /// Reads `INITIAL_TEAMS` for a serving start; other commands, such as `migrate`, provision nothing and do not read it.
+    static func configured(
+        for environment: Environment,
+        invitations: @autoclosure () throws -> TeamInvitationSettings,
+        variables: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> InitialTeams? {
+        guard environment.isServing else {
+            return nil
+        }
+        return try configured(invitations: invitations(), environment: variables)
+    }
+
     /// Reads `INITIAL_TEAMS`. An unset or empty value names no team.
     static func configured(
         invitations: TeamInvitationSettings, environment: [String: String] = ProcessInfo.processInfo.environment
@@ -122,7 +135,8 @@ struct InitialTeams: Sendable {
     /// The names lock of `GroupRepository` serializes concurrent starts, so of several replicas exactly one creates a team.
     /// A created team gets a pending invitation with the role `admin` for each listed identity, which lasts the longest
     /// invitation lifetime. The team, each invitation and the record are written in one transaction, audited with
-    /// `auditContext`. A team with the name that the server did not create is recorded and left unchanged.
+    /// `auditContext`. A team with the name that the server did not create is recorded, audited as `team.initial.recorded`
+    /// in its scope, and left unchanged.
     func provision(on database: any Database, auditContext: AuditEvent.Context) async throws -> [Outcome] {
         var outcomes: [Outcome] = []
         for team in teams {
@@ -142,8 +156,13 @@ struct InitialTeams: Sendable {
             }
             let now = try await TeamRows.currentTime(on: sql)
             let outcome: Outcome
-            let names = try await Group.query(on: transaction).all(\.$name)
-            if names.contains(where: { TeamSettings.collide($0, team.name) }) {
+            let groups = try await Group.query(on: transaction).all()
+            if let existing = groups.first(where: { TeamSettings.collide($0.name, team.name) }) {
+                let id = try existing.requireId()
+                try await AuditRepository.recordMutation(
+                    .init(context: auditContext, action: .teamInitialRecorded, scope: .group(groupID: id), target: .init(id: id)),
+                    on: transaction
+                )
                 outcome = .existing
             } else {
                 try await create(team, at: now, on: transaction, auditContext: auditContext)
