@@ -290,7 +290,8 @@ platform administrator role; its groups and other realm roles grant nothing in T
   that team or a platform administrator, and its name for a platform administrator
   only. Team names are unique in Unicode NFC. The change locks the team row, reads the
   caller's membership again on its transaction and writes `team.settings.changed` in
-  that transaction; creating a team writes `team.created` the same way.
+  that transaction, whose target version records each changed field with its previous
+  and new value; creating a team writes `team.created` the same way.
 - Work that runs without a token, such as a queued export or a browser download,
   and consequential work, such as publication, hosted authoring and inference
   connections, also read the account from Keycloak and are refused when it is

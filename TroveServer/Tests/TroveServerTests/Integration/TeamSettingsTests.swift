@@ -39,8 +39,9 @@ struct TeamSettingsTests {
             let stored = try #require(try await Group.find(team, on: app.db))
             #expect(stored.name == "Lab")
             #expect(stored.icon == "flask-conical")
+            let settings = #"{"icon":{"from":"tree-pine","to":"flask-conical"}}"#
             #expect(try await TeamFixtures.auditRows(on: app.db) == [
-                .init(action: "team.settings.changed", actor: "administrator", group: team, target: team, version: "icon")
+                .init(action: "team.settings.changed", actor: "administrator", group: team, target: team, version: settings)
             ])
         }
     }

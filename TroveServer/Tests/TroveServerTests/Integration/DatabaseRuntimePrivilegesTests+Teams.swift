@@ -131,9 +131,10 @@ extension DatabaseRuntimePrivilegesTests {
             #expect(stored.name == "Renamed Lab")
             #expect(stored.icon == "flask-conical")
             let actor = TeamFixtures.platformAdministrator
+            let settings = #"{"icon":{"from":"tree-pine","to":"flask-conical"},"name":{"from":"Runtime Lab","to":"Renamed Lab"}}"#
             #expect(try await TeamFixtures.auditRows(on: fixture.operatorDatabase) == [
                 .init(action: "team.created", actor: actor, group: id, target: id, version: nil),
-                .init(action: "team.settings.changed", actor: actor, group: id, target: id, version: "name,icon")
+                .init(action: "team.settings.changed", actor: actor, group: id, target: id, version: settings)
             ])
         }
     }
