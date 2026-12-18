@@ -86,15 +86,31 @@ test.describe("development preview", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await enablePreview(page);
     const notice = await open(page);
+    // Fixed, unlike sticky, keeps it on the edge while Safari bounces the end of the page.
+    await expect(notice).toHaveCSS("position", "fixed");
+    // The surface reserves the notice height once the notice has measured itself.
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          getComputedStyle(document.documentElement).getPropertyValue(
+            "--development-preview-height",
+          ),
+        ),
+      )
+      .not.toBe("");
     await page.evaluate(() => {
-      const surface = document.querySelector('[data-testid="app-surface"]');
+      const routed = document.querySelector(
+        '[data-testid="app-surface"] > :last-child',
+      );
       const end = document.createElement("p");
       end.id = "page-end";
       end.textContent = "End of the page";
       end.style.paddingTop = "3000px";
-      surface?.append(end);
-      window.scrollTo(0, document.documentElement.scrollHeight);
+      routed?.append(end);
     });
+    await page.evaluate(() =>
+      window.scrollTo(0, document.documentElement.scrollHeight),
+    );
     await expect(notice).toBeInViewport({ ratio: 1 });
     const layout = await page.evaluate(() => {
       const end = document.getElementById("page-end")?.getBoundingClientRect();
@@ -106,7 +122,7 @@ test.describe("development preview", () => {
         endBottom: end.bottom,
         noticeTop: notice.top,
         noticeBottom: notice.bottom,
-        viewportHeight: window.innerHeight,
+        viewportHeight: document.documentElement.clientHeight,
       };
     });
     // The notice sits on the bottom edge, and the surface keeps the last content above it.

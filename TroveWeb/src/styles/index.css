@@ -42,4 +42,6 @@ html {
   --header-height: --spacing(14);
   --route-header-height: --spacing(24);
   scroll-padding-top: calc(var(--header-height) + var(--route-header-height));
+  /* Focus and find-in-page stop above the fixed development preview notice. */
+  scroll-padding-bottom: var(--development-preview-height, 0px);
 }
