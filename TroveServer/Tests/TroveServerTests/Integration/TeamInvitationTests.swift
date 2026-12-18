@@ -103,7 +103,7 @@ struct TeamInvitationTests {
 
     @Test
     func expiryIsBoundedAndAccountNamesFollowTheDomainRule() async throws {
-        let accounts = try TeamInvitationSettings(identityClaim: "trove_identity", allowedDomains: ["stanford.edu"])
+        let accounts = try TeamInvitationSettings(identityClaim: "trove_identity", allowedDomains: ["example.edu"])
         try await TeamFixtures.withApp(teamInvitations: accounts) { app in
             let token = try await TeamFixtures.token("administrator", groups: ["/Lab/admin"])
             let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
@@ -118,7 +118,7 @@ struct TeamInvitationTests {
             for value in ["j doe", "jdoe@other.org", ""] {
                 #expect(try await Self.invite(value, to: team, token: token, app: app).status == .badRequest)
             }
-            #expect(try await Self.invite("jdoe@stanford.edu", to: team, token: token, app: app).status == .created)
+            #expect(try await Self.invite("jdoe@example.edu", to: team, token: token, app: app).status == .created)
         }
     }
 

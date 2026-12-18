@@ -147,15 +147,15 @@ struct TeamInvitationAcceptanceTests {
 
     @Test
     func accountNamesComeFromTheConfiguredClaim() async throws {
-        let accounts = try TeamInvitationSettings(identityClaim: "preferred_username", allowedDomains: ["stanford.edu"])
+        let accounts = try TeamInvitationSettings(identityClaim: "preferred_username", allowedDomains: ["example.edu"])
         try await TeamFixtures.withApp(teamInvitations: accounts) { app in
             let administrator = try await TeamFixtures.token("administrator", groups: ["/Lab/admin"])
             let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
             _ = try await Self.invite("jdoe", role: .researcher, to: team, by: administrator, app: app)
-            // A verified email address does not match where invitations name account names, such as Stanford SUNet IDs.
-            let byEmail = try await TeamFixtures.token("jdoe-email", email: "jdoe@stanford.edu", person: Self.verified)
+            // A verified email address does not match where invitations name account names.
+            let byEmail = try await TeamFixtures.token("jdoe-email", email: "jdoe@example.edu", person: Self.verified)
             #expect(try await Self.accept(token: byEmail, app: app).accepted.isEmpty)
-            let jdoe = try await TeamFixtures.token("jdoe", email: "jdoe@stanford.edu", person: .init(claims: ["preferred_username": "JDoe"]))
+            let jdoe = try await TeamFixtures.token("jdoe", email: "jdoe@example.edu", person: .init(claims: ["preferred_username": "JDoe"]))
             let acceptance = try await Self.accept(token: jdoe, app: app)
             #expect(acceptance.identityKind == .account && acceptance.identity == "jdoe")
             #expect(acceptance.accepted.count == 1)
@@ -220,7 +220,7 @@ struct TeamInvitationAcceptanceTests {
 
     @Test
     func onlyVerifiedAddressesAndNamesWithoutHiddenCharactersAreRecorded() async throws {
-        let accounts = try TeamInvitationSettings(identityClaim: "trove_identity", allowedDomains: ["stanford.edu"])
+        let accounts = try TeamInvitationSettings(identityClaim: "trove_identity", allowedDomains: ["example.edu"])
         try await TeamFixtures.withApp(teamInvitations: accounts) { app in
             // A name in Persian keeps its zero-width non-joiner; a direction override or a control character drops the name.
             // `GroupService.isRecordableName` is checked for the other characters below.
@@ -228,7 +228,7 @@ struct TeamInvitationAcceptanceTests {
             let names = ["jdoe": "J\u{0000}Doe", "mallory": "Jane \u{202E}eoD", "sara": persian]
             for (subject, name) in names {
                 let person = TestApp.TokenPerson(claims: ["trove_identity": subject], emailVerified: false, name: name)
-                let token = try await TeamFixtures.token(subject, email: "\(subject)@stanford.edu", person: person)
+                let token = try await TeamFixtures.token(subject, email: "\(subject)@example.edu", person: person)
                 #expect(try await Self.accept(token: token, app: app).identity == subject)
             }
             let sql = try #require(app.db as? any SQLDatabase)
