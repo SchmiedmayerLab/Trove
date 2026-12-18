@@ -95,7 +95,9 @@ extension InferenceConnectionAuthorityTests {
             Self.actor(clientAccess: .delegatedDraft, delegationID: UUID()),
             Self.actor(delegationID: UUID()),
             Self.actor(expiresAt: .distantPast),
-            Self.actor(expiresAt: nil)
+            Self.actor(expiresAt: nil),
+            // An account without any team membership causes no read of the identity service.
+            Self.actor(isTeamMember: false)
         ]
         let calls = Mutex(0)
         let service = AuthorizationService(grantorAuthority: .init { identity in
@@ -194,7 +196,8 @@ extension InferenceConnectionAuthorityTests {
     private static func actor(
         clientAccess: KeycloakClientPolicy.Access = .interactive,
         delegationID: UUID? = nil,
-        expiresAt: Date? = .distantFuture
+        expiresAt: Date? = .distantFuture,
+        isTeamMember: Bool = true
     ) -> AuthContext {
         .init(
             issuer: TestApp.researcherIssuer,
@@ -203,6 +206,7 @@ extension InferenceConnectionAuthorityTests {
             roles: [],
             realm: .researcher,
             participantRole: "participant",
+            isTeamMember: isTeamMember,
             executingClientID: "inference-test",
             clientAccess: clientAccess,
             delegationID: delegationID,

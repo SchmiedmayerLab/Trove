@@ -22,6 +22,7 @@ extension StudyService {
         guard !repository.database.inTransaction else { throw AuditError.disclosureInsideTransaction }
         // The grant is read again with the page and the disclosure record, so a revocation that committed first is seen.
         return try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             try await self.authorizationService.requireStudyAuditAccess(study, of: actor.auditContext.actor, on: transaction)
             let page = try await AuditRepository.studyPage(
                 studyID: studyID, groupID: study.$group.id, before: before, limit: limit, on: transaction

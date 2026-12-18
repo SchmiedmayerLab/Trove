@@ -194,6 +194,33 @@ enum TeamMembershipRepository {
         return invitations
     }
 
+    /// Locks and revokes the team's pending, unexpired invitations that the member created, and returns their IDs. A
+    /// removal or a demotion from administrator ends the member's authority to invite, so an invitation from before it
+    /// does not let a colleague join later. Call after the team row lock.
+    static func revokeInvitations(
+        createdBy member: AuditActor, in group: UUID, by actor: AuditActor, on transaction: any Database
+    ) async throws -> [UUID] {
+        guard transaction.inTransaction else { throw AuditError.transactionRequired }
+        let sql = try sqlDatabase(transaction)
+        let lock: SQLQueryString = sql.dialect.name == "sqlite" ? "" : "FOR UPDATE"
+        let invitations = try await sql.raw("""
+            SELECT id FROM team_invitations
+            WHERE group_id = \(bind: group) AND revoked_at IS NULL AND accepted_at IS NULL AND expires_at > \(TeamRows.now(on: sql))
+                AND created_by_issuer = \(bind: member.issuer) AND created_by_subject = \(bind: member.subject)
+            ORDER BY id \(lock)
+            """)
+            .all(decodingColumn: "id", as: UUID.self)
+        for invitation in invitations {
+            try await sql.raw("""
+                UPDATE team_invitations SET revoked_at = \(TeamRows.now(notBefore: "created_at", on: sql)),
+                    revoked_by_issuer = \(bind: actor.issuer), revoked_by_subject = \(bind: actor.subject)
+                WHERE id = \(bind: invitation) AND revoked_at IS NULL AND accepted_at IS NULL
+                """)
+                .run()
+        }
+        return invitations
+    }
+
     private static func sqlDatabase(_ database: any Database) throws -> any SQLDatabase {
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
         return sql

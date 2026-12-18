@@ -25,6 +25,7 @@ extension StudyService {
     ) async throws -> Value {
         let access = try await authorizationService.delegation.prepare(stage, operation: operation)
         return try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let study = try await self.repository.lockStudy(id: id, on: transaction)
             let context = try await self.authorizationService.delegation.recheck(access, stage: stage, study: study, on: transaction)
             let value = try await read(study, transaction)
@@ -57,6 +58,7 @@ extension StudyService {
     ) async throws -> (value: Value, revision: UUID) {
         let access = try await authorizationService.delegation.prepare(.apply, operation: .edit, requireLiveAuthority: candidate != nil)
         return try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let study = try await self.repository.lockStudy(id: id, on: transaction)
             let context = try await self.authorizationService.delegation.recheck(access, stage: .apply, study: study, on: transaction)
             try study.requireDraftRevision(expectedRevision)

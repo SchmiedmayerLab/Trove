@@ -358,6 +358,8 @@ The development and Compose stacks hold local fixture accounts in both realms.
 [`tools/verify_keycloak_realm.py`](tools/verify_keycloak_realm.py) imports both realms into a disposable Keycloak with the pinned `keycloak-config-cli`, first without and then with the identity provider settings of the [cluster configuration's tests](terraform/aws-cluster/tests/identity-provider-settings.json), and a second Keycloak as the provider.
 It checks that the researcher clients and the account console send the sign-in to the provider without a password form.
 It checks that an identity listed in `administrators` receives `trove-platform-admin`, that an unlisted one does not, and that every researcher account comes from the provider.
+It checks that a first sign-in fails and links nothing when a researcher account has the same username or email address, and that the next sign-in removes `trove-platform-admin` from an unlisted identity when an operator granted it.
+No researcher client issues an offline token, account linking is disabled, and the account API refuses an email change.
 It checks the participant app's password sign-in and registration in the participant realm, with a token that holds only `trove-participant`.
 Both tokens carry the audience, subject and email claims and the client that the server reads, and the dashboard token carries its session.
 With the provider, the researcher realm refuses registration, password reset and the password grant of `admin-cli`, and no required action sets a password.
