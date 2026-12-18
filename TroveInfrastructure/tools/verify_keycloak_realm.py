@@ -48,8 +48,9 @@ RESEARCHER_CLIENTS = {"trove-web": WEB_REDIRECT, "trove-cli": "http://127.0.0.1:
                       "trove-draft-editor": "http://127.0.0.1:8765/oauth/callback"}
 # The deployment reads the client secret from this file of Keycloak's vault: <realm>_<key>.
 VAULT_FILE = f"{RESEARCHER_REALM}_identity-provider-client-secret"
-# Keycloak reads the vault from this folder in its container, which the check writes over standard input.
-VAULT_DIR = "/tmp/trove-vault"
+# Keycloak reads the vault from this folder in its container, which must exist at start; the check writes the file
+# over standard input.
+VAULT_DIR = "/tmp"
 # The import settings of the deployed keycloak-config-cli Job.
 IMPORT_SETTINGS = {"IMPORT_FILES_LOCATIONS": "/config/*", "IMPORT_VAR_SUBSTITUTION_ENABLED": "true",
                    "IMPORT_MANAGED_GROUP": "no-delete"}
@@ -247,7 +248,7 @@ class Check:
         self.wait(self.trove + "/realms/master", f"{self.name}-trove")
         # The vault file is written over standard input, readable only by Keycloak's user.
         self.docker("exec", "-i", f"{self.name}-trove", "bash", "-c",
-                    f"umask 077 && mkdir -p {VAULT_DIR} && cat > {VAULT_DIR}/{VAULT_FILE}", stdin=self.client_secret)
+                    f"umask 077 && cat > {VAULT_DIR}/{VAULT_FILE}", stdin=self.client_secret)
         upstream = {"base": self.upstream, "realm": "upstream"}
         client, = self.admin(f"clients?clientId={urllib.parse.quote(self.provider['config']['clientId'])}", **upstream)
         self.admin(f"clients/{client['id']}", "PUT", {**client, "secret": self.client_secret}, **upstream)
