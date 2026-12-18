@@ -264,6 +264,10 @@ class DeploymentContractTests(unittest.TestCase):
             with self.subTest(path=path):
                 realm = substituted(path.read_text(), environment)
                 self.assertIs(realm["verifyEmail"], False)
+                # The disabled built-in action also skips a verification step that an account already has stored.
+                verify_email, = [action for action in realm["requiredActions"] if action["alias"] == "VERIFY_EMAIL"]
+                self.assertEqual(verify_email, {"alias": "VERIFY_EMAIL", "name": "Verify Email", "providerId": "VERIFY_EMAIL",
+                                                "enabled": False, "defaultAction": False, "priority": 50})
                 self.assertIs(realm["editUsernameAllowed"], False)
                 identity = next(scope for scope in realm["clientScopes"] if scope["name"] == "trove-identity")
                 mappers = {(item["protocolMapper"], item["config"].get("user.attribute"), item["config"].get("claim.name"))

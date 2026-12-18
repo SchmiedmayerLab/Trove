@@ -336,6 +336,14 @@
       "enabled": $(env:RESEARCHER_UPDATE_PASSWORD:-true),
       "defaultAction": false,
       "priority": 30
+    },
+    {
+      "alias": "VERIFY_EMAIL",
+      "name": "Verify Email",
+      "providerId": "VERIFY_EMAIL",
+      "enabled": false,
+      "defaultAction": false,
+      "priority": 50
     }
   ],
   "authenticationFlows": $(env:AUTHENTICATION_FLOWS:-[]),

@@ -425,6 +425,16 @@
       "description": "Local development and CI only: allows the password grant so smoke tests can obtain a token."
     }
   ],
+  "requiredActions": [
+    {
+      "alias": "VERIFY_EMAIL",
+      "name": "Verify Email",
+      "providerId": "VERIFY_EMAIL",
+      "enabled": false,
+      "defaultAction": false,
+      "priority": 50
+    }
+  ],
   "components": {
     "org.keycloak.userprofile.UserProfileProvider": [
       {

@@ -439,6 +439,8 @@ class Check:
             "operator-group" in [group["name"] for group in self.admin("groups")], ""))
         self.attempt("no required action lets an account set a password", lambda: (
             self.admin("authentication/required-actions/UPDATE_PASSWORD")["enabled"] is False, ""))
+        self.attempt("the import disables the built-in verification action", lambda: (
+            self.admin("authentication/required-actions/VERIFY_EMAIL")["enabled"] is False, ""))
         self.attempt("registration and password reset are refused, while the participant realm offers both", lambda: (
             not self.offers_form("registration", "kc-register-form")
             and not self.offers_form("reset-credentials", "kc-reset-password-form")
@@ -539,6 +541,17 @@ class Check:
                      lambda: signs_in_twice(RESEARCHER, True))
         self.attempt("an account whose provider states an unverified email address signs in twice without a verification step",
                      lambda: signs_in_twice(UNVERIFIED, False))
+
+        def stored_verification_skipped():
+            # An account can hold the action from before verifyEmail was off; the disabled built-in action skips it.
+            account = self.account(UNVERIFIED)
+            self.admin(f"users/{account['id']}", "PUT", {**account, "requiredActions": ["VERIFY_EMAIL"], "emailVerified": False})
+            claims = self.provider_sign_in(UNVERIFIED)
+            account = self.account(UNVERIFIED)
+            return (api_claims(claims, "trove-web") and account["requiredActions"] == ["VERIFY_EMAIL"]
+                    and account["emailVerified"] is False), json.dumps(account.get("requiredActions"))
+        self.attempt("an account with a stored verification action and an unverified email address signs in without a "
+                     "verification step", stored_verification_skipped)
 
         def username_change_refused():
             browser = Browser()
