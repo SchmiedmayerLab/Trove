@@ -273,6 +273,11 @@ platform administrator role; its groups and other realm roles grant nothing in T
   status and account attributes. Downloading and exporting covers recording downloads,
   frozen exports, their execution, manifests, indexes and downloads, and browser
   downloads. A data page names a recording attachment without its bytes.
+  Inspecting is not limited to the dashboard: a `data-reader` receives each data page
+  as JSON from `GET /api/v0/studies/{studyId}/data`, and `trove study data` writes the
+  pages to standard output, so the reader can copy the study's point data page by
+  page. Each page is audited as a disclosure. `data-reader` excludes the original
+  recording files and the frozen export archives.
   No team role grants data access by itself.
 - Removing a membership ends its grants; a member added again starts without them.
 - Every access check reads the stored membership and grant. Checks that guard an
