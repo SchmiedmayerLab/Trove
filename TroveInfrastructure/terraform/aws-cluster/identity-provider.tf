@@ -23,10 +23,22 @@ locals {
   # import.
   client_secret_vault_key = "identity-provider-client-secret"
 
-  # The mapper grants the platform administrator role to the listed identities,
-  # matched as literal text. It re-evaluates the claim at every sign-in (syncMode
-  # FORCE), so the role follows the identity provider's current value.
+  # The first mapper sets the Keycloak username to the identity claim, without a
+  # fallback to another claim such as the email address or the subject.
+  # The second grants the platform administrator role to the listed identities,
+  # matched as literal text. Both re-evaluate the claim at every sign-in
+  # (syncMode FORCE), so the username and the role follow the identity
+  # provider's current value.
   identity_provider_mappers = local.configured ? [{
+    name                   = "username"
+    identityProviderAlias  = local.identity_provider.alias
+    identityProviderMapper = "oidc-username-idp-mapper"
+    config = {
+      syncMode = "FORCE"
+      template = "$${CLAIM.${local.identity_provider.identity_claim}}"
+      target   = "LOCAL"
+    }
+    }, {
     name                   = "platform administrators"
     identityProviderAlias  = local.identity_provider.alias
     identityProviderMapper = "oidc-advanced-role-idp-mapper"
@@ -42,6 +54,9 @@ locals {
   }] : []
 
   identity_provider_settings = local.configured ? {
+    # With trustEmail, Keycloak takes the provider's email_verified claim when
+    # the provider releases one. Without the claim, it marks the email address
+    # verified when it creates the account and when the address changes.
     IDENTITY_PROVIDERS = jsonencode([{
       alias                     = local.identity_provider.alias
       displayName               = local.identity_provider.display_name

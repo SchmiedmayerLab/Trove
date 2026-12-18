@@ -67,15 +67,30 @@ class KeycloakRealmCheckTests(unittest.TestCase):
         self.assertEqual(client["clientId"], provider["config"]["clientId"])
         self.assertEqual(client["redirectUris"], ["http://localhost:2/auth/realms/trove-researchers/broker/institution/endpoint"])
         self.assertEqual(client["secret"], keycloak_realm.CLIENT_SECRET)
-        mapper, = json.loads(settings["IDENTITY_PROVIDER_MAPPERS"])
+        username, mapper = json.loads(settings["IDENTITY_PROVIDER_MAPPERS"])
         self.assertEqual(mapper["config"]["role"], keycloak_realm.PLATFORM_ADMIN_ROLE)
         claim, = json.loads(mapper["config"]["claims"])
-        # Upstream Keycloak releases the username as preferred_username.
+        # Upstream Keycloak releases the username as preferred_username, which becomes the Keycloak username.
         self.assertEqual(claim["key"], "preferred_username")
-        users = [user["username"] for user in realm["users"]]
-        self.assertEqual(users, [keycloak_realm.ADMINISTRATOR, keycloak_realm.OUTSIDER])
+        self.assertEqual(username["config"]["template"], "${CLAIM.preferred_username}")
+        users = {user["username"]: user for user in realm["users"]}
+        self.assertEqual(list(users), [keycloak_realm.ADMINISTRATOR, keycloak_realm.OUTSIDER, keycloak_realm.RESEARCHER,
+                                       keycloak_realm.UNVERIFIED])
         self.assertTrue(re.fullmatch(claim["value"], keycloak_realm.ADMINISTRATOR))
-        self.assertFalse(re.fullmatch(claim["value"], keycloak_realm.OUTSIDER))
+        for name in (keycloak_realm.OUTSIDER, keycloak_realm.RESEARCHER, keycloak_realm.UNVERIFIED):
+            self.assertFalse(re.fullmatch(claim["value"], name))
+        # Two accounts have no names, which the upstream user profile does not require.
+        for name in (keycloak_realm.RESEARCHER, keycloak_realm.UNVERIFIED):
+            self.assertFalse({"firstName", "lastName"} & set(users[name]))
+        profile, = realm["components"]["org.keycloak.userprofile.UserProfileProvider"]
+        attributes = json.loads(profile["config"]["kc.user.profile.config"][0])["attributes"]
+        self.assertEqual([item["name"] for item in attributes if "required" in item], ["email"])
+        # Only the unverified account releases email_verified, as false.
+        stated, = client["protocolMappers"]
+        self.assertEqual((stated["config"]["user.attribute"], stated["config"]["claim.name"], stated["config"]["jsonType.label"]),
+                         (keycloak_realm.STATED_EMAIL_VERIFIED, "email_verified", "boolean"))
+        self.assertEqual({name: user.get("attributes") for name, user in users.items() if user.get("attributes")},
+                         {keycloak_realm.UNVERIFIED: {keycloak_realm.STATED_EMAIL_VERIFIED: ["false"]}})
 
     def test_api_claims_require_what_the_server_reads(self):
         claims = {"aud": ["trove-api", "account"], "sub": "s", "email": "e@example.org", "azp": "trove-web", "sid": "x"}

@@ -234,11 +234,27 @@ run "identity_provider_reaches_the_realm_import" {
   assert {
     condition = [
       for mapper in jsondecode(local.identity_provider_settings.IDENTITY_PROVIDER_MAPPERS) :
-      [mapper.name, mapper.config.syncMode, jsondecode(mapper.config.claims)[0].key, jsondecode(mapper.config.claims)[0].value]
+      [mapper.name, mapper.identityProviderMapper, mapper.config.syncMode]
       ] == [
-      ["platform administrators", "FORCE", "preferred_username", "^(?:admin1|admin\\.two)$"],
+      ["username", "oidc-username-idp-mapper", "FORCE"],
+      ["platform administrators", "oidc-advanced-role-idp-mapper", "FORCE"],
     ]
-    error_message = "The administrators mapper matches the listed identities literally at every sign-in."
+    error_message = "The username and administrators mappers apply at every sign-in."
+  }
+
+  assert {
+    condition = (
+      jsondecode(local.identity_provider_settings.IDENTITY_PROVIDER_MAPPERS)[0].config.template == "$${CLAIM.preferred_username}" &&
+      jsondecode(local.identity_provider_settings.IDENTITY_PROVIDER_MAPPERS)[0].config.target == "LOCAL"
+    )
+    error_message = "The Keycloak username is the identity claim, without a fallback to another claim."
+  }
+
+  assert {
+    condition = [
+      for claim in jsondecode(jsondecode(local.identity_provider_settings.IDENTITY_PROVIDER_MAPPERS)[1].config.claims) : [claim.key, claim.value]
+    ] == [["preferred_username", "^(?:admin1|admin\\.two)$"]]
+    error_message = "The administrators mapper matches the listed identities literally."
   }
 
   assert {

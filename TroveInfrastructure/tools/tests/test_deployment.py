@@ -1237,8 +1237,9 @@ class DeploymentContractTests(unittest.TestCase):
         update_password, = [action for action in realm["requiredActions"] if action["alias"] == "UPDATE_PASSWORD"]
         self.assertIs(update_password["enabled"], False)
         roles = {role["name"] for role in realm["roles"]["realm"]}
-        # The only mapper grants the platform administrator role; the provider grants no researcher role and no group.
-        mapper, = realm["identityProviderMappers"]
+        # One mapper sets the username to the identity claim, the other grants the platform administrator role; the
+        # provider grants no researcher role and no group.
+        username, mapper = realm["identityProviderMappers"]
         self.assertEqual((mapper["identityProviderMapper"], mapper["config"]["role"], mapper["config"]["syncMode"]),
                          ("oidc-advanced-role-idp-mapper", "trove-platform-admin", "FORCE"))
         self.assertIn(mapper["config"]["role"], roles)
@@ -1246,6 +1247,13 @@ class DeploymentContractTests(unittest.TestCase):
         # The server's platform administrator role is the one that the mapper grants.
         server = named(apps, "ConfigMap", "trove-server-config")["data"]
         self.assertEqual(server["KEYCLOAK_PLATFORM_ADMIN_ROLE"], mapper["config"]["role"])
+        # The Keycloak username is the identity claim that the administrators mapper reads, without a fallback.
+        # Keycloak takes email verification from the provider and sends no verification mail.
+        claim, = json.loads(mapper["config"]["claims"])
+        self.assertEqual((username["identityProviderMapper"], username["config"]),
+                         ("oidc-username-idp-mapper", {"syncMode": "FORCE", "target": "LOCAL", "template": f"${{CLAIM.{claim['key']}}}"}))
+        self.assertIs(provider["trustEmail"], True)
+        self.assertIs(realm["verifyEmail"], False)
 
     def test_identity_provider_settings_match_the_realm_and_the_cluster_configuration(self):
         realm = (ROOT / "infrastructure/base/keycloak/realm/researcher-realm.json").read_text()

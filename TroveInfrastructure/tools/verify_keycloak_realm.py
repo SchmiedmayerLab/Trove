@@ -55,7 +55,25 @@ PLATFORM_ADMIN_ROLE = "trove-platform-admin"
 # Upstream accounts; the administrators mapper in SETTINGS lists admin1 and admin.two. The
 # outsider matches admin.two only if Keycloak reads the dot as a pattern instead of literal text.
 ADMINISTRATOR, OUTSIDER = "admin1", "adminxtwo"
-UPSTREAM_USERS = (ADMINISTRATOR, OUTSIDER)
+# Accounts without names. The upstream realm releases no email_verified claim, except for the
+# unverified account, whose attribute STATED_EMAIL_VERIFIED releases email_verified false.
+RESEARCHER, UNVERIFIED = "researcher1", "researcher2"
+NAMED_USERS = (ADMINISTRATOR, OUTSIDER)
+UPSTREAM_USERS = (ADMINISTRATOR, OUTSIDER, RESEARCHER, UNVERIFIED)
+STATED_EMAIL_VERIFIED = "stated_email_verified"
+# The upstream user profile: names are optional, so an account without names signs in without a profile page.
+UPSTREAM_PROFILE = {
+    "attributes": [
+        {"name": "username", "displayName": "${username}",
+         "validations": {"length": {"min": 3, "max": 255}, "username-prohibited-characters": {}, "up-username-not-idn-homograph": {}},
+         "permissions": {"view": ["admin", "user"], "edit": ["admin", "user"]}},
+        {"name": "email", "displayName": "${email}", "validations": {"email": {}, "length": {"max": 255}},
+         "required": {"roles": ["user"]}, "permissions": {"view": ["admin", "user"], "edit": ["admin", "user"]}},
+        *({"name": name, "displayName": "${" + name + "}", "permissions": {"view": ["admin", "user"], "edit": ["admin", "user"]}}
+          for name in ("firstName", "lastName")),
+    ],
+    "unmanagedAttributePolicy": "ENABLED",
+}
 
 
 def pinned_image(path, repository):
@@ -101,10 +119,21 @@ def upstream_realm(provider, broker_endpoint):
             "directAccessGrantsEnabled": False,
             "attributes": {"pkce.code.challenge.method": "S256"},
             "redirectUris": [broker_endpoint],
+            # Releases email_verified only for an account with the attribute; setup removes the built-in mapper.
+            "protocolMappers": [{
+                "name": "stated email verification", "protocol": "openid-connect",
+                "protocolMapper": "oidc-usermodel-attribute-mapper",
+                "config": {"user.attribute": STATED_EMAIL_VERIFIED, "claim.name": "email_verified", "jsonType.label": "boolean",
+                           "id.token.claim": "true", "access.token.claim": "true", "userinfo.token.claim": "true"},
+            }],
         }],
+        "components": {"org.keycloak.userprofile.UserProfileProvider": [{
+            "providerId": "declarative-user-profile", "config": {"kc.user.profile.config": [json.dumps(UPSTREAM_PROFILE)]},
+        }]},
         "users": [{
             "username": name, "enabled": True, "email": f"{name}@example.edu", "emailVerified": True,
-            "firstName": name.title(), "lastName": "Example",
+            **({"firstName": name.title(), "lastName": "Example"} if name in NAMED_USERS else {}),
+            **({"attributes": {STATED_EMAIL_VERIFIED: ["false"]}} if name == UNVERIFIED else {}),
             "credentials": [{"type": "password", "value": f"fixture-{name}", "temporary": False}],
         } for name in UPSTREAM_USERS],
     }
@@ -242,6 +271,11 @@ class Check:
                    mounts=[(vault, "/run/secrets/vault")])
         self.wait(self.upstream + "/realms/upstream", f"{self.name}-upstream")
         self.wait(self.trove + "/realms/master", f"{self.name}-trove")
+        # The built-in email scope releases email_verified for every account; without it, only the client's mapper does.
+        upstream = {"base": self.upstream, "realm": "upstream"}
+        scope, = [item for item in self.admin("client-scopes", **upstream) if item["name"] == "email"]
+        mapper, = [item for item in scope["protocolMappers"] if item["config"].get("claim.name") == "email_verified"]
+        self.admin(f"client-scopes/{scope['id']}/protocol-mappers/models/{mapper['id']}", "DELETE", **upstream)
 
     def import_realm(self, with_provider):
         environment = {"KEYCLOAK_URL": f"http://{self.name}-trove:8080/auth", "KEYCLOAK_USER": ADMIN[0],
@@ -316,6 +350,24 @@ class Check:
         tokens = self.sign_in(browser or Browser(), "trove-web", WEB_REDIRECT, name, f"fixture-{name}", at=self.upstream,
                               **parameters)
         return token_claims(tokens["access_token"])
+
+    def account(self, username):
+        """The researcher realm's account with a username."""
+        account, = self.admin(f"users?username={urllib.parse.quote(username)}&exact=true")
+        return account
+
+    def account_api(self, token, body=None):
+        """Read or update the signed-in account through Keycloak's account API; return the status and the body."""
+        request = urllib.request.Request(f"{self.trove}/realms/{RESEARCHER_REALM}/account/", method="GET" if body is None else "POST",
+                                         data=None if body is None else json.dumps(body).encode(),
+                                         headers={"Authorization": f"Bearer {token}", "Accept": "application/json",
+                                                  "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                text = response.read()
+                return response.status, json.loads(text) if text else None
+        except urllib.error.HTTPError as error:
+            return error.code, error.read().decode(errors="replace")
 
     def attempt(self, name, function):
         try:
@@ -453,11 +505,55 @@ class Check:
         self.attempt(f"a listed identity, also with a participant account of the same email address, receives "
                      f"{PLATFORM_ADMIN_ROLE} from the researcher realm", administrator)
 
+        def named_identity():
+            claims = self.provider_sign_in(ADMINISTRATOR)
+            released = {key: claims.get(key) for key in ("preferred_username", "email_verified", "given_name", "family_name", "name")}
+            return released == {"preferred_username": ADMINISTRATOR, "email_verified": True, "given_name": ADMINISTRATOR.title(),
+                                "family_name": "Example", "name": f"{ADMINISTRATOR.title()} Example"}, json.dumps(released)
+        self.attempt("a researcher token carries the identity claim, the verified email address and the provider's names",
+                     named_identity)
+
         def outsider():
             claims = self.provider_sign_in(OUTSIDER)
             roles = claims.get("roles", [])
             return PLATFORM_ADMIN_ROLE not in roles, str(roles)
         self.attempt(f"an unlisted identity does not receive {PLATFORM_ADMIN_ROLE}", outsider)
+
+        def signs_in_twice(name, verified):
+            # Each sign-in starts at the provider and updates the account (syncMode FORCE). A verification or profile
+            # step would stop it before the authorization code.
+            details = []
+            for _ in range(2):
+                claims = self.provider_sign_in(name)
+                account = self.account(name)
+                details.append({"verified": account["emailVerified"], "actions": account.get("requiredActions"),
+                                "claims": {key: claims.get(key) for key in ("preferred_username", "email_verified", "name")}})
+                if not (api_claims(claims, "trove-web") and account["username"] == name and account["emailVerified"] is verified
+                        and not account.get("requiredActions") and claims.get("preferred_username") == name
+                        and claims.get("email_verified") is verified
+                        and not {"given_name", "family_name", "name"} & set(claims)):
+                    return False, json.dumps(details)
+            return True, ""
+        self.attempt("an account whose provider releases no email_verified claim and no name signs in twice without a "
+                     "verification step, with a verified email address and the identity claim as username",
+                     lambda: signs_in_twice(RESEARCHER, True))
+        self.attempt("an account whose provider states an unverified email address signs in twice without a verification step",
+                     lambda: signs_in_twice(UNVERIFIED, False))
+
+        def username_change_refused():
+            browser = Browser()
+            self.provider_sign_in(RESEARCHER, browser)
+            # The session continues for the account console, whose token the account API accepts.
+            console = f"{self.trove}/realms/{RESEARCHER_REALM}/account/"
+            token = self.sign_in(browser, "account-console", console, RESEARCHER, "")["access_token"]
+            status, representation = self.account_api(token)
+            if status != 200:
+                return False, f"{status} {str(representation)[:300]}"
+            unchanged, _ = self.account_api(token, representation)
+            changed, body = self.account_api(token, {**representation, "username": "someone-else"})
+            return (unchanged == 204 and changed == 400 and "username" in str(body)
+                    and self.account(RESEARCHER)["username"] == RESEARCHER), f"{unchanged} {changed} {str(body)[:300]}"
+        self.attempt("the account API refuses a username change and accepts the unchanged account", username_change_refused)
 
         def provider_accounts_only():
             users = [user for user in self.admin("users") if not user["username"].startswith("service-account-")]
