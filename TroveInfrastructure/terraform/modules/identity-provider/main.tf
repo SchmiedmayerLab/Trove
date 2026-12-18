@@ -100,7 +100,7 @@ locals {
     # The researcher realm's browser flow redirects to the identity provider; an
     # existing session continues. A first sign-in creates the user only if no
     # account has the same username or email address; it does not link to an
-    # existing account.
+    # existing account, and the realm disables the account-linking action.
     AUTHENTICATION_FLOWS = jsonencode([
       {
         alias       = local.researcher_sign_in_flow

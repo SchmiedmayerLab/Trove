@@ -33,7 +33,9 @@ struct PlatformAdminRoleConfigurationTests {
 
     @Test(arguments: [
         nil, "", " trove-platform-admin", "trove-platform-admin\n", "trove\u{0007}admin",
-        String(repeating: "a", count: 256), TestApp.participantRole
+        String(repeating: "a", count: 256), TestApp.participantRole,
+        // Keycloak gives these roles to every account of the realm.
+        "offline_access", "uma_authorization", "default-roles-trove-researchers"
     ])
     func aMissingInvalidOrSharedRoleStopsTheStart(role: String?) {
         #expect(throws: ServerError.self) {

@@ -363,6 +363,8 @@ Between the two sign-ins, the provider renames one of them in mixed case, and th
 An account with a stored verification action signs in without a verification step, and the first sign-in of an account for which the provider releases no identity claim fails in the researcher realm and creates no account.
 When the provider stops releasing the claim of an existing account, its next sign-in keeps the account and its link with an empty username, and the sign-in after the provider releases the claim again sets the username again.
 Researcher tokens carry the username claim, `email_verified` and the names that the provider released.
+It checks that a first sign-in fails and links nothing when a researcher account has the same username or email address, and that the next sign-in removes `trove-platform-admin` from an unlisted identity when an operator granted it.
+No researcher client issues an offline token, account linking is disabled, and the account API refuses an email change.
 It checks the participant app's password sign-in and registration in the participant realm, with a token that holds only `trove-participant`.
 Both tokens carry the audience, subject and email claims and the client that the server reads, and the dashboard token carries its session.
 With the provider, the researcher realm refuses registration, password reset and the password grant of `admin-cli`, and no required action sets a password.

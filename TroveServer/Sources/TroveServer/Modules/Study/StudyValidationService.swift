@@ -194,6 +194,7 @@ final class StudyValidationService: Module, @unchecked Sendable {
         }
         let access = try await authorizationService.delegation.prepare(.apply, operation: .validate)
         let reference = try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let current = try await self.repository.lockStudy(id: studyID, on: transaction)
             _ = try await self.authorizationService.delegation.recheck(access, stage: .apply, study: current, on: transaction)
             try await Self.requirePublicationState(
@@ -209,6 +210,7 @@ final class StudyValidationService: Module, @unchecked Sendable {
     private func capture(studyID: UUID, expectedRevision: UUID) async throws -> Capture {
         let access = try await authorizationService.delegation.prepare(.execution, operation: .validate)
         return try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let locked = try await self.repository.lockStudy(id: studyID, on: transaction)
             let context = try await self.authorizationService.delegation.recheck(access, stage: .execution, study: locked, on: transaction)
             try locked.requireDraftRevision(expectedRevision)
@@ -257,6 +259,7 @@ final class StudyValidationService: Module, @unchecked Sendable {
         // The upload runs outside the reservation transaction, so obtain fresh authority before persisting the candidate.
         let access = try await authorizationService.delegation.prepare(.apply, operation: .validate)
         return try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let current = try await self.repository.lockStudy(id: candidate.studyID, on: transaction)
             let context = try await self.authorizationService.delegation.recheck(access, stage: .apply, study: current, on: transaction)
             try await Self.requirePublicationState(

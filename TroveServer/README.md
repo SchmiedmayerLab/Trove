@@ -65,7 +65,8 @@ The `seed-team-membership` command exists only when `APP_ENVIRONMENT` is `develo
 account of the researcher realm a membership with
 `--team <name> --account <user name> --role admin|researcher` and creates the team when no team has
 that name. With `--study <id> --grants data-reader,audit-reader,principal-investigator` it also grants
-access to a study of that team. It adds only what is missing and records each change in the audit
+access to a study of that team. It adds only what is missing: it does not change the role of an active
+membership, and it does not add a member again whose membership was removed. It records each change in the audit
 history with the system actor `urn:trove:system` and subject `development-seed`. It runs with the
 serving database credentials and looks the account up with the server's Keycloak client.
 
@@ -275,7 +276,9 @@ platform administrator role; its groups and other realm roles grant nothing in T
 - Platform administrators hold the researcher realm role that
   `KEYCLOAK_PLATFORM_ADMIN_ROLE` names. The server reads it with the other Keycloak
   settings and does not start without it, or when it is empty, longer than 255 bytes,
-  has surrounding white space or control characters, or equals the participant role.
+  has surrounding white space or control characters, equals the participant role, or is
+  one of the roles that Keycloak gives every account of the realm (`offline_access`,
+  `uma_authorization`, `default-roles-<realm>`).
   A platform administrator's request needs an interactive, undelegated and unexpired
   researcher realm token with the role, and a live read that shows the account
   enabled and holding the role. The role also authorizes the platform administration
@@ -288,7 +291,8 @@ platform administrator role; its groups and other realm roles grant nothing in T
   that team or a platform administrator, and its name for a platform administrator
   only. Team names are unique in Unicode NFC. The change locks the team row, reads the
   caller's membership again on its transaction and writes `team.settings.changed` in
-  that transaction; creating a team writes `team.created` the same way.
+  that transaction, whose target version records each changed field with its previous
+  and new value; creating a team writes `team.created` the same way.
 - Administrators of a team and platform administrators list the team's active members
   (`GET /api/v0/groups/{groupId}/members`), change a member's role and remove a
   member. Principal investigators of the team's studies also list the members. A team
@@ -298,7 +302,8 @@ platform administrator role; its groups and other realm roles grant nothing in T
   administrator of the team does not change the role of their own membership. A
   removal revokes the membership's study grants and the team's pending, unexpired
   invitations for the identity recorded at the member's last sign-in, in the same
-  transaction.
+  transaction. A removal and a demotion from administrator also revoke the team's
+  pending, unexpired invitations that the member created.
 - An administrator of a study's team grants and revokes all three study grants
   (`/api/v0/studies/{studyId}/access-grants`); the study's principal investigator
   grants and revokes `data-reader` and `audit-reader`. Both may grant to themselves.
@@ -320,7 +325,7 @@ platform administrator role; its groups and other realm roles grant nothing in T
   name, then accepts the pending invitations for the identity: it adds a membership
   bound to the caller's issuer and subject, or raises the role of the caller's
   membership, and never lowers one. The acceptance is audited with the inviting
-  administrator as initiator. An invitation that the caller created, or that is not
+  administrator as initiator, and a raised role also as `team.member.role.changed`. An invitation that the caller created, or that is not
   newer than the caller's last removal from the team, grants nothing, and a removal
   also revokes the pending invitations for the member's recorded identity. Recorded
   people are removed 365 days after their last call. `KEYCLOAK_IDENTITY_CLAIM` names a
