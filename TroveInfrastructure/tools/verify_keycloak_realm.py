@@ -473,11 +473,46 @@ class Check:
         self.attempt(f"a listed identity, also with a participant account of the same email address, receives "
                      f"{PLATFORM_ADMIN_ROLE} from the researcher realm", administrator)
 
+        def first_sign_in_collides(username, email):
+            # A local account of the researcher realm with the same username or email address as the provider's account:
+            # the first sign-in fails in the researcher realm, after the provider's sign-in, and links nothing.
+            self.admin("users", "POST", {"username": username, "email": email, "emailVerified": True, "firstName": "Local",
+                                         "lastName": "Example", "enabled": True})
+            local_account = self.account(username)
+            try:
+                try:
+                    claims = self.provider_sign_in(OUTSIDER)
+                    return False, f"signed in as {claims.get('preferred_username')!r}"
+                except RuntimeError as error:
+                    detail = str(error)
+                links = self.admin(f"users/{local_account['id']}/federated-identity")
+                created = [user for user in self.admin(f"users?search={urllib.parse.quote(OUTSIDER)}") if user["id"] != local_account["id"]]
+                return (detail.startswith(f"No authorization code: {self.trove}/realms/{RESEARCHER_REALM}/")
+                        and links == [] and created == []), f"{len(links)} {len(created)} {detail[:300]}"
+            finally:
+                self.admin(f"users/{local_account['id']}", "DELETE")
+        self.attempt("a first sign-in fails and links nothing when a researcher account has the same email address",
+                     lambda: first_sign_in_collides("colliding-email", f"{OUTSIDER}@example.edu"))
+        self.attempt("a first sign-in fails and links nothing when a researcher account has the same username",
+                     lambda: first_sign_in_collides(OUTSIDER, "colliding-username@example.org"))
+
         def outsider():
             claims = self.provider_sign_in(OUTSIDER)
             roles = claims.get("roles", [])
             return PLATFORM_ADMIN_ROLE not in roles and "trove-researcher" not in roles, str(roles)
         self.attempt(f"an unlisted identity receives neither {PLATFORM_ADMIN_ROLE} nor trove-researcher", outsider)
+
+        def granted_role_removed():
+            # An operator grants the role in the console; the mapper removes it at the next sign-in through the provider.
+            account = self.account(OUTSIDER)
+            role = self.admin(f"roles/{PLATFORM_ADMIN_ROLE}")
+            self.admin(f"users/{account['id']}/role-mappings/realm", "POST", [role])
+            claims = self.provider_sign_in(OUTSIDER)
+            stored = [item["name"] for item in self.admin(f"users/{account['id']}/role-mappings/realm")]
+            return (PLATFORM_ADMIN_ROLE not in claims.get("roles", []) and PLATFORM_ADMIN_ROLE not in stored
+                    and api_claims(claims, "trove-web")), json.dumps({"token": claims.get("roles"), "stored": stored})
+        self.attempt(f"the next sign-in of an unlisted identity removes {PLATFORM_ADMIN_ROLE} that an operator granted",
+                     granted_role_removed)
 
         def no_offline_tokens():
             # A client without the offline_access scope either refuses the request as an invalid scope or issues an
