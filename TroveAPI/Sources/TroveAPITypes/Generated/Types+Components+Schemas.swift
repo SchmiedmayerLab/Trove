@@ -7363,7 +7363,7 @@ extension Components {
                 case grants
             }
         }
-        /// Access to one study, granted to a member of the study's team and ended when that membership ends. `data-reader` inspects the data collected in the study. `data-exporter` inspects, downloads and exports it. `audit-reader` reads the study's audit record. `principal-investigator` names the study's principal investigator, who inspects, downloads and exports the study's data, reads its audit record and grants `data-reader`, `data-exporter` and `audit-reader` within the study. Administrators of the study's team read its audit record without a grant.
+        /// Access to one study, granted to a member of the study's team and ended when that membership ends. `data-reader` inspects the data collected in the study: it receives every data page, each audited as a disclosure, but no original recording files or frozen export archives. `data-exporter` inspects, downloads and exports it. `audit-reader` reads the study's audit record. `principal-investigator` names the study's principal investigator, who inspects, downloads and exports the study's data, reads its audit record and grants `data-reader`, `data-exporter` and `audit-reader` within the study. Administrators of the study's team read its audit record without a grant.
         ///
         /// - Remark: Generated from `#/components/schemas/StudyGrant`.
         @frozen public enum StudyGrant: String, Codable, Hashable, Sendable, CaseIterable {
