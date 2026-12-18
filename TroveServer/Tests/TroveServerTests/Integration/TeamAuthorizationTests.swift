@@ -172,7 +172,7 @@ struct TeamAuthorizationTests {
     /// repeatable read; a recheck on a transaction at another level fails closed instead of reading an older snapshot.
     @Test
     func rechecksReadCommittedMembershipsUnderARepeatableReadDefault() async throws {
-        let token = TestApp.Token.researcher(groups: ["/Test Group/researcher", "/Test Group/audit-reader"])
+        let token = TestApp.Token.researcher(groups: ["/Test Group/researcher", "/Test Group/audit-reader", "/Test Group/data-reader"])
         try await TestApp.withApp(token: token, repeatableReadDefault: true) { app, token in
             guard let sql = app.db as? any SQLDatabase, sql.dialect.name == "postgresql" else {
                 return
@@ -181,6 +181,8 @@ struct TeamAuthorizationTests {
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: group).requireId()
             // The audit record is read on a transaction that sets read committed first.
             #expect(try await Self.get("/studies/\(study)/audit-events", token, on: app).status == .ok)
+            // A data page rechecks the data-reader grant on its disclosure transaction, which sets read committed first.
+            #expect(try await Self.get("/studies/\(study)/data", token, on: app).status == .ok)
 
             let actor = AuditActor(issuer: TestApp.researcherIssuer, subject: TeamFixtures.researcherSubject)
             let authorization = app.grove[AuthorizationService.self]
