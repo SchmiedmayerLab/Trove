@@ -20,8 +20,40 @@ import SQLKit
 /// that exists and was never assigned, selects the route as the platform default when no default was ever selected or
 /// when this provisioning selected an earlier generation of it, and grants that default to each route team without an
 /// eligibility record. Changes of an administrator are never undone.
+///
+/// The daily token allowances of hosted authoring and connection checks, which only the operator sets, are written
+/// first; a run sets each configured allowance to its configured limits.
 struct InferenceProvisioning: Sendable {
     typealias ReadCredential = @Sendable () async throws -> Data
+
+    /// One daily token allowance of an upstream provider, as `INFERENCE_ALLOWANCE_LIMITS` lists it.
+    struct Allowance: Equatable, Sendable, InferenceJSON.Fields {
+        enum CodingKeys: String, CodingKey, CaseIterable {
+            case id, dailyInput, dailyOutput
+        }
+
+        let id: String
+        let dailyInput: Int64
+        let dailyOutput: Int64
+
+        /// Reads the JSON array of `INFERENCE_ALLOWANCE_LIMITS`. An unset or empty value lists none.
+        static func configured(environment: [String: String]) throws -> [Self] {
+            guard let value = environment["INFERENCE_ALLOWANCE_LIMITS"], !value.isEmpty else {
+                return []
+            }
+            let limits = (1...Int64(Int32.max))
+            guard let allowances = try? InferenceJSON.decode([InferenceJSON.Object<Self>].self, from: Data(value.utf8)).map(\.value),
+                  allowances.allSatisfy({ allowance in
+                      (1...120).contains(allowance.id.utf8.count)
+                          && allowance.id.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 45 || $0 == 95 }
+                          && limits.contains(allowance.dailyInput) && limits.contains(allowance.dailyOutput)
+                  }),
+                  Set(allowances.map(\.id)).count == allowances.count else {
+                throw Failure.allowance
+            }
+            return allowances
+        }
+    }
 
     struct RouteRegistration: Sendable {
         let id: String
@@ -67,10 +99,14 @@ struct InferenceProvisioning: Sendable {
 
     enum Failure: Error, CustomStringConvertible {
         case registration(String)
+        case allowance
 
         var description: String {
             switch self {
             case let .registration(reason): "Inference route registration: \(reason)"
+            case .allowance:
+                "Invalid INFERENCE_ALLOWANCE_LIMITS: expected a JSON array of objects with a distinct id of lowercase letters, "
+                    + "digits, hyphens and underscores and a dailyInput and dailyOutput from 1 to 2147483647"
             }
         }
     }
@@ -79,6 +115,7 @@ struct InferenceProvisioning: Sendable {
     static let credentialNamespace = UUID(uuidString: "6f0b1c55-8a67-4c50-9a5e-2f1c7e0b3d42")! // swiftlint:disable:this force_unwrapping
     static let credentialLabel = "Deployment provider key"
 
+    let allowances: [Allowance]
     let routes: [RouteRegistration]
     let service: InferenceConnectionService
     let readCredential: ReadCredential?
@@ -94,6 +131,7 @@ struct InferenceProvisioning: Sendable {
 
     func run() async throws -> Report {
         var report = Report()
+        try await writeAllowances()
         for route in routes {
             report.registrations.append(try await register(route))
         }
@@ -113,6 +151,26 @@ struct InferenceProvisioning: Sendable {
             try await selectDefault(route, configured: configured, report: &report)
         }
         return report
+    }
+}
+
+
+extension InferenceProvisioning {
+    private func writeAllowances() async throws {
+        guard !allowances.isEmpty else {
+            return
+        }
+        try await service.database.transaction { transaction in
+            guard let sql = transaction as? any SQLDatabase else { throw InferenceConnectionService.Failure.unavailable }
+            for allowance in allowances {
+                try await sql.raw("""
+                    INSERT INTO hosted_authoring_allowance_limits (id, daily_input, daily_output)
+                    VALUES (\(bind: allowance.id), \(bind: allowance.dailyInput), \(bind: allowance.dailyOutput))
+                    ON CONFLICT (id) DO UPDATE SET daily_input = excluded.daily_input, daily_output = excluded.daily_output
+                    """)
+                    .run()
+            }
+        }
     }
 }
 

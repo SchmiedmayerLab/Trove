@@ -68,7 +68,11 @@ struct InferenceProvisioningTests {
     }
 
     static func provisioning(
-        _ route: String, provider: Provider, on app: Application, source: Bool = true
+        _ route: String,
+        provider: Provider,
+        on app: Application,
+        source: Bool = true,
+        allowances: [InferenceProvisioning.Allowance] = []
     ) throws -> InferenceProvisioning {
         let configuration = try configuration(route)
         var routes: [Data: InferenceConnectionService.Route] = [:]
@@ -82,6 +86,7 @@ struct InferenceProvisioningTests {
             return Data(key.utf8)
         }
         return try InferenceProvisioning(
+            allowances: allowances,
             routes: configuration.routes.map(InferenceProvisioning.RouteRegistration.init),
             service: InferenceConnectionService(database: app.db, authorization: AuthorizationService(), routes: routes),
             readCredential: source ? read : nil,

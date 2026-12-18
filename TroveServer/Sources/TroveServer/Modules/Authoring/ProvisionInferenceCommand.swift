@@ -34,12 +34,14 @@ struct ProvisionInferenceCommand: AsyncCommand {
         }
         let service = try configuration.provisioningService(application: application, environment: environment)
         let provisioning = try InferenceProvisioning(
+            allowances: InferenceProvisioning.Allowance.configured(environment: environment),
             routes: configuration.routes.map(InferenceProvisioning.RouteRegistration.init),
             service: service,
             readCredential: InferenceCredentialSource.configured(application: application, environment: environment),
             access: .deploymentProvisioning(configuration: auditConfiguration)
         )
         let report = try await provisioning.run()
+        context.console.print("Inference allowances: \(provisioning.allowances.count) set.")
         let registrations = report.registrations
         context.console.print("""
             Inference routes: \(registrations.count { $0 == .registered }) registered, \

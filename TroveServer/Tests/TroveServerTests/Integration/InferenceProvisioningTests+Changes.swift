@@ -115,4 +115,39 @@ extension InferenceProvisioningTests {
             }
         }
     }
+
+    @Test
+    func theOperatorSetsTheConfiguredDailyAllowances() async throws {
+        try await Self.withApp { app in
+            let provider = Provider()
+            let route = Self.routeJSON(teams: [Self.lab])
+            let first = InferenceProvisioning.Allowance(id: "gateway-allowance", dailyInput: 1_000_000, dailyOutput: 100_000)
+            _ = try await Self.provisioning(route, provider: provider, on: app, allowances: [first]).run()
+            let changed = InferenceProvisioning.Allowance(id: "gateway-allowance", dailyInput: 2_000_000, dailyOutput: 200_000)
+            _ = try await Self.provisioning(route, provider: provider, on: app, allowances: [changed]).run()
+            let limits = try await Self.strings("limits", on: app, """
+                SELECT id || ':' || CAST(daily_input AS TEXT) || ':' || CAST(daily_output AS TEXT) AS limits
+                FROM hosted_authoring_allowance_limits
+                """)
+            #expect(limits == ["gateway-allowance:2000000:200000"])
+        }
+    }
+
+    @Test
+    func allowanceSettingsAreValidated() throws {
+        let valid = #"[{"id":"deployment-provider","dailyInput":1000,"dailyOutput":100}]"#
+        #expect(try InferenceProvisioning.Allowance.configured(environment: ["INFERENCE_ALLOWANCE_LIMITS": valid]) == [
+            .init(id: "deployment-provider", dailyInput: 1000, dailyOutput: 100)
+        ])
+        #expect(try InferenceProvisioning.Allowance.configured(environment: [:]).isEmpty)
+        for invalid in [
+            "{}", "[{}]", #"[{"id":"Upper","dailyInput":1,"dailyOutput":1}]"#, #"[{"id":"a","dailyInput":0,"dailyOutput":1}]"#,
+            #"[{"id":"a","dailyInput":1,"dailyOutput":1,"extra":1}]"#,
+            #"[{"id":"a","dailyInput":1,"dailyOutput":1},{"id":"a","dailyInput":2,"dailyOutput":2}]"#
+        ] {
+            #expect(throws: InferenceProvisioning.Failure.self) {
+                try InferenceProvisioning.Allowance.configured(environment: ["INFERENCE_ALLOWANCE_LIMITS": invalid])
+            }
+        }
+    }
 }
