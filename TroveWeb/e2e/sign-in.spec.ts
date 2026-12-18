@@ -129,7 +129,7 @@ test.describe("sign in", () => {
       .getByRole("button", { name: /sign into the dashboard/i })
       .click();
 
-    await page.waitForURL(/\/realms\/trove\/protocol\/openid-connect\/auth/, {
+    await page.waitForURL(/\/realms\/trove-researchers\/protocol\/openid-connect\/auth/, {
       timeout: 30_000,
     });
     await expect(
