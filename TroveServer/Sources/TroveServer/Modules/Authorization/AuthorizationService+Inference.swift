@@ -34,13 +34,14 @@ struct InferenceConnectionAccess: Sendable {
 
 
 extension AuthorizationService {
-    /// Fetch live identity before taking a database lock or contacting the credential store.
+    /// Fetch live identity before taking a database lock or contacting the credential store. A caller without an
+    /// active team membership causes no read of the identity service; the transaction checks the team's role.
     func prepareInferenceConnectionAccess(
         _ permission: InferenceConnectionAccess.Permission, groupID: UUID
     ) async throws -> InferenceConnectionAccess {
         let preparedAt = Date()
         let context = try AuthContext.checkIsResearcher()
-        guard context.delegationID == nil, let expiry = context.tokenExpiresAt, expiry > preparedAt else {
+        guard context.isTeamMember, context.delegationID == nil, let expiry = context.tokenExpiresAt, expiry > preparedAt else {
             throw ServerError.forbidden
         }
         let authority = try await grantorAuthority.fetch(context.auditContext.actor)

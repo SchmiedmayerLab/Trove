@@ -11,7 +11,8 @@ import Foundation
 import SQLKit
 
 
-/// Locks of teams for writers. A writer locks the team row before it reads or changes the team's memberships.
+/// Locks of teams for writers, and the transaction isolation of checks on the transaction of an effect. A writer locks
+/// the team row before it reads or changes the team's memberships.
 enum TeamRows {
     /// Locks the team row for the rest of the transaction; nil when the team does not exist.
     static func lock(_ id: UUID, on transaction: any Database) async throws -> Group? {

@@ -46,6 +46,7 @@ final class StudyService: Module, @unchecked Sendable {
         try await authorizationService.checkResearcherHasGroupAccess(groupId, role: .admin)
         let context = try AuthContext.checkIsResearcher().auditContext
         return try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             try await self.authorizationService.requireTeamRole(.admin, in: groupId, of: context.actor, on: transaction)
             try await study.save(on: transaction)
             try await AuditRepository.recordMutation(AuditEvent(
@@ -77,6 +78,7 @@ final class StudyService: Module, @unchecked Sendable {
         let authorized = try await authorizationService.checkResearcherHasStudyAccess(id, role: .admin)
         let actor = try AuthContext.checkIsResearcher()
         try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             _ = try await self.repository.lockDraft(id: id, expectedRevision: expectedRevision, on: transaction)
             try await self.authorizationService.requireTeamRole(.admin, in: authorized.$group.id, of: actor.auditContext.actor, on: transaction)
             guard let study = try await self.repository.deleteUnusedDraft(
