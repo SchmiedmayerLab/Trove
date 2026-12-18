@@ -320,6 +320,7 @@ extension AuthIntegrationTests {
         (["/Test Group/researcher", "/Test Group/audit-reader"], HTTPStatus.forbidden),
         (["/Test Group/admin", "/Test Group/data-reader", "/Test Group/audit-reader"], HTTPStatus.forbidden),
         (["/Test Group/data-exporter"], HTTPStatus.forbidden),
+        // Grants without a membership in the team grant nothing.
         (["/Test Group/data-reader", "/Test Group/principal-investigator"], HTTPStatus.forbidden),
         (["/Test Group/researcher", "/Test Group/data-exporter"], HTTPStatus.ok),
         (["/Test Group/researcher", "/Test Group/principal-investigator"], HTTPStatus.ok),

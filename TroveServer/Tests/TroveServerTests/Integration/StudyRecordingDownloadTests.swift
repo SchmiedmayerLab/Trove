@@ -84,7 +84,7 @@ struct StudyRecordingDownloadTests {
         }
     }
 
-    @Test(arguments: ["withdrawn", "retracted", "expired-token", "audit", "corrupt", "truncated", "missing"])
+    @Test(arguments: ["withdrawn", "retracted", "expired-token", "export-grant-revoked", "audit", "corrupt", "truncated", "missing"])
     func racesAndIntegrityFailuresReleaseNoRecording(reason: String) async throws {
         let storage = RecordingDownloadStorage()
         try await TestApp.withApp(
@@ -135,6 +135,7 @@ extension StudyRecordingDownloadTests {
         switch reason {
         case "withdrawn", "retracted": 409
         case "expired-token": 401
+        case "export-grant-revoked": 403
         case "audit": 500
         default: 503
         }
@@ -147,6 +148,11 @@ extension StudyRecordingDownloadTests {
             if reason == "withdrawn" { try await fixture.withdraw(on: app) }
             if reason == "retracted" { try await fixture.retract(on: app) }
             if reason == "expired-token" { try await Task.sleep(for: .seconds(3)) }
+            // Data-reader inspects data but does not download recordings, so the check after the read refuses.
+            if reason == "export-grant-revoked" {
+                let paths = ["/Test Group/researcher", "/Test Group/data-reader"]
+                try await TeamFixtures.synchronize(subject: TeamFixtures.researcherSubject, paths: paths, on: app.db)
+            }
         }
         if reason == "audit" { try await StudyRecordingFixture.rejectAudit(on: app) }
         let artifact = try #require(try await StoredArtifact.find(fixture.artifactID, on: app.db))
