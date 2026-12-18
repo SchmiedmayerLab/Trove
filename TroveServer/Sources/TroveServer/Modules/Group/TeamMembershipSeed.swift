@@ -123,8 +123,15 @@ struct TeamMembershipSeed: Sendable {
             if holders.contains(membership) {
                 continue
             }
-            if grant == .principalInvestigator, !holders.isEmpty {
-                throw ServerError.conflict("The study already has a principal investigator")
+            // The index allows one unrevoked principal investigator grant per study, also one of a removed membership,
+            // which only fixtures leave behind; either holder answers 409 instead of failing on the index.
+            if grant == .principalInvestigator {
+                let unrevoked = try await sql.raw("""
+                    SELECT count(*) AS held FROM study_grants
+                    WHERE study_id = \(bind: study) AND kind = \(bind: grant.rawValue) AND revoked_at IS NULL
+                    """)
+                    .first(decodingColumn: "held", as: Int.self) ?? 0
+                guard unrevoked == 0 else { throw ServerError.conflict("The study already has a principal investigator") }
             }
             let id = UUID()
             try await sql.raw("""

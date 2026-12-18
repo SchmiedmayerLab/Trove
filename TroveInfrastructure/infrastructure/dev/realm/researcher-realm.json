@@ -22,11 +22,25 @@
   "roles": {
     "realm": [
       {
+        "name": "default-roles-trove-researchers",
+        "description": "Composite role for default realm roles",
+        "composite": true,
+        "composites": { "client": { "account": ["view-profile", "manage-account"] } },
+        "clientRole": false
+      },
+      {
         "name": "ArgoCDAdmins",
         "description": "ArgoCD Administrators",
         "clientRole": false
       }
     ]
+  },
+  "defaultRole": {
+    "name": "default-roles-trove-researchers",
+    "description": "Composite role for default realm roles",
+    "composite": true,
+    "composites": { "client": { "account": ["view-profile", "manage-account"] } },
+    "clientRole": false
   },
   "clientScopes": [
     {
