@@ -383,6 +383,18 @@ Registration at the provider, the settings and the claim that names an account a
 - GKE: [`terraform/gke`](terraform/gke) creates the secret in Secret Manager. With its variable `identity_provider` it outputs `identity_provider_settings` and `identity_provider_server_settings`. Add `../components/identity-provider` under `components` of [`infrastructure/prod`](infrastructure/prod), patch the data of the ConfigMap `keycloak-identity-provider` with `tofu output -json identity_provider_settings`, and add `identity_provider_server_settings` to `trove-server-config` in [`apps/prod`](apps/prod). With its variable `initial_teams` it outputs `initial_teams_server_settings`, which also goes into `trove-server-config`.
 - Local: the development cluster and the Compose stack import researcher realms with fixture accounts that read no provider settings. [`tools/verify_keycloak_realm.py`](tools/verify_keycloak_realm.py) imports the base realms with the module's test settings into a local Keycloak, with a second Keycloak as the provider.
 
+### Inference Provider
+
+A deployment can give its initial teams an OpenAI-compatible inference provider for hosted authoring.
+The OpenTofu module [`terraform/modules/inference-provider`](terraform/modules/inference-provider) validates the provider's settings and renders the route file and the daily allowance, which bind the initial teams and the deployment's platform credential vault.
+Every deployment applies the same parts: the [inference provider component](apps/components/inference-provider), the rendered settings as the data of its ConfigMap `trove-inference-provider`, the keyring under `inference-keyring` and the provider's key under `inference-provider-key` in the deployment's secret store.
+The database operator's `provision-inference` step registers the route and imports the key into the vault, as the [server](../TroveServer/README.md#inference-provider) describes.
+The settings and the key are described under [Inference Provider](AWS.md#inference-provider) in the AWS guide.
+
+- AWS: the variable `inference_provider` of [`terraform/aws-cluster`](terraform/aws-cluster) adds the component and the settings through the site values, and [`terraform/aws`](terraform/aws) creates the secrets, the operator role and the server's access to the vault.
+- GKE: [`terraform/gke`](terraform/gke) creates `inference-keyring`, `inference-provider-key` and the vault secret `trove-inference-platform` in Secret Manager, and grants the Kubernetes service accounts `trove-server` and `trove-database-operator` access through Workload Identity Federation. With its variable `inference_provider` it outputs `inference_provider_settings`. Add `../components/inference-provider` under `components` of [`apps/prod`](apps/prod), patch the data of the ConfigMap `trove-inference-provider` with `tofu output -json inference_provider_settings`, and replace the AWS addresses and annotations of the component with the Google API and metadata server access of the site. Write a 32-byte keyring in the format of the source identity keyring to `inference-keyring` and the provider's key to `inference-provider-key`.
+- Local: the Compose stack and the development cluster have no inference provider, because platform credentials need AWS Secrets Manager or Google Secret Manager with a workload identity.
+
 ### Local Kubernetes
 
 #### Existing Kind Clusters

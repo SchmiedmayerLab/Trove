@@ -148,6 +148,8 @@ docker compose run --rm --no-deps server-seed "./TroveServer seed-team-membershi
 
 `INITIAL_TEAMS` in `.env` names teams that the server creates at start, as a JSON array such as `[{"name": "Example Lab", "administrators": ["jane@example.com"]}]`. The server invites each listed address as administrator of its team, and the person joins at their next sign-in. A team is created once; recreating the database creates it again. The [server](../../TroveServer/README.md#teams-and-study-grants) describes the rules.
 
+The stack has no inference provider: platform inference credentials need AWS Secrets Manager or Google Secret Manager with a workload identity, as the [deployment guide](../README.md#inference-provider) describes.
+
 admin@example.com holds the realm role `trove-platform-admin` and belongs to no team. It lists, creates and renames every team, without access to their studies or data.
 
 ## Keycloak Admin

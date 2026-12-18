@@ -61,6 +61,11 @@ This command is not an upgrade path or a schema-equivalence check for older deve
 versions. Recreate an identified disposable database when the schema changes;
 `--revert` is unsupported. Audit history remains append-only within a database's lifetime.
 
+The `provision-inference` command applies the deployment's
+[inference provider](#inference-provider) with the operator login after `migrate --yes`.
+It creates the initial teams first, so a deployment's operator step does it before the server
+starts.
+
 The `seed-team-membership` command exists only when `APP_ENVIRONMENT` is `development`. It gives an enabled
 account of the researcher realm a membership with
 `--team <name> --account <user name> --role admin|researcher` and creates the team when no team has
@@ -379,7 +384,9 @@ platform administrator role; its groups and other realm roles grant nothing in T
   or whose administrators changed in the list. A name added to the list is provisioned at the
   next start. Every start validates the whole list, also teams provisioned before, so remove a
   provisioned team from the list before narrowing `TEAM_INVITATION_DOMAINS` to exclude one of
-  its administrators.
+  its administrators. A created team's identifier is the UUID version 5 of its stored name in
+  the namespace `1b671a64-40d5-491e-99b0-da01ff1f3341`, which OpenTofu derives with `uuidv5`,
+  so deployment configuration can name the team before the server creates it.
 - Every change of a member, a grant or an invitation is audited in its transaction
   with the acting identity: membership and invitation events in the team's scope,
   `study.access.granted` and `study.access.revoked` in the study's scope. Writers of
@@ -399,6 +406,44 @@ removal, revocation and acceptance final are described in
 [the schema](Sources/TroveServer/Migrations/Postgres/CreateTeamMemberships.swift).
 Local stacks give their seeded accounts memberships with the `seed-team-membership`
 command (see [Commands](#commands)).
+
+## Inference Provider
+
+A deployment can give its initial teams an inference provider for hosted authoring without a
+manual step. The configuration lives in the deployment, not in the code: OpenTofu renders it
+from the site values, as [AWS.md](../TroveInfrastructure/AWS.md#inference-provider) describes,
+and the database operator applies it before the server starts.
+
+- `INFERENCE_CONFIGURATION_FILE` names the route file and `INFERENCE_KEYS_FILE` the keyring that
+  seals platform credentials. The deployment's route has the identifier `provider`, the
+  provider's OpenAI-compatible Responses endpoint and model, and binds the initial teams by
+  their identifiers and the platform credential vault of the deployment. Its upstream allowance
+  is `deployment-provider`.
+- `INFERENCE_ALLOWANCE_LIMITS` lists the daily token allowances as a JSON array such as
+  `[{"id": "deployment-provider", "dailyInput": 5000000, "dailyOutput": 1000000}]`.
+- `INFERENCE_CREDENTIAL_SOURCE` names the secret that holds the provider's key, as
+  `aws-secrets-manager/REGION/NAME` in the account of the workload role or as
+  `projects/NUMBER/secrets/ID` in Google Secret Manager, whose latest version is read.
+
+`provision-inference` runs with the schema owner's login, which alone may register routes and
+set allowances. It sets each listed allowance and registers each route: generation 1 when the
+route is new, the next generation when its evidence changed, and nothing when it is unchanged.
+A changed route without its next generation, a skipped generation, a changed allowance
+identifier and a retired route stop the command. For a route with a platform credential vault it
+keeps one platform credential per route generation, with a name-based identifier. When that
+credential has no version yet, the command reads the provider's key from the source and
+registers, writes and activates it through the calls of a platform administrator, so the vault
+holds the sealed key with its write receipt and the audit history records each step with the
+actor `urn:trove:system`/`inference-provisioning`. Once the credential has an active or retired
+version or is revoked, later runs leave it unchanged and do not read the source; platform
+administrators rotate and revoke it like any platform credential. A write whose outcome is
+unknown is left for a platform administrator, and the command reports it. The command then
+assigns the credential to each route team that exists and never had an assignment of it,
+selects the route as the platform default when no default was ever selected or when the command
+selected an earlier generation of the route, and grants that default to each route team without
+an eligibility record. Assignments, eligibility and defaults that an administrator changed stay
+as they are. A team still creates its connection and approves its policy as for any route.
+The command prints counts, never identities or keys.
 
 ## Delegated Draft Access
 
