@@ -18,7 +18,7 @@ struct SeedTeamMembershipCommand: AsyncCommand {
         @Option(name: "account", help: "User name of the account in the researcher realm.") var account: String?
         @Option(name: "role", help: "Team role: admin or researcher.") var role: String?
         @Option(name: "study", help: "ID of a study of the team to grant access to.") var study: String?
-        @Option(name: "grants", help: "Comma-separated study grants: data-reader, audit-reader, principal-investigator.") var grants: String?
+        @Option(name: "grants", help: "Comma-separated grants: data-reader, data-exporter, audit-reader, principal-investigator.") var grants: String?
     }
 
     static let name = "seed-team-membership"

@@ -53,17 +53,20 @@ struct TeamMembershipSeedTests {
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: group).requireId()
 
             let granted = try await seed.seed(
-                team: "Lab", member: Self.member, role: .admin, study: study, grants: [.principalInvestigator, .dataReader]
+                team: "Lab", member: Self.member, role: .admin, study: study, grants: [.principalInvestigator, .dataExporter, .dataReader]
             )
-            #expect(granted == .init(membership: .unchanged, grantsAdded: [.dataReader, .principalInvestigator]))
+            #expect(granted == .init(membership: .unchanged, grantsAdded: [.dataReader, .dataExporter, .principalInvestigator]))
             #expect(try await seed.seed(team: "Lab", member: Self.member, role: .admin, study: study, grants: [.dataReader]) == .init())
 
-            #expect(try await Self.auditTrail(on: app) == [
-                "team.created group", "team.member.added group admin",
-                "study.access.granted study data-reader", "study.access.granted study principal-investigator"
+            let trail = try await Self.auditTrail(on: app)
+            #expect(trail.prefix(2) == ["team.created group", "team.member.added group admin"])
+            // The grants of one seed are written in one transaction, possibly at the same time.
+            #expect(trail.dropFirst(2).sorted() == [
+                "study.access.granted study data-exporter", "study.access.granted study data-reader",
+                "study.access.granted study principal-investigator"
             ])
             #expect(try await Self.count("team_memberships", on: app) == 1)
-            #expect(try await Self.count("study_grants", on: app) == 2)
+            #expect(try await Self.count("study_grants", on: app) == 3)
         }
     }
 

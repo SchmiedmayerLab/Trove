@@ -8326,11 +8326,14 @@ components:
       type: string
       description: >-
         Access to one study, granted to a member of the study's team and ended when that membership ends.
-        `data-reader` reads the data collected in the study, and `audit-reader` reads the study's audit record.
-        `principal-investigator` names the study's principal investigator; an export of the study needs both
-        `data-reader` and `principal-investigator`.
+        `data-reader` inspects the data collected in the study. `data-exporter` inspects, downloads and
+        exports it. `audit-reader` reads the study's audit record. `principal-investigator` names the
+        study's principal investigator, who inspects, downloads and exports the study's data, reads its audit
+        record and grants `data-reader`, `data-exporter` and `audit-reader` within the study.
+        Administrators of the study's team read its audit record without a grant.
       enum:
         - data-reader
+        - data-exporter
         - audit-reader
         - principal-investigator
 
@@ -8615,7 +8618,7 @@ components:
         grants:
           type: array
           description: The caller's grants on this study.
-          maxItems: 3
+          maxItems: 4
           uniqueItems: true
           items:
             $ref: '#/components/schemas/StudyGrant'
