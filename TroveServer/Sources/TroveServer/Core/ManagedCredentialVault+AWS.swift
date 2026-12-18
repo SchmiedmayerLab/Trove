@@ -167,10 +167,32 @@ extension ManagedCredentialVault {
     static func awsVault(
         secret: AWSSecret, encryption: CredentialEncryption, httpClient: HTTPClient
     ) -> Self {
+        let (makeSigner, prepareSubmission) = awsTransport(secret: secret, httpClient: httpClient)
+        return Self(awsSecret: secret, encryption: encryption, makeSigner: makeSigner, prepareSubmission: prepareSubmission)
+    }
+
+    /// Reads the current string value of a secret that an operator wrote, such as a provider key that the deployment
+    /// imports into a vault. The value is returned to the caller only; nothing logs it.
+    static func awsCurrentSecretString(_ secret: AWSSecret, httpClient: HTTPClient) async throws -> Data {
+        let (makeSigner, prepareSubmission) = awsTransport(secret: secret, httpClient: httpClient)
+        let input = SecretsManager.GetSecretValueRequest(secretId: secret.name)
+        let start = try await prepareAWSRequest(
+            "GetSecretValue", input: input, secret: secret, makeSigner: makeSigner, prepareSubmission: prepareSubmission
+        )
+        let pending = try start()
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        guard let value = try? decoder.decode(SecretsManager.GetSecretValueResponse.self, from: await pending.response()),
+              value.name?.utf8.elementsEqual(secret.name.utf8) == true, let arn = value.arn, secret.ownsARN(arn),
+              value.secretBinary == nil, let string = value.secretString else { throw Failure.unavailable }
+        return Data(string.utf8)
+    }
+
+    private static func awsTransport(secret: AWSSecret, httpClient: HTTPClient) -> (MakeAWSSigner, PrepareAWSSubmission) {
         let stsTransport = BoundedAWSHTTPClient(
             client: httpClient, host: "sts.\(secret.region.rawValue).\(secret.region.partition.dnsSuffix)"
         )
-        return Self(awsSecret: secret, encryption: encryption, makeSigner: {
+        let makeSigner: MakeAWSSigner = {
             // Soto's token-file provider reads the process environment when the signer is created.
             let workload = try AWSSecret(region: secret.region.rawValue, name: secret.name, environment: ProcessInfo.processInfo.environment)
             guard workload.accountID == secret.accountID else { throw Failure.invalidConfiguration }
@@ -179,7 +201,8 @@ extension ManagedCredentialVault {
                 retryPolicy: .noRetry,
                 httpClient: stsTransport
             )
-        }) { destination, headers, body in
+        }
+        let prepareSubmission: PrepareAWSSubmission = { destination, headers, body in
             let request = try HTTPClient.Request(
                 url: destination.absoluteString, method: .POST, headers: headers, body: .byteBuffer(body)
             )
@@ -197,6 +220,7 @@ extension ManagedCredentialVault {
                 }, cancel: { exchange.cancel() })
             }
         }
+        return (makeSigner, prepareSubmission)
     }
 
     private static func awsWriteReceipt(

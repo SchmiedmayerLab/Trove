@@ -150,6 +150,7 @@ public func configure(_ app: Application) async throws {
     app.asyncCommands.use(CleanupArtifactsCommand(auditConfiguration: auditConfiguration), as: "cleanup-artifacts")
     app.asyncCommands.use(TaskObservationDrainCommand(auditConfiguration: auditConfiguration), as: TaskObservationDrainCommand.name)
     app.asyncCommands.use(ReverseRetractionCommand(auditConfiguration: auditConfiguration), as: "reverse-retraction")
+    app.asyncCommands.use(ProvisionInferenceCommand(auditConfiguration: auditConfiguration), as: ProvisionInferenceCommand.name)
     if Environment.appEnvironment == .development {
         app.asyncCommands.use(SeedTeamMembershipCommand(auditConfiguration: auditConfiguration), as: SeedTeamMembershipCommand.name)
     }
