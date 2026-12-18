@@ -627,6 +627,8 @@ Without `identity_provider`, `KEYCLOAK_IDENTITY_CLAIM` is empty, and invitations
 
 The variable `team_invitation_domains` lists lowercase email domains, such as `["example.edu"]`, which the server receives as `TEAM_INVITATION_DOMAINS`. An invited value with `@` must then be in one of these domains. Without the variable, such a value must be the identity of a researcher who has signed in before.
 
+The server reads both settings from `trove-server-config` at start. The site values also write them into the annotations `troveplatform.org/identity-claim` and `troveplatform.org/team-invitation-domains` of the server's pod template, so when adding or removing `identity_provider` or changing `team_invitation_domains` changes a setting, the synchronization of the `apps` Application replaces the server pods.
+
 ### Registration
 
 Register the deployment with the identity provider as a confidential client:

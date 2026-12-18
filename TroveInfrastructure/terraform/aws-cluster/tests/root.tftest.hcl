@@ -201,7 +201,9 @@ run "local_accounts_without_an_identity_provider" {
   assert {
     condition = (
       strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "KEYCLOAK_IDENTITY_CLAIM: \"\"") &&
-      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "TEAM_INVITATION_DOMAINS: \"\"")
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "TEAM_INVITATION_DOMAINS: \"\"") &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "troveplatform.org/identity-claim: \"\"") &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "troveplatform.org/team-invitation-domains: \"\"")
     )
     error_message = "Without an identity provider team invitations name email addresses, and no domain is listed."
   }
@@ -215,9 +217,10 @@ run "team_invitation_domains_reach_the_server" {
   assert {
     condition = (
       jsondecode(terraform_data.site_values.input.team_invitation_domains) == "example.edu,med.example.edu" &&
-      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "TEAM_INVITATION_DOMAINS: \"example.edu,med.example.edu\"")
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "TEAM_INVITATION_DOMAINS: \"example.edu,med.example.edu\"") &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "troveplatform.org/team-invitation-domains: \"example.edu,med.example.edu\"")
     )
-    error_message = "The server receives the listed team invitation domains."
+    error_message = "The server receives the listed team invitation domains, and its pod template changes with them."
   }
 }
 
@@ -312,9 +315,10 @@ run "identity_provider_reaches_the_realm_import" {
   assert {
     condition = (
       jsondecode(terraform_data.site_values.input.identity_claim) == "preferred_username" &&
-      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "KEYCLOAK_IDENTITY_CLAIM: \"preferred_username\"")
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "KEYCLOAK_IDENTITY_CLAIM: \"preferred_username\"") &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "troveplatform.org/identity-claim: \"preferred_username\"")
     )
-    error_message = "The server reads team invitation identities from the username claim of researcher tokens."
+    error_message = "The server reads team invitation identities from the username claim of researcher tokens, and its pod template changes with the setting."
   }
 
   assert {

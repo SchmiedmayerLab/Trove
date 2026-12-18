@@ -1215,9 +1215,9 @@ class DeploymentContractTests(unittest.TestCase):
         for private in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"):
             self.assertIn(private, block["except"])
         # Everything else is unchanged, also in content: the provider changes only Keycloak, its import and the
-        # server's invitation settings.
+        # server's invitation settings, which also change the server's pod template.
         changed = {"infrastructure": {("Job", "keycloak-config-cli"), ("Deployment", "keycloak")},
-                   "apps": {("ConfigMap", "trove-server-config")}}
+                   "apps": {("ConfigMap", "trove-server-config"), ("Deployment", "trove-server")}}
         for name in ("infrastructure", "apps"):
             before = {(item["kind"], item["metadata"]["name"]): item for item in without[name]}
             after = {(item["kind"], item["metadata"]["name"]): item for item in with_provider[name]}
@@ -1227,6 +1227,10 @@ class DeploymentContractTests(unittest.TestCase):
         before = named(without["apps"], "ConfigMap", "trove-server-config")["data"]
         after = named(apps, "ConfigMap", "trove-server-config")["data"]
         self.assertEqual({key for key in after if before.get(key) != after[key]}, {"KEYCLOAK_IDENTITY_CLAIM", "TEAM_INVITATION_DOMAINS"})
+        before = named(without["apps"], "Deployment", "trove-server")["spec"]["template"]["metadata"]["annotations"]
+        after = named(apps, "Deployment", "trove-server")["spec"]["template"]["metadata"]["annotations"]
+        self.assertEqual({key for key in after if before.get(key) != after[key]},
+                         {"troveplatform.org/identity-claim", "troveplatform.org/team-invitation-domains"})
 
         provider_participant, realm, environment = realm_import(infrastructure)
         # The participant realm is the same with and without the provider.
@@ -1283,6 +1287,26 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(server["TEAM_INVITATION_DOMAINS"], "example.edu")
         self.assertIs(provider["trustEmail"], True)
         self.assertIs(realm["verifyEmail"], False)
+
+    def test_aws_server_pods_are_replaced_when_its_invitation_settings_change(self):
+        # The server reads trove-server-config through envFrom at start. Its pod template carries the invitation
+        # settings as annotations, so a changed setting rolls the Deployment.
+        def server(values):
+            apps = render_site(values, deployment_annotations())[2]["apps"]
+            return named(apps, "ConfigMap", "trove-server-config")["data"], named(apps, "Deployment", "trove-server")
+        listed = {**SITE_VALUES, "team_invitation_domains": json.dumps("example.edu,med.example.edu")}
+        rendered = {name: server(values) for name, values in (("unset", SITE_VALUES), ("domains", listed),
+                                                                ("provider", IDENTITY_PROVIDER_SITE_VALUES))}
+        for name, (config, deployment) in rendered.items():
+            with self.subTest(site=name):
+                template = deployment["spec"]["template"]
+                self.assertIn({"configMapRef": {"name": "trove-server-config"}}, template["spec"]["containers"][0]["envFrom"])
+                annotations = template["metadata"]["annotations"]
+                self.assertEqual((annotations["troveplatform.org/identity-claim"],
+                                  annotations["troveplatform.org/team-invitation-domains"]),
+                                 (config["KEYCLOAK_IDENTITY_CLAIM"], config["TEAM_INVITATION_DOMAINS"]))
+        templates = {name: json.dumps(deployment["spec"]["template"], sort_keys=True) for name, (_, deployment) in rendered.items()}
+        self.assertEqual(len(set(templates.values())), len(templates))
 
     def test_identity_provider_settings_match_the_realm_and_the_cluster_configuration(self):
         realm = (ROOT / "infrastructure/base/keycloak/realm/researcher-realm.json").read_text()
