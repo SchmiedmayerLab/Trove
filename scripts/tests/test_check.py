@@ -171,7 +171,7 @@ class VerificationInputTests(unittest.TestCase):
                 self.assertTrue(found)
 
     def test_validator_runtime_images_match_the_manifest(self):
-        # Dependabot updates only the runtime Dockerfile; the manifest identity must change with it.
+        # The Wolfi Runtime Refresh workflow updates the runtime Dockerfile and the manifest identity together.
         runtime = (ROOT / "TroveInfrastructure/validator/runtime/Dockerfile").read_text()
         manifest = json.loads((ROOT / "TroveInfrastructure/validator/manifest.json").read_text())["runtimeImages"]
         self.assertEqual(re.findall(r"^FROM (\S+)", runtime, re.MULTILINE), [manifest["base"]])
