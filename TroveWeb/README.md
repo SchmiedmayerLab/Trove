@@ -74,8 +74,9 @@ They exercise draft authoring, not publication or native data acquisition.
 ## Study results
 
 Results loads one authorized page on request, with current measurement versions
-selected by default. Researchers need the `data-reader` grant on the study;
-administrator or audit access alone is insufficient. The server independently authorizes and audits each disclosure.
+selected by default. Researchers need the `data-reader`, `data-exporter` or
+`principal-investigator` grant on the study; administrator or audit access alone is
+insufficient. The server independently authorizes and audits each disclosure.
 
 Choose history to include superseded versions without treating them as additional
 measurements. Next page follows the server's opaque cursor. Start from the first

@@ -73,9 +73,9 @@ An append-only activity record identifies the actor, delegated initiator, action
 Activity history excludes bearer tokens, clinical bodies and contact addresses.
 Runtime roles cannot rewrite it, and reading it requires a separate permission. Database administrators still control the underlying storage.
 
-The study audit reader requires researcher identity and the `audit-reader` grant
-on the study, which Trove stores for a member of the study's group.
-Administration alone does not imply it.
+The study audit reader requires researcher identity and the `audit-reader` or
+`principal-investigator` grant on the study, which Trove stores for a member of the
+study's group, or the administrator role in that group.
 `GET /studies/{studyId}/audit-events` returns at most 100 records matching the study
 and group, never participant/source history inferred through an enrollment. Pages
 use an in-scope event ID as a cursor, require committed disclosure intent and carry
@@ -84,8 +84,10 @@ history reader is not a cross-study activity feed, frozen export or retention po
 
 ## Source Data and Study Attribution
 
-Clinical retrieval requires researcher identity and the `data-reader` grant on
-the study, held through an active membership in the study's group. `GET /studies/{studyId}/data`
+Clinical retrieval requires researcher identity and the `data-reader`,
+`data-exporter` or `principal-investigator` grant on the study, held through an
+active membership in the study's group. Frozen exports require `data-exporter` or
+`principal-investigator`. `GET /studies/{studyId}/data`
 returns bounded, live pages of derived FHIR collection Bundles with exact numeric
 tokens, stable study subjects, historical protocol context and derivation
 Provenance. The receiver retains original custody bytes separately. Selection,

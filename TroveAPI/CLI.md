@@ -15,8 +15,8 @@ publication candidate, explicitly publishing that candidate, and granting and
 revoking scoped draft access for a registered client.
 Researchers with clinical data access can also retrieve study measurement pages,
 participant status pages and omitted-record summaries and download authorized
-recordings. Principal investigators with clinical data access can create and
-download frozen study exports.
+recordings. Researchers with the `data-exporter` grant and principal investigators
+can create and download frozen study exports.
 It does not provide participant access.
 
 Build with `swift build --package-path TroveAPI --product trove`. Use `trove --help`
@@ -145,9 +145,9 @@ accept `--delegation`.
 ## Study Data
 
 `trove study data <study-id>` uses the same connection and credential options.
-It requires the caller's `data-reader` grant on the study, held through an
-active membership in the study's team. Draft delegation and team
-administration alone do not authorize clinical data.
+It requires the caller's `data-reader`, `data-exporter` or `principal-investigator`
+grant on the study, held through an active membership in the study's team. Draft
+delegation and team administration alone do not authorize clinical data.
 
 The command returns one `StudyDataPage` JSON document. `--limit` selects 1–100
 outputs (default 20); `--before <nextBefore>` continues the returned page in the
@@ -168,7 +168,7 @@ may require restarting. Failed requests produce no page on standard output.
 ## Omitted Records
 
 `trove study omissions <study-id>` uses the same connection, credentials and
-`data-reader` requirement as `trove study data`. It returns one
+grant requirement as `trove study data`. It returns one
 `StudyOmissionPage` JSON document: `total` omitted source records, `counts` by
 stream, kind and reason code, and up to `--limit` entries (1–100, default 50),
 newest first. `--before <nextBefore>` continues with older entries.
@@ -182,7 +182,7 @@ fields. Entries of a withdrawn enrollment are excluded, like its data.
 ## Participant Status
 
 `trove study participants <study-id>` uses the same connection, credentials and
-`data-reader` requirement as `trove study data`. It returns one
+grant requirement as `trove study data`. It returns one
 `StudyParticipantStatusPage` JSON document with up to `--limit` enrollments
 (1–25, default 10) in enrollment ID order; `--after <nextAfter>` continues the
 same study. Each page is calculated live at `computedAt` and audited.
@@ -414,7 +414,7 @@ stops local waiting. Use the cancel command to request server-side cancellation.
 | Participant status | `study participants` | One page of enrollment status, default 10, at most 25, continued with `--after`. |
 | Omitted records | `study omissions` | One page, default 50 entries, with counts by stream, kind and reason. |
 | Study task assignments | `study tasks` | One page of current questionnaire assignments, default 50. |
-| Study audit history | `study audit` | One page, default 50 events. Requires the caller's `audit-reader` grant on the study. |
+| Study audit history | `study audit` | One page, default 50 events. Requires the caller's `audit-reader` or `principal-investigator` grant on the study, or the administrator role in its team. |
 | Recording | `study recording` | One file at an explicitly selected destination. |
 | Study lifecycle | `study lifecycle/transition` | Current state with its state tag, transitions, and a state change bound to that tag. |
 | Frozen study export | `export create/execute/get/page/download` | Captured membership, member index pages and a verified archive. |
@@ -534,7 +534,7 @@ Closing data collection and archiving cannot be undone.
 
 ## Frozen Study Exports
 
-Export operations require the caller's `data-reader` and `principal-investigator` grants on the study.
+Export operations require the caller's `data-exporter` or `principal-investigator` grant on the study.
 Supply the normal connection options to each command.
 
 ```sh
