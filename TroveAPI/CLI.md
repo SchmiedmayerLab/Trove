@@ -107,6 +107,9 @@ API and for the identity provider.
 A delegation lets the registered public client `trove-draft-editor` work on one
 study draft as you, for at most 24 hours. Grants are managed with an interactive
 researcher sign-in; a delegated client cannot create, list or revoke them.
+Creating one requires the `study-editor` or `principal-investigator` grant on the
+study or the administrator role in its team, and the delegation acts with your current
+grants. You revoke your own delegations also after losing that access.
 
 ```sh
 trove delegation create --server <url> --study <study-id> --client trove-draft-editor --preset editStudyDraft --expires-in-minutes 60
@@ -235,6 +238,10 @@ output. Save recordings only in an approved study-data location.
 
 ## Reviewed Writes
 
+Edits, component writes and validation require the `study-editor` or
+`principal-investigator` grant on the study or the administrator role in its team.
+Every member of the study's team reads the draft.
+
 1. Run `trove study get <study-id>` with the connection and credential options.
 2. Prepare a `StudyPatchInput` JSON file and retain the returned `draftRevision`.
 3. Run `trove study edit <study-id> --file edit.json --revision <draft-revision>`.
@@ -325,16 +332,17 @@ describes the evaluation rules.
 
 ## Language Approvals
 
-Publication requires an administrator's approval of each administration language
-of each questionnaire, for the exact stored resource.
+Publication requires an approval of each administration language of each
+questionnaire, for the exact stored resource.
 `trove study approve-language <study-id> --component <component-id> --sha256 <digest> --language <language>`
 approves one language. `--sha256` names the digest of the resource you reviewed,
 as `trove study validate` reports it for the questionnaire; the server refuses an
 approval when the stored resource has a different digest. The command prints the
 `QuestionnaireLanguageApproval`, also when the same approval is already in force.
 `trove study revoke-language-approval <study-id> --component <component-id> --approval <approval-id>`
-revokes one. Both use interactive administrator authority and do not change the
-draft revision. Validate the draft again before publishing. Admit a translation
+revokes one. Both require interactive authority with the `study-editor` or
+`principal-investigator` grant on the study, or the administrator role in its team,
+and do not change the draft revision. Validate the draft again before publishing. Admit a translation
 language through `trove questionnaire import` or the questionnaire form before
 approving it.
 
@@ -469,7 +477,9 @@ trove inference create --group "$group" --route "$route" --label "$label" \
 
 The remaining connection commands take the connection UUID and `--group`.
 Use `trove inference get` to read the current route generation, revision and evidence digest.
-Review the registered policy before approving it.
+Review the registered policy before approving it. Approving and revoking require the
+administrator role in the team or the `study-editor` or `principal-investigator` grant
+on a study of the team; the other connection commands require the administrator role.
 The principals file is a JSON array of exact `issuer` and `subject` pairs.
 
 ```bash
@@ -513,8 +523,9 @@ diagnostic. Commands that accept token input require no interactive prompts.
 
 Run `trove study validate <study-id> --revision <draft-revision>`. Review the
 returned candidate ID, revision, archive digest, questionnaire evidence, validator
-identity, execution capability, expiry and any advisories. Then an authorized
-administrator can run
+identity, execution capability, expiry and any advisories. Then a researcher with the
+`study-editor` or `principal-investigator` grant on the study, or the administrator
+role in its team, can run
 `trove study publish <study-id> --validation <candidate-id> --revision <draft-revision>`.
 
 Publication never implicitly validates or selects the latest draft. Retain the
@@ -527,7 +538,7 @@ after an ambiguous transport failure, inspect server state before repeating them
 `trove study lifecycle <study-id>` prints the study's recruitment, execution and archive state with its `stateTag`, and its transitions newest first.
 Pass the returned `nextBefore` to `--before` for older transitions.
 `trove study transition <study-id> <command> --state-tag <tag> --reason <text> --command-id <uuid>` applies `pause`, `resume`, `closeRecruitment`, `closeDataCollection` or `archive` to the state you read; `--policy-reference` names the approval or protocol section it follows.
-The command uses interactive administrator authority and prints the transition with the resulting state.
+The command requires interactive authority with the `study-editor` or `principal-investigator` grant on the study, or the administrator role in its team, and prints the transition with the resulting state.
 Choose a new `--command-id` for each command and pass the same one to retry an uncertain result.
 Read the state again after a change.
 Closing data collection and archiving cannot be undone.

@@ -64,7 +64,7 @@ versions. Recreate an identified disposable database when the schema changes;
 The `seed-team-membership` command exists only when `APP_ENVIRONMENT` is `development`. It gives an enabled
 account of the researcher realm a membership with
 `--team <name> --account <user name> --role admin|researcher` and creates the team when no team has
-that name. With `--study <id> --grants data-reader,data-exporter,audit-reader,principal-investigator` it
+that name. With `--study <id> --grants data-reader,data-exporter,audit-reader,study-editor,principal-investigator` it
 also grants access to a study of that team. It adds only what is missing and records each change in the
 audit history with the system actor `urn:trove:system` and subject `development-seed`. It runs with the
 serving database credentials and looks the account up with the server's Keycloak client.
@@ -261,19 +261,29 @@ platform administrator role; its groups and other realm roles grant nothing in T
   compare team IDs, so a renamed team keeps its members.
 - A study belongs to one team. A study grant gives one membership access to that study:
 
-  | Grant or role | Inspect data | Download and export | Read audit record |
-  | --- | --- | --- | --- |
-  | `data-reader` | yes | no | no |
-  | `data-exporter` | yes | yes | no |
-  | `audit-reader` | no | no | yes |
-  | `principal-investigator` | yes | yes | yes |
-  | Administrator of the study's team | only with a grant | only with a grant | yes |
+  | Grant or role | Inspect data | Download and export | Read audit record | Edit and publish | Excuse tasks |
+  | --- | --- | --- | --- | --- | --- |
+  | `data-reader` | yes | no | no | no | no |
+  | `data-exporter` | yes | yes | no | no | no |
+  | `audit-reader` | no | no | yes | no | no |
+  | `study-editor` | no | no | no | yes | yes |
+  | `principal-investigator` | yes | yes | yes | yes | yes |
+  | Administrator of the study's team | only with a grant | only with a grant | yes | yes | only with a grant |
+  | Other member of the study's team | only with a grant | only with a grant | only with a grant | only with a grant | only with a grant |
 
-  Inspecting data covers data pages, omissions, tasks and their excusal, participant
-  status and account attributes. Downloading and exporting covers recording downloads,
-  frozen exports, their execution, manifests, indexes and downloads, and browser
-  downloads. A data page names a recording attachment without its bytes.
-  No team role grants data access by itself.
+  Inspecting data covers data pages, omissions, tasks, participant status, account
+  attributes and the enrollment list. Downloading and exporting covers recording
+  downloads, frozen exports, their execution, manifests, indexes and downloads, and
+  browser downloads. A data page names a recording attachment without its bytes.
+  Editing and publishing covers changes to the study draft and its components and
+  schedules, validation, publication, language approvals, lifecycle transitions,
+  invitation codes, creating draft delegations and authoring jobs. The
+  `study-editor` and `principal-investigator` grants on a study of a team, like the
+  administrator role, also approve and revoke the policy of the team's inference
+  connections; other connection operations need the administrator role. Every
+  member of the study's team reads the study definition. No team role grants data
+  access or task excusal by itself. Administrators of a team also create and delete
+  its studies.
 - Removing a membership ends its grants; a member added again starts without them.
 - Every access check reads the stored membership and grant. Checks that guard an
   effect read them on the transaction of that effect, so a removal that committed
@@ -311,7 +321,7 @@ platform administrator role; its groups and other realm roles grant nothing in T
   transaction.
 - An administrator of a study's team grants and revokes every study grant
   (`/api/v0/studies/{studyId}/access-grants`); the study's principal investigator
-  grants and revokes `data-reader`, `data-exporter` and `audit-reader`. Both may grant
+  grants and revokes `data-reader`, `data-exporter`, `audit-reader` and `study-editor`. Both may grant
   to themselves. Grants go only to active members of the study's team. A study has one
   principal investigator; naming another revokes the current grant in the same
   transaction. The platform administrator role grants nothing here.
@@ -395,7 +405,8 @@ work executes as the principal recorded at admission (identity, client and grant
 never taken from a request body). Without a token to vouch for it, execution
 always reads the principal's Keycloak account, and a queued principal
 cannot admit, apply, disclose or publish. Every stage reads the principal's team
-role on the study-locked transaction.
+role on the study-locked transaction; every stage except a read of the draft also
+reads the principal's `study-editor` and `principal-investigator` grants there.
 
 Application-grant checks, protected effects, and mandatory audit persistence use
 the same study-locked transaction as revocation. An operation ordered before
