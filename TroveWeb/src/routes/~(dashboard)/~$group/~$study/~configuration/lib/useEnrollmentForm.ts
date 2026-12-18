@@ -23,7 +23,7 @@ export const enrollmentFormSchema = z.object({
   participationCriterion: z
     .custom<ParticipationCriterion>()
     .refine((value) => zParticipationCriterion.safeParse(value).success, {
-      message: "Invalid participation criterion",
+      error: "Invalid participation criterion",
     })
     .nullable(),
 });
