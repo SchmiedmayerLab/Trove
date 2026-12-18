@@ -4,6 +4,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SaveButton } from "@/components/ui/SaveButton";
+import { useStudyReadOnly } from "@/lib/studyReadOnly";
 import { StudyEditableView, StudyEditOnly } from "./StudyEditAccess";
 
 const session = vi.hoisted(() => ({
@@ -16,9 +17,14 @@ vi.mock("@/lib/studyEditAccess", () => ({
   useStudyEditAccess: () => session.access,
 }));
 
+const ReadOnlyProbe = () => (
+  <span>{useStudyReadOnly() ? "read-only" : "editable"}</span>
+);
+
 const page = () =>
   renderToStaticMarkup(
     <StudyEditableView>
+      <ReadOnlyProbe />
       <input name="title" />
       <SaveButton />
     </StudyEditableView>,
@@ -34,6 +40,7 @@ describe("study edit access in the dashboard", () => {
     expect(html).toContain('name="title"');
     expect(html).toContain("Save");
     expect(html).not.toContain("<fieldset");
+    expect(html).toContain("editable");
   });
   it("shows an edit page read-only without edit access", () => {
     session.access = false;
@@ -42,6 +49,8 @@ describe("study edit access in the dashboard", () => {
     expect(html).toContain('name="title"');
     expect(html).not.toContain("Save");
     expect(html).toContain("You can read this page.");
+    // Editors, hotkeys and the unsaved-changes blocker read this context.
+    expect(html).toContain("read-only");
   });
   it("hides edit controls until access is known and without it", () => {
     const control = () =>

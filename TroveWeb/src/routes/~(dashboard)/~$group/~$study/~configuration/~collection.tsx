@@ -8,6 +8,7 @@ import { StudyEditableView } from "@/components/interfaces/StudyEditAccess/Study
 import { RouteHeader, RouteHeaderBackLink } from "@/components/ui/RouteHeader";
 import { SaveButton } from "@/components/ui/SaveButton";
 import { useUpdateStudyMutation } from "@/lib/queries/study";
+import { useStudyReadOnly } from "@/lib/studyReadOnly";
 import { CollectionForm } from "./components/CollectionForm";
 import { useCollectionForm } from "./lib/useCollectionForm";
 
@@ -39,11 +40,12 @@ const CollectionRoute = () => {
       },
     );
   });
+  const readOnly = useStudyReadOnly();
   useHotkeys(
     "meta+enter",
     () => void handleSubmit(),
-    { enableOnFormTags: ["input"] },
-    [handleSubmit],
+    { enableOnFormTags: ["input"], enabled: !readOnly },
+    [handleSubmit, readOnly],
   );
   let content = (
     <CollectionForm

@@ -15,6 +15,7 @@ import {
 } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { SaveButton } from "@/components/ui/SaveButton";
 import { useUpdateStudyMutation } from "@/lib/queries/study";
+import { useStudyReadOnly } from "@/lib/studyReadOnly";
 import { EnrollmentForm } from "./components/EnrollmentForm";
 import { EnrollmentLayout } from "./components/EnrollmentLayout";
 import { InvitationCodesCard } from "./components/InvitationCodesCard/InvitationCodesCard";
@@ -53,11 +54,12 @@ const EnrollmentRouteComponent = () => {
     );
   });
 
+  const readOnly = useStudyReadOnly();
   useHotkeys(
     "meta+enter",
     () => void handleSubmit(),
-    { enableOnFormTags: ["input", "textarea"] },
-    [form],
+    { enableOnFormTags: ["input", "textarea"], enabled: !readOnly },
+    [form, readOnly],
   );
 
   const requiresCodes =

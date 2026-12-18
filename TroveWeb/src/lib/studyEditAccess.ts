@@ -36,3 +36,21 @@ export const useStudyEditAccess = (groupId: string, studyId: string) => {
     groupId,
   );
 };
+
+const dataGrants = new Set<StudyGrant>([
+  "data-reader",
+  "data-exporter",
+  "principal-investigator",
+]);
+
+/** Whether the caller holds a grant that inspects the study's collected data. No team role implies one. */
+export const canInspectStudyData = (
+  study: { grants: StudyGrant[] } | undefined,
+) => study?.grants.some((grant) => dataGrants.has(grant)) === true;
+
+/** Data access to the given study, or undefined while its team's studies load. */
+export const useStudyDataAccess = (groupId: string, studyId: string) => {
+  const { data: studies } = useQuery(studyListQueryOptions({ groupId }));
+  if (!studies) return undefined;
+  return canInspectStudyData(studies.find((study) => study.id === studyId));
+};

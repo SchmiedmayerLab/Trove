@@ -25,6 +25,7 @@ import type {
 import { isLanguageTag } from "@/lib/languageTags";
 import { draftHeaders } from "@/lib/queries/draft";
 import { useUpdateStudyMutation } from "@/lib/queries/study";
+import { useStudyReadOnly } from "@/lib/studyReadOnly";
 import { DetailLanguageBar } from "./components/DetailLanguageBar";
 import { GeneralForm } from "./components/GeneralForm";
 import { GeneralLayout } from "./components/GeneralLayout";
@@ -123,11 +124,16 @@ const GeneralRouteComponent = () => {
     );
   });
 
+  const readOnly = useStudyReadOnly();
   useHotkeys(
     ["meta+enter", "ctrl+enter"],
     () => void handleSubmit(),
-    { preventDefault: true, enableOnFormTags: ["input", "textarea"] },
-    [handleSubmit],
+    {
+      preventDefault: true,
+      enableOnFormTags: ["input", "textarea"],
+      enabled: !readOnly,
+    },
+    [handleSubmit, readOnly],
   );
 
   return (

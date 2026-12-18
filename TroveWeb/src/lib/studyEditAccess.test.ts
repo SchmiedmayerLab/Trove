@@ -3,7 +3,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import type { StudyGrant } from "@/lib/api/generated/types.gen";
-import { canEditStudy } from "./studyEditAccess";
+import { canEditStudy, canInspectStudyData } from "./studyEditAccess";
 
 vi.mock("@/lib/queries/group", () => ({}));
 vi.mock("@/lib/queries/study", () => ({}));
@@ -37,5 +37,14 @@ describe("study edit access", () => {
     expect(canEditStudy(undefined, study(["study-editor"]), "team")).toBe(
       false,
     );
+  });
+  it("reads collected data only with a data grant", () => {
+    expect(canInspectStudyData(study(["data-reader"]))).toBe(true);
+    expect(canInspectStudyData(study(["data-exporter"]))).toBe(true);
+    expect(canInspectStudyData(study(["principal-investigator"]))).toBe(true);
+    expect(canInspectStudyData(study(["study-editor", "audit-reader"]))).toBe(
+      false,
+    );
+    expect(canInspectStudyData(undefined)).toBe(false);
   });
 });

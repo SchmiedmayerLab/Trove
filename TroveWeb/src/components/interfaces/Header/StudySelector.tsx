@@ -19,6 +19,7 @@ import { X } from "lucide-react";
 import { useState } from "react";
 import { getStudiesByStudyId } from "@/lib/api/generated/sdk.gen";
 import { draftHeaders } from "@/lib/queries/draft";
+import { groupRetrieveQueryOptions } from "@/lib/queries/group";
 import { onMutationError } from "@/lib/queries/mutationCallbacks";
 import {
   studyListQueryOptions,
@@ -40,6 +41,12 @@ export const StudySelector = () => {
     enabled: !!group,
   });
   const selectedStudy = studies?.find((study) => study.id === studyId);
+  // Team administrators create and delete studies.
+  const { data: team } = useQuery({
+    ...groupRetrieveQueryOptions({ groupId: group ?? "" }),
+    enabled: !!group,
+  });
+  const administrator = team?.id === group && team?.role === "admin";
 
   const newStudyDialog = useOpenState();
   const deleteDialog = useOpenState();
@@ -92,42 +99,48 @@ export const StudySelector = () => {
             }}
           >
             <span className="flex-1">{study.title}</span>
-            <button
-              type="button"
-              className="text-text-tertiary hover:text-text -mr-1 rounded p-0.5"
-              aria-label={`Delete ${study.title}`}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                void getStudiesByStudyId({
-                  path: { studyId: study.id },
-                  throwOnError: true,
-                })
-                  .then(({ data }) => {
-                    setPendingDelete({
-                      id: data.id,
-                      title:
-                        data.details.content[data.details.sourceLanguage]
-                          ?.title ?? study.title,
-                      draftRevision: data.draftRevision,
-                    });
-                    deleteDialog.open();
+            {administrator && (
+              <button
+                type="button"
+                className="text-text-tertiary hover:text-text -mr-1 rounded p-0.5"
+                aria-label={`Delete ${study.title}`}
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  void getStudiesByStudyId({
+                    path: { studyId: study.id },
+                    throwOnError: true,
                   })
-                  .catch(onMutationError("Error loading study for deletion"));
-              }}
-            >
-              <X className="size-3.5" />
-            </button>
+                    .then(({ data }) => {
+                      setPendingDelete({
+                        id: data.id,
+                        title:
+                          data.details.content[data.details.sourceLanguage]
+                            ?.title ?? study.title,
+                        draftRevision: data.draftRevision,
+                      });
+                      deleteDialog.open();
+                    })
+                    .catch(onMutationError("Error loading study for deletion"));
+                }}
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
           </HeaderSelectorMenuItem>
         ))}
-        <DropdownMenuSeparator />
-        <HeaderSelectorMenuItem
-          icon="plus"
-          className="text-text-tertiary"
-          onSelect={newStudyDialog.open}
-        >
-          Add study
-        </HeaderSelectorMenuItem>
+        {administrator && (
+          <>
+            <DropdownMenuSeparator />
+            <HeaderSelectorMenuItem
+              icon="plus"
+              className="text-text-tertiary"
+              onSelect={newStudyDialog.open}
+            >
+              Add study
+            </HeaderSelectorMenuItem>
+          </>
+        )}
       </HeaderSelector>
       <Dialog
         open={newStudyDialog.isOpen}
