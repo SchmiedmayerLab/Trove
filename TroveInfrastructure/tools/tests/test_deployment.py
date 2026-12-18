@@ -245,6 +245,40 @@ class DeploymentContractTests(unittest.TestCase):
                     self.assertIn("oidc-sub-mapper", kinds, client["clientId"])
                     self.assertLessEqual({"email", "roles"}, claims, client["clientId"])
 
+    def test_researcher_tokens_carry_what_team_invitations_read(self):
+        # Invitations match the username claim or a verified email address and record the names; the researcher realm
+        # sends no verification mail, and only an administrator changes a username.
+        environment = {"WEB_URL": "https://example.org", "SERVER_CLIENT_SECRET": "x"}
+        expected = {("oidc-usermodel-attribute-mapper", "email", "email"),
+                    ("oidc-usermodel-property-mapper", "emailVerified", "email_verified"),
+                    ("oidc-usermodel-attribute-mapper", "username", "preferred_username"),
+                    ("oidc-usermodel-attribute-mapper", "firstName", "given_name"),
+                    ("oidc-usermodel-attribute-mapper", "lastName", "family_name"),
+                    ("oidc-full-name-mapper", None, None)}
+        for path in (ROOT / "docker/keycloak/researcher-realm.json", ROOT / "infrastructure/dev/realm/researcher-realm.json",
+                     ROOT / "infrastructure/base/keycloak/realm/researcher-realm.json"):
+            with self.subTest(path=path):
+                realm = substituted(path.read_text(), environment)
+                self.assertIs(realm["verifyEmail"], False)
+                self.assertIs(realm["editUsernameAllowed"], False)
+                identity = next(scope for scope in realm["clientScopes"] if scope["name"] == "trove-identity")
+                mappers = {(item["protocolMapper"], item["config"].get("user.attribute"), item["config"].get("claim.name"))
+                           for item in identity["protocolMappers"]}
+                self.assertLessEqual(expected, mappers)
+                for item in identity["protocolMappers"]:
+                    self.assertEqual({key: item["config"].get(key) for key in ("id.token.claim", "access.token.claim")},
+                                     {"id.token.claim": "true", "access.token.claim": "true"}, item["name"])
+                for client in realm["clients"]:
+                    if client["clientId"].startswith("trove-"):
+                        self.assertIn("trove-identity", client["defaultClientScopes"], client["clientId"])
+                profile, = realm["components"]["org.keycloak.userprofile.UserProfileProvider"]
+                attributes = {item["name"]: item for item in json.loads(profile["config"]["kc.user.profile.config"][0])["attributes"]}
+                self.assertEqual(attributes["username"]["permissions"]["edit"], ["admin"])
+                # Local accounts have verified addresses in one domain, example.com.
+                for user in realm.get("users", []):
+                    if not user.get("serviceAccountClientId"):
+                        self.assertTrue(user["email"].endswith("@example.com") and user["emailVerified"], user["username"])
+
     def test_participants_and_researchers_sign_in_to_separate_realms(self):
         environment = {"WEB_URL": "https://example.org", "SERVER_CLIENT_SECRET": "x"}
         researcher_clients = {"trove-web", "trove-cli", "trove-draft-editor", "trove-server", "argocd", "admin-cli"}
