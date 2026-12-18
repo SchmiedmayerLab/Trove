@@ -2234,7 +2234,7 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
     }
     /// Change the role of a team member
     ///
-    /// Requires an administrator of the team or a platform administrator. The member's next request uses the new role. A team keeps at least one administrator: demoting its last active administrator returns 409, also for a platform administrator, who restores a team without an administrator by promoting a member. A platform administrator who is not an administrator of the team cannot change their own membership's role (403). Setting the current role changes nothing. A removed membership returns 409. Writes the audit event `team.member.role.changed`.
+    /// Requires an administrator of the team or a platform administrator. The member's next request uses the new role. A team keeps at least one administrator: demoting its last active administrator returns 409, also for a platform administrator, who restores a team without an administrator by promoting a member. A platform administrator who is not an administrator of the team cannot change their own membership's role (403). Setting the current role changes nothing. A removed membership returns 409. A demotion from administrator revokes, in the same transaction, the team's pending invitations that the member created and that have not expired, each with `team.invitation.revoked`. Writes the audit event `team.member.role.changed`.
     ///
     /// - Remark: HTTP `PATCH /groups/{groupId}/members/{membershipId}`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/patch(setTeamMemberRole)`.
@@ -2335,7 +2335,7 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
     }
     /// Remove a team member
     ///
-    /// Requires an administrator of the team or a platform administrator. The member's next request no longer has the membership. In the same transaction the membership's study grants are revoked, each with the audit event `study.access.revoked` in its study, and the team's pending invitations for the identity recorded at the member's last sign-in that have not expired are revoked with `team.invitation.revoked`. Removing the last active administrator returns 409 under the same rule as a role change. Writes the audit event `team.member.removed`. A retry returns the original removal.
+    /// Requires an administrator of the team or a platform administrator. The member's next request no longer has the membership. In the same transaction the membership's study grants are revoked, each with the audit event `study.access.revoked` in its study, and the team's pending invitations for the identity recorded at the member's last sign-in and those that the member created, each when it has not expired, are revoked with `team.invitation.revoked`. Removing the last active administrator returns 409 under the same rule as a role change. Writes the audit event `team.member.removed`. A retry returns the original removal.
     ///
     /// - Remark: HTTP `POST /groups/{groupId}/members/{membershipId}/remove`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/remove/post(removeTeamMember)`.
@@ -17427,7 +17427,7 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
     }
     /// Accept the caller's pending team invitations
     ///
-    /// Requires an interactive, undelegated token of a researcher. Clients call it after sign-in. The caller's identity is the configured account name claim, or an email address whose `email_verified` claim is true; a caller without one is neither recorded nor accepts anything. Otherwise the call records the caller's identity, verified email address and name, then accepts up to 100 pending invitations for the identity that another person created after the caller's last removal from the team. An acceptance adds a membership bound to the caller's account, or raises the role of the caller's membership to the invited role; it never lowers a role. Writes `team.invitation.accepted` with the inviting administrator as initiator and the role in effect as its version. A second call accepts nothing more.
+    /// Requires an interactive, undelegated token of a researcher. Clients call it after sign-in. The caller's identity is the configured account name claim, or an email address whose `email_verified` claim is true; a caller without one is neither recorded nor accepts anything. Otherwise the call records the caller's identity, verified email address and name, then accepts up to 100 pending invitations for the identity that another person created after the caller's last removal from the team. An acceptance adds a membership bound to the caller's account, or raises the role of the caller's membership to the invited role; it never lowers a role. Writes `team.invitation.accepted` with the inviting administrator as initiator and the role in effect as its version, and for a raised role also `team.member.role.changed`. A second call accepts nothing more.
     ///
     /// - Remark: HTTP `POST /team-invitations/accept`.
     /// - Remark: Generated from `#/paths//team-invitations/accept/post(acceptTeamInvitations)`.
