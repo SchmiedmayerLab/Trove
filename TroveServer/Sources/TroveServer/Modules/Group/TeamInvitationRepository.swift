@@ -65,20 +65,22 @@ enum TeamInvitationRepository {
         let expiresAt: Date
     }
 
-    /// The columns of an invitation with the database's time of the read, which decides its state.
+    /// The columns of an invitation with the database's time of the read, read once per statement, which decides its
+    /// state and the pending filter of a page.
     private static func selection(_ sql: any SQLDatabase) -> SQLQueryString {
         """
-        SELECT \(TeamRows.now(on: sql)) AS observed_at, i.id, i.group_id, i.identity_kind, i.identity, i.role,
+        SELECT t.observed_at, i.id, i.group_id, i.identity_kind, i.identity, i.role,
             i.created_by_issuer, i.created_by_subject, i.created_at, i.expires_at, i.revoked_at, i.accepted_at,
             p.display_name AS inviter_name, p.identity AS inviter_identity, p.email AS inviter_email
-        FROM team_invitations i
+        FROM (SELECT \(TeamRows.now(on: sql)) AS observed_at) t
+        CROSS JOIN team_invitations i
         LEFT JOIN researcher_identities p ON p.issuer = i.created_by_issuer AND p.subject = i.created_by_subject
         """
     }
 
     /// The team's invitations before the cursor, newest first, with one more than `limit` to show whether another page
-    /// follows. With `pendingAt`, only invitations pending at that time.
-    static func page(group: UUID, pendingAt: Date?, before: UUID?, limit: Int, on database: any Database) async throws -> [TeamInvitationRecord] {
+    /// follows. With `pendingOnly`, only invitations pending by the database's clock.
+    static func page(group: UUID, pendingOnly: Bool, before: UUID?, limit: Int, on database: any Database) async throws -> [TeamInvitationRecord] {
         let sql = try sqlDatabase(database)
         if let before, try await find(before, in: group, on: database) == nil {
             throw ServerError.badRequest("The cursor is not an invitation of the team")
@@ -92,11 +94,7 @@ enum TeamInvitationRepository {
         } else {
             ""
         }
-        let pending: SQLQueryString = if let pendingAt {
-            "AND i.revoked_at IS NULL AND i.accepted_at IS NULL AND i.expires_at > \(bind: pendingAt)"
-        } else {
-            ""
-        }
+        let pending: SQLQueryString = pendingOnly ? "AND i.revoked_at IS NULL AND i.accepted_at IS NULL AND i.expires_at > t.observed_at" : ""
         return try await sql.raw("""
             \(selection(sql)) WHERE i.group_id = \(bind: group) \(pending) \(cursor)
             ORDER BY i.created_at DESC, i.id DESC LIMIT \(bind: limit + 1)

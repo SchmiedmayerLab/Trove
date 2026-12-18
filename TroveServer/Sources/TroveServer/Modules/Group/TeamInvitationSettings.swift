@@ -14,10 +14,11 @@ import Vapor
 /// The identity that team invitations name and the email domains they may name.
 ///
 /// A deployment whose researchers sign in through an identity provider sets `KEYCLOAK_IDENTITY_CLAIM` to the claim of
-/// researcher tokens that holds the account name; invitations then name account names. The claim must come from the
-/// identity provider and must not be editable by the account holder, so registered, standard and user-editable claims
-/// are refused. It is a top-level claim of letters, digits, `_` and `-`. Without it, invitations name
-/// email addresses, which match only a token whose `email_verified` claim is true. `TEAM_INVITATION_DOMAINS` lists the
+/// researcher tokens that holds the account name, such as `preferred_username`, which the researcher realm takes from
+/// the provider; invitations then name account names. The claim must come from the identity provider and must not be
+/// editable by the account holder, so registered claims and user-editable profile claims are refused. It is a
+/// top-level claim of letters, digits, `_` and `-`. Without it, invitations name email addresses, which match only a
+/// token whose `email_verified` claim is true. `TEAM_INVITATION_DOMAINS` lists the
 /// domains that an invited value with `@` may name; without it, such a value must be the identity of a person who has
 /// signed in before.
 final class TeamInvitationSettings: Module, Sendable {
@@ -31,8 +32,9 @@ final class TeamInvitationSettings: Module, Sendable {
         // Registered and protocol claims.
         "iss", "sub", "aud", "exp", "nbf", "iat", "jti", "typ", "azp", "sid", "acr", "amr", "auth_time", "scope", "nonce",
         "at_hash", "c_hash", "cnf", "session_state", "client_id", "allowed-origins", "realm_access", "resource_access",
-        // Standard profile claims, which the account holder can edit or which the realm derives from the username.
-        "email", "email_verified", "name", "given_name", "family_name", "middle_name", "nickname", "preferred_username", "upn",
+        // Standard profile claims that the account holder can edit. The username claims `preferred_username` and `upn`
+        // stay allowed: the researcher realm takes the username from the identity provider and lets nobody change it.
+        "email", "email_verified", "name", "given_name", "family_name", "middle_name", "nickname",
         "profile", "picture", "website", "gender", "birthdate", "zoneinfo", "locale", "phone_number", "phone_number_verified",
         "address", "updated_at",
         // Claims that Trove reads for other purposes.

@@ -84,9 +84,7 @@ extension GroupService {
         guard (1...100).contains(limit) else { throw ServerError.badRequest("Invalid invitation page size") }
         let rows = try await repository.database.transaction { transaction in
             _ = try await self.authorizationService.authorizeTeamAdministration(access, on: transaction, lock: false)
-            guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
-            let pendingAt = all ? nil : try await TeamRows.currentTime(on: sql)
-            return try await TeamInvitationRepository.page(group: groupID, pendingAt: pendingAt, before: before, limit: limit, on: transaction)
+            return try await TeamInvitationRepository.page(group: groupID, pendingOnly: !all, before: before, limit: limit, on: transaction)
         }
         let invitations = Array(rows.prefix(limit))
         return (invitations, rows.count > limit ? invitations.last?.id : nil)

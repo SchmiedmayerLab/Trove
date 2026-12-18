@@ -59,7 +59,7 @@ struct TeamInvitationConcurrencyTests {
             #expect(statuses == [201, 201])
             #expect(try await TeamAuthority.isMember(jane, on: app.db) == false)
             let stored = try #require(try await TeamInvitationRepository.find(invitation, in: team, on: app.db))
-            #expect(stored.state(at: Date()) != .pending)
+            #expect(stored.state != .pending)
         }
     }
 

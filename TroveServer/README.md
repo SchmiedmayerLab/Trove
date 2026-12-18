@@ -323,9 +323,11 @@ platform administrator role; its groups and other realm roles grant nothing in T
   administrator as initiator. An invitation that the caller created, or that is not
   newer than the caller's last removal from the team, grants nothing, and a removal
   also revokes the pending invitations for the member's recorded identity. Recorded
-  people are removed 365 days after their last call. `KEYCLOAK_IDENTITY_CLAIM` must name
-  a claim that the identity provider sets and the account holder cannot edit; standard
-  claims such as `email` and `preferred_username` are refused.
+  people are removed 365 days after their last call. `KEYCLOAK_IDENTITY_CLAIM` names a
+  claim that the identity provider sets and the account holder cannot edit, such as
+  `preferred_username`, which the researcher realm takes from the provider at the first
+  sign-in and lets nobody change. Registered claims and profile claims that the account
+  holder can edit, such as `email` and `name`, are refused.
 - Every change of a member, a grant or an invitation is audited in its transaction
   with the acting identity: membership and invitation events in the team's scope,
   `study.access.granted` and `study.access.revoked` in the study's scope. Writers of

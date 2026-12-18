@@ -21,14 +21,16 @@ struct TeamInvitationSettingsTests {
         #expect(provider.kind == .account && provider.identityClaim == "trove_identity")
         #expect(provider.allowedDomains == ["stanford.edu", "med.stanford.edu"])
         #expect(try TeamInvitationSettings.configured(environment: ["KEYCLOAK_IDENTITY_CLAIM": ""]).kind == .email)
+        // The researcher realm takes the username from the identity provider, such as a Stanford SUNet ID.
+        #expect(try TeamInvitationSettings.configured(environment: ["KEYCLOAK_IDENTITY_CLAIM": "preferred_username"]).kind == .account)
     }
 
     @Test(arguments: [
         ["KEYCLOAK_IDENTITY_CLAIM": "trove identity"], ["KEYCLOAK_IDENTITY_CLAIM": "claim\u{00E9}"],
         ["TEAM_INVITATION_DOMAINS": "Stanford.edu"], ["TEAM_INVITATION_DOMAINS": "stanford"], ["TEAM_INVITATION_DOMAINS": "a.edu,,b.edu"],
         ["TEAM_INVITATION_DOMAINS": "-a.edu"], ["TEAM_INVITATION_DOMAINS": "*.stanford.edu"],
-        ["KEYCLOAK_IDENTITY_CLAIM": "email"], ["KEYCLOAK_IDENTITY_CLAIM": "preferred_username"], ["KEYCLOAK_IDENTITY_CLAIM": "sub"],
-        ["KEYCLOAK_IDENTITY_CLAIM": "upn"], ["KEYCLOAK_IDENTITY_CLAIM": "locale"], ["KEYCLOAK_IDENTITY_CLAIM": "phone_number"],
+        ["KEYCLOAK_IDENTITY_CLAIM": "email"], ["KEYCLOAK_IDENTITY_CLAIM": "name"], ["KEYCLOAK_IDENTITY_CLAIM": "sub"],
+        ["KEYCLOAK_IDENTITY_CLAIM": "locale"], ["KEYCLOAK_IDENTITY_CLAIM": "phone_number"],
         ["KEYCLOAK_IDENTITY_CLAIM": "trove.identity"]
     ])
     func invalidSettingsStopTheStart(environment: [String: String]) {

@@ -13,12 +13,21 @@ import SQLKit
 
 /// The acceptance of team invitations at sign-in.
 extension GroupService {
-    /// Direction embeddings, overrides and isolates and invisible spaces, which would let a name look like another.
-    /// Joiners and direction marks that names in some scripts need stay allowed.
-    private static let spoofingScalars: Set<Unicode.Scalar> = Set(
-        (0x202A...0x202E).compactMap(Unicode.Scalar.init) + (0x2066...0x2069).compactMap(Unicode.Scalar.init)
-            + [0x200B, 0xFEFF].compactMap(Unicode.Scalar.init)
-    )
+    /// Format characters that names in Persian, Arabic, Indic and Mongolian scripts need: the zero-width non-joiner and
+    /// joiner, the left-to-right, right-to-left and Arabic letter marks, and the Mongolian vowel separator.
+    private static let nameFormatScalars: Set<Unicode.Scalar> = ["\u{200C}", "\u{200D}", "\u{200E}", "\u{200F}", "\u{061C}", "\u{180E}"]
+
+    /// Whether a name is recorded: it has no control character or line or paragraph separator, and no format character
+    /// other than those names need, so no character reorders or hides part of it.
+    static func isRecordableName(_ name: String) -> Bool {
+        !name.unicodeScalars.contains { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .lineSeparator, .paragraphSeparator: true
+            case .format: !nameFormatScalars.contains(scalar)
+            default: false
+            }
+        }
+    }
 
     /// Accepts the team's invitations that are still pending after the team row lock.
     private static func accept(
@@ -103,11 +112,9 @@ extension GroupService {
                 let invitations = pending.filter { $0.group == group }.map(\.id)
                 accepted += try await Self.accept(invitations, in: group, for: context, on: transaction)
             }
-            // Only a verified email address, and a name without control characters or direction overrides, are recorded.
+            // Only a verified email address and a name that `isRecordableName` admits are recorded.
             let email = context.person.emailVerified ? TeamInvitationSettings.normalized(context.email, kind: .email) : nil
-            let name = context.person.displayName.flatMap { name in
-                name.unicodeScalars.contains { $0.properties.generalCategory == .control || Self.spoofingScalars.contains($0) } ? nil : name
-            }
+            let name = context.person.displayName.flatMap { Self.isRecordableName($0) ? $0 : nil }
             let person = ResearcherIdentityRepository.Person(displayName: name, identity: identity, email: email)
             try await ResearcherIdentityRepository.record(actor, as: person, kind: kind, on: transaction)
             return .init(kind: kind, identity: identity, accepted: accepted)
