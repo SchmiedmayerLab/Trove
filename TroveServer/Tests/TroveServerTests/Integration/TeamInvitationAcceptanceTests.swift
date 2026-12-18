@@ -222,13 +222,22 @@ struct TeamInvitationAcceptanceTests {
     func onlyVerifiedAddressesAndNamesWithoutControlCharactersAreRecorded() async throws {
         let accounts = try TeamInvitationSettings(identityClaim: "trove_identity", allowedDomains: ["stanford.edu"])
         try await TeamFixtures.withApp(teamInvitations: accounts) { app in
-            let unverified = TestApp.TokenPerson(claims: ["trove_identity": "jdoe"], emailVerified: false, name: "J\u{0000}Doe")
-            let jdoe = try await TeamFixtures.token("jdoe", email: "prof@stanford.edu", person: unverified)
-            #expect(try await Self.accept(token: jdoe, app: app).identity == "jdoe")
+            // A name in Persian keeps its zero-width non-joiner; a direction override or a control character drops the name.
+            let persian = "\u{0633}\u{0627}\u{0631}\u{0627} \u{0645}\u{062D}\u{0645}\u{062F}\u{06CC}\u{200C}\u{0646}\u{0698}\u{0627}\u{062F}"
+            let names = ["jdoe": "J\u{0000}Doe", "mallory": "Jane \u{202E}eoD", "sara": persian]
+            for (subject, name) in names {
+                let person = TestApp.TokenPerson(claims: ["trove_identity": subject], emailVerified: false, name: name)
+                let token = try await TeamFixtures.token(subject, email: "\(subject)@stanford.edu", person: person)
+                #expect(try await Self.accept(token: token, app: app).identity == subject)
+            }
             let sql = try #require(app.db as? any SQLDatabase)
-            let row = try #require(try await sql.raw("SELECT email, display_name FROM researcher_identities WHERE subject = 'jdoe'").first())
-            #expect(try row.decode(column: "email", as: String?.self) == nil)
-            #expect(try row.decode(column: "display_name", as: String?.self) == nil)
+            let rows = try await sql.raw("SELECT subject, email, display_name FROM researcher_identities").all()
+            let recorded = Dictionary(uniqueKeysWithValues: try rows.map {
+                (try $0.decode(column: "subject", as: String.self), try $0.decode(column: "display_name", as: String?.self))
+            })
+            #expect(recorded["jdoe"] == .some(nil) && recorded["mallory"] == .some(nil))
+            #expect(recorded["sara"] == .some(names["sara"]))
+            #expect(try rows.allSatisfy { try $0.decode(column: "email", as: String?.self) == nil })
         }
     }
 

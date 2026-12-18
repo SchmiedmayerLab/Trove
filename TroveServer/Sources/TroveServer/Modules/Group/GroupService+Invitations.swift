@@ -145,10 +145,9 @@ extension GroupService {
                 throw ServerError.notFound(resource: "Team invitation", identifier: invitationID.uuidString)
             }
             guard invitation.acceptedAt == nil else { throw ServerError.conflict("The invitation was accepted; remove the member instead") }
-            // A retry returns the original revocation; an expired invitation stays expired. The expiry is compared with
-            // the database clock, like the acceptance compares it.
-            guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
-            guard invitation.revokedAt == nil, try await invitation.state(at: TeamRows.currentTime(on: sql)) == .pending else {
+            // A retry returns the original revocation; an expired invitation stays expired. The state comes from the
+            // database clock, as for the acceptance.
+            guard invitation.revokedAt == nil, invitation.state == .pending else {
                 return invitation
             }
             let revoked = try await TeamInvitationRepository.revoke(invitation, by: administration.actor.actor, on: transaction)

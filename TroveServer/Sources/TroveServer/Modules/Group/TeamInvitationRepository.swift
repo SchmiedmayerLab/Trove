@@ -32,6 +32,13 @@ struct TeamInvitationRecord: Sendable {
     let acceptedAt: Date?
     /// The inviter as recorded at their last sign-in, if recorded.
     let inviter: ResearcherIdentityRepository.Person?
+    /// The database's time when the row was read.
+    let observedAt: Date
+
+    /// The state at the time the row was read.
+    var state: State {
+        state(at: observedAt)
+    }
 
     func state(at now: Date) -> State {
         if acceptedAt != nil {
@@ -58,13 +65,16 @@ enum TeamInvitationRepository {
         let expiresAt: Date
     }
 
-    private static let selection: SQLQueryString = """
-        SELECT i.id, i.group_id, i.identity_kind, i.identity, i.role, i.created_by_issuer, i.created_by_subject, i.created_at,
-            i.expires_at, i.revoked_at, i.accepted_at, p.display_name AS inviter_name, p.identity AS inviter_identity,
-            p.email AS inviter_email
+    /// The columns of an invitation with the database's time of the read, which decides its state.
+    private static func selection(_ sql: any SQLDatabase) -> SQLQueryString {
+        """
+        SELECT \(TeamRows.now(on: sql)) AS observed_at, i.id, i.group_id, i.identity_kind, i.identity, i.role,
+            i.created_by_issuer, i.created_by_subject, i.created_at, i.expires_at, i.revoked_at, i.accepted_at,
+            p.display_name AS inviter_name, p.identity AS inviter_identity, p.email AS inviter_email
         FROM team_invitations i
         LEFT JOIN researcher_identities p ON p.issuer = i.created_by_issuer AND p.subject = i.created_by_subject
         """
+    }
 
     /// The team's invitations before the cursor, newest first, with one more than `limit` to show whether another page
     /// follows. With `pendingAt`, only invitations pending at that time.
@@ -88,7 +98,7 @@ enum TeamInvitationRepository {
             ""
         }
         return try await sql.raw("""
-            \(selection) WHERE i.group_id = \(bind: group) \(pending) \(cursor)
+            \(selection(sql)) WHERE i.group_id = \(bind: group) \(pending) \(cursor)
             ORDER BY i.created_at DESC, i.id DESC LIMIT \(bind: limit + 1)
             """)
             .all()
@@ -97,7 +107,8 @@ enum TeamInvitationRepository {
 
     /// An invitation of the team without a lock.
     static func find(_ id: UUID, in group: UUID, on database: any Database) async throws -> TeamInvitationRecord? {
-        try await sqlDatabase(database).raw("\(selection) WHERE i.id = \(bind: id) AND i.group_id = \(bind: group)").first().map(record)
+        let sql = try sqlDatabase(database)
+        return try await sql.raw("\(selection(sql)) WHERE i.id = \(bind: id) AND i.group_id = \(bind: group)").first().map(record)
     }
 
     /// Locks an invitation of the team after the team row; nil when the team has no such invitation.
@@ -113,8 +124,9 @@ enum TeamInvitationRepository {
     static func pending(
         _ identity: String, kind: TeamInvitationSettings.Kind, in group: UUID, at now: Date, on transaction: any Database
     ) async throws -> TeamInvitationRecord? {
-        try await lockingDatabase(transaction).raw("""
-            \(selection) WHERE i.group_id = \(bind: group) AND i.identity_kind = \(bind: kind.rawValue) AND i.identity = \(bind: identity)
+        let sql = try lockingDatabase(transaction)
+        return try await sql.raw("""
+            \(selection(sql)) WHERE i.group_id = \(bind: group) AND i.identity_kind = \(bind: kind.rawValue) AND i.identity = \(bind: identity)
                 AND i.revoked_at IS NULL AND i.accepted_at IS NULL AND i.expires_at > \(bind: now)
             ORDER BY i.created_at, i.id LIMIT 1
             """)
@@ -122,15 +134,16 @@ enum TeamInvitationRepository {
             .map(record)
     }
 
-    /// The IDs and teams of up to 100 invitations for the identity that are pending at `now` and that another person
-    /// created, without locks.
+    /// The IDs and teams of up to 100 invitations for the identity that are pending by the database's clock and that
+    /// another person created, without locks.
     static func pendingForIdentity(
-        _ identity: String, kind: TeamInvitationSettings.Kind, excludingCreator creator: AuditActor, at now: Date, on database: any Database
+        _ identity: String, kind: TeamInvitationSettings.Kind, excludingCreator creator: AuditActor, on database: any Database
     ) async throws -> [(id: UUID, group: UUID)] {
-        try await sqlDatabase(database).raw("""
+        let sql = try sqlDatabase(database)
+        return try await sql.raw("""
             SELECT id, group_id FROM team_invitations
             WHERE identity_kind = \(bind: kind.rawValue) AND identity = \(bind: identity)
-                AND revoked_at IS NULL AND accepted_at IS NULL AND expires_at > \(bind: now)
+                AND revoked_at IS NULL AND accepted_at IS NULL AND expires_at > \(TeamRows.now(on: sql))
                 AND NOT (created_by_issuer = \(bind: creator.issuer) AND created_by_subject = \(bind: creator.subject))
             ORDER BY group_id, created_at, id LIMIT 100
             """)
@@ -219,7 +232,8 @@ enum TeamInvitationRepository {
             expiresAt: try row.decode(column: "expires_at", as: Date.self),
             revokedAt: try row.decode(column: "revoked_at", as: Date?.self),
             acceptedAt: try row.decode(column: "accepted_at", as: Date?.self),
-            inviter: inviter
+            inviter: inviter,
+            observedAt: try row.decode(column: "observed_at", as: Date.self)
         )
     }
 }

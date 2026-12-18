@@ -18,9 +18,8 @@ extension Controller {
             before: input.query.before,
             limit: input.query.limit ?? 50
         )
-        let now = Date()
         return .ok(.init(body: .json(.init(
-            items: page.invitations.map { .init($0, at: now) }, nextBefore: page.next?.uuidString
+            items: page.invitations.map(Components.Schemas.TeamInvitation.init), nextBefore: page.next?.uuidString
         ))))
     }
 
@@ -30,14 +29,14 @@ extension Controller {
         let invitation = try await groupService.createInvitation(
             groupID: groupID, identity: body.identity, role: .init(body.role), expiresAt: body.expiresAt
         )
-        return .created(.init(body: .json(.init(invitation, at: Date()))))
+        return .created(.init(body: .json(.init(invitation))))
     }
 
     func revokeTeamInvitation(_ input: Operations.RevokeTeamInvitation.Input) async throws -> Operations.RevokeTeamInvitation.Output {
         let invitation = try await groupService.revokeInvitation(
             groupID: try input.path.groupId.requireId(), invitationID: try input.path.invitationId.requireId()
         )
-        return .ok(.init(body: .json(.init(invitation, at: Date()))))
+        return .ok(.init(body: .json(.init(invitation))))
     }
 
     func listTeamInvitationCandidates(

@@ -100,8 +100,8 @@ extension Components.Schemas.TeamIdentityKind {
 
 
 extension Components.Schemas.TeamInvitation {
-    init(_ record: TeamInvitationRecord, at now: Date) {
-        let state: Components.Schemas.TeamInvitationState = switch record.state(at: now) {
+    init(_ record: TeamInvitationRecord) {
+        let state: Components.Schemas.TeamInvitationState = switch record.state {
         case .pending: .pending
         case .accepted: .accepted
         case .revoked: .revoked
