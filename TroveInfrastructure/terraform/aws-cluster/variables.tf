@@ -114,9 +114,9 @@ variable "identity_provider" {
     error_message = "The identity claim is a top-level claim name of letters, digits, underscores, colons and hyphens."
   }
 
-  # An account holder can often edit these standard claims of OpenID Connect at the provider, so none of them names an
-  # account; the server refuses the same claims for KEYCLOAK_IDENTITY_CLAIM. The standard claim preferred_username
-  # stays allowed.
+  # These standard claims of OpenID Connect describe the account holder's profile, which the account holder can often
+  # edit at the provider, so none of them names an account; the server refuses the same claims for
+  # KEYCLOAK_IDENTITY_CLAIM. The standard claim preferred_username is allowed.
   validation {
     condition = var.identity_provider == null || !contains([
       "email", "email_verified", "name", "given_name", "family_name", "middle_name", "nickname", "profile", "picture",
