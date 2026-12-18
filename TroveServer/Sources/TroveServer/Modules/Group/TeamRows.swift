@@ -76,6 +76,15 @@ enum TeamRows {
         sql.dialect.name == "sqlite" ? "((julianday('now') - 2440587.5) * 86400.0)" : "clock_timestamp()"
     }
 
+    /// Fails closed when a recheck on an effect's PostgreSQL transaction would read a snapshot older than the locks the
+    /// transaction holds. Reads outside a transaction and on SQLite need no check.
+    static func requireReadCommittedRecheck(on database: any Database) async throws {
+        guard database.inTransaction, let sql = database as? any SQLDatabase, sql.dialect.name != "sqlite" else {
+            return
+        }
+        try await requireReadCommitted(on: sql)
+    }
+
     /// Fails closed when a PostgreSQL transaction would read a snapshot older than the locks it holds.
     static func requireReadCommitted(on sql: any SQLDatabase) async throws {
         let row = try await sql.raw("SELECT current_setting('transaction_isolation') AS isolation").first()

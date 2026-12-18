@@ -197,7 +197,7 @@ struct TeamAuthorizationTests {
     }
 
     /// A recheck on an effect's transaction reads memberships at read committed, also when the database defaults to
-    /// repeatable read; a transaction at another level fails closed instead of reading an older snapshot.
+    /// repeatable read; a recheck on a transaction at another level fails closed instead of reading an older snapshot.
     @Test
     func rechecksReadCommittedMembershipsUnderARepeatableReadDefault() async throws {
         let token = TestApp.Token.researcher(groups: ["/Test Group/researcher", "/Test Group/audit-reader"])
@@ -211,16 +211,16 @@ struct TeamAuthorizationTests {
             #expect(try await Self.get("/studies/\(study)/audit-events", token, on: app).status == .ok)
 
             let actor = AuditActor(issuer: TestApp.researcherIssuer, subject: TeamFixtures.researcherSubject)
+            let authorization = app.grove[AuthorizationService.self]
             await #expect(throws: ServerError.self) {
                 try await app.db.transaction { transaction in
-                    _ = try await TeamAuthority.role(of: actor, in: group, on: transaction)
+                    try await authorization.requireTeamRole(.researcher, in: group, of: actor, on: transaction)
                 }
             }
-            let role = try await app.db.transaction { transaction in
+            try await app.db.transaction { transaction in
                 try await TeamRows.useReadCommitted(on: transaction)
-                return try await TeamAuthority.role(of: actor, in: group, on: transaction)
+                try await authorization.requireTeamRole(.researcher, in: group, of: actor, on: transaction)
             }
-            #expect(role == .researcher)
         }
     }
 }
