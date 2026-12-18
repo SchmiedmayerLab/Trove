@@ -603,3 +603,157 @@ run "initial_teams_refuse_other_spaces_in_names" {
 
   expect_failures = [var.initial_teams]
 }
+
+run "initial_teams_refuse_variation_selectors_in_names" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "preferred_username"
+      administrators    = ["admin1"]
+    }
+    initial_teams = [{ name = "\u2764\uFE0F Lab", administrators = ["jdoe"] }]
+  }
+
+  expect_failures = [var.initial_teams]
+}
+
+run "initial_teams_refuse_hangul_fillers_in_names" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "preferred_username"
+      administrators    = ["admin1"]
+    }
+    initial_teams = [{ name = "A\u3164B", administrators = ["jdoe"] }]
+  }
+
+  expect_failures = [var.initial_teams]
+}
+
+run "initial_teams_refuse_names_over_100_scalars" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "preferred_username"
+      administrators    = ["admin1"]
+    }
+    initial_teams = [{ name = join("", [for index in range(51) : "e\u0301\u0302"]), administrators = ["jdoe"] }]
+  }
+
+  expect_failures = [var.initial_teams]
+}
+
+run "initial_teams_refuse_more_than_50_teams" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "preferred_username"
+      administrators    = ["admin1"]
+    }
+    initial_teams = [for index in range(51) : { name = "Lab ${index}", administrators = ["jdoe"] }]
+  }
+
+  expect_failures = [var.initial_teams]
+}
+
+run "initial_teams_refuse_more_than_20_administrators" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "preferred_username"
+      administrators    = ["admin1"]
+    }
+    initial_teams = [{ name = "Lab", administrators = [for index in range(21) : "admin${index}"] }]
+  }
+
+  expect_failures = [var.initial_teams]
+}
+
+run "initial_teams_refuse_identities_over_255_characters" {
+  command = plan
+
+  variables {
+    identity_provider = {
+      alias             = "institution"
+      display_name      = "Example University"
+      issuer            = "https://idp.example.edu"
+      authorization_url = "https://idp.example.edu/authorize"
+      token_url         = "https://idp.example.edu/token"
+      jwks_url          = "https://idp.example.edu/jwks"
+      user_info_url     = "https://idp.example.edu/userinfo"
+      client_id         = "trove-example"
+      scopes            = ["openid", "email", "profile"]
+      identity_claim    = "preferred_username"
+      administrators    = ["admin1"]
+    }
+    initial_teams = [{ name = "Lab", administrators = [join("", [for index in range(256) : "a"])] }]
+  }
+
+  expect_failures = [var.initial_teams]
+}
+
+run "initial_teams_accept_the_bounds" {
+  command = plan
+
+  variables {
+    initial_teams = concat(
+      [{ name = join("", [for index in range(100) : "e\u0301"]), administrators = [for index in range(20) : "admin${index}@example.edu"] }],
+      [for index in range(49) : { name = "Lab ${index}", administrators = ["jane@example.edu"] }],
+    )
+  }
+
+  assert {
+    condition     = length(jsondecode(output.server_initial_teams)) == 50
+    error_message = "Fifty teams of names with 100 scalars after NFC and 20 administrators pass."
+  }
+}

@@ -51,7 +51,7 @@ variable "authorized_networks" {
 }
 
 variable "identity_provider" {
-  description = "OpenID Connect identity provider for researcher sign-in, as described in TroveInfrastructure/README.md under Identity Provider. Null keeps local accounts. The identity-provider module validates it."
+  description = "OpenID Connect identity provider for researcher sign-in, as described in TroveServer/README.md under Teams and Study Grants and in AWS.md under Initial Teams. Null keeps local accounts. The identity-provider module validates it."
   type = object({
     alias             = string
     display_name      = string

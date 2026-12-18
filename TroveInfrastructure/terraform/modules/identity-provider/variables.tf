@@ -96,14 +96,20 @@ variable "initial_teams" {
     error_message = "At most 50 initial teams are listed."
   }
 
-  # The server applies the same rules to team names and compares them in Unicode NFC.
+  # The rules of TeamSettings.name in the server, which checks the list again at start and decides. OpenTofu holds
+  # strings in Unicode NFC, and regexall(".") counts their scalars, as the server counts a name after NFC. The class
+  # refuses categories C and Z apart from the space, the slash, and the default ignorable code points outside C and Z:
+  # U+034F, the Hangul fillers, U+17B4 and U+17B5, the Mongolian variation selectors, the variation selectors and the
+  # tag block. A character that a newer Unicode version than OpenTofu's assigns or marks default ignorable can pass
+  # here and stop the server at start.
   validation {
     condition = alltrue([
       for team in var.initial_teams :
-      length(team.name) >= 1 && length(team.name) <= 100 && trimspace(team.name) == team.name && !strcontains(team.name, "  ") &&
-      can(regex("^(?:[^\\p{C}\\p{Z}/]| )+$", team.name))
+      length(regexall("(?s).", team.name)) >= 1 && length(regexall("(?s).", team.name)) <= 100 &&
+      trimspace(team.name) == team.name && !strcontains(team.name, "  ") &&
+      can(regex("^(?:[^\\p{C}\\p{Z}/\\x{034F}\\x{115F}\\x{1160}\\x{17B4}\\x{17B5}\\x{180B}-\\x{180F}\\x{3164}\\x{FE00}-\\x{FE0F}\\x{FFA0}\\x{E0000}-\\x{E0FFF}]| )+$", team.name))
     ])
-    error_message = "Each initial team name has 1 to 100 characters, single spaces, no surrounding spaces, no slash, and no control, format or other space characters."
+    error_message = "Each initial team name has 1 to 100 Unicode scalars, single spaces, no surrounding spaces, no slash, and no control, format, invisible or other space characters."
   }
 
   validation {
@@ -117,14 +123,16 @@ variable "initial_teams" {
       for team in var.initial_teams :
       length(team.administrators) >= 1 && length(team.administrators) <= 20 &&
       length(distinct([for identity in team.administrators : lower(identity)])) == length(team.administrators) &&
-      alltrue([for identity in team.administrators : can(regex("^[!-~]{1,254}$", identity))])
+      alltrue([for identity in team.administrators : can(regex("^[!-~]{1,255}$", identity))])
     ])
     error_message = "Each initial team lists 1 to 20 distinct administrators, each of printable ASCII characters without spaces."
   }
 
   validation {
     condition = var.identity_provider != null || alltrue([
-      for team in var.initial_teams : alltrue([for identity in team.administrators : can(regex("^[^@]{1,64}@[^@]+$", identity))])
+      for team in var.initial_teams : alltrue([
+        for identity in team.administrators : can(regex("^[^@]{1,64}@[^@]+$", identity)) && length(identity) <= 254
+      ])
     ])
     error_message = "Without an identity provider the administrators of initial teams are email addresses."
   }
