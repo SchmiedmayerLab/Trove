@@ -14,7 +14,7 @@ extension Environment {
     var isServing: Bool {
         let commands = [
             "migrate", "revert", CleanupArtifactsCommand.name, CreateSourceIdentityKeyringCommand.name, TaskObservationDrainCommand.name,
-            SeedTeamMembershipCommand.name
+            SeedTeamMembershipCommand.name, ProvisionInferenceCommand.name
         ]
         return !commands.contains(commandInput.arguments.first ?? "serve")
     }
@@ -29,5 +29,10 @@ extension Environment {
 
     var isDatabaseMigration: Bool {
         ["migrate", "revert"].contains(commandInput.arguments.first ?? "serve")
+    }
+
+    /// The operator commands that run with the schema owner's login instead of the restricted runtime login.
+    var usesSchemaOwnerLogin: Bool {
+        isDatabaseMigration || commandInput.arguments.first == ProvisionInferenceCommand.name
     }
 }
