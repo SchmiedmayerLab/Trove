@@ -598,18 +598,23 @@ class Check:
         def claim_disappears():
             # A later sign-in without the claim keeps the account and its link and empties its username; the next sign-in
             # with the claim sets the username again.
+            def links(account):
+                return [(link["identityProvider"], link["userId"]) for link in self.admin(f"users/{account['id']}/federated-identity")]
             account = self.account(RENAMED.lower())
-            identity = (account["id"], self.admin(f"users/{account['id']}/federated-identity"))
+            identity = (account["id"], links(account))
             details = []
             for account_name in (None, RENAMED):
                 self.rename_upstream(RESEARCHER, account_name)
                 claims = self.provider_sign_in(RESEARCHER)
                 account = self.admin(f"users/{identity[0]}")
-                links = self.admin(f"users/{account['id']}/federated-identity")
                 expected = "" if account_name is None else account_name.lower()
-                details.append({"username": account["username"], "claim": claims.get("preferred_username"), "links": len(links)})
-                if not ((account["id"], links) == identity and account["username"] == expected
+                details.append({"username": account["username"], "claim": claims.get("preferred_username"), "links": links(account)})
+                if not ((account["id"], links(account)) == identity and len(identity[1]) == 1 and account["username"] == expected
                         and claims.get("preferred_username") == expected):
+                    if account_name is None:
+                        # Restore the name for the later checks.
+                        self.rename_upstream(RESEARCHER, RENAMED)
+                        self.provider_sign_in(RESEARCHER)
                     return False, json.dumps(details)
             return True, ""
         self.attempt("a later sign-in without the identity claim keeps the account with an empty username, and the next "
