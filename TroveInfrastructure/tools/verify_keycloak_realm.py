@@ -18,6 +18,7 @@ import html
 import html.parser
 import http.cookiejar
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -36,7 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REALM = ROOT / "infrastructure/base/keycloak/realm/00-realm.json"
 SETTINGS = ROOT / "terraform/aws-cluster/tests/identity-provider-settings.json"
 # The administrator of both Keycloak containers. Its password and the client secret are generated for each run
-# and never written to a file of this machine or printed.
+# and never written to a file of this machine, passed as a command argument or printed.
 ADMIN_USER = "fixture-admin"
 WEB_URL = "http://localhost:5173"
 WEB_REDIRECT = WEB_URL + "/callback"
@@ -179,32 +180,35 @@ class Check:
         self.upstream = f"http://localhost:{upstream_port}"
         self.settings, self.provider = provider_settings(self.upstream, f"http://{self.name}-upstream:8080")
         self.ports = {"trove": trove_port, "upstream": upstream_port}
-        self.admin_password, self.client_secret = secrets.token_urlsafe(24), secrets.token_urlsafe(32)
+        self.admin_login, self.broker_login = secrets.token_urlsafe(24), secrets.token_urlsafe(32)
 
     def redact(self, text):
         """Text without the generated administrator password and client secret."""
-        for secret in (self.admin_password, self.client_secret):
-            text = text.replace(secret, "[redacted]")
+        for value in (self.admin_login, self.broker_login):
+            text = text.replace(value, "[redacted]")
         return text
 
     def record(self, name, passed, detail=""):
         self.results.append((name, passed))
         print(("PASS " if passed else "FAIL ") + name + (f": {self.redact(detail)}" if detail and not passed else ""), flush=True)
 
-    def docker(self, *args, timeout=120, check=True, stdin=None):
-        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, check=check, input=stdin)
+    def docker(self, *args, timeout=120, check=True, stdin=None, environment=None):
+        """Run docker; values in `environment` reach it through its process environment, never its arguments."""
+        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, check=check, input=stdin,
+                              env={**os.environ, **environment} if environment else None)
 
     def start(self, role, port, *arguments, environment=(), mounts=()):
         name = f"{self.name}-{role}"
         # Recorded first, so that cleanup removes a container whose start failed or timed out.
         self.containers.append(name)
         options = ["run", "--detach", "--name", name, "--network", self.name, "--publish", f"127.0.0.1:{port}:8080",
-                   "--env", f"KC_BOOTSTRAP_ADMIN_USERNAME={ADMIN_USER}", "--env", f"KC_BOOTSTRAP_ADMIN_PASSWORD={self.admin_password}"]
+                   "--env", f"KC_BOOTSTRAP_ADMIN_USERNAME={ADMIN_USER}", "--env", "KC_BOOTSTRAP_ADMIN_PASSWORD"]
         for item in environment:
             options += ["--env", item]
         for source, target in mounts:
             options += ["--mount", f"type=bind,source={source},target={target},readonly"]
-        self.docker(*options, self.keycloak, "start-dev", *arguments, timeout=600)
+        self.docker(*options, self.keycloak, "start-dev", *arguments, timeout=600,
+                    environment={"KC_BOOTSTRAP_ADMIN_PASSWORD": self.admin_login})
 
     def wait(self, url, container):
         deadline = time.monotonic() + 240
@@ -235,10 +239,10 @@ class Check:
         self.wait(self.trove + "/realms/master", f"{self.name}-trove")
         # The vault file is written over standard input, readable only by Keycloak's user.
         self.docker("exec", "-i", f"{self.name}-trove", "bash", "-c",
-                    f"umask 077 && cat > {VAULT_DIR}/{VAULT_FILE}", stdin=self.client_secret)
+                    f"umask 077 && cat > {VAULT_DIR}/{VAULT_FILE}", stdin=self.broker_login)
         upstream = {"base": self.upstream, "realm": "upstream"}
         client, = self.admin(f"clients?clientId={urllib.parse.quote(self.provider['config']['clientId'])}", **upstream)
-        self.admin(f"clients/{client['id']}", "PUT", {**client, "secret": self.client_secret}, **upstream)
+        self.admin(f"clients/{client['id']}", "PUT", {**client, "secret": self.broker_login}, **upstream)
         for name in UPSTREAM_USERS:
             user, = self.admin(f"users?username={urllib.parse.quote(name)}&exact=true", **upstream)
             self.admin(f"users/{user['id']}/reset-password", "PUT",
@@ -246,15 +250,16 @@ class Check:
 
     def import_realm(self, with_provider):
         environment = {"KEYCLOAK_URL": f"http://{self.name}-trove:8080/auth", "KEYCLOAK_USER": ADMIN_USER,
-                       "KEYCLOAK_PASSWORD": self.admin_password, "KEYCLOAK_AVAILABILITYCHECK_ENABLED": "true",
+                       "KEYCLOAK_PASSWORD": self.admin_login, "KEYCLOAK_AVAILABILITYCHECK_ENABLED": "true",
                        "KEYCLOAK_AVAILABILITYCHECK_TIMEOUT": "120s", "IMPORT_FILES_LOCATIONS": "/config/*",
                        "IMPORT_VAR_SUBSTITUTION_ENABLED": "true", "SERVER_CLIENT_SECRET": "fixture-server-secret",
                        "WEB_URL": WEB_URL, **(self.settings if with_provider else {})}
         options = ["run", "--rm", "--name", f"{self.name}-import", "--network", self.name,
                    "--mount", f"type=bind,source={REALM},target=/config/00-realm.json,readonly"]
         for key, value in environment.items():
-            options += ["--env", f"{key}={value}"]
-        result = self.docker(*options, self.config_cli, timeout=600, check=False)
+            options += ["--env", key if key == "KEYCLOAK_PASSWORD" else f"{key}={value}"]
+        result = self.docker(*options, self.config_cli, timeout=600, check=False,
+                             environment={"KEYCLOAK_PASSWORD": environment["KEYCLOAK_PASSWORD"]})
         self.imports.append(result.stdout + result.stderr)
         if result.returncode:
             print(self.redact(result.stdout[-4000:] + result.stderr[-4000:]), file=sys.stderr)
@@ -263,7 +268,7 @@ class Check:
     def admin(self, path, method="GET", body=None, base=None, realm="trove"):
         base = base or self.trove
         data = urllib.parse.urlencode({"grant_type": "password", "client_id": "admin-cli",
-                                       "username": ADMIN_USER, "password": self.admin_password}).encode()
+                                       "username": ADMIN_USER, "password": self.admin_login}).encode()
         with urllib.request.urlopen(f"{base}/realms/master/protocol/openid-connect/token", data, timeout=30) as response:
             token = json.load(response)["access_token"]
         request = urllib.request.Request(f"{base}/admin/realms/{realm}/{path}", method=method,
@@ -292,7 +297,7 @@ class Check:
     def first_page(self, client, redirect):
         return Browser().follow(self.authorization(client, redirect)[0])
 
-    def sign_in(self, browser, client, redirect, username, password, at=None, **parameters):
+    def sign_in(self, browser, client, redirect, username, login, at=None, **parameters):
         """Sign in with the password form that the authorization request leads to; return the tokens.
 
         With `at`, the authorization request must lead to a page or redirect that starts with it.
@@ -305,7 +310,7 @@ class Check:
             action = Page(page).forms.get("kc-form-login")
             if not action:
                 raise RuntimeError(f"No password form at {url}")
-            data = urllib.parse.urlencode({"username": username, "password": password, "credentialId": ""}).encode()
+            data = urllib.parse.urlencode({"username": username, "password": login, "credentialId": ""}).encode()
             url, page = browser.follow(action.replace("&amp;", "&"), data, until=redirect)
         if not url.startswith(redirect):
             raise RuntimeError(f"No authorization code: {url.split('?')[0]} {visible_text(page)[:500]}")
@@ -324,7 +329,7 @@ class Check:
             passed, detail = False, f"{type(error).__name__}: {error}"
         self.record(name, passed, detail)
 
-    def password_form(self, client, redirect):
+    def login_form(self, client, redirect):
         url, page = self.first_page(client, redirect)
         return "kc-form-login" in Page(page).forms and url.startswith(self.trove), url
 
@@ -336,7 +341,7 @@ class Check:
         self.attempt("the realm has no identity provider", lambda: (self.admin("identity-provider/instances") == [], ""))
         for client, redirect in RESEARCHER_CLIENTS.items():
             self.attempt(f"{client} shows the password form without an identity provider",
-                         lambda client=client, redirect=redirect: self.password_form(client, redirect))
+                         lambda client=client, redirect=redirect: self.login_form(client, redirect))
 
         self.record("import with an identity provider", self.import_realm(True))
         self.record("import with an identity provider again", self.import_realm(True))
@@ -391,12 +396,12 @@ class Check:
         # The dashboard continues the password session and then signs it out to sign in through the identity provider.
         dashboard = {}
 
-        def password_session_enters_the_dashboard():
+        def local_session_enters_the_dashboard():
             dashboard.update(self.sign_in(session, "trove-web", WEB_REDIRECT, "", "", at=WEB_REDIRECT))
             claims = token_claims(dashboard["access_token"])
             return "identity_provider" not in claims, str(claims.get("identity_provider"))
         self.attempt("the dashboard continues a password session without the identity_provider claim",
-                     password_session_enters_the_dashboard)
+                     local_session_enters_the_dashboard)
 
         def signed_out_session_signs_in_through_the_provider():
             data = urllib.parse.urlencode({"client_id": "trove-web", "id_token_hint": dashboard["id_token"],
@@ -426,10 +431,10 @@ class Check:
         self.attempt("the import removes the identity provider", lambda: (self.admin("identity-provider/instances") == [], ""))
         for client, redirect in RESEARCHER_CLIENTS.items():
             self.attempt(f"{client} shows the password form again",
-                         lambda client=client, redirect=redirect: self.password_form(client, redirect))
+                         lambda client=client, redirect=redirect: self.login_form(client, redirect))
 
         logs = self.docker("logs", f"{self.name}-trove", check=False)
-        exposed = any(self.client_secret in text for text in [logs.stdout, logs.stderr, *self.imports])
+        exposed = any(self.broker_login in text for text in [logs.stdout, logs.stderr, *self.imports])
         self.record("the client secret appears in no Keycloak or import log", not exposed)
 
         failed = [name for name, passed in self.results if not passed]
