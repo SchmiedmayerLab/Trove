@@ -18,9 +18,10 @@ BEGIN
         RAISE EXCEPTION 'The authoritative database requires operator-installed TimescaleDB';
     END IF;
     -- The Compose stack leaves task observation finalization disabled.
-    IF (SELECT count(*) FROM _fluent_migrations) <> 40
+    IF (SELECT count(*) FROM _fluent_migrations) <> 43
        OR (SELECT count(DISTINCT name) FROM _fluent_migrations WHERE name IN (
-        'TroveServer.CreateGroups', 'TroveServer.CreateStudy', 'TroveServer.CreateComponents',
+        'TroveServer.CreateGroups', 'TroveServer.CreateTeamMemberships', 'TroveServer.CreateResearcherIdentities',
+        'TroveServer.CreateStudy', 'TroveServer.CreateStudyGrants', 'TroveServer.CreateComponents',
         'TroveServer.CreateComponentSchedules', 'TroveServer.CreateStoredArtifacts',
         'TroveServer.CreatePublishedStudies', 'TroveServer.CreateParticipants', 'TroveServer.CreateSourceBindings',
         'TroveServer.CreateNotificationDevices',
@@ -40,7 +41,7 @@ BEGIN
         'TroveServer.CreateInferenceDefaultEligibility',
         'TroveServer.CreateInferenceCredentialCommands', 'TroveServer.CreateHostedAuthoringAttempts',
         'TroveServer.CreateIntegrationCredentials', 'TroveServer.CreateTaskObservationDerivations'
-    )) <> 40 THEN
+    )) <> 43 THEN
 
         RAISE EXCEPTION 'The database schema is incomplete';
     END IF;

@@ -28,6 +28,8 @@ struct CreateStudy: AsyncMigration {
                 .required,
                 .references("groups", "id", onDelete: .cascade)
             )
+            // The target of the composite reference from study grants.
+            .unique(on: "id", "group_id")
             .timestamps()
             .create()
     }

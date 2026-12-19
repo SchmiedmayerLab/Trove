@@ -31,7 +31,10 @@ enum TestDatabase {
     static var expectedMigrationNames: [String] {
         [
             CreateGroups().name,
+            CreateTeamMemberships().name,
+            CreateResearcherIdentities().name,
             CreateStudy().name,
+            CreateStudyGrants().name,
             CreateStudyDelegations().name,
             CreateAuthoringJobs().name,
             CreateComponents().name,

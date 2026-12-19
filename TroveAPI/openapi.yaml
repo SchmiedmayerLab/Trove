@@ -5341,6 +5341,8 @@ components:
         - authoring.job.completed
         - authoring.job.cancelled
         - authoring.job.disclosure
+        - study.access.granted
+        - study.access.revoked
     AccountAttribute:
       type: string
       enum: [biologicalSex, bloodType, dateOfBirth, fitzpatrickSkinType, wheelchairUse]

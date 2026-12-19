@@ -69,10 +69,11 @@ enum DatabaseRuntimePrivileges {
                         'recording_transfers', 'recording_transfer_attempts', 'recording_transfer_receipts', 'clinical_recording_attachments',
                         'provider_global_scopes', 'provider_query_coverage', 'provider_conversion_instants',
                         'collection_omissions', 'collection_omission_reasons', 'collection_omission_targets',
-                        'account_attribute_observations', 'account_attribute_disclosures', 'account_attribute_policy')
+                        'account_attribute_observations', 'account_attribute_disclosures', 'account_attribute_policy',
+                        'team_memberships', 'team_invitations', 'researcher_identities', 'study_grants')
             )
             SELECT
-                (SELECT count(*) FROM protected_relations) = 48
+                (SELECT count(*) FROM protected_relations) = 52
                 AND current_user = session_user
                 AND EXISTS (
                     SELECT 1 FROM pg_catalog.pg_trigger t
@@ -119,15 +120,21 @@ enum DatabaseRuntimePrivileges {
                     WHERE pg_catalog.has_table_privilege(r.oid, p.oid,
                         CASE WHEN p.relname IN ('_fluent_migrations', 'task_outcome_claims')
                             THEN 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN'
+                            -- The serving role may delete people recorded at sign-in.
+                            WHEN p.relname = 'researcher_identities' AND NOT cleanup
+                            THEN 'UPDATE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN,'
+                                || 'SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,DELETE WITH GRANT OPTION'
                             ELSE 'UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION' END)
                         OR pg_catalog.has_any_column_privilege(r.oid, p.oid,
                             CASE WHEN p.relname IN ('_fluent_migrations', 'task_outcome_claims') THEN 'SELECT,INSERT,UPDATE,REFERENCES'
                                 WHEN p.relname IN ('enrollments', 'source_bindings', 'source_installations', 'study_delegations',
-                                    'questionnaire_language_approvals', 'task_occurrences', 'authoring_jobs', 'task_observation_derivations')
+                                    'questionnaire_language_approvals', 'task_occurrences', 'authoring_jobs', 'task_observation_derivations',
+                                    'team_memberships', 'team_invitations', 'researcher_identities', 'study_grants')
                                 THEN 'REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION'
                                 ELSE 'UPDATE,REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION' END)
                         OR (p.relname IN ('enrollments', 'source_bindings', 'source_installations', 'study_delegations',
-                            'questionnaire_language_approvals', 'task_occurrences', 'task_observation_derivations') AND EXISTS (
+                            'questionnaire_language_approvals', 'task_occurrences', 'task_observation_derivations',
+                            'team_memberships', 'team_invitations', 'researcher_identities', 'study_grants') AND EXISTS (
                             SELECT 1 FROM pg_catalog.pg_attribute column_info
                             WHERE column_info.attrelid = p.oid AND column_info.attnum > 0 AND NOT column_info.attisdropped
                                 AND column_info.attname <> ALL (CASE p.relname
@@ -140,6 +147,15 @@ enum DatabaseRuntimePrivileges {
                                     THEN ARRAY['source_id']::name[]
                                     WHEN 'questionnaire_language_approvals'
                                     THEN ARRAY['revoked_at', 'revoked_by_issuer', 'revoked_by_subject']::name[]
+                                    WHEN 'study_grants'
+                                    THEN ARRAY['revoked_at', 'revoked_by_issuer', 'revoked_by_subject']::name[]
+                                    WHEN 'team_memberships'
+                                    THEN ARRAY['role', 'updated_at', 'removed_at', 'removed_by_issuer', 'removed_by_subject']::name[]
+                                    WHEN 'team_invitations'
+                                    THEN ARRAY['revoked_at', 'revoked_by_issuer', 'revoked_by_subject',
+                                        'accepted_at', 'accepted_issuer', 'accepted_subject', 'membership_id']::name[]
+                                    WHEN 'researcher_identities'
+                                    THEN ARRAY['identity_kind', 'identity', 'email', 'display_name', 'last_seen_at']::name[]
                                     ELSE ARRAY['revoked_at']::name[] END)
                                 AND pg_catalog.has_column_privilege(r.oid, p.oid, column_info.attnum, 'UPDATE')
                         ))
@@ -149,10 +165,26 @@ enum DatabaseRuntimePrivileges {
                 )
                 AND (cleanup OR NOT EXISTS (
                     SELECT 1 FROM protected_relations p
-                    WHERE p.relname IN ('collection_omissions', 'collection_omission_reasons', 'collection_omission_targets')
+                    WHERE p.relname IN ('collection_omissions', 'collection_omission_reasons', 'collection_omission_targets',
+                            'team_memberships', 'team_invitations', 'researcher_identities', 'study_grants')
                         AND (NOT pg_catalog.has_table_privilege(current_user, p.oid, 'SELECT')
                             OR NOT pg_catalog.has_table_privilege(current_user, p.oid, 'INSERT'))
                 ))
+                -- Removals, revocations and acceptances stay final only while each BEFORE UPDATE row guard is enabled.
+                AND (
+                    SELECT count(*) FROM protected_relations p
+                    JOIN pg_catalog.pg_trigger t ON t.tgrelid = p.oid
+                    WHERE p.relname IN ('team_memberships', 'team_invitations', 'study_grants')
+                        AND t.tgname = p.relname || '_update_guard'
+                        AND t.tgfoid = pg_catalog.to_regprocedure('public.trove_guard_' || p.relname || '_update()')
+                        AND t.tgenabled IN ('O', 'A') AND NOT t.tgisinternal
+                        AND t.tgtype = 19 AND t.tgqual IS NULL AND t.tgattr::text = '' AND t.tgnargs = 0
+                ) = 3
+                AND NOT EXISTS (
+                    SELECT 1 FROM (VALUES ('team_memberships'), ('team_invitations'), ('study_grants')) guarded(relname)
+                    WHERE pg_catalog.has_function_privilege(
+                        current_user, pg_catalog.to_regprocedure('public.trove_guard_' || guarded.relname || '_update()'), 'EXECUTE')
+                )
                 AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_check_omission_admission_order()', 'EXECUTE')
                 AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_check_account_attribute_disclosure()', 'EXECUTE')
                 AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_guard_disclosed_observation_id()', 'EXECUTE')

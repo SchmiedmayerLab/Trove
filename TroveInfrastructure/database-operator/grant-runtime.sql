@@ -125,7 +125,8 @@ WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
         'inference_credential_versions', 'inference_credential_commands', 'inference_route_registrations',
         'inference_connection_check_attempts', 'hosted_authoring_attempts', 'hosted_authoring_allowance_limits',
         'inference_platform_default', 'inference_platform_default_eligibility', 'integration_credentials',
-        'integration_credential_versions', 'integration_credential_assignments'))
+        'integration_credential_versions', 'integration_credential_assignments',
+        'team_memberships', 'team_invitations', 'researcher_identities', 'study_grants'))
     AND EXISTS (
         SELECT 1 FROM pg_catalog.aclexplode(a.attacl) acl
         WHERE acl.grantee = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = :'runtime_name')
@@ -153,6 +154,9 @@ FROM PUBLIC, :"runtime_name";
 \endif
 
 REVOKE ALL ON public.authoring_jobs FROM PUBLIC;
+REVOKE ALL ON public.team_memberships, public.team_invitations, public.researcher_identities, public.study_grants FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.trove_guard_team_memberships_update(), public.trove_guard_team_invitations_update(),
+    public.trove_guard_study_grants_update() FROM PUBLIC, :"runtime_name";
 REVOKE ALL (id, study_id, owner_key, request_id, base_revision, format, source_digest, source_bytes,
     work_until, status, passages, candidate, applied_revision, attempt, lease_until)
     ON public.authoring_jobs FROM PUBLIC, :"runtime_name";
@@ -238,6 +242,15 @@ GRANT SELECT, INSERT ON public.authoring_jobs TO :"runtime_name";
 GRANT UPDATE (status, source_bytes, passages, candidate, applied_revision, attempt, lease_until) ON public.authoring_jobs TO :"runtime_name";
 GRANT SELECT, INSERT ON public.study_delegations, public.study_publication_candidates TO :"runtime_name";
 GRANT UPDATE (revoked_at) ON public.study_delegations TO :"runtime_name";
+-- Team memberships, invitations and study grants are never deleted. Changes update the named columns only.
+GRANT SELECT, INSERT ON public.team_memberships, public.team_invitations, public.study_grants TO :"runtime_name";
+GRANT UPDATE (role, updated_at, removed_at, removed_by_issuer, removed_by_subject) ON public.team_memberships TO :"runtime_name";
+GRANT UPDATE (revoked_at, revoked_by_issuer, revoked_by_subject, accepted_at, accepted_issuer, accepted_subject, membership_id)
+    ON public.team_invitations TO :"runtime_name";
+GRANT UPDATE (revoked_at, revoked_by_issuer, revoked_by_subject) ON public.study_grants TO :"runtime_name";
+-- People recorded at sign-in are refreshed at each sign-in. The runtime may delete their rows.
+GRANT SELECT, INSERT, DELETE ON public.researcher_identities TO :"runtime_name";
+GRANT UPDATE (identity_kind, identity, email, display_name, last_seen_at) ON public.researcher_identities TO :"runtime_name";
 GRANT SELECT, INSERT ON public.source_bindings TO :"runtime_name";
 GRANT SELECT, INSERT ON public.source_installations TO :"runtime_name";
 GRANT UPDATE (revoked_at) ON public.source_installations TO :"runtime_name";
