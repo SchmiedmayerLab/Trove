@@ -1259,6 +1259,12 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(peers["allow-server-to-credential-vault"], [json.loads(values["secrets_manager_peers"])])
         self.assertEqual(peers["allow-database-operator-to-credential-vault"],
                          [json.loads(values["storage_endpoint_peers"]), json.loads(values["secrets_manager_peers"])])
+        # Everything the operator Job uses exists before the hook runs.
+        job_wave = int(named(apps, "Job", "trove-database-operator")["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"])
+        for kind, name in sorted(component) + [("ServiceAccount", "trove-database-operator")]:
+            with self.subTest(kind=kind, name=name):
+                wave = int(named(apps, kind, name)["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"])
+                self.assertLess(wave, job_wave)
 
     def test_aws_identity_provider_renders_only_with_its_site_values(self):
         component = {("ConfigMap", "keycloak-identity-provider"), ("ExternalSecret", "keycloak-identity-provider-secret"),
