@@ -37,7 +37,7 @@ extension InferenceConnectionFirstUseHTTPTests {
             routeRevision: "approved-revision",
             evidenceSHA256: evidence,
             validUntil: Date().addingTimeInterval(300),
-            allowedPrincipals: [.init(issuer: TestApp.issuer, subject: "researcher-test-user")]
+            allowedPrincipals: [.init(issuer: TestApp.researcherIssuer, subject: "researcher-test-user")]
         )
         let rotation = AuthRouteRequest(
             .POST,

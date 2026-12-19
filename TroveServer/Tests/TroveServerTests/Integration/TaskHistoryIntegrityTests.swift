@@ -12,7 +12,7 @@ import Vapor
 
 struct TaskHistoryIntegrityTests {
     private static let researcher = AuthContext(
-        issuer: TestApp.issuer,
+        issuer: TestApp.researcherIssuer,
         subject: "researcher-test-user",
         email: "test@example.test",
         roles: [TestApp.researcherRole],

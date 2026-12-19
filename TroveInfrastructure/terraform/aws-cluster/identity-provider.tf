@@ -6,9 +6,10 @@
 # SPDX-License-Identifier: MIT
 #
 
-# Realm settings for sign-in through var.identity_provider. The realm import
-# reads them from its environment (infrastructure/components/identity-provider);
-# without an identity provider the realm keeps its local accounts.
+# Settings of the researcher realm trove-researchers for sign-in through
+# var.identity_provider. The realm import reads them from its environment
+# (infrastructure/components/identity-provider); without an identity provider
+# the researcher realm keeps its local accounts.
 
 locals {
   identity_provider = var.identity_provider
@@ -17,8 +18,9 @@ locals {
   researcher_sign_in_flow = "trove-researcher-sign-in"
   first_sign_in_flow      = "trove-identity-provider-first-sign-in"
   platform_admin_role     = "trove-platform-admin"
-  # Keycloak reads the client secret from the file trove_<key> of its vault
-  # (infrastructure/components/identity-provider), never from the import.
+  # Keycloak reads the client secret from the file trove-researchers_<key> of
+  # its vault (infrastructure/components/identity-provider), never from the
+  # import.
   client_secret_vault_key = "identity-provider-client-secret"
 
   # The mapper grants the platform administrator role to the listed identities,
@@ -69,10 +71,10 @@ locals {
       }
     }])
     IDENTITY_PROVIDER_MAPPERS = jsonencode(local.identity_provider_mappers)
-    # Researcher clients redirect to the identity provider; an existing
-    # session continues. A first sign-in creates the user only if no account
-    # has the same username or email address; it does not link to an existing
-    # account, and the realm disables the account-linking action.
+    # The researcher realm's browser flow redirects to the identity provider; an
+    # existing session continues. A first sign-in creates the user only if no
+    # account has the same username or email address; it does not link to an
+    # existing account, and the realm disables the account-linking action.
     AUTHENTICATION_FLOWS = jsonencode([
       {
         alias       = local.researcher_sign_in_flow
@@ -98,7 +100,7 @@ locals {
     ])
     AUTHENTICATOR_CONFIG    = jsonencode([{ alias = local.researcher_sign_in_flow, config = { defaultProvider = local.identity_provider.alias } }])
     RESEARCHER_SIGN_IN_FLOW = local.researcher_sign_in_flow
-    # Tokens of the participant app carry only the participant role.
-    PARTICIPANT_APP_FULL_SCOPE = "false"
+    # Accounts of the provider have no password, and no action lets them set one.
+    RESEARCHER_UPDATE_PASSWORD = "false"
   } : {}
 }

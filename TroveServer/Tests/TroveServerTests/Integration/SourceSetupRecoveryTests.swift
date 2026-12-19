@@ -24,7 +24,8 @@ struct SourceSetupRecoveryTests {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: directory) }
             let url = directory.appendingPathComponent("journal.sqlite")
-            let scope = try EventDeliveryJournal.Scope(backend: Servers.Server1.url().absoluteString, issuer: TestApp.issuer, subject: "setup-owner")
+            let backend = try Servers.Server1.url().absoluteString
+            let scope = try EventDeliveryJournal.Scope(backend: backend, issuer: TestApp.participantIssuer, subject: "setup-owner")
             let journal = try EventDeliveryJournal(url: url, scope: scope, mode: .createNew)
             let pending = try await journal.createSource(localID: UUID(), queryDefinition: Data("heart-rate-v1".utf8))
             let transport = ReceiverClientTransport(application: app, token: token, loseRegistrationResponse: true)

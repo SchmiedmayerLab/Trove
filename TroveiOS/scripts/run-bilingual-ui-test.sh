@@ -56,7 +56,7 @@ cleanup() {
 trap cleanup EXIT
 
 password="$(jq --exit-status --raw-output '.users[] | select(.username == "alice@example.com") | .credentials[] | select(.type == "password") | .value' \
-    TroveInfrastructure/docker/keycloak/realm.json)"
+    TroveInfrastructure/docker/keycloak/participant-realm.json)"
 bash TroveiOS/scripts/start-ui-test-stack.sh
 KEYCLOAK_DEV_PASSWORD="$password" bash TroveiOS/scripts/seed-ui-test.sh
 

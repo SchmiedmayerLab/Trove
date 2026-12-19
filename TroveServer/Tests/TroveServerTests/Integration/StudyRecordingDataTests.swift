@@ -93,7 +93,7 @@ extension StudyRecordingDataTests {
 
     private static func page(_ studyID: UUID, app: Application) async throws -> Components.Schemas.StudyDataPage {
         let reader = AuthContext(
-            issuer: TestApp.issuer,
+            issuer: TestApp.researcherIssuer,
             subject: "researcher-test-user",
             email: "test@example.com",
             roles: [TestApp.researcherRole],

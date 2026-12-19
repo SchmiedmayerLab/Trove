@@ -42,12 +42,16 @@ export const documentationPort = z.coerce
   .max(65535)
   .parse(process.env.TROVE_DOCUMENTATION_API_PORT ?? 8080);
 const api = `http://127.0.0.1:${documentationPort}/api/v0`;
-const tokenURL =
-  "http://localhost:8180/realms/trove/protocol/openid-connect/token";
-const tokenFor = async (username: string): Promise<string> => {
+// Researchers and participants sign in to separate realms.
+const tokenURL = (realm: "trove-researchers" | "trove") =>
+  `http://localhost:8180/realms/${realm}/protocol/openid-connect/token`;
+const tokenFor = async (
+  username: string,
+  realm: "trove-researchers" | "trove",
+): Promise<string> => {
   const password = process.env.KEYCLOAK_DEV_PASSWORD;
   if (!password) throw new Error("KEYCLOAK_DEV_PASSWORD is required");
-  const response = await fetch(tokenURL, {
+  const response = await fetch(tokenURL(realm), {
     method: "POST",
     redirect: "error",
     body: new URLSearchParams({
@@ -93,7 +97,7 @@ export const seedDocumentationStudy = async () => {
       "Set TROVE_DOCUMENTATION_FIXTURE=disposable only for a fresh local screenshot stack",
     );
   }
-  const researcher = await tokenFor("leland@example.com");
+  const researcher = await tokenFor("leland@example.com", "trove-researchers");
   const groups = await request(researcher, "/groups", z.array(zGroupResponse));
   const group = groups.find((item) => item.name === "Schmiedmayer Lab");
   if (!group) throw new Error("The development realm group is missing");
@@ -104,7 +108,7 @@ export const seedDocumentationStudy = async () => {
   );
   if (studies.length !== 0)
     throw new Error("Expected an empty disposable group; no data was changed");
-  const participant = await tokenFor("alice@example.com");
+  const participant = await tokenFor("alice@example.com", "trove");
   const profile: ParticipantProfileInput = {
     firstName: "Alice",
     lastName: "Participant",

@@ -29,7 +29,7 @@ struct PublicationApprovalRaceTests {
             if let database = revocation.database.withLock({ $0 }) {
                 for approval in try await QuestionnaireLanguageApproval.query(on: database).filter(\.$revokedAt == nil).all() {
                     approval.revokedAt = Date()
-                    approval.revokedByIssuer = TestApp.issuer
+                    approval.revokedByIssuer = TestApp.researcherIssuer
                     approval.revokedBySubject = "revoking-administrator"
                     try await approval.update(on: database)
                 }

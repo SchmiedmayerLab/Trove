@@ -237,7 +237,7 @@ extension AccountAttributeTests {
 
     static func accountAttributeReader(membership: String, dataReader: String) -> AuthContext {
         AuthContext(
-            issuer: TestApp.issuer,
+            issuer: TestApp.researcherIssuer,
             subject: "reader",
             email: "reader@example.test",
             roles: [TestApp.researcherRole],

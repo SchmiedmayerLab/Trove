@@ -50,10 +50,10 @@ enum StudyRevisionFixture {
     }
 
     static func publishSecondRevision(studyTitle: String) async throws {
-        var tokenRequest = URLRequest(url: try XCTUnwrap(URL(string: "http://127.0.0.1:8180/realms/trove/protocol/openid-connect/token")))
+        var tokenRequest = URLRequest(url: try XCTUnwrap(URL(string: "http://127.0.0.1:8180/realms/trove-researchers/protocol/openid-connect/token")))
         tokenRequest.httpMethod = "POST"
         tokenRequest.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        // Credentials belong to the disposable development realm, never a running study.
+        // Credentials belong to the disposable development researcher realm, never a running study.
         tokenRequest.httpBody = Data("grant_type=password&client_id=trove-dev-cli&username=leland%40example.com&password=password123".utf8)
         let token = try JSONDecoder().decode(Token.self, from: await send(tokenRequest, expectedStatus: 200)).accessToken
         let groups = try JSONDecoder().decode([Entry].self, from: await request("groups", token: token))

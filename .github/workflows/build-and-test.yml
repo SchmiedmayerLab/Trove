@@ -141,7 +141,8 @@ jobs:
               - "TroveAPI/**"
               - "TroveServer/**"
               - "scripts/native-line-coverage.py"
-              - "TroveInfrastructure/docker/keycloak/realm.json"
+              - "TroveInfrastructure/docker/keycloak/participant-realm.json"
+              - "TroveInfrastructure/docker/keycloak/researcher-realm.json"
               - "TroveInfrastructure/validator/manifest.json"
               - ".github/workflows/build-and-test.yml"
             infrastructure:
@@ -316,7 +317,7 @@ jobs:
           python3 scripts/check-cli.py "$(swift build --package-path TroveAPI --show-bin-path)/trove" --stack --without-validator
       - name: Seed the UI-test study and participant
         run: |
-          dev_password="$(jq -r '.users[] | select(.username == "alice@example.com") | .credentials[] | select(.type == "password") | .value' TroveInfrastructure/docker/keycloak/realm.json)"
+          dev_password="$(jq -r '.users[] | select(.username == "alice@example.com") | .credentials[] | select(.type == "password") | .value' TroveInfrastructure/docker/keycloak/participant-realm.json)"
           KEYCLOAK_DEV_PASSWORD="$dev_password" TroveiOS/scripts/seed-ui-test.sh
       - name: Prepare an isolated UI-test simulator
         id: simulator
@@ -363,7 +364,7 @@ jobs:
                 and .failedTests == 0 and .skippedTests == 0 and .expectedFailures == 0'
       - name: Verify the consent receipts and retained PDFs
         run: |
-          dev_password="$(jq -r '.users[] | select(.username == "alice@example.com") | .credentials[] | select(.type == "password") | .value' TroveInfrastructure/docker/keycloak/realm.json)"
+          dev_password="$(jq -r '.users[] | select(.username == "alice@example.com") | .credentials[] | select(.type == "password") | .value' TroveInfrastructure/docker/keycloak/participant-realm.json)"
           KEYCLOAK_DEV_PASSWORD="$dev_password" TROVE_UI_CONSENT_RESULT_DIR="$RUNNER_TEMP/trove-ui-consent" \
             bash TroveiOS/scripts/verify-ui-test-consent.sh
       - name: Upload the UI-test result

@@ -56,7 +56,7 @@ struct PublicationAuthorityTests {
 
     private func authorizePublication(app: Application, studyID: UUID) async throws {
         let context = AuthContext(
-            issuer: TestApp.issuer,
+            issuer: TestApp.researcherIssuer,
             subject: "publishing-researcher",
             email: "researcher@example.test",
             roles: [TestApp.researcherRole],

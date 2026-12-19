@@ -67,7 +67,7 @@ enum StudyLifecycleFixture {
 
     static func participant(_ subject: String) -> AuthContext {
         .init(
-            issuer: TestApp.issuer,
+            issuer: TestApp.participantIssuer,
             subject: subject,
             email: "\(subject)@example.test",
             roles: [TestApp.participantRole],

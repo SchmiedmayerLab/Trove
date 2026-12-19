@@ -195,11 +195,14 @@ class DeployCandidateTests(unittest.TestCase):
         with instance() as server:
             server.revisions = [self.main, self.main, self.later]
             deploy_candidate.verify(self.later, server.url, timeout=5, interval=0.01)
-            self.assertEqual(server.requests[-3:], [deploy_candidate.REVISION_PATH, deploy_candidate.DASHBOARD_PATH,
-                                                    deploy_candidate.OPENID_CONFIGURATION_PATH])
-            server.missing = {deploy_candidate.OPENID_CONFIGURATION_PATH}
-            with self.assertRaisesRegex(deploy_candidate.Stop, "Smoke check failed"):
-                deploy_candidate.verify(self.later, server.url, timeout=5, interval=0.01)
+            self.assertEqual(server.requests[-4:], [deploy_candidate.REVISION_PATH, deploy_candidate.DASHBOARD_PATH,
+                                                    "/auth/realms/trove/.well-known/openid-configuration",
+                                                    "/auth/realms/trove-researchers/.well-known/openid-configuration"])
+            for path in deploy_candidate.OPENID_CONFIGURATION_PATHS:
+                server.missing = {path}
+                with self.assertRaisesRegex(deploy_candidate.Stop, "Smoke check failed"):
+                    deploy_candidate.verify(self.later, server.url, timeout=5, interval=0.01)
+            server.missing = set()
             server.revisions = [self.main]
             with self.assertRaisesRegex(deploy_candidate.Stop, "does not serve"):
                 deploy_candidate.verify(self.later, server.url, timeout=0.05, interval=0.01)

@@ -138,7 +138,7 @@ struct ClinicalEventBatchTests {
         try await TestApp.withApp { app, _ in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
             let foreign = AuthContext(
-                issuer: TestApp.issuer,
+                issuer: TestApp.participantIssuer,
                 subject: "another-participant",
                 email: "other@example.test",
                 roles: [TestApp.participantRole],

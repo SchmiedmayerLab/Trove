@@ -17,7 +17,7 @@ struct AuthContextTests {
 
     private func makeContext(roles: [String] = [researcherRole], groups: [String] = []) -> AuthContext {
         AuthContext(
-            issuer: TestApp.issuer,
+            issuer: TestApp.researcherIssuer,
             subject: "test",
             email: "test@example.com",
             roles: roles,

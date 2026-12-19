@@ -39,7 +39,8 @@ while [ "$ELAPSED" -lt "$TIMEOUT" ]; do
     trap 'rm -f "$certificate"' EXIT
     kubectl get secret trove-main-tls-secret -n trove -o jsonpath='{.data.tls\.crt}' \
       | base64 --decode > "$certificate"
-    for path in / /api/v0/health /auth/realms/trove/.well-known/openid-configuration; do
+    for path in / /api/v0/health /auth/realms/trove/.well-known/openid-configuration \
+        /auth/realms/trove-researchers/.well-known/openid-configuration; do
       curl --fail --silent --show-error --max-time 15 \
         --retry 6 --retry-all-errors --retry-delay 5 --retry-max-time 120 \
         --cacert "$certificate" --resolve localhost:443:127.0.0.1 \

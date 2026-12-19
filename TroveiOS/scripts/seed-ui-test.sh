@@ -11,15 +11,16 @@ set -euo pipefail
 
 KEYCLOAK_URL="${KEYCLOAK_URL:-http://localhost:8180}"
 SERVER_URL="${SERVER_URL:-http://127.0.0.1:8080/api/v0}"
-REALM="${KEYCLOAK_REALM:-trove}"
+RESEARCHER_REALM="${KEYCLOAK_RESEARCHER_REALM:-trove-researchers}"
+PARTICIPANT_REALM="${KEYCLOAK_PARTICIPANT_REALM:-trove}"
 DEV_CLIENT="${KEYCLOAK_DEV_CLIENT:-trove-dev-cli}"
 DEV_PASSWORD="${KEYCLOAK_DEV_PASSWORD:?KEYCLOAK_DEV_PASSWORD is required}"
 STUDY_TITLE="${TROVE_UI_TEST_STUDY_TITLE:-Trove UI Test Study}"
 
 token_for() {
-    local username="$1"
+    local realm="$1" username="$2"
     curl --fail-with-body --silent --show-error \
-        --request POST "$KEYCLOAK_URL/realms/$REALM/protocol/openid-connect/token" \
+        --request POST "$KEYCLOAK_URL/realms/$realm/protocol/openid-connect/token" \
         --header 'Content-Type: application/x-www-form-urlencoded' \
         --data-urlencode 'grant_type=password' \
         --data-urlencode "client_id=$DEV_CLIENT" \
@@ -28,8 +29,8 @@ token_for() {
         | jq --raw-output '.access_token'
 }
 
-researcher_token="$(token_for 'leland@example.com')"
-participant_token="$(token_for 'alice@example.com')"
+researcher_token="$(token_for "$RESEARCHER_REALM" 'leland@example.com')"
+participant_token="$(token_for "$PARTICIPANT_REALM" 'alice@example.com')"
 
 profile="$(jq --null-input '{
     firstName: "Alice",

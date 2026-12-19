@@ -31,11 +31,11 @@ struct SourceBindingTests {
                 #expect(binding == retry)
                 #expect(binding.keyID != nonce)
                 #expect(binding.participantID == participantID)
-                #expect(binding.identifierRoot == TestApp.issuer + "/trove/sources/" + binding.id.uuidString.lowercased())
+                #expect(binding.identifierRoot == TestApp.participantIssuer + "/trove/sources/" + binding.id.uuidString.lowercased())
                 #expect(binding.kind == .participantApp)
                 let versionSystem = binding.identifierRoot + "/NamingSystem/grove-record-version-v0/" + binding.keyID.uuidString.lowercased() + "/1"
                 #expect(binding.eventIdentifierSystem == versionSystem)
-                #expect(binding.participantIdentifierSystem == TestApp.issuer + "/trove/participants")
+                #expect(binding.participantIdentifierSystem == TestApp.participantIssuer + "/trove/participants")
                 #expect(binding.participantIdentifierValue == participantID.uuidString.lowercased())
                 #expect(binding.revokedAt == nil)
                 let loaded = try await service.find(id: binding.id)
@@ -229,7 +229,7 @@ struct SourceBindingTests {
 
 
 extension SourceBindingTests {
-    private static func context(issuer: String = TestApp.issuer, roles: [String] = [TestApp.participantRole]) -> AuthContext {
+    private static func context(issuer: String = TestApp.participantIssuer, roles: [String] = [TestApp.participantRole]) -> AuthContext {
         .init(
             issuer: issuer,
             subject: "test-participant",

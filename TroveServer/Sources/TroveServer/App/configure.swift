@@ -177,13 +177,20 @@ public func configure(_ app: Application) async throws {
     let groups = try await keycloak.fetchGroups()
     try await app.grove[GroupService.self].syncGroups(from: groups)
 
-    let jwks = try await keycloak.fetchJWKS()
-    let signingKeys = try await KeycloakSigningKeys(initialJWKS: jwks) {
-        try await keycloak.fetchJWKS()
+    // Each realm signs with its own keys; a key of one realm never verifies a token of the other.
+    let researcherKeys = try await KeycloakSigningKeys(initialJWKS: keycloak.fetchJWKS(of: .researcher)) {
+        try await keycloak.fetchJWKS(of: .researcher)
+    }
+    let participantKeys = try await KeycloakSigningKeys(initialJWKS: keycloak.fetchJWKS(of: .participant)) {
+        try await keycloak.fetchJWKS(of: .participant)
     }
 
     try await configureAuthenticatedRoutes(
-        for: app, keycloak: keycloak, tokenPolicy: tokenPolicy, signingKeys: signingKeys, audit: auditConfiguration
+        for: app,
+        keycloak: keycloak,
+        tokenPolicy: tokenPolicy,
+        signingKeys: (researcher: researcherKeys, participant: participantKeys),
+        audit: auditConfiguration
     )
     app.lifecycle.use(AuthoringRetentionLifecycle())
     await configureStudyExportWorker(for: app, keycloak: keycloakConfig, auditConfiguration: auditConfiguration)
@@ -318,19 +325,15 @@ private func configureAuthenticatedRoutes(
     for app: Application,
     keycloak: KeycloakClient,
     tokenPolicy: KeycloakTokenPolicy,
-    signingKeys: KeycloakSigningKeys,
+    signingKeys: (researcher: KeycloakSigningKeys, participant: KeycloakSigningKeys),
     audit: AuditConfiguration
 ) async throws {
     // A malformed revision file prevents startup before any route serves.
     let sourceRevision = try SourceRevision.load(directory: app.directory.workingDirectory)
     let inferenceConnections = try await InferenceServingConfiguration.configured(application: app)
-    if let identityProvider = keycloak.config.clientPolicy.identityProvider {
-        app.logger.notice("Researcher and administrator authority requires a session of the identity provider \(identityProvider)")
-    } else {
-        app.logger.notice("Researcher and administrator authority is not bound to an identity provider")
-    }
     let auth = AuthMiddleware(
-        keyProvider: signingKeys,
+        researcherKeys: signingKeys.researcher,
+        participantKeys: signingKeys.participant,
         tokenPolicy: tokenPolicy,
         researcherRole: keycloak.config.researcherRole,
         participantRole: keycloak.config.participantRole,

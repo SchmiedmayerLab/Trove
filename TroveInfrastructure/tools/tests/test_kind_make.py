@@ -284,6 +284,7 @@ class KindMakeTests(unittest.TestCase):
                 if mode.startswith("export-"):
                     self.assertEqual(smoke, [])
                 else:
-                    self.assertEqual(sum(tool == "curl" for tool, _ in smoke), 3 if mode == "success" else 1)
+                    # The web root, API health and the discovery documents of both realms.
+                    self.assertEqual(sum(tool == "curl" for tool, _ in smoke), 4 if mode == "success" else 1)
                     self.assertEqual({Path(config) for _, config in smoke}, {allocated[0]})
                 self.assertEqual(ambient.read_text(), "ambient configuration\n")

@@ -85,7 +85,7 @@ extension DatabaseRuntimePrivilegesTests {
     private static func registerIdentity(on database: any Database) async throws -> SourceIdentityKeyContext {
         _ = try await ParticipantFixtures.createParticipant(on: database)
         let context = AuthContext(
-            issuer: TestApp.issuer,
+            issuer: TestApp.participantIssuer,
             subject: "test-participant",
             email: "participant@example.test",
             roles: [TestApp.participantRole],

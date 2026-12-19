@@ -123,7 +123,7 @@ struct DelegationStorageTests {
     /// PostgreSQL lane uses two independent leases and exercises the study-row lock.
     private func applyDelegatedChange(app: Application, grant: DelegationGrant, revision: UUID) async throws -> Bool {
         let actor = AuthContext(
-            issuer: TestApp.issuer,
+            issuer: TestApp.researcherIssuer,
             subject: grant.grantor.subject,
             email: "researcher@example.test",
             roles: [TestApp.researcherRole],
@@ -159,7 +159,7 @@ struct DelegationStorageTests {
 
     private func context(subject: String, admin: Bool) -> AuthContext {
         .init(
-            issuer: TestApp.issuer,
+            issuer: TestApp.researcherIssuer,
             subject: subject,
             email: "researcher@example.test",
             roles: [TestApp.researcherRole],

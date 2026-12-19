@@ -16,7 +16,7 @@ configs:
     url: https://localhost/argo
     oidc.config: |
       name: Keycloak
-      issuer: https://localhost/auth/realms/trove
+      issuer: https://localhost/auth/realms/trove-researchers
       clientId: argocd
       redirectURI: https://localhost/argo/auth/callback
       enablePKCEAuthentication: true

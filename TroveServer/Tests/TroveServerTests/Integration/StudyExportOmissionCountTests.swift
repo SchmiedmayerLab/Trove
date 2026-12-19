@@ -50,7 +50,7 @@ struct StudyExportOmissionCountTests {
     private static let sourceOffset = "mobile-omission.source-offset"
     private static let unmodeledMetadata = "mobile-omission.unmodeled-metadata"
     static let downloadResearcher = AuthContext(
-        issuer: TestApp.issuer,
+        issuer: TestApp.researcherIssuer,
         subject: "researcher-test-user",
         email: "researcher@example.test",
         roles: [TestApp.researcherRole],

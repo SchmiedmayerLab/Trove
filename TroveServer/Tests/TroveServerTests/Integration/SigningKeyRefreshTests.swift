@@ -98,8 +98,9 @@ struct SigningKeyRefreshTests {
         let clock = SigningKeyFixtures.Clock()
         let keys = try await KeycloakSigningKeys(initialJWKS: .init(keys: []), now: clock.now) { try await gate.fetch() }
         let middleware = AuthMiddleware(
-            keyProvider: keys,
-            tokenPolicy: try .init(issuer: TestApp.issuer, apiAudience: TestApp.apiAudience),
+            researcherKeys: keys,
+            participantKeys: keys,
+            tokenPolicy: try TestApp.tokenPolicy(),
             researcherRole: TestApp.researcherRole,
             participantRole: TestApp.participantRole,
             logger: .init(label: "SigningKeyRefreshTests"),

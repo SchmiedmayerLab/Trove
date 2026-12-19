@@ -27,9 +27,9 @@ struct SourceBindingHTTPTests {
             let retry = try await Self.register(on: app, token: token, nonce: nonce)
             #expect(first == retry)
             #expect(first.kind == .participantApp)
-            #expect(first.identifierRoot == TestApp.issuer + "/trove/sources/" + first.id)
+            #expect(first.identifierRoot == TestApp.participantIssuer + "/trove/sources/" + first.id)
             #expect(first.eventIdentifierSystem == first.identifierRoot + "/NamingSystem/grove-record-version-v0/" + first.keyID + "/1")
-            #expect(first.participantIdentifier.system == TestApp.issuer + "/trove/participants")
+            #expect(first.participantIdentifier.system == TestApp.participantIssuer + "/trove/participants")
             #expect(first.participantIdentifier.value == participant.id?.uuidString.lowercased())
             #expect(first.revokedAt == nil)
             let systems = try first.identifierSystems()
@@ -62,7 +62,7 @@ struct SourceBindingHTTPTests {
             try await ParticipantFixtures.createParticipant(on: app.db, identityProviderId: Self.subject)
             try await ParticipantFixtures.createParticipant(on: app.db, identityProviderId: "other-participant")
             let owner = AuthContext(
-                issuer: TestApp.issuer,
+                issuer: TestApp.participantIssuer,
                 subject: Self.subject,
                 email: "owner@example.test",
                 roles: [TestApp.participantRole],

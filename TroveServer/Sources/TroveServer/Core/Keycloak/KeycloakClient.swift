@@ -45,7 +45,7 @@ struct KeycloakClient: Sendable {
 
     let client: any Client
     let config: KeycloakConfiguration
-    private let jwksBody: @Sendable () async throws -> ByteBuffer
+    private let jwksBody: @Sendable (KeycloakRealm) async throws -> ByteBuffer
     private let authorityDocument: @Sendable (String, String?, Data?) async throws -> Data
 
     var authorityProvider: GrantorAuthorityProvider {
@@ -59,12 +59,13 @@ struct KeycloakClient: Sendable {
     init(application: Application, config: KeycloakConfiguration) throws {
         let transport = try application.outboundTransport
         try transport.validateEndpoint(config.url)
-        try transport.validateEndpoint(config.issuer)
+        try transport.validateEndpoint(config.researcherIssuer)
+        try transport.validateEndpoint(config.participantIssuer)
         let httpClient = application.http.client.shared
         self.client = application.client
         self.config = config
-        self.jwksBody = {
-            let response = try await httpClient.execute(.init(url: config.jwksURL), timeout: .seconds(5))
+        self.jwksBody = { realm in
+            let response = try await httpClient.execute(.init(url: config.jwksURL(of: realm)), timeout: .seconds(5))
             guard response.status == .ok else {
                 throw KeycloakSigningKeys.RefreshError.unavailable
             }
@@ -97,7 +98,7 @@ struct KeycloakClient: Sendable {
     func fetchGroups() async throws -> [KeycloakGroup] {
         let token = try await fetchAccessToken()
 
-        let response = try await client.get(URI(string: "\(config.url)/admin/realms/\(config.realm)/groups?populateHierarchy=false&subGroupsCount=false")) { req in
+        let response = try await client.get(URI(string: "\(config.url)/admin/realms/\(config.researcherRealm)/groups?populateHierarchy=false&subGroupsCount=false")) { req in
             req.headers.bearerAuthorization = .init(token: token)
         }
 
@@ -108,8 +109,8 @@ struct KeycloakClient: Sendable {
         return try response.content.decode([KeycloakGroup].self)
     }
 
-    func fetchJWKS() async throws -> JWKS {
-        let body = try await jwksBody()
+    func fetchJWKS(of realm: KeycloakRealm) async throws -> JWKS {
+        let body = try await jwksBody(realm)
         return try JSONDecoder().decode(JWKS.self, from: Data(body.readableBytesView))
     }
 
@@ -122,12 +123,13 @@ struct KeycloakClient: Sendable {
         struct Role: Decodable {
             let name: String
         }
-        guard actor.issuer.utf8.elementsEqual(config.issuer.utf8),
+        // Only researcher accounts carry authority; the admin API reads the researcher realm.
+        guard actor.issuer.utf8.elementsEqual(config.researcherIssuer.utf8),
               !actor.subject.isEmpty, actor.subject.utf8.count <= 255 else {
             throw AuthorityFailure.invalidLocalIdentity
         }
         let token = try await authorityToken()
-        let base = "\(config.url)/admin/realms/\(Self.encodeSegment(config.realm))/users/\(Self.encodeSegment(actor.subject))"
+        let base = "\(config.url)/admin/realms/\(Self.encodeSegment(config.researcherRealm))/users/\(Self.encodeSegment(actor.subject))"
         let user: User
         do {
             user = try JSONDecoder().decode(User.self, from: await authorityDocument(base, token, nil))
@@ -137,12 +139,12 @@ struct KeycloakClient: Sendable {
         }
         guard user.id.utf8.elementsEqual(actor.subject.utf8) else { throw ServerError.forbidden }
         guard user.enabled else {
-            return .init(issuer: config.issuer, subject: user.id, enabled: false, roles: [], groups: [])
+            return .init(issuer: config.researcherIssuer, subject: user.id, enabled: false, roles: [], groups: [])
         }
         let roles = try JSONDecoder().decode([Role].self, from: await authorityDocument("\(base)/role-mappings/realm/composite", token, nil))
             .map(\.name)
         guard includeGroups else {
-            return .init(issuer: config.issuer, subject: user.id, enabled: true, roles: roles, groups: [])
+            return .init(issuer: config.researcherIssuer, subject: user.id, enabled: true, roles: roles, groups: [])
         }
         var groups: [GrantorAuthority.GroupMembership] = []
         // An explicit bound prevents a malformed upstream from extending authorization indefinitely.
@@ -154,7 +156,7 @@ struct KeycloakClient: Sendable {
             guard memberships.count <= 100 else { throw ServerError.forbidden }
             groups.append(contentsOf: memberships)
             if memberships.count < 100 {
-                return .init(issuer: config.issuer, subject: user.id, enabled: true, roles: roles, groupMemberships: groups)
+                return .init(issuer: config.researcherIssuer, subject: user.id, enabled: true, roles: roles, groupMemberships: groups)
             }
         }
         throw ServerError(status: .serviceUnavailable, title: "Authorization Unavailable", detail: "Group membership response exceeded its limit")
@@ -183,7 +185,7 @@ struct KeycloakClient: Sendable {
             let start: Int64
             let clients: [String: String]
         }
-        guard session.issuer.utf8.elementsEqual(config.issuer.utf8),
+        guard session.issuer.utf8.elementsEqual(config.researcherIssuer.utf8),
               !session.subject.isEmpty, session.subject.utf8.count <= 255 else {
             throw ServerError.forbidden
         }
@@ -191,7 +193,7 @@ struct KeycloakClient: Sendable {
         do {
             let token = try await authorityToken()
             let user = Self.encodeSegment(session.subject)
-            let realm = Self.encodeSegment(config.realm)
+            let realm = Self.encodeSegment(config.researcherRealm)
             let url = "\(config.url)/admin/realms/\(realm)/users/\(user)/sessions"
             do {
                 sessions = try JSONDecoder().decode([Session].self, from: await authorityDocument(url, token, nil))
@@ -216,13 +218,13 @@ struct KeycloakClient: Sendable {
             .map { "\(Self.encodeSegment($0.key))=\(Self.encodeSegment($0.value))" }
             .joined(separator: "&")
         let tokenBody = try await authorityDocument(
-            "\(config.url)/realms/\(Self.encodeSegment(config.realm))/protocol/openid-connect/token", nil, Data(form.utf8)
+            "\(config.url)/realms/\(Self.encodeSegment(config.researcherRealm))/protocol/openid-connect/token", nil, Data(form.utf8)
         )
         return try JSONDecoder().decode(TokenResponse.self, from: tokenBody).access_token
     }
 
     private func fetchAccessToken() async throws -> String {
-        let response = try await client.post(URI(string: "\(config.url)/realms/\(config.realm)/protocol/openid-connect/token")) { req in
+        let response = try await client.post(URI(string: "\(config.url)/realms/\(config.researcherRealm)/protocol/openid-connect/token")) { req in
             req.headers.contentType = .urlEncodedForm
             try req.content.encode([
                 "grant_type": "client_credentials",

@@ -120,7 +120,7 @@ struct StudyExportDispatchTests {
                 .all()
             #expect(requested.count == 1)
             let audit = try #require(requested.first)
-            #expect(try audit.decode(column: "actor_issuer", as: String.self) == TestApp.issuer)
+            #expect(try audit.decode(column: "actor_issuer", as: String.self) == TestApp.researcherIssuer)
             #expect(try audit.decode(column: "executing_client_id", as: String.self) == "trove-web")
             #expect(try audit.decode(column: "application_revision", as: String.self) == "test-revision")
 

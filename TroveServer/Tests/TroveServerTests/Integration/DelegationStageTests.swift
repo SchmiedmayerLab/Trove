@@ -43,7 +43,7 @@ struct DelegationStageTests {
         tokenExpiresAt: Date? = nil
     ) -> AuthContext {
         .init(
-            issuer: TestApp.issuer,
+            issuer: TestApp.researcherIssuer,
             subject: "grantor",
             email: "grantor@example.test",
             roles: [TestApp.researcherRole],
@@ -222,7 +222,7 @@ struct DelegationStageTests {
             _ = try DelegationAuthority.Principal(Self.context(.interactive, delegationID: UUID()))
         }
         let unnamed = AuthContext(
-            issuer: TestApp.issuer,
+            issuer: TestApp.researcherIssuer,
             subject: "grantor",
             email: "",
             roles: [TestApp.researcherRole],
@@ -306,7 +306,7 @@ extension DelegationStageTests {
             let grant = DelegationGrant(
                 id: UUID(),
                 studyID: studyID,
-                grantor: .init(issuer: TestApp.issuer, subject: "grantor"),
+                grantor: .init(issuer: TestApp.researcherIssuer, subject: "grantor"),
                 clientID: "trove-draft-editor",
                 preset: .editStudyDraft,
                 createdAt: Date().addingTimeInterval(-120),

@@ -24,16 +24,18 @@ actor StudyExportWorkerLoop {
             tokenExpiry: Date? = nil,
             sessionID: String? = nil
         ) async throws -> AuthContext {
-            guard let clientID, (try? clientPolicy.access(for: clientID)) == .interactive else { throw ServerError.forbidden }
+            guard let clientID, (try? clientPolicy.access(for: clientID, in: .researcher)) == .interactive else { throw ServerError.forbidden }
             let current = try await authority.fetch(requester)
+            // The requester is an account of the researcher realm, whose roles follow the same rule as its tokens.
+            let roles = KeycloakRealm.researcher.honoredRoles(current.roles, participantRole: participantRole)
             guard current.enabled, current.issuer.utf8.elementsEqual(requester.issuer.utf8),
                   current.subject.utf8.elementsEqual(requester.subject.utf8),
-                  current.roles.contains(researcherRole) else { throw ServerError.forbidden }
+                  roles.contains(researcherRole) else { throw ServerError.forbidden }
             return AuthContext(
                 issuer: current.issuer,
                 subject: current.subject,
                 email: "",
-                roles: current.roles,
+                roles: roles,
                 groups: current.groups,
                 researcherRole: researcherRole,
                 participantRole: participantRole,

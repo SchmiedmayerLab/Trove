@@ -72,7 +72,7 @@ enum StudyFixtures {
                     componentID: try component.requireId(),
                     sha256: sha256,
                     language: language,
-                    approver: .init(issuer: TestApp.issuer, subject: "approving-administrator"),
+                    approver: .init(issuer: TestApp.researcherIssuer, subject: "approving-administrator"),
                     approvedAt: Date()
                 )
                 .create(on: database)

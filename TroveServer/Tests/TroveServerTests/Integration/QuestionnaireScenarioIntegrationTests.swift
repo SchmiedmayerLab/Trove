@@ -36,7 +36,7 @@ struct QuestionnaireScenarioIntegrationTests {
 
     private static var grantor: AuthContext {
         AuthContext(
-            issuer: TestApp.issuer,
+            issuer: TestApp.researcherIssuer,
             subject: "grantor",
             email: "grantor@example.test",
             roles: [TestApp.researcherRole],

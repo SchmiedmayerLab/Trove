@@ -170,29 +170,6 @@ development preview whose data may be reset. Screen readers reach it before the 
 content. The root error screen, shown when the application itself fails, has no notice. It defaults to `false`, and other values prevent the container from starting.
 Only the [`aws-dev` overlay](../TroveInfrastructure/apps/aws-dev/kustomization.yaml) sets it.
 
-## Identity provider
-
-`VITE_KEYCLOAK_IDENTITY_PROVIDER` in the runtime configuration names the alias of the
-identity provider through which researchers sign in, and the dashboard then accepts only a
-session whose token names it in the `identity_provider` claim. The server enforces the same
-binding through its own `KEYCLOAK_IDENTITY_PROVIDER` setting and grants researcher authority
-only to such tokens. A browser that already holds a Keycloak session without the provider
-enters with a token without the claim, for example with a dashboard session from before the
-provider was configured, an account console session, or another client's sign-in through
-the realm. The dashboard signs that session out once and signs in again, which Keycloak
-sends to the provider. The sign-out ends the browser's Keycloak session for every client of
-the realm. Keycloak does not replace a session of another user on a sign-in with
-`prompt=login`, so the sign-out comes first. When the claim still differs after this sign-in,
-the dashboard shows a message with a sign-out button and does not redirect again. The tab's
-session storage records the attempt; when it cannot, the dashboard shows the message instead
-of redirecting.
-
-The setting defaults to empty, which turns the check off. A value that is not an alias of
-lowercase letters, digits and hyphens, starting with a letter and at most 40 characters long,
-prevents the container from starting. On AWS, the site values set it when the site has an
-identity provider, as described under
-[Identity Provider](../TroveInfrastructure/AWS.md#identity-provider).
-
 ## API client
 
 The TypeScript client is generated from the shared contract at [`TroveAPI/openapi.yaml`](../TroveAPI/openapi.yaml). Regenerate it after the contract changes:

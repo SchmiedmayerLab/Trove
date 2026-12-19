@@ -37,7 +37,7 @@ extension RecordBundleRecoveryTests {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: directory) }
             let scope = try EventDeliveryJournal.Scope(
-                backend: Servers.Server1.url().absoluteString, issuer: TestApp.issuer, subject: "test-participant"
+                backend: Servers.Server1.url().absoluteString, issuer: TestApp.participantIssuer, subject: "test-participant"
             )
             try await ClientDeliveryRecoveryTests.withJournal(
                 url: directory.appendingPathComponent("journal.sqlite"), scope: scope, mode: .createNew

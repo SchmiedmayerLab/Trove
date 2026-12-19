@@ -30,17 +30,6 @@ case "${VITE_DEVELOPMENT_PREVIEW:=false}" in
   *) echo 'VITE_DEVELOPMENT_PREVIEW must be true or false' >&2; exit 1 ;;
 esac
 
-# Only a site with an identity provider names its alias; empty turns the check off.
-# The letters are listed because a range such as a-z can include uppercase letters in some locales.
-lower=abcdefghijklmnopqrstuvwxyz
-case "${VITE_KEYCLOAK_IDENTITY_PROVIDER:=}" in
-  *[!"$lower"0123456789-]*|[!"$lower"]*) echo 'VITE_KEYCLOAK_IDENTITY_PROVIDER must be an identity provider alias' >&2; exit 1 ;;
-esac
-if [ "${#VITE_KEYCLOAK_IDENTITY_PROVIDER}" -gt 40 ]; then
-  echo 'VITE_KEYCLOAK_IDENTITY_PROVIDER must be an identity provider alias' >&2
-  exit 1
-fi
-
 # Escape backslashes, double quotes, and newlines to produce valid JS string literals.
 esc() {
   printf '%s' "$1" \
@@ -56,8 +45,7 @@ window.__ENV__ = {
   VITE_KEYCLOAK_URL: "$(esc "$VITE_KEYCLOAK_URL")",
   VITE_KEYCLOAK_REALM: "$(esc "$VITE_KEYCLOAK_REALM")",
   VITE_KEYCLOAK_CLIENT_ID: "$(esc "$VITE_KEYCLOAK_CLIENT_ID")",
-  VITE_DEVELOPMENT_PREVIEW: "$VITE_DEVELOPMENT_PREVIEW",
-  VITE_KEYCLOAK_IDENTITY_PROVIDER: "$VITE_KEYCLOAK_IDENTITY_PROVIDER"
+  VITE_DEVELOPMENT_PREVIEW: "$VITE_DEVELOPMENT_PREVIEW"
 };
 EOF
 
