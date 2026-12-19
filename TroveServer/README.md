@@ -466,6 +466,64 @@ vault cannot locate it, as with Google Secret Manager or when the attempt create
 the command reports the credential as unconfirmed: a platform administrator revokes it and
 registers a credential with the provider's key.
 
+## Directory Lookup
+
+A deployment can connect the invitation form to its institution's LDAP directory. With a
+directory, `GET /api/v0/groups/{groupId}/invitation-candidates` adds people from the
+directory after the people who signed in before, and
+`GET /api/v0/groups/{groupId}/invitation-identity` reports whether the directory knows an
+identity before it is invited. `GET /api/v0/team-invitations/policy` reports whether the
+deployment has a directory. Without `DIRECTORY_URL`, the form and these routes behave as
+without the feature, and `invitation-identity` answers 404.
+
+| Setting | Value |
+| --- | --- |
+| `DIRECTORY_URL` | `ldaps://host[:port]`, or `ldap://host[:port]` for StartTLS. Turns the lookup on. |
+| `DIRECTORY_BIND_DN` | Distinguished name of the application's credential. |
+| `DIRECTORY_BIND_PASSWORD_FILE` | Absolute path of a file with the credential's password, mounted from the deployment's secret store. |
+| `DIRECTORY_SEARCH_BASE` | Subtree that holds the people. |
+| `DIRECTORY_IDENTITY_ATTRIBUTE` | Attribute with the identity that invitations name: the account name, or the email address when invitations name email addresses. Default `uid`. |
+| `DIRECTORY_NAME_ATTRIBUTE` | Attribute with the name. Default `displayName`. |
+| `DIRECTORY_EMAIL_ATTRIBUTE` | Attribute with the email address. Default `mail`. |
+| `DIRECTORY_OBJECT_CLASS` | Object class of people. Default `person`. |
+| `DIRECTORY_RESULT_FIELDS` | Fields besides the identity that results may contain: `name`, `email`, both, or none (the default). |
+
+The server does not start when a value is invalid, when another directory value is set
+without `DIRECTORY_URL`, or when the password file cannot be read or is empty.
+
+- **Transport.** Each request opens a TLS session to the directory, binds with the
+  credential, searches and unbinds. With `ldap://`, the server upgrades the session with
+  StartTLS and fails before the bind when the upgrade does not succeed, or when the directory
+  sends anything after its StartTLS answer before TLS is in place. The server checks
+  the directory's certificate and host name against the system roots and the authority in
+  `TLS_CA_FILE`, and requires TLS 1.2 or later. A request ends within 5 seconds, including
+  the connection and TLS; the search asks the directory for at most ten entries within that time,
+  and a session that receives more than 32 messages ends.
+- **Search.** A query matches people of `DIRECTORY_OBJECT_CLASS` whose identity or email
+  address starts with it, or whose name contains each of its words in order. The server
+  requests and matches only the identity and the allowed fields. Filters are sent as BER
+  structures, so characters such as `*`, `(` and `\` in a query are matched as themselves.
+  A field that the directory withholds from the credential is omitted, and an entry
+  without a valid identity of the deployment's kind is skipped. Suggestions with `@` outside
+  `TEAM_INVITATION_DOMAINS` are left out, and checking such an identity answers 400, because an
+  invitation could not name it.
+- **Access.** Only administrators of the team and platform administrators search or check
+  identities; others receive 403 before the directory is asked. The directory never grants
+  access: an invitation is accepted only by a person who signs in with its identity, and
+  invitations are created and checked as without a directory.
+- **Records and limits.** The server stores nothing that the directory returns; a person is
+  recorded only when they sign in. Each search and check is audited as
+  `team.directory.searched` in the team's scope with the acting identity and the kind of
+  request (`search` or `lookup`), without the query or the people found. A person makes at
+  most 60 directory requests per minute across all teams and server instances. Beyond them the
+  directory is not asked: `invitation-candidates` returns the people who signed in before with
+  `directory` set to `limited`, and `invitation-identity` answers 429. A directory that does not answer leaves the people
+  who signed in before in `invitation-candidates`, with `directory` set to `unavailable`,
+  and makes `invitation-identity` answer 503. Logs name only the kind of failure.
+
+The integration tests run against a disposable OpenLDAP directory with synthetic people
+([test directory](tools/test-directory)), as described under [Tests](#tests).
+
 ## Delegated Draft Access
 
 The public `trove-cli` and `trove-draft-editor` identity-provider clients use
@@ -1152,6 +1210,17 @@ independently of host CPU count while preserving concurrent transaction tests. T
 entry point runs suites sequentially; a dedicated test exercises eight isolated
 applications concurrently.
 
+The directory tests need the disposable test directory, which
+`tools/test-directory/start.sh` starts with a new test authority:
+
+```bash
+bash TroveServer/tools/test-directory/start.sh trove-test-directory 16636 16389 /private/tmp/trove-test-directory
+TROVE_TEST_DIRECTORY_LDAPS_PORT=16636 TROVE_TEST_DIRECTORY_LDAP_PORT=16389 \
+  TROVE_TEST_DIRECTORY_CA_FILE=/private/tmp/trove-test-directory/ca.pem \
+  swift test --package-path TroveServer --no-parallel --filter DirectoryLDAPTests
+docker rm --force trove-test-directory
+```
+
 Client recovery tests connect the real SQLite journal and generated Swift client to
 the authenticated router. They lose a partially accepted batch response, withdraw
 from one study, optionally revoke the source, and reopen both databases before
@@ -1190,6 +1259,11 @@ the same database and object storage. The hosted candidate group generates a can
 through a scripted loopback inference provider, applies the reviewed instrument,
 publishes the study and accepts a German response to the published bytes.
 
+The lane starts the test directory and requires the directory groups to execute: searches
+over LDAPS and StartTLS, the allowed and disclosed fields, filter characters in queries,
+and the refusal of a wrong password, of an untrusted certificate and of a certificate for
+another host name.
+
 To reproduce with disposable loopback PostgreSQL and S3 services, prepare the
 validator context with `--include-lifecycle-corpus`, run its image on an isolated
 internal network, and set:
@@ -1202,6 +1276,9 @@ export FHIR_VALIDATOR_URL=http://127.0.0.1:18080/validate
 export FHIR_VALIDATOR_IDENTITY=sha256:$(shasum -a 256 TroveInfrastructure/validator/manifest.json | cut -d ' ' -f 1)
 swift build --package-path TroveAPI --product trove
 export TROVE_TEST_CLI_PATH="$(swift build --package-path TroveAPI --show-bin-path)/trove"
+bash TroveServer/tools/test-directory/start.sh trove-test-directory 16636 16389 /private/tmp/trove-test-directory
+export TROVE_TEST_DIRECTORY_LDAPS_PORT=16636 TROVE_TEST_DIRECTORY_LDAP_PORT=16389
+export TROVE_TEST_DIRECTORY_CA_FILE=/private/tmp/trove-test-directory/ca.pem
 TROVE_REQUIRE_FULL_VALIDATOR=1 bash scripts/check swift TroveServer
 ```
 

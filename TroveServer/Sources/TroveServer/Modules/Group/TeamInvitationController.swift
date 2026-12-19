@@ -42,16 +42,53 @@ extension Controller {
     func listTeamInvitationCandidates(
         _ input: Operations.ListTeamInvitationCandidates.Input
     ) async throws -> Operations.ListTeamInvitationCandidates.Output {
-        let people = try await groupService.invitationCandidates(groupID: try input.path.groupId.requireId(), query: input.query.query)
-        return .ok(.init(body: .json(.init(people: people.map {
-            .init(displayName: $0.displayName, identity: $0.identity, email: $0.email)
-        }))))
+        let candidates = try await directoryRequest {
+            try await groupService.invitationCandidates(groupID: try input.path.groupId.requireId(), query: input.query.query)
+        }
+        let directory: Components.Schemas.TeamInvitationCandidates.DirectoryPayload? = switch candidates.directory {
+        case .available: .available
+        case .unavailable: .unavailable
+        case .limited: .limited
+        case nil: nil
+        }
+        return .ok(.init(body: .json(.init(
+            people: candidates.people.map { .init(displayName: $0.displayName, identity: $0.identity, email: $0.email) },
+            directory: directory
+        ))))
+    }
+
+    func lookUpTeamInvitationIdentity(
+        _ input: Operations.LookUpTeamInvitationIdentity.Input
+    ) async throws -> Operations.LookUpTeamInvitationIdentity.Output {
+        let result = try await directoryRequest {
+            try await groupService.lookUpInvitationIdentity(groupID: try input.path.groupId.requireId(), identity: input.query.identity)
+        }
+        return .ok(.init(body: .json(.init(
+            identity: result.identity,
+            known: result.person != nil,
+            person: result.person.map { .init(displayName: $0.displayName, identity: $0.identity, email: $0.email) }
+        ))))
+    }
+
+    /// Answers the directory's failures as problems.
+    private func directoryRequest<Value>(_ operation: () async throws -> Value) async throws -> Value {
+        do {
+            return try await operation()
+        } catch DirectoryService.Failure.notConfigured {
+            throw ServerError.notFound("The deployment has no directory")
+        } catch DirectoryService.Failure.rateLimited {
+            throw ServerError(status: .tooManyRequests, title: "Directory Rate Limited", detail: "Search the directory again in a minute")
+        } catch DirectoryService.Failure.unavailable {
+            throw ServerError(status: .serviceUnavailable, title: "Directory Unavailable", detail: "The directory did not answer")
+        }
     }
 
     func getTeamInvitationPolicy(_ input: Operations.GetTeamInvitationPolicy.Input) async throws -> Operations.GetTeamInvitationPolicy.Output {
         try authorizationService.checkIsResearcher()
         let settings = groupService.invitationSettings
-        return .ok(.init(body: .json(.init(identityKind: .init(settings.kind), allowedDomains: settings.allowedDomains))))
+        return .ok(.init(body: .json(.init(
+            identityKind: .init(settings.kind), allowedDomains: settings.allowedDomains, directory: groupService.directoryService.directory != nil
+        ))))
     }
 
     func acceptTeamInvitations(_ input: Operations.AcceptTeamInvitations.Input) async throws -> Operations.AcceptTeamInvitations.Output {

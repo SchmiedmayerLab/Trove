@@ -126,6 +126,9 @@ SITE_VALUES = {
     "inference_provider_peers": json.dumps([{"ipBlock": {"cidr": "0.0.0.0/0", "except": [
         "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"]}}]),
     "inference_provider_port": "443",
+    "directory_settings": "{}",
+    "directory_settings_digest": hashlib.sha256(b"{}").hexdigest(),
+    "directory_port": "636",
 }
 # What terraform/modules/identity-provider renders for its test values; its tests compare the two.
 IDENTITY_PROVIDER_SETTINGS = json.loads((ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json").read_text())
@@ -135,6 +138,20 @@ IDENTITY_PROVIDER_SITE_VALUES = {
     "identity_provider_settings": json.dumps(IDENTITY_PROVIDER_SETTINGS),
     "identity_claim": json.dumps("preferred_username"),
     "team_invitation_domains": json.dumps("example.edu"),
+}
+# What terraform/modules/directory renders for a directory with StartTLS on port 3389.
+DIRECTORY_SETTINGS = {
+    "DIRECTORY_URL": "ldap://directory.example.edu:3389", "DIRECTORY_BIND_DN": "cn=trove,ou=applications,dc=example,dc=edu",
+    "DIRECTORY_BIND_PASSWORD_FILE": "/run/secrets/directory/password", "DIRECTORY_SEARCH_BASE": "ou=people,dc=example,dc=edu",
+    "DIRECTORY_IDENTITY_ATTRIBUTE": "uid", "DIRECTORY_NAME_ATTRIBUTE": "displayName", "DIRECTORY_EMAIL_ATTRIBUTE": "mail",
+    "DIRECTORY_OBJECT_CLASS": "person", "DIRECTORY_RESULT_FIELDS": "name",
+}
+DIRECTORY_SITE_VALUES = {
+    **SITE_VALUES,
+    "infrastructure_components": json.dumps(["../components/directory"]),
+    "directory_settings": json.dumps(DIRECTORY_SETTINGS),
+    "directory_settings_digest": hashlib.sha256(json.dumps(DIRECTORY_SETTINGS).encode()).hexdigest(),
+    "directory_port": "3389",
 }
 # Committed placeholders of the AWS overlays; none may survive the site values and a deployment.
 PLACEHOLDERS = ("trove.example.org", "000000000000", "-REPLACE", "REPLACE_", "replace-me", "us-west-2", "192.0.2.", "198.51.100.",
@@ -695,9 +712,9 @@ class DeploymentContractTests(unittest.TestCase):
         }
         provider_names = set(re.findall(r'^    "([a-z-]+)",$', (ROOT / "terraform/gke/secrets.tf").read_text(),
                                         re.MULTILINE))
-        # The identity-provider component, which an overlay adds with a provider, reads the client secret, and the
+        # The identity-provider and directory components, which an overlay adds, read their credentials, and the
         # inference-provider component of the apps reads the inference keyring.
-        self.assertEqual(provider_names, set(expected) | {"identity-provider-credentials", "inference-keyring"})
+        self.assertEqual(provider_names, set(expected) | {"identity-provider-credentials", "inference-keyring", "directory-credentials"})
         references = {}
         for document in self.rendered["infrastructure", "prod"]:
             if document["kind"] == "ExternalSecret":
@@ -1306,6 +1323,49 @@ class DeploymentContractTests(unittest.TestCase):
             with self.subTest(kind=kind, name=name):
                 wave = int(named(apps, kind, name)["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"])
                 self.assertLess(wave, job_wave)
+
+    def test_aws_directory_renders_only_with_its_site_values(self):
+        component = {("ExternalSecret", "trove-directory-credentials"), ("NetworkPolicy", "allow-server-to-directory-egress")}
+        without = render_site(SITE_VALUES, deployment_annotations())[2]
+        self.assertFalse(component & {(item["kind"], item["metadata"]["name"]) for item in without["infrastructure"]})
+        self.assertFalse([key for key in named(without["apps"], "ConfigMap", "trove-server-config")["data"] if key.startswith("DIRECTORY_")])
+        # The server mounts the password whenever the secret exists, and the secret stays optional.
+        pod = named(without["apps"], "Deployment", "trove-server")["spec"]["template"]["spec"]
+        volume, = [volume for volume in pod["volumes"] if volume["name"] == "directory-credentials"]
+        self.assertEqual(volume["secret"], {"secretName": "trove-directory-credentials", "optional": True, "defaultMode": 0o440,
+                                            "items": [{"key": "password", "path": "password"}]})
+        self.assertIn({"name": "directory-credentials", "mountPath": "/run/secrets/directory", "readOnly": True},
+                      pod["containers"][0]["volumeMounts"])
+
+        with_directory = render_site(DIRECTORY_SITE_VALUES, deployment_annotations())[2]
+        infrastructure, apps = with_directory["infrastructure"], with_directory["apps"]
+        secret = named(infrastructure, "ExternalSecret", "trove-directory-credentials")["spec"]
+        self.assertEqual(secret["secretStoreRef"], {"name": "secret-store", "kind": "ClusterSecretStore"})
+        self.assertEqual(secret["target"]["name"], volume["secret"]["secretName"])
+        self.assertEqual([(entry["secretKey"], entry["remoteRef"]["key"], entry["remoteRef"]["property"]) for entry in secret["data"]],
+                         [("password", "directory-credentials", "password")])
+        self.assertIn('"directory-credentials",', (ROOT / "terraform/aws/secrets.tf").read_text())
+        egress = named(infrastructure, "NetworkPolicy", "allow-server-to-directory-egress")["spec"]
+        self.assertEqual(egress["podSelector"], {"matchLabels": {"app": "trove-server"}})
+        self.assertEqual(egress["egress"][0]["ports"], [{"protocol": "TCP", "port": 3389}])
+        block = egress["egress"][0]["to"][0]["ipBlock"]
+        self.assertEqual(block["cidr"], "0.0.0.0/0")
+        for private in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"):
+            self.assertIn(private, block["except"])
+        config = named(apps, "ConfigMap", "trove-server-config")["data"]
+        self.assertEqual({key: value for key, value in config.items() if key.startswith("DIRECTORY_")}, DIRECTORY_SETTINGS)
+        # Only the component, the server's settings and its pod template change.
+        changed = {"infrastructure": set(), "apps": {("ConfigMap", "trove-server-config"), ("Deployment", "trove-server")}}
+        for name in ("infrastructure", "apps"):
+            before = {(item["kind"], item["metadata"]["name"]): item for item in without[name]}
+            after = {(item["kind"], item["metadata"]["name"]): item for item in with_directory[name]}
+            self.assertEqual(set(after) - set(before), component if name == "infrastructure" else set())
+            self.assertEqual(set(before) - set(after), set())
+            self.assertEqual({key for key in before if before[key] != after[key]}, changed[name])
+        before = named(without["apps"], "Deployment", "trove-server")["spec"]["template"]["metadata"]["annotations"]
+        after = named(apps, "Deployment", "trove-server")["spec"]["template"]["metadata"]["annotations"]
+        self.assertEqual({key for key in after if before.get(key) != after[key]}, {"troveplatform.org/directory-digest"})
+        self.assertEqual(after["troveplatform.org/directory-digest"], DIRECTORY_SITE_VALUES["directory_settings_digest"])
 
     def test_aws_identity_provider_renders_only_with_its_site_values(self):
         component = {("ConfigMap", "keycloak-identity-provider"), ("ExternalSecret", "keycloak-identity-provider-secret"),

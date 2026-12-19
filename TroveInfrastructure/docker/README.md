@@ -152,6 +152,16 @@ The stack has no inference provider: platform inference credentials need AWS Sec
 
 admin@example.com holds the realm role `trove-platform-admin` and belongs to no team. It lists, creates and renames every team, without access to their studies or data.
 
+## Directory Lookup
+
+The invitation form can complete and check identities in an LDAP directory. [directory.yml](directory.yml) adds the directory values from `.env` to the server and mounts the bind password from the file that `DIRECTORY_BIND_PASSWORD_PATH` names as a Compose secret:
+
+```sh
+docker compose -f docker-compose.yml -f directory.yml up
+```
+
+The password file holds only the password and must be readable by the server's user. Keep it outside the repository. The [server](../../TroveServer/README.md#directory-lookup) describes the values and the lookup.
+
 ## Keycloak Admin
 
 Username: `admin`, password: `admin` (configurable in `.env`)

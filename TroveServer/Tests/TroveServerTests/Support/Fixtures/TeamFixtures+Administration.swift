@@ -53,6 +53,7 @@ extension TeamFixtures {
     static func withApp(
         platformAdministration: PlatformAdministrationStandIn? = platform,
         teamInvitations: TeamInvitationSettings? = nil,
+        directory: DirectoryService? = nil,
         repeatableReadDefault: Bool = false,
         _ body: @escaping @Sendable (Application) async throws -> Void
     ) async throws {
@@ -61,6 +62,7 @@ extension TeamFixtures {
             grantorAuthority: liveAccounts,
             platformAdministration: platformAdministration,
             teamInvitations: teamInvitations,
+            directory: directory,
             repeatableReadDefault: repeatableReadDefault,
             postgresConnectionsPerEventLoop: 2
         ) { app, _ in

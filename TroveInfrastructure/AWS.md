@@ -307,7 +307,7 @@ Set `S3_AUTH_MODE=aws-web-identity`, `S3_BUCKET`, and `S3_REGION` through the AW
 The IRSA webhook supplies `AWS_ROLE_ARN` and the projected file identified by `AWS_WEB_IDENTITY_TOKEN_FILE`.
 Leave `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_STS` and `AWS_ENDPOINT_URL_S3` unset.
 
-OpenTofu creates these Secrets Manager secrets without values, and [the secret script](tools/write_aws_secrets.py) writes all but `identity-provider-credentials` and `inference-provider-key` before synchronization, as described under [Provisioning](#provisioning).
+OpenTofu creates these Secrets Manager secrets without values, and [the secret script](tools/write_aws_secrets.py) writes all but `identity-provider-credentials`, `inference-provider-key` and `directory-credentials` before synchronization, as described under [Provisioning](#provisioning).
 The shared ExternalSecret definitions map all but `inference-provider-key` to Kubernetes Secrets; the secret reader role cannot read that one.
 
 | Secret name | Value |
@@ -321,6 +321,7 @@ The shared ExternalSecret definitions map all but `inference-provider-key` to Ku
 | `identity-provider-credentials` | JSON with `clientSecret`, the client secret that the identity provider issued. Read only with an identity provider and written by the operator, as described under [Identity Provider](#identity-provider). |
 | `inference-keyring` | Keyring JSON in the format of the source identity keyring. It seals the platform inference credentials. Read only with an inference provider. |
 | `inference-provider-key` | The inference provider's key as a string. Read only by the database operator with an inference provider and written by the operator, as described under [Inference Provider](#inference-provider). |
+| `directory-credentials` | JSON with `password`, the password of the credential that the institution issued for the directory lookup. Read only with a directory and written by the operator, as described under [Directory Lookup](#directory-lookup). |
 
 cert-manager issues the certificate for the hostname into the `trove-main-tls-secret` Secret, which Traefik, Keycloak, the server and the web pods mount, and renews it after two thirds of its lifetime, 30 days before a 90-day certificate expires.
 It uses the Let's Encrypt production endpoint, because the server and the realm import verify the chain and hostname, which a staging certificate fails.
@@ -741,6 +742,45 @@ When the provider's addresses are known, `egress_cidrs`, such as `["192.0.2.0/24
 The operator Job reaches the STS and Secrets Manager endpoints; its NetworkPolicy admits the addresses of the S3 and STS endpoints, which the site values list together, and those of the Secrets Manager endpoint.
 Platform credentials are secrets that the server and the operator create outside the OpenTofu state, one per credential; the removal script under [Deployment Removal](#deployment-removal) deletes them.
 
+## Directory Lookup
+
+The variable `directory` connects the invitation form to the institution's LDAP directory, as the [server](../TroveServer/README.md#directory-lookup) describes:
+
+```hcl
+directory = {
+  url           = "ldaps://directory.example.edu"
+  bind_dn       = "cn=trove,ou=applications,dc=example,dc=edu"
+  search_base   = "ou=people,dc=example,dc=edu"
+  result_fields = ["name", "email"]
+}
+```
+
+`identity_attribute` names the attribute whose value invitations name, by default `uid`. With `identity_provider` it holds the value of `identity_claim`, such as the institutional account name; without it, it holds the email address. `name_attribute`, `email_attribute` and `object_class` default to `displayName`, `mail` and `person`. `result_fields` lists the fields besides the identity that the form shows, and the server neither requests nor matches the others. The URL is `ldaps://`, or `ldap://` for StartTLS; the server never binds without TLS.
+
+The directory module validates the variable. The site values add the [directory component](infrastructure/components/directory), write the `DIRECTORY_*` values into `trove-server-config`, set the port of the NetworkPolicy `allow-server-to-directory-egress` to the URL's port, and write the values' SHA-256 digest into the annotation `troveplatform.org/directory-digest` of the server's pod template, so a change replaces the server pods. The NetworkPolicy admits the server to public addresses on that port; the directory must be reachable at a public address from the NAT gateway. Removing the variable removes the component and the values.
+
+### Directory Access
+
+The deployment needs from its institution:
+
+- A credential for this application only, with a password for a simple bind over LDAPS or StartTLS, and its distinguished name.
+- Read and search access for this credential to the people below the search base: the identity attribute and the attributes of the allowed fields.
+- The directory's address and port, reachable from the deployment's public address, and a certificate that the system roots verify.
+
+The server shows what the directory releases to this credential and nothing else. Attributes that a person hides from applications stay hidden in the form. Searches and checks are audited and rate limited, and nothing the directory returns is stored.
+
+### Directory Password
+
+Write the password to `directory-credentials` before applying `directory`, without placing it in a file or command argument, for example from the macOS Keychain. Without a value, the ExternalSecret `trove-directory-credentials` in sync wave -1 does not become healthy and holds the synchronization of the `infrastructure` Application.
+
+```bash
+security find-generic-password -w -s KEYCHAIN_ITEM \
+  | python3 -c 'import json, sys; print(json.dumps({"password": sys.stdin.read().rstrip("\n")}))' \
+  | aws secretsmanager put-secret-value --region REGION --secret-id directory-credentials --secret-string file:///dev/stdin
+```
+
+The server reads the password from `/run/secrets/directory/password` at start, so a changed password applies after the server pods restart. It does not appear in the repository, the rendered manifests, the site values or the OpenTofu state.
+
 ## Revision and Image Digests
 
 The root's `spec.source.targetRevision` and six annotations in its `spec.source.kustomize.commonAnnotations` select what runs: `troveplatform.org/revision` with the commit, `troveplatform.org/server-digest`, `troveplatform.org/web-digest`, `troveplatform.org/fhir-validator-digest` and `troveplatform.org/document-extractor-digest` with the image digests, and `troveplatform.org/fhir-validator-identity` with the validator identity that the server expects.
@@ -972,9 +1012,9 @@ aws iam get-role --role-name trove-ENVIRONMENT-server \
 - The role trusts only `system:serviceaccount:trove:trove-server` with audience `sts.amazonaws.com`, and `RoleLastUsed` follows the server pod's start.
 - The server pod is ready. In web identity mode the server checks the bucket and its versioning before it serves, so readiness shows that these requests succeeded with the role.
 
-The deployment has nine Secrets Manager secrets from OpenTofu: the seven that the secret script writes, `identity-provider-credentials` and `inference-provider-key`, and one more for each platform inference credential.
+The deployment has ten Secrets Manager secrets from OpenTofu: the seven that the secret script writes, `identity-provider-credentials`, `inference-provider-key` and `directory-credentials`, and one more for each platform inference credential.
 Seven ExternalSecrets map six of the generated secrets, because `keycloak-db-credentials` feeds both `keycloak-db-secret` and `keycloak-postgres-credentials`.
-With an identity provider, `keycloak-identity-provider-secret` maps `identity-provider-credentials`, and with an inference provider, `trove-inference-keyring` maps `inference-keyring`.
+With an identity provider, `keycloak-identity-provider-secret` maps `identity-provider-credentials`, with an inference provider, `trove-inference-keyring` maps `inference-keyring`, and with a directory, `trove-directory-credentials` maps `directory-credentials`.
 The store is valid and ready, and every ExternalSecret reports `SecretSynced`:
 
 ```bash

@@ -220,6 +220,45 @@ run "local_accounts_without_an_identity_provider" {
     )
     error_message = "Without initial teams the server receives an empty list."
   }
+
+  assert {
+    condition = (
+      terraform_data.site_values.input.directory_settings == "{}" &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "\"data\": {}") &&
+      !strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "DIRECTORY_") &&
+      !strcontains(terraform_data.site_values.input.infrastructure_components, "directory")
+    )
+    error_message = "Without a directory the server receives no directory settings and the root adds no directory component."
+  }
+}
+
+run "directory_reaches_the_server" {
+  variables {
+    directory = {
+      url           = "ldap://directory.example.edu:3389"
+      bind_dn       = "cn=trove,ou=applications,dc=example,dc=edu"
+      search_base   = "ou=people,dc=example,dc=edu"
+      result_fields = ["name"]
+    }
+  }
+
+  assert {
+    condition = (
+      jsondecode(terraform_data.site_values.input.infrastructure_components) == ["../components/directory"] &&
+      jsondecode(terraform_data.site_values.input.directory_settings).DIRECTORY_URL == "ldap://directory.example.edu:3389" &&
+      jsondecode(terraform_data.site_values.input.directory_settings).DIRECTORY_BIND_PASSWORD_FILE == "/run/secrets/directory/password" &&
+      jsondecode(terraform_data.site_values.input.directory_settings).DIRECTORY_RESULT_FIELDS == "name" &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "\"data\": ${terraform_data.site_values.input.directory_settings}") &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "value: [{protocol: TCP, port: 3389}]") &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "troveplatform.org/directory-digest: \"${sha256(terraform_data.site_values.input.directory_settings)}\"")
+    )
+    error_message = "The server receives the directory settings and the password file, the egress policy allows the URL's port, and the pod template changes with the settings."
+  }
+
+  assert {
+    condition     = !strcontains(jsonencode(terraform_data.site_values.input), "password\":")
+    error_message = "No site value holds a directory password."
+  }
 }
 
 run "initial_teams_reach_the_server" {

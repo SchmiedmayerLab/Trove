@@ -140,6 +140,7 @@ struct AuditEvent: Sendable {
         case teamInvitationRevoked = "team.invitation.revoked"
         case teamInvitationAccepted = "team.invitation.accepted"
         case teamInitialRecorded = "team.initial.recorded"
+        case teamDirectorySearched = "team.directory.searched"
         case studyAccessGranted = "study.access.granted"
         case studyAccessRevoked = "study.access.revoked"
 
@@ -151,7 +152,8 @@ struct AuditEvent: Sendable {
                  .inferencePolicyRevoked, .inferenceCredentialActivated, .inferenceCredentialSelectionChanged: .group
             case .integrationCredentialCreated, .integrationCredentialRevoked, .integrationCredentialActivated: .group
             case .teamCreated, .teamSettingsChanged, .teamMemberAdded, .teamMemberRoleChanged, .teamMemberRemoved,
-                 .teamInvitationCreated, .teamInvitationRevoked, .teamInvitationAccepted, .teamInitialRecorded: .group
+                 .teamInvitationCreated, .teamInvitationRevoked, .teamInvitationAccepted, .teamInitialRecorded,
+                 .teamDirectorySearched: .group
             case .inferencePlatformDefaultChanged, .inferenceDefaultEligibilityChanged,
                  .platformIntegrationCredentialCreated, .platformIntegrationCredentialRevoked, .platformIntegrationCredentialActivated,
                  .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked: .platform
@@ -194,7 +196,7 @@ struct AuditEvent: Sendable {
                  .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked: false
             case .teamCreated, .teamSettingsChanged, .teamMemberAdded, .teamMemberRoleChanged, .teamMemberRemoved,
                  .teamInvitationCreated, .teamInvitationRevoked, .teamInvitationAccepted, .teamInitialRecorded,
-                 .studyAccessGranted, .studyAccessRevoked: false
+                 .teamDirectorySearched, .studyAccessGranted, .studyAccessRevoked: false
             case .providerStatusDisclosure, .providerRegistrationDisclosure: true
             case .providerRegistrationChanged, .providerLinkStarted, .providerLinkDispatched, .providerLinkCompleted, .providerConnectionDisconnected,
                  .providerRefreshDispatched, .providerCredentialRotated, .providerCredentialUncertain, .providerCredentialRetired,

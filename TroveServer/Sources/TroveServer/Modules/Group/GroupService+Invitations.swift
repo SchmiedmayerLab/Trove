@@ -165,17 +165,4 @@ extension GroupService {
             return revoked
         }
     }
-
-    /// Up to ten people who signed in before and match the query, for the invitation form of the team.
-    func invitationCandidates(groupID: UUID, query input: String) async throws -> [ResearcherIdentityRepository.Person] {
-        let access = try await authorizationService.prepareTeamAdministration(groupID: groupID)
-        let query = input.trimmingCharacters(in: CharacterSet(charactersIn: " \t\n\r")).lowercased()
-        guard query.utf8.allSatisfy({ $0 < 0x80 }), (2...100).contains(query.utf8.count) else {
-            throw ServerError.badRequest("Search with 2 to 100 ASCII characters")
-        }
-        return try await repository.database.transaction { transaction in
-            _ = try await self.authorizationService.authorizeTeamAdministration(access, on: transaction, lock: false)
-            return try await ResearcherIdentityRepository.candidates(matching: query, kind: self.invitationSettings.kind, on: transaction)
-        }
-    }
 }

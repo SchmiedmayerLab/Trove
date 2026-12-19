@@ -1,0 +1,14 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# The directory lookup of the invitation form. An overlay adds this component
+# and sets the DIRECTORY_* values of trove-server-config, which
+# terraform/modules/directory renders; on AWS the site values do both
+# (README.md, Directory Lookup). The server mounts the secret
+# trove-directory-credentials, which stays optional without this component.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - credentials-es.yaml
+  - network-policy.yaml

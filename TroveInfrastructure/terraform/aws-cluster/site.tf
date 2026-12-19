@@ -44,7 +44,7 @@ locals {
     storage_endpoint_peers            = local.peers.storage_endpoint
     secrets_manager_peers             = local.peers.secrets_manager
     keyring_secret                    = local.infrastructure.source_identity_keyring_secret
-    infrastructure_components         = jsonencode(local.configured ? ["../components/identity-provider"] : [])
+    infrastructure_components         = jsonencode(concat(local.configured ? ["../components/identity-provider"] : [], module.directory.configured ? ["../components/directory"] : []))
     identity_provider_settings        = jsonencode(local.identity_provider_settings)
     # Settings of the server's team invitations; an empty value counts as unset.
     identity_claim          = jsonencode(local.configured ? local.server_identity_claim : "")
@@ -61,12 +61,17 @@ locals {
     inference_provider_port  = tostring(module.inference_provider.egress_port)
     # Rolls the server pods when the route file changes; the server reads it at start.
     inference_routes_digest = sha256(module.inference_provider.routes)
+    # The directory lookup's settings of trove-server-config, empty without a directory, and the port its egress
+    # policy allows.
+    directory_settings        = jsonencode(module.directory.server_settings)
+    directory_settings_digest = sha256(jsonencode(module.directory.server_settings))
+    directory_port            = module.directory.port
   }
 
   # Built here with jsonencode from validated variables; JSON on one line is valid YAML.
   encoded_site_values = [
     "infrastructure_components", "identity_provider_settings", "identity_claim", "team_invitation_domains", "initial_teams",
-    "apps_components", "inference_provider_settings",
+    "apps_components", "inference_provider_settings", "directory_settings",
   ]
 
   # Known at plan time, so a plan shows the changed patches. A value with

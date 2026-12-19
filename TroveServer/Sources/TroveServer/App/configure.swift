@@ -87,6 +87,7 @@ private func configureObjectStorage(
         sourceBytes: Environment.get("RECORDING_MAX_SOURCE_BYTES"),
         leaseSeconds: Environment.get("RECORDING_UPLOAD_LEASE_SECONDS")
     )
+    let directory = try DirectoryService.configured(for: app, invitations: .configured())
     func configureStorage(_ storage: any ObjectStorageProvider, validator: FHIRValidationClient) async throws {
         try await configureServices(
             for: app,
@@ -94,6 +95,7 @@ private func configureObjectStorage(
             validator: validator,
             sourceKeyring: sourceKeyring,
             keycloak: keycloak,
+            directory: directory,
             recordingLimits: recordingLimits,
             recordingDownloadByteLimit: Environment.get("RECORDING_MAX_DOWNLOAD_BYTES"),
             collectionCapacity: collectionCapacity,
@@ -215,7 +217,7 @@ struct PlatformAdministrationStandIn: Sendable {
 }
 
 /// Configures services and repositories.
-func configureServices(
+func configureServices( // swiftlint:disable:this function_body_length
     for app: Application,
     storageProvider: any ObjectStorageProvider,
     validator: FHIRValidationClient,
@@ -224,6 +226,7 @@ func configureServices(
     platformAdministration: PlatformAdministrationStandIn? = nil,
     teamInvitations: TeamInvitationSettings? = nil,
     keycloak: KeycloakClient? = nil,
+    directory: DirectoryService = DirectoryService(),
     clientPolicy: KeycloakClientPolicy = .production,
     recordingLimits: RecordingTransferService.Limits = .standard,
     recordingDownloadByteLimit: String? = nil,
@@ -263,6 +266,7 @@ func configureServices(
         reconciliation
         accountAttributes
         invites
+        directory
         taskAssignment
         providers
         storage

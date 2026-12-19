@@ -126,3 +126,18 @@ variable "inference_provider" {
     error_message = "The inference provider serves the initial teams; list at least one in initial_teams."
   }
 }
+
+variable "directory" {
+  description = "LDAP directory that completes and checks identities in the invitation form, as described in AWS.md under Directory Lookup. The directory module validates it. The bind password is written to the Secrets Manager secret directory-credentials, never here. Null turns the lookup off."
+  type = object({
+    url                = string
+    bind_dn            = string
+    search_base        = string
+    identity_attribute = optional(string, "uid")
+    name_attribute     = optional(string, "displayName")
+    email_attribute    = optional(string, "mail")
+    object_class       = optional(string, "person")
+    result_fields      = optional(list(string), [])
+  })
+  default = null
+}

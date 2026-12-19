@@ -168,6 +168,17 @@ extension APIProtocol {
         )
         try transport.register(
             {
+                try await server.lookUpTeamInvitationIdentity(
+                    request: $0,
+                    body: $1,
+                    metadata: $2
+                )
+            },
+            method: .get,
+            path: server.apiPathComponentsWithServerPrefix("/groups/{groupId}/invitation-identity")
+        )
+        try transport.register(
+            {
                 try await server.getGroupsGroupIdStudies(
                     request: $0,
                     body: $1,
@@ -2684,9 +2695,9 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
             }
         )
     }
-    /// Complete the invitation form with people who signed in before
+    /// Complete the invitation form with people who signed in before and people in the directory
     ///
-    /// Requires an administrator of the team or a platform administrator; others receive 403 before any person is read. Returns at most ten people of the deployment's identity kind whose identity or email address starts with the query, or whose name contains it, ignoring case, most recently signed in first. People are recorded when they call `POST /team-invitations/accept` and removed 365 days after their last call.
+    /// Requires an administrator of the team or a platform administrator; others receive 403 before any person is read. Returns at most ten people of the deployment's identity kind whose identity or email address starts with the query, or whose name contains it, ignoring case, most recently signed in first. People are recorded when they call `POST /team-invitations/accept` and removed 365 days after their last call. With a directory, people from the directory that the team could invite follow, with the fields the deployment allows and the directory discloses; their identity or email address starts with the query, or their name contains each of its words in order. `directory` reports whether the directory answered. Each such search is audited as `team.directory.searched` with the caller and counts toward 60 directory requests per caller per minute; beyond them the directory is not asked and `directory` is `limited`.
     ///
     /// - Remark: HTTP `GET /groups/{groupId}/invitation-candidates`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/invitation-candidates/get(listTeamInvitationCandidates)`.
@@ -2718,6 +2729,87 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
                 ))
                 let headers: Operations.ListTeamInvitationCandidates.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
                 return Operations.ListTeamInvitationCandidates.Input(
+                    path: path,
+                    query: query,
+                    headers: headers
+                )
+            },
+            serializer: { output, request in
+                switch output {
+                case let .ok(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 200)
+                    suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .json(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .`default`(statusCode, value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: statusCode)
+                    suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                }
+            }
+        )
+    }
+    /// Check an identity against the directory before inviting it
+    ///
+    /// Requires an administrator of the team or a platform administrator; others receive 403 before the directory is asked. Reports whether the deployment's directory knows the identity, which is normalized as for an invitation; a value with `@` outside the allowed domains receives 400. The answer does not change what an invitation grants: an invitation is accepted only by a person who signs in with the identity. Each check is audited as `team.directory.searched` with the caller and counts toward 60 directory requests per caller per minute; more receive 429. A deployment without a directory answers 404, and a directory that does not answer 503.
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/invitation-identity`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/invitation-identity/get(lookUpTeamInvitationIdentity)`.
+    func lookUpTeamInvitationIdentity(
+        request: HTTPTypes.HTTPRequest,
+        body: OpenAPIRuntime.HTTPBody?,
+        metadata: OpenAPIRuntime.ServerRequestMetadata
+    ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
+        try await handle(
+            request: request,
+            requestBody: body,
+            metadata: metadata,
+            forOperation: Operations.LookUpTeamInvitationIdentity.id,
+            using: {
+                APIHandler.lookUpTeamInvitationIdentity($0)
+            },
+            deserializer: { request, requestBody, metadata in
+                let path: Operations.LookUpTeamInvitationIdentity.Input.Path = .init(groupId: try converter.getPathParameterAsURI(
+                    in: metadata.pathParameters,
+                    name: "groupId",
+                    as: Components.Parameters.GroupId.self
+                ))
+                let query: Operations.LookUpTeamInvitationIdentity.Input.Query = .init(identity: try converter.getRequiredQueryItemAsURI(
+                    in: request.soar_query,
+                    style: .form,
+                    explode: true,
+                    name: "identity",
+                    as: Swift.String.self
+                ))
+                let headers: Operations.LookUpTeamInvitationIdentity.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                return Operations.LookUpTeamInvitationIdentity.Input(
                     path: path,
                     query: query,
                     headers: headers
@@ -17400,7 +17492,7 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
     }
     /// Get the identity that team invitations name
     ///
-    /// Requires a researcher. Reports whether invitations name account names or email addresses, and the domains that an invited value with `@` may name.
+    /// Requires a researcher. Reports whether invitations name account names or email addresses, the domains that an invited value with `@` may name, and whether the deployment has a directory that completes and checks identities.
     ///
     /// - Remark: HTTP `GET /team-invitations/policy`.
     /// - Remark: Generated from `#/paths//team-invitations/policy/get(getTeamInvitationPolicy)`.

@@ -18,6 +18,8 @@ locals {
     "identity-provider-credentials",
     # The keys that seal platform inference credentials, read only with the inference-provider component.
     "inference-keyring",
+    # Read only with a directory lookup (infrastructure/components/directory).
+    "directory-credentials",
   ])
 }
 

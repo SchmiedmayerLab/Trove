@@ -58,6 +58,7 @@ enum TestApp {
         grantorAuthority: GrantorAuthorityProvider = .unavailable,
         platformAdministration: PlatformAdministrationStandIn? = nil,
         teamInvitations: TeamInvitationSettings? = nil,
+        directory: DirectoryService? = nil,
         authoringExtractor: AuthoringExtractor? = nil,
         recordingDownloadByteLimit: String? = nil,
         collectionCapacity: CollectionCapacityConfiguration = .standard,
@@ -85,6 +86,7 @@ enum TestApp {
                 grantorAuthority: grantorAuthority,
                 platformAdministration: platformAdministration,
                 teamInvitations: teamInvitations,
+                directory: directory,
                 authoringExtractor: authoringExtractor,
                 recordingDownloadByteLimit: recordingDownloadByteLimit,
                 collectionCapacity: collectionCapacity,
@@ -163,6 +165,7 @@ enum TestApp {
         grantorAuthority: GrantorAuthorityProvider = .unavailable,
         platformAdministration: PlatformAdministrationStandIn? = nil,
         teamInvitations: TeamInvitationSettings? = nil,
+        directory: DirectoryService? = nil,
         authoringExtractor: AuthoringExtractor? = nil,
         recordingDownloadByteLimit: String? = nil,
         collectionCapacity: CollectionCapacityConfiguration = .standard,
@@ -194,6 +197,8 @@ enum TestApp {
             platformAdministration: platformAdministration,
             // Tests never read the invitation settings from the environment or a local `.env` file.
             teamInvitations: teamInvitations ?? TeamInvitationSettings(),
+            // Tests never read the directory values from the environment either.
+            directory: directory ?? DirectoryService(),
             recordingDownloadByteLimit: recordingDownloadByteLimit,
             collectionCapacity: collectionCapacity,
             studyCanonicalBase: studyCanonicalBase,

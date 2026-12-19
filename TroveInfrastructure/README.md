@@ -413,6 +413,18 @@ The settings and the key are described under [Inference Provider](AWS.md#inferen
 - GKE: [`terraform/gke`](terraform/gke) creates `inference-keyring`, `inference-provider-key` and the vault secret `trove-inference-platform` in Secret Manager, and grants the Kubernetes service accounts `trove-server` and `trove-database-operator` access through Workload Identity Federation. With its variable `inference_provider` it outputs `inference_provider_settings` and `inference_provider_egress`. Add `../components/inference-provider` under `components` of [`apps/prod`](apps/prod), patch the data of the ConfigMap `trove-inference-provider` with `tofu output -json inference_provider_settings` and the egress of the NetworkPolicy `allow-server-to-inference-provider-egress` with the peers and port of `inference_provider_egress`, and replace the AWS addresses and annotations of the component with the Google API and metadata server access of the site. Write a 32-byte keyring in the format of the source identity keyring to `inference-keyring` and the provider's key to `inference-provider-key`.
 - Local: the Compose stack and the development cluster have no inference provider, because platform credentials need AWS Secrets Manager or Google Secret Manager with a workload identity.
 
+### Directory Lookup
+
+The invitation form can complete and check identities in the institution's LDAP directory, as the [server](../TroveServer/README.md#directory-lookup) describes.
+The OpenTofu module [`terraform/modules/directory`](terraform/modules/directory) validates the directory's settings and renders the `DIRECTORY_*` values of `trove-server-config`.
+Every deployment applies the same three parts: the [directory component](infrastructure/components/directory), the rendered values in `trove-server-config`, and the bind password under the key `password` of the secret `directory-credentials` in the deployment's secret store.
+The component maps the secret to `trove-directory-credentials`, which the server mounts at `/run/secrets/directory/password`, and admits the server to public addresses on the directory's port.
+The settings, the password and what a deployment needs from its institution are described under [Directory Lookup](AWS.md#directory-lookup) in the AWS guide; they are the same for every deployment.
+
+- AWS: the variable `directory` of [`terraform/aws-cluster`](terraform/aws-cluster) adds the component, the values and the port through the site values, and [`terraform/aws`](terraform/aws) creates the secret.
+- GKE: [`terraform/gke`](terraform/gke) creates the secret in Secret Manager. With its variable `directory` it outputs `directory_server_settings` and `directory_port`. Add `../components/directory` under `components` of [`infrastructure/prod`](infrastructure/prod), add `directory_server_settings` to `trove-server-config` in [`apps/prod`](apps/prod), and patch the port of the NetworkPolicy `allow-server-to-directory-egress` when it is not 636.
+- Local: [`docker/directory.yml`](docker/directory.yml) adds the values and the password file to the Compose stack.
+
 ### Local Kubernetes
 
 #### Existing Kind Clusters

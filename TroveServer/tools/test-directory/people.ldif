@@ -1,0 +1,178 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# Synthetic entries for the directory lookup tests. No entry describes a real person.
+
+dn: dc=example,dc=org
+objectClass: dcObject
+objectClass: organization
+dc: example
+o: Example
+
+dn: ou=people,dc=example,dc=org
+objectClass: organizationalUnit
+ou: people
+
+dn: ou=applications,dc=example,dc=org
+objectClass: organizationalUnit
+ou: applications
+
+dn: ou=groups,dc=example,dc=org
+objectClass: organizationalUnit
+ou: groups
+
+dn: cn=trove,ou=applications,dc=example,dc=org
+objectClass: applicationProcess
+objectClass: simpleSecurityObject
+cn: trove
+userPassword: synthetic-directory-password
+
+dn: uid=jdoe,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: jdoe
+cn: Jane Doe
+sn: Doe
+givenName: Jane
+displayName: Jane Doe
+mail: jdoe@example.org
+
+dn: uid=jroe,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: jroe
+cn: Jan Roe
+sn: Roe
+givenName: Jan
+displayName: Jan Roe
+mail: jroe@example.org
+
+dn: uid=asmith,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: asmith
+cn: Alex Smith
+sn: Smith
+givenName: Alex
+displayName: Alex Smith
+
+dn: uid=ppriv,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: ppriv
+cn: Pat Private
+sn: Private
+givenName: Pat
+displayName: Pat Private
+mail: ppriv@example.org
+employeeType: private
+
+dn: uid=tperson01,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: tperson01
+cn: Test Person 01
+sn: Person 01
+givenName: Test
+displayName: Test Person 01
+mail: tperson01@example.org
+
+dn: uid=tperson02,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: tperson02
+cn: Test Person 02
+sn: Person 02
+givenName: Test
+displayName: Test Person 02
+mail: tperson02@example.org
+
+dn: uid=tperson03,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: tperson03
+cn: Test Person 03
+sn: Person 03
+givenName: Test
+displayName: Test Person 03
+mail: tperson03@example.org
+
+dn: uid=tperson04,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: tperson04
+cn: Test Person 04
+sn: Person 04
+givenName: Test
+displayName: Test Person 04
+mail: tperson04@example.org
+
+dn: uid=tperson05,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: tperson05
+cn: Test Person 05
+sn: Person 05
+givenName: Test
+displayName: Test Person 05
+mail: tperson05@example.org
+
+dn: uid=tperson06,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: tperson06
+cn: Test Person 06
+sn: Person 06
+givenName: Test
+displayName: Test Person 06
+mail: tperson06@example.org
+
+dn: uid=tperson07,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: tperson07
+cn: Test Person 07
+sn: Person 07
+givenName: Test
+displayName: Test Person 07
+mail: tperson07@example.org
+
+dn: uid=tperson08,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: tperson08
+cn: Test Person 08
+sn: Person 08
+givenName: Test
+displayName: Test Person 08
+mail: tperson08@example.org
+
+dn: uid=tperson09,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: tperson09
+cn: Test Person 09
+sn: Person 09
+givenName: Test
+displayName: Test Person 09
+mail: tperson09@example.org
+
+dn: uid=tperson10,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: tperson10
+cn: Test Person 10
+sn: Person 10
+givenName: Test
+displayName: Test Person 10
+mail: tperson10@example.org
+
+dn: uid=tperson11,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: tperson11
+cn: Test Person 11
+sn: Person 11
+givenName: Test
+displayName: Test Person 11
+mail: tperson11@example.org
+
+dn: uid=tperson12,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: tperson12
+cn: Test Person 12
+sn: Person 12
+givenName: Test
+displayName: Test Person 12
+mail: tperson12@example.org
+
+dn: cn=jane-lab,ou=groups,dc=example,dc=org
+objectClass: groupOfNames
+cn: jane-lab
+member: uid=jdoe,ou=people,dc=example,dc=org
