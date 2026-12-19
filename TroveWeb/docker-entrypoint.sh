@@ -17,6 +17,10 @@ case "${APP_ENVIRONMENT:-}" in
   *) echo 'APP_ENVIRONMENT must be production or development' >&2; exit 1 ;;
 esac
 cp "/etc/nginx/trove-transport/$APP_ENVIRONMENT.conf" /var/cache/nginx/transport.conf
+if [ "$APP_ENVIRONMENT" = production ]; then
+  # The serving configuration reads the identity only during handshakes.
+  nginx -q -e stderr -t -c /etc/nginx/trove-transport/identity-check.conf
+fi
 
 # Validate required environment variables.
 : "${VITE_API_BASE_PATH:?VITE_API_BASE_PATH is required}"

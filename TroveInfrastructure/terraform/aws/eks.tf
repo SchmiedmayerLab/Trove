@@ -38,10 +38,11 @@ locals {
 }
 
 # EKS writes to this group; creating it here sets the retention and lets
-# destroy remove it.
+# destroy remove it after the cluster. It exists in both settings: OpenTofu
+# deletes a removed dependency before it updates the cluster, so a group that
+# only the production setting had would be deleted while EKS still writes to
+# it during the cluster update, and EKS would create it again outside the state.
 resource "aws_cloudwatch_log_group" "cluster" {
-  count = length(local.control_plane_logs) > 0 ? 1 : 0
-
   name              = "/aws/eks/${local.name}/cluster"
   retention_in_days = 7
 }

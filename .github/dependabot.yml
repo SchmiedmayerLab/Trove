@@ -181,6 +181,16 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
   - package-ecosystem: "docker"
+    directory: "/TroveInfrastructure/tools/platform-check"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      compatible-updates:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "docker"
     directory: "/TroveInfrastructure/argocd-apps/dev"
     schedule:
       interval: "weekly"

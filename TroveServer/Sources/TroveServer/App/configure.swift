@@ -129,7 +129,8 @@ private func configureTransports(for app: Application) throws {
         try InboundTransportConfiguration(
             environment: Environment.appEnvironment,
             certificateFile: Environment.get("TLS_CERTIFICATE_FILE"),
-            privateKeyFile: Environment.get("TLS_PRIVATE_KEY_FILE")
+            privateKeyFile: Environment.get("TLS_PRIVATE_KEY_FILE"),
+            logger: app.logger
         ).configure(app)
     }
     try OutboundTransportConfiguration(

@@ -11,7 +11,8 @@ import NIOSSL
 import Vapor
 
 
-/// A serving process loads its identity once; certificate rotation requires restart.
+/// A serving process validates its identity at startup and rereads the files for new connections,
+/// so a renewed certificate applies without a restart.
 struct InboundTransportConfiguration: Sendable {
     enum Failure: Error {
         case missingIdentity
@@ -20,46 +21,27 @@ struct InboundTransportConfiguration: Sendable {
 
     let tls: TLSConfiguration?
 
-    init(environment: AppEnvironment, certificateFile: String?, privateKeyFile: String?) throws {
+    init(
+        environment: AppEnvironment,
+        certificateFile: String?,
+        privateKeyFile: String?,
+        refreshInterval: Duration = .seconds(60),
+        logger: Logger = Logger(label: "trove.inbound-transport")
+    ) throws {
         if environment == .development, certificateFile == nil, privateKeyFile == nil {
             tls = nil
             return
         }
         guard let certificateFile, let privateKeyFile else { throw Failure.missingIdentity }
-        do {
-            let certificates = try NIOSSLCertificate.fromPEMBytes(Self.readPEM(certificateFile))
-            guard !certificates.isEmpty else { throw Failure.invalidIdentity }
-            let key = try NIOSSLPrivateKey(bytes: Self.readPEM(privateKeyFile), format: .pem) { (_: NIOSSLPassphraseSetter<[UInt8]>) in
-                // Daemons must never prompt on stdin for an encrypted key.
-                throw Failure.invalidIdentity
-            }
-            var configuration = TLSConfiguration.makeServerConfiguration(
-                certificateChain: certificates.map { .certificate($0) }, privateKey: .privateKey(key)
-            )
-            configuration.minimumTLSVersion = .tlsv12
-            // Validate the identity before opening database or other service connections.
-            _ = try NIOSSLContext(configuration: configuration)
-            tls = configuration
-        } catch {
-            // Never include key material or filesystem details in startup diagnostics.
-            throw Failure.invalidIdentity
-        }
+        let identity = try ServingIdentity(
+            certificateFile: certificateFile, privateKeyFile: privateKeyFile, refreshInterval: refreshInterval, logger: logger
+        )
+        var configuration = identity.initial.configuration
+        configuration.sslContextCallback = { _, promise in identity.supply(promise) }
+        tls = configuration
     }
 
     func configure(_ application: Application) {
         application.http.server.configuration.tlsConfiguration = tls
-    }
-}
-
-
-extension InboundTransportConfiguration {
-    private static func readPEM(_ path: String) throws -> [UInt8] {
-        guard path.hasPrefix("/") else { throw Failure.invalidIdentity }
-        let file = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
-        defer { try? file.close() }
-        let maximumBytes = 1_048_576
-        let bytes = try file.read(upToCount: maximumBytes + 1) ?? Data()
-        guard !bytes.isEmpty, bytes.count <= maximumBytes else { throw Failure.invalidIdentity }
-        return Array(bytes)
     }
 }

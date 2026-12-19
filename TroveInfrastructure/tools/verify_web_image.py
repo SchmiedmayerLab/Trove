@@ -28,6 +28,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 
 TRAEFIK = "traefik:v3.7.19@sha256:aa942a00bce033c909bf1f7e861d93761be4b31a035f10d2410d33e38a8f41cf"
+RENEWAL_SECONDS = 90
 SETTINGS = {"VITE_API_BASE_PATH": "https://localhost", "VITE_KEYCLOAK_URL": "https://localhost/auth",
             "VITE_KEYCLOAK_REALM": "synthetic-realm", "VITE_KEYCLOAK_CLIENT_ID": "synthetic-web",
             "VITE_DEVELOPMENT_PREVIEW": "false"}
@@ -214,20 +215,32 @@ class Verification:
         else:
             raise RuntimeError("Production served plaintext dashboard content")
         self.results["checks"].append("production-https-content-and-plaintext-rejection")
-        first = self.fingerprint(port)
-        self.fixtures.identity("valid")
-        command("docker", "restart", web)
-        previous_port = port
-        port = int(command("docker", "port", web, "8080/tcp").rsplit(":", 1)[1])
-        self.results["restartHostPorts"] = [previous_port, port]
-        self.ready(web, port)
-        require(first != self.fingerprint(port), "Restart did not load renewed certificate")
-        self.results["checks"].append("renewal-on-restart")
+        self.renewal(web, port)
         self.ingress(valid)
         development, port = self.container("development", environment={"APP_ENVIRONMENT": "development"})
         self.ready(development, port, secure=False)
         self.check_content(port, secure=False)
         self.results["checks"].append("explicit-development-http")
+
+    def renewal(self, web, port):
+        """Replace the mounted identity and require new connections to receive it without a restart."""
+        first = self.fingerprint(port)
+        started = command("docker", "inspect", "-f", "{{.State.StartedAt}} {{.RestartCount}}", web)
+        self.fixtures.identity("valid")
+        # nginx checks the files for changes once a minute. A handshake that reads the
+        # certificate before the key has been rewritten fails; the next one succeeds.
+        deadline = time.monotonic() + RENEWAL_SECONDS
+        while True:
+            try:
+                if self.fingerprint(port) != first:
+                    break
+            except OSError:
+                pass
+            require(time.monotonic() < deadline, "The running server did not load the renewed certificate")
+            time.sleep(1)
+        require(command("docker", "inspect", "-f", "{{.State.StartedAt}} {{.RestartCount}}", web) == started,
+                "The web container restarted during renewal")
+        self.results["checks"].append("renewal-without-restart")
 
     def ingress(self, identity):
         config = {
