@@ -17,6 +17,11 @@ import VaporTesting
 
 /// The scenarios operation evaluates the exact stored resource for anyone who may inspect the draft, and changes nothing.
 struct QuestionnaireScenarioIntegrationTests {
+    private enum DraftAnalysisEndpoint: String, Sendable {
+        case scenarios
+        case observationPreview = "observation-preview"
+    }
+
     private struct StoredFixture {
         let component: Component
         let bytes: Data
@@ -91,7 +96,10 @@ struct QuestionnaireScenarioIntegrationTests {
     }
 
     private static func delegatedEvaluation(
-        preset: DelegationPreset, authority: GrantorAuthorityProvider, excessiveDepth: Bool = false
+        preset: DelegationPreset,
+        authority: GrantorAuthorityProvider,
+        excessiveDepth: Bool = false,
+        endpoint: DraftAnalysisEndpoint = .scenarios
     ) async throws -> TestingHTTPResponse {
         let app = try await TestApp.makeApplication()
         do {
@@ -111,12 +119,18 @@ struct QuestionnaireScenarioIntegrationTests {
                 groups: ["/Test Group/admin"],
                 clientID: "trove-draft-editor"
             )
-            let response = try await app.sendRequest(.POST, try Self.path(study, component), beforeRequest: { request in
+            let path = try "\(apiBasePath)/studies/\(study.requireId())/components/\(component.requireId())/\(endpoint.rawValue)"
+            let item = [Components.Schemas.QuestionnaireScenarioItem(linkId: "q1", answer: [.init(valueString: "Fine")])]
+            let response = try await app.sendRequest(.POST, path, beforeRequest: { request in
                 request.bearerAuth(token)
                 request.headers.replaceOrAdd(name: "Trove-Delegation-ID", value: grant.id.uuidString)
-                try Self.setBody(Components.Schemas.QuestionnaireScenarioInput(scenarios: [
-                    .init(name: "Answered", item: [.init(linkId: "q1", answer: [.init(valueString: "Fine")])])
-                ]), in: &request)
+                switch endpoint {
+                case .scenarios:
+                    try Self.setBody(.init(scenarios: [.init(name: "Answered", item: item)]), in: &request)
+                case .observationPreview:
+                    request.headers.replaceOrAdd(name: "If-Match", value: "\"\(study.draftRevision.uuidString)\"")
+                    try request.encodeJSONBody(Components.Schemas.QuestionnaireObservationPreviewInput(item: item))
+                }
             })
             try await TestDatabase.shutdown(app)
             return response
@@ -244,6 +258,13 @@ struct QuestionnaireScenarioIntegrationTests {
 
     @Test(arguments: [1, 2], [false, true])
     func withholdsScenarioOutcomeWhenAuthorityIsLostBeforeDisclosure(deniedAt: Int, excessiveDepth: Bool) async throws {
+        try await Self.verifyWithheldOutcome(endpoint: .scenarios, deniedAt: deniedAt, excessiveDepth: excessiveDepth)
+    }
+}
+
+
+extension QuestionnaireScenarioIntegrationTests {
+    private static func verifyWithheldOutcome(endpoint: DraftAnalysisEndpoint, deniedAt: Int, excessiveDepth: Bool) async throws {
         let checks = Mutex(0)
         let authority = GrantorAuthorityProvider { actor in
             let enabled = checks.withLock { count in
@@ -258,16 +279,29 @@ struct QuestionnaireScenarioIntegrationTests {
                 groups: ["/Test Group/admin"]
             )
         }
-        let response = try await Self.delegatedEvaluation(preset: .inspectStudy, authority: authority, excessiveDepth: excessiveDepth)
+        let response = try await Self.delegatedEvaluation(
+            preset: .inspectStudy, authority: authority, excessiveDepth: excessiveDepth, endpoint: endpoint
+        )
         #expect(checks.withLock { $0 } == deniedAt)
         try #require(response.status == .forbidden)
         let body = try JSONDecoder().decode(ScenarioJSON.self, from: Data(response.body.readableBytesView))
         #expect(body == .object(["title": .string("Forbidden"), "status": .number(403), "detail": .string("Insufficient permissions")]))
     }
-}
 
+    @Test
+    func delegatedInspectionCanPreviewObservations() async throws {
+        #expect(KeycloakClientPolicy.draftPermission(for: Operations.PreviewQuestionnaireObservations.id) == .inspect)
+        let response = try await Self.delegatedEvaluation(preset: .inspectStudy, authority: Self.authority, endpoint: .observationPreview)
+        try #require(response.status == .ok)
+        let report = try response.content.decode(Components.Schemas.QuestionnaireObservationPreviewReport.self)
+        #expect(report.observations.isEmpty)
+    }
 
-extension QuestionnaireScenarioIntegrationTests {
+    @Test(arguments: [1, 2], [false, true])
+    func withholdsObservationPreviewWhenAuthorityIsLostBeforeDisclosure(deniedAt: Int, excessiveDepth: Bool) async throws {
+        try await Self.verifyWithheldOutcome(endpoint: .observationPreview, deniedAt: deniedAt, excessiveDepth: excessiveDepth)
+    }
+
     @Test
     func disclosureAuditRecordsTheCapturedRevisionAfterTheDraftChanges() async throws {
         try await TestApp.withApp { app, _ in

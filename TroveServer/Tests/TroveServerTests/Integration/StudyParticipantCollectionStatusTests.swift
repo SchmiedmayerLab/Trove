@@ -122,15 +122,20 @@ struct StudyParticipantCollectionStatusTests {
 
     @Test
     func providerWindowReportsScanProgressAndRecordedProviderFailures() async throws {
+        // The fixture writes dates directly, so give both studies an exact boundary at database precision.
+        let anchor = Date(timeIntervalSinceReferenceDate: Date().timeIntervalSinceReferenceDate.rounded(.down))
+        let start = anchor.addingTimeInterval(-3600)
         try await TestApp.withApp { app, _ in
             let authorization = ProviderFixture.Authorization()
             let registration = try ProviderFixture.registration(sourceTokens: ["getmeas:1"])
-            let fixture = try await ProviderIngestionFixture.prepare(on: app, authorization: authorization, registration: registration)
+            let fixture = try await ProviderIngestionFixture.prepare(
+                on: app, authorization: authorization, registration: registration, measurementStarts: [start, start]
+            )
             let study = fixture.studyIDs[0]
             let connected = try #require(try await Self.collection(study, on: app).first)
             #expect(connected.state == .noDataYet && connected.sourceKind == .serverWorker && connected.acceptedThrough == nil)
 
-            let upstream = ProviderIngestionFixture.Upstream(measuredAt: Date().addingTimeInterval(-30))
+            let upstream = ProviderIngestionFixture.Upstream(measuredAt: anchor.addingTimeInterval(-30))
             let worker = try ProviderIngestionFixture.worker(
                 on: app, prepared: fixture, authorization: authorization, upstream: upstream, validator: ClinicalEventBatchTests.validator()
             )
@@ -160,6 +165,21 @@ struct StudyParticipantCollectionStatusTests {
             let disconnected = try #require(try await Self.collection(study, on: app, at: Date().addingTimeInterval(3600)).first)
             #expect(disconnected.state == .knownFailure && disconnected.failure == .providerDisconnected)
             try await Self.expectAbsent([fixture.connection.id, fixture.connection.sourceID, registration.id], study: study, on: app)
+        }
+    }
+
+    @Test(arguments: [800_000_000.000_000_4, 800_000_000.000_111_938])
+    func unscannedProviderWindowHasNoProgressWithFractionalBounds(startSeconds: Double) async throws {
+        try await TestApp.withApp { app, _ in
+            let authorization = ProviderFixture.Authorization()
+            let fixture = try await ProviderIngestionFixture.prepare(on: app, authorization: authorization)
+            // A database timestamp round trip can move either of these starts to a neighboring microsecond.
+            let start = Date(timeIntervalSinceReferenceDate: startSeconds)
+            let end = Date(timeIntervalSinceReferenceDate: 800_000_120)
+            let window = start..<end
+            let store = try ProviderCoverageStore(connectionID: fixture.connection.id, sourceToken: "getmeas:1", sql: ProviderSQL.sql(app.db))
+            let profile = CollectionObservationProfile.bodyWeight.rawValue
+            #expect(try await store.coveredThrough(profile: profile, window: window, purpose: .ordinary) == nil)
         }
     }
 

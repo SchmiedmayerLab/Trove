@@ -28,6 +28,12 @@ extension TaskHistoryIntegrityTests {
             .unique(on: "enrollment_id", "assigned_version")
             .unique(on: "enrollment_id", "invalidated_version")
             .create()
+        let sql = try #require(transaction as? any SQLDatabase)
+        try await sql.raw(
+            "CREATE INDEX task_open_assignments ON task_occurrences(enrollment_id, assigned_version) WHERE invalidated_version IS NULL"
+        )
+        .run()
+        try await sql.raw("CREATE INDEX task_assignment_window ON task_occurrences(enrollment_id, due_at, id)").run()
     }
 
     private static func createOriginalSessionsAndReceipts(on transaction: any Database) async throws {
@@ -73,20 +79,29 @@ extension TaskHistoryIntegrityTests {
     func originalInstalledTaskSchemaRequiresAFreshDatabaseEvenWhenEmpty() async throws {
         try await TestApp.withApp { app, _ in
             let sql = try #require(app.db as? any SQLDatabase)
-            let guardName = ProtectTaskHistory().name
-            try await ProtectTaskHistory().revert(on: app.db)
+            let guardMigration = ProtectTaskHistory()
+            let derivations = CreateTaskObservationDerivations()
+            // The original layout predates the derivation foreign keys to the task tables.
+            try await derivations.revert(on: app.db)
+            try await guardMigration.revert(on: app.db)
             try await CreateTaskCompletions().revert(on: app.db)
             try await app.db.schema("task_occurrences").delete()
             try await Self.createOriginalOccurrences(on: app.db)
             try await Self.createOriginalSessionsAndReceipts(on: app.db)
             // Keep the original create migrations recorded under their real names.
-            try await sql.raw("DELETE FROM _fluent_migrations WHERE name = \(bind: guardName)").run()
+            try await sql.raw("""
+                DELETE FROM _fluent_migrations WHERE name IN (\(bind: guardMigration.name), \(bind: derivations.name))
+                """)
+                .run()
 
             await #expect {
                 try await app.autoMigrate()
             } throws: { ($0 as? ServerError)?.detail == "Task history requires a fresh database with the current task schema" }
 
-            let logged = try await sql.raw("SELECT name FROM _fluent_migrations WHERE name = \(bind: guardName)").first()
+            let logged = try await sql.raw("""
+                SELECT name FROM _fluent_migrations WHERE name IN (\(bind: guardMigration.name), \(bind: derivations.name))
+                """)
+                .first()
             #expect(logged == nil)
             for table in ["task_occurrences", "task_sessions", "task_completions", "task_failures", "task_excusals"] {
                 #expect(try await TaskCompletionFixture.count(table, on: app) == 0)

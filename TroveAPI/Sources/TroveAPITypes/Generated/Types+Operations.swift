@@ -4689,7 +4689,7 @@ public enum Operations {
     }
     /// Read an authorized page of derived study data
     ///
-    /// Requires interactive researcher identity, researcher or admin membership, and explicit data-reader membership in the study's group. Admin and audit-reader membership alone do not authorize clinical data access. Selects each granted point output once, with current versions by default. History includes superseded versions with isCurrent false; neither mode includes withdrawn or retracted data. Enrollment end alone preserves history. Each record is a derived FHIR collection Bundle with exact clinical numeric tokens, study-specific subject/context and derivation Provenance. It is not the original custody Bundle. Original profile names describe source lineage, not conformance claims for derived resources. Records are Base64 encoded to prevent JSON clients from rounding FHIR numeric values. The server holds the current-authority fence through committed disclosure intent. A page contains up to 100 records and 1024 outputs, without splitting a record. The configured response budget defaults to 24 MiB and cannot exceed 96 MiB of encoded response data; a byte-capacity failure returns no partial page. Request fewer records to reduce page size. before is an opaque cursor scoped to this study and version view, not an authorization token. Changed eligibility can require restarting from the first page. Newly attributed historical data also requires a fresh first page. This is a live view, not a frozen dataset snapshot. Device unit identifiers are withheld from a record unless every grant of this study for the record comes from a publication that receives them; the derivation Provenance then names the withholding policy.
+    /// Requires interactive researcher identity, researcher or admin membership, and explicit data-reader membership in the study's group. Admin and audit-reader membership alone do not authorize clinical data access. Selects each granted point output once, with current versions by default. History includes superseded versions with isCurrent false; neither mode includes withdrawn or retracted data. Enrollment end alone preserves history. Each record is a derived FHIR collection Bundle with exact clinical numeric tokens, study-specific subject/context and derivation Provenance. It is not the original custody Bundle. Original profile names describe source lineage, not conformance claims for derived resources. Records are Base64 encoded to prevent JSON clients from rounding FHIR numeric values. The server holds the current-authority fence through committed disclosure intent. A page contains up to 100 records and 1024 outputs, without splitting a record. The configured response budget defaults to 24 MiB and cannot exceed 96 MiB of encoded response data; a byte-capacity failure returns no partial page. Request fewer records to reduce page size. before is an opaque cursor scoped to this study and version view, not an authorization token. Changed eligibility can require restarting from the first page. Newly attributed historical data also requires a fresh first page. This is a live view, not a frozen dataset snapshot. Observation mode selects Observation resources. A source or coding filter also enables Observation mode. Primary coding matches the exact system and code. A component code does not select its parent panel. Start from the first page when changing the filters. Device unit identifiers are withheld from a record unless every grant of this study for the record comes from a publication that receives them; the derivation Provenance then names the withholding policy.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/data`.
@@ -4718,20 +4718,46 @@ public enum Operations {
                 public var before: Swift.String?
                 /// - Remark: Generated from `#/paths/studies/{studyId}/data/GET/query/versions`.
                 public var versions: Components.Schemas.StudyDataVersions?
+                /// - Remark: Generated from `#/paths/studies/{studyId}/data/GET/query/observationsOnly`.
+                public var observationsOnly: Swift.Bool?
+                /// Match the server-registered repository of the Observation.
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/data/GET/query/sourceRepository`.
+                public var sourceRepository: Components.Schemas.StudyDataSourceRepository?
+                /// Exact primary Observation coding system. Requires code. The decoded query value is limited to 512 UTF-8 bytes. Percent-encode non-ASCII characters in the absolute URI.
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/data/GET/query/codeSystem`.
+                public var codeSystem: Swift.String?
+                /// Exact primary Observation code. Requires codeSystem. The decoded query value is limited to 512 UTF-8 bytes.
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/data/GET/query/code`.
+                public var code: Swift.String?
                 /// Creates a new `Query`.
                 ///
                 /// - Parameters:
                 ///   - limit:
                 ///   - before:
                 ///   - versions:
+                ///   - observationsOnly:
+                ///   - sourceRepository: Match the server-registered repository of the Observation.
+                ///   - codeSystem: Exact primary Observation coding system. Requires code. The decoded query value is limited to 512 UTF-8 bytes. Percent-encode non-ASCII characters in the absolute URI.
+                ///   - code: Exact primary Observation code. Requires codeSystem. The decoded query value is limited to 512 UTF-8 bytes.
                 public init(
                     limit: Swift.Int? = nil,
                     before: Swift.String? = nil,
-                    versions: Components.Schemas.StudyDataVersions? = nil
+                    versions: Components.Schemas.StudyDataVersions? = nil,
+                    observationsOnly: Swift.Bool? = nil,
+                    sourceRepository: Components.Schemas.StudyDataSourceRepository? = nil,
+                    codeSystem: Swift.String? = nil,
+                    code: Swift.String? = nil
                 ) {
                     self.limit = limit
                     self.before = before
                     self.versions = versions
+                    self.observationsOnly = observationsOnly
+                    self.sourceRepository = sourceRepository
+                    self.codeSystem = codeSystem
+                    self.code = code
                 }
             }
             public var query: Operations.GetStudyData.Input.Query
@@ -8168,6 +8194,196 @@ public enum Operations {
             /// Operation denied or unavailable; no protected change or disclosure was accepted.
             ///
             /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/scenarios/post(evaluateQuestionnaireScenarios)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Preview the measurements extracted from synthetic questionnaire answers
+    ///
+    /// Applies Grove's Observation extraction rules to the exact stored Questionnaire and the supplied synthetic answers. The response gives the codes, values, categories and panel components that the instrument maps. Preview creates no participant records, draft changes or publication evidence. A stale draft revision returns 412.
+    ///
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/observation-preview`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/observation-preview/post(previewQuestionnaireObservations)`.
+    public enum PreviewQuestionnaireObservations {
+        public static let id: Swift.String = "previewQuestionnaireObservations"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/path/studyId`.
+                public var studyId: Components.Parameters.StudyId
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/path/componentId`.
+                public var componentId: Components.Parameters.ComponentId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - studyId:
+                ///   - componentId:
+                public init(
+                    studyId: Components.Parameters.StudyId,
+                    componentId: Components.Parameters.ComponentId
+                ) {
+                    self.studyId = studyId
+                    self.componentId = componentId
+                }
+            }
+            public var path: Operations.PreviewQuestionnaireObservations.Input.Path
+            /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                /// Selects a server-side grant for a registered draft-only OAuth client. It cannot authorize a request by itself. Interactive clients must omit it.
+                ///
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/header/Trove-Delegation-ID`.
+                public var troveDelegationID: Components.Parameters.DelegationId?
+                /// The draftRevision returned by the study read, enclosed in double quotes. One strong revision covers metadata, components and schedules. A stale revision returns 412 without changing the draft; clients must reload and review the conflict rather than automatically replaying an edit.
+                ///
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/header/If-Match`.
+                public var ifMatch: Components.Parameters.DraftIfMatch
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PreviewQuestionnaireObservations.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - troveDelegationID: Selects a server-side grant for a registered draft-only OAuth client. It cannot authorize a request by itself. Interactive clients must omit it.
+                ///   - ifMatch: The draftRevision returned by the study read, enclosed in double quotes. One strong revision covers metadata, components and schedules. A stale revision returns 412 without changing the draft; clients must reload and review the conflict rather than automatically replaying an edit.
+                ///   - accept:
+                public init(
+                    troveDelegationID: Components.Parameters.DelegationId? = nil,
+                    ifMatch: Components.Parameters.DraftIfMatch,
+                    accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.PreviewQuestionnaireObservations.AcceptableContentType>] = .defaultValues()
+                ) {
+                    self.troveDelegationID = troveDelegationID
+                    self.ifMatch = ifMatch
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.PreviewQuestionnaireObservations.Input.Headers
+            /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.QuestionnaireObservationPreviewInput)
+            }
+            public var body: Operations.PreviewQuestionnaireObservations.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.PreviewQuestionnaireObservations.Input.Path,
+                headers: Operations.PreviewQuestionnaireObservations.Input.Headers,
+                body: Operations.PreviewQuestionnaireObservations.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/components/{componentId}/observation-preview/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.QuestionnaireObservationPreviewReport)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.QuestionnaireObservationPreviewReport {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.PreviewQuestionnaireObservations.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.PreviewQuestionnaireObservations.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// Measurement preview bound to the exact draft resource and active guide revision
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/observation-preview/post(previewQuestionnaireObservations)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.PreviewQuestionnaireObservations.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.PreviewQuestionnaireObservations.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/observation-preview/post(previewQuestionnaireObservations)/responses/default`.
             ///
             /// HTTP response code: `default`.
             case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)

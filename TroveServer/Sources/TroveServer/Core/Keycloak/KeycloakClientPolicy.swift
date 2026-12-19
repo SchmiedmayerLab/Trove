@@ -46,7 +46,7 @@ struct KeycloakClientPolicy: Sendable {
              Operations.GetStudiesStudyIdComponentsHealthDataComponentId.id,
              Operations.GetStudiesStudyIdComponentsComponentIdSchedules.id,
              Operations.GetStudiesStudyIdComponentsComponentIdSchedulesScheduleId.id,
-             Operations.EvaluateQuestionnaireScenarios.id:
+             Operations.EvaluateQuestionnaireScenarios.id, Operations.PreviewQuestionnaireObservations.id:
             .inspect
         case Operations.CreateAuthoringJob.id, Operations.ExtractAuthoringJob.id,
              Operations.CreateAuthoringCandidate.id, Operations.CancelAuthoringJob.id: .edit

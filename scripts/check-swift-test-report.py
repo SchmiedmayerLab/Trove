@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ET
 
 
 FULL_VALIDATOR_TESTS = {
+    ("TroveServerTests.ClinicalRecordAttachmentTests", "recordWithAttachmentsPassesThePinnedFullValidator()"),
     ("TroveServerTests.ClinicalCapacityTests", "largerRecordPassesPinnedValidationWithRecomputedContentIdentity()"),
     ("TroveServerTests.RecordRepresentationConformanceTests", "fullValidatorAcceptsEnrollmentSnapshotsAndRepeatedRetractions()"),
     ("TroveServerTests.ClinicalEventBatchHTTPTests", "fullValidatorAdmitsAndReplaysAroundARejectedMember()"),

@@ -128,11 +128,12 @@ struct HostedAuthoringFlowTests {
         route: InferenceServingConfiguration.Route,
         policy: OutboundTransportConfiguration,
         operatorSQL: (any SQLDatabase)? = nil,
+        reopening: Bool = false,
         beforeCredentialRead: @escaping @Sendable () async throws -> Void = {}
     ) async throws -> InferenceConnectionHTTPRuntime {
         policy.configure(app)
         let client = try HostedAuthoringTransport.makeClient(application: app)
-        let key = try CredentialEncryption(currentKeyID: "fixture", keys: ["fixture": SymmetricKey(size: .bits256)])
+        let key = try CredentialEncryption(currentKeyID: "fixture", keys: ["fixture": SymmetricKey(data: Data(repeating: 0x74, count: 32))])
         let resource = try #require(route.secretID)
         let ownerGroupID = try #require(route.ownerGroupID)
         let projectNumber = try #require(route.secretProjectNumber)
@@ -153,18 +154,20 @@ struct HostedAuthoringFlowTests {
             }
         }
         let registration = try route.registration(encryption: key, transport: transport, hostedClient: client)
-        let sql = try #require(operatorSQL ?? (app.db as? any SQLDatabase))
-        try await sql.raw("""
-            INSERT INTO inference_route_registrations (route_id, generation, route_revision, evidence_sha256, upstream_allowance_id)
-            VALUES (\(bind: route.id), \(bind: route.generation), \(bind: route.revision),
-                \(bind: registration.evidenceSHA256), \(bind: route.upstreamAllowanceID))
-            """)
-            .run()
-        try await sql.raw("""
-            INSERT INTO hosted_authoring_allowance_limits (id, daily_input, daily_output)
-            VALUES (\(bind: route.upstreamAllowanceID), 10000, 10000)
-            """)
-            .run()
+        if !reopening {
+            let sql = try #require(operatorSQL ?? (app.db as? any SQLDatabase))
+            try await sql.raw("""
+                INSERT INTO inference_route_registrations (route_id, generation, route_revision, evidence_sha256, upstream_allowance_id)
+                VALUES (\(bind: route.id), \(bind: route.generation), \(bind: route.revision),
+                    \(bind: registration.evidenceSHA256), \(bind: route.upstreamAllowanceID))
+                """)
+                .run()
+            try await sql.raw("""
+                INSERT INTO hosted_authoring_allowance_limits (id, daily_input, daily_output)
+                VALUES (\(bind: route.upstreamAllowanceID), 10000, 10000)
+                """)
+                .run()
+        }
         let service = InferenceConnectionService(
             database: app.db, authorization: .init(grantorAuthority: authority(teamID: ownerGroupID)), routes: [Data(route.id.utf8): registration]
         )

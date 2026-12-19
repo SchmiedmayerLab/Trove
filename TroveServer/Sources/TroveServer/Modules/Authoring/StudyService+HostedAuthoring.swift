@@ -20,7 +20,7 @@ extension StudyService {
         }
         return .init(
             reserve: { budget, _ in
-                guard Int64(budget.inputTokens) == claim.route.tokens.input, Int64(budget.outputTokens) == claim.route.tokens.output else {
+                guard budget.inputTokens == claim.budget.inputTokens, budget.outputTokens == claim.budget.outputTokens else {
                     throw HostedAuthoringInference.Rejection.invalidBudget
                 }
             },
@@ -34,7 +34,7 @@ extension StudyService {
                 let output = receipt.counts.outputTokens.map(Int64.init)
                 if receipt.isFinal, let input, let output {
                     try await HostedAuthoringUsage.settle(claim.reservation, as: .measured(.init(input: input, output: output)), on: database)
-                } else if (input ?? 0) > claim.route.tokens.input || (output ?? 0) > claim.route.tokens.output {
+                } else if (input ?? 0) > Int64(claim.budget.inputTokens) || (output ?? 0) > Int64(claim.budget.outputTokens) {
                     try await HostedAuthoringUsage.settle(claim.reservation, as: .uncertainOverrun(input: input, output: output), on: database)
                 }
             }
@@ -48,8 +48,33 @@ extension StudyService {
         guard actor.delegationID == nil else { throw ServerError.forbidden }
         let measurement = try await measureHostedAuthoringInput(target)
         let claim = try await claimHostedAuthoringInput(measurement, connectionID: connectionID, connections: connections)
-        let context = HostedCandidateContext(claim: claim, connections: connections)
         let deadline = ContinuousClock.now + claim.route.timeout
+        var current = claim
+        var correction: HostedAuthoringCorrection?
+        while true {
+            let context = HostedCandidateContext(claim: current, connections: connections)
+            let proposal = try await generateHostedDraft(context, actor: actor, correction: correction, deadline: deadline)
+            let passages = try JSONDecoder().decode(AuthoringJobRecord.PassageMap.self, from: current.passages).passages
+            guard let next = try HostedAuthoringCorrection.next(for: proposal, passages: passages) else {
+                try Task.checkCancellation()
+                return try await createHostedAuthoringCandidate(context, proposal: proposal)
+            }
+            if correction == nil {
+                try await preflightHostedCorrection(next)
+            }
+            try Task.checkCancellation()
+            guard ContinuousClock.now < deadline else { throw HostedAuthoringInference.Rejection.cancelled }
+            current = try await claimHostedAuthoringInput(
+                measurement, connectionID: connectionID, connections: connections, after: current, correctionsNeeded: next.count
+            )
+            correction = next
+        }
+    }
+
+    private func generateHostedDraft(
+        _ context: HostedCandidateContext, actor: AuthContext, correction: HostedAuthoringCorrection?, deadline: ContinuousClock.Instant
+    ) async throws -> HostedAuthoringInference.Proposal {
+        let claim = context.claim
         let gate = HostedAuthoringDispatchGate(
             endpoint: claim.route.endpoint,
             operation: .responses,
@@ -66,8 +91,7 @@ extension StudyService {
         )
         let accounting = Self.hostedAccounting(claim, gate: gate, on: repository.database)
         do {
-            let proposal = try await hostedProposal(for: context, gate: gate, accounting: accounting, deadline: deadline)
-            return try await createHostedAuthoringCandidate(context, proposal: proposal)
+            return try await hostedProposal(for: context, gate: gate, accounting: accounting, correction: correction, deadline: deadline)
         } catch {
             // This also covers parsing or session setup failures before the adapter can invoke its accounting hooks.
             try await Task { try await accounting.releaseUnattempted() }.value
@@ -79,12 +103,13 @@ extension StudyService {
         for context: HostedCandidateContext,
         gate: HostedAuthoringDispatchGate,
         accounting: HostedAuthoringInference.Accounting,
+        correction: HostedAuthoringCorrection?,
         deadline: ContinuousClock.Instant
     ) async throws -> HostedAuthoringInference.Proposal {
         let claim = context.claim
         let route = claim.route
         let map = try JSONDecoder().decode(AuthoringJobRecord.PassageMap.self, from: claim.passages)
-        let inference = HostedAuthoringInference(budget: route.budget) { outputLimit in
+        let inference = HostedAuthoringInference(budget: claim.budget, correction: correction) { outputLimit in
             let credential = try await context.connections.readHostedCredential(claim.credential) { handoff in
                 try Task.checkCancellation()
                 guard ContinuousClock.now < deadline else { throw HostedAuthoringInference.Rejection.cancelled }

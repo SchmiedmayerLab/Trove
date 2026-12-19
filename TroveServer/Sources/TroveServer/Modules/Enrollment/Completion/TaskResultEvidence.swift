@@ -79,9 +79,7 @@ enum TaskResultEvidence {
         return Result {
             // A modifier extension changes the meaning of the response.
             guard let resource, resource["modifierExtension"] == nil,
-                let patient = resource["subject"] as? [String: Any], Set(patient.keys) == ["type", "identifier"],
-                patient["type"] as? String == "Patient",
-                let identifier = patient["identifier"] as? [String: String], identifier == ["system": subject.system, "value": subject.value],
+                matchesSubject(resource["subject"], subject: subject),
                 let authored, let recorded,
                 let start = try instant(TroveDateTranscoder().encode(opens)), start <= recorded else {
                 throw invalidOutput
@@ -91,6 +89,14 @@ enum TaskResultEvidence {
             }
             return authored
         }
+    }
+
+    static func matchesSubject(_ reference: Any?, subject: (system: String, value: String)) -> Bool {
+        guard let patient = reference as? [String: Any], Set(patient.keys) == ["type", "identifier"],
+              patient["type"] as? String == "Patient", let identifier = patient["identifier"] as? [String: String] else {
+            return false
+        }
+        return identifier == ["system": subject.system, "value": subject.value]
     }
 
     private static func requireWithinCeiling(_ recorded: Instant, at now: Date, refusal: ServerError) throws {

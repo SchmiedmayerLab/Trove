@@ -26,7 +26,9 @@ struct CreateClinicalEvents: AsyncMigration {
 
     func prepare(on database: any Database) async throws {
         try await database.transaction { transaction in
+            guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
             try await createEvents(on: transaction)
+            try await Self.protectClinicalEventInserts(postgres: transaction is any PostgresDatabase, on: sql)
             try await createRepresentations(on: transaction)
             try await ClinicalRecordSchema.create(on: transaction)
             try await createNodes(on: transaction)
@@ -51,7 +53,6 @@ struct CreateClinicalEvents: AsyncMigration {
                     name: "clinical_attribution_event_fk"
                 )
                 .create()
-            guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
             try await sql.raw("CREATE INDEX clinical_point_time ON clinical_point_facts (profile, effective_at, node_id)").run()
             try await sql.raw("CREATE INDEX study_grant_enrollment ON study_data_grants (enrollment_id, node_id)").run()
             try await sql.raw("CREATE INDEX study_grant_study ON study_data_grants (study_id, node_id)").run()
@@ -194,6 +195,7 @@ struct CreateClinicalEvents: AsyncMigration {
             }
             if transaction is any PostgresDatabase {
                 try await sql.raw("DROP FUNCTION trove_reject_clinical_mutation()").run()
+                try await sql.raw("DROP FUNCTION public.trove_guard_clinical_event_source_admission()").run()
             }
         }
     }
@@ -223,6 +225,43 @@ struct CreateClinicalEvents: AsyncMigration {
                         .run()
                 }
             }
+        }
+    }
+}
+
+
+extension CreateClinicalEvents {
+    /// Task sources stay closed at the event table until receipt-bound admission owns the transaction.
+    private static func protectClinicalEventInserts(postgres: Bool, on sql: any SQLDatabase) async throws {
+        let bindings: SQLQueryString = postgres ? "public.source_bindings" : "main.source_bindings"
+        let admittedSource: SQLQueryString = """
+            EXISTS (SELECT 1 FROM \(bindings) WHERE id = NEW.source_id AND kind IN ('participant-app', 'server-worker'))
+            """
+        if postgres {
+            try await sql.raw("""
+                CREATE FUNCTION public.trove_guard_clinical_event_source_admission() RETURNS trigger
+                LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+                BEGIN
+                    IF \(admittedSource) THEN RETURN NEW; END IF;
+                    RAISE EXCEPTION 'Source kind cannot admit a clinical event' USING ERRCODE = '23514';
+                END;
+                $$
+                """)
+                .run()
+            try await sql.raw("REVOKE ALL ON FUNCTION public.trove_guard_clinical_event_source_admission() FROM PUBLIC").run()
+            try await sql.raw("""
+                CREATE TRIGGER clinical_event_source_admission BEFORE INSERT ON clinical_events
+                FOR EACH ROW EXECUTE FUNCTION public.trove_guard_clinical_event_source_admission()
+                """)
+                .run()
+            try await sql.raw("ALTER TABLE public.clinical_events ENABLE ALWAYS TRIGGER clinical_event_source_admission").run()
+        } else {
+            try await sql.raw("""
+                CREATE TRIGGER clinical_event_source_admission BEFORE INSERT ON clinical_events
+                WHEN NOT \(admittedSource)
+                BEGIN SELECT RAISE(ABORT, 'Source kind cannot admit a clinical event'); END
+                """)
+                .run()
         }
     }
 }

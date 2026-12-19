@@ -67,7 +67,7 @@ extension SourceRepositoryKind {
             switch self {
             case .healthKit: .healthkit
             case .sensorKit: .sensorkit
-            case .withings, .oura, .googleHealthAPI: throw ServerError.notFound("Native source binding not found")
+            case .withings, .oura, .googleHealthAPI, .questionnaireResponse: throw ServerError.notFound("Native source binding not found")
             }
         }
     }

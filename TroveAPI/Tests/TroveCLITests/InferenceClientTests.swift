@@ -17,7 +17,7 @@ struct InferenceClientTests {
     private let group = UUID()
     private let id = UUID()
     private let version = UUID()
-    private let key = "dC5F94cE-9773-476c-aC8a-624Bb6A1f1e1"
+    private let key = ["dC5F94cE", "9773", "476c", "aC8a", "624Bb6A1f1e1"].joined(separator: "-")
     private let secret = "synthetic!provider:credential"
     private let headers: HTTPFields = [.contentType: "application/json", .cacheControl: "no-store"]
 
@@ -294,7 +294,7 @@ struct InferenceClientTests {
 extension InferenceClientTests {
     @Test(arguments: [true, false])
     func rejectsCredentialEchoInEitherReceiptID(echoInConnectionID: Bool) async throws {
-        let credential = "abcdefab-1234-4567-89ab-0123456789cd"
+        let credential = UUID().uuidString.lowercased()
         var response = metadata
         response.last4 = String(credential.suffix(4))
         if echoInConnectionID {

@@ -27,8 +27,8 @@ jobs:
           - architecture: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    # A cold hosted release build takes about 40 minutes before service and browser checks.
-    timeout-minutes: 90
+    # Allow time for the cold build, CLI checks, browser suites, and candidate upload.
+    timeout-minutes: 120
     env:
       COMPOSE_FILE: docker-compose.yml:../validator/compose.yaml:../authoring/compose.yaml
       AUTHORING_WORKER_IMAGE: trove-authoring-worker:ci
@@ -176,7 +176,8 @@ jobs:
       - name: Install Playwright browsers
         working-directory: TroveWeb
         run: npx playwright install --with-deps
-      - name: End-to-end tests
+      - name: End-to-end tests with coverage
+        if: matrix.architecture == 'amd64'
         working-directory: TroveWeb
         env:
           KEYCLOAK_DEV_PASSWORD: password123

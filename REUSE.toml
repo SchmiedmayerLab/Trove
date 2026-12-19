@@ -14,11 +14,18 @@ path = [
     "docs/images/**/*.png",
     "documentation/requirements.txt",
     "TroveInfrastructure/tools/requirements.txt",
+    "TroveInfrastructure/validator/snapshot/**/SHA256SUMS",
     "TroveInfrastructure/validator/recovery-requirements.txt",
     "TroveInfrastructure/terraform/.terraform.lock.hcl",
     "scripts/vulnerability-exceptions.json",
 ]
 SPDX-FileCopyrightText = "2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)"
+SPDX-License-Identifier = "MIT"
+
+# Vendored Grove FHIR packages retain their upstream notices.
+[[annotations]]
+path = ["TroveInfrastructure/validator/snapshot/**/*.tgz"]
+SPDX-FileCopyrightText = "2026 Schmiedmayer Lab and the Grove FHIR project authors (see TroveInfrastructure/validator/snapshot/NOTICE.md)"
 SPDX-License-Identifier = "MIT"
 
 # Xcode-generated project files and asset catalogs.
@@ -27,6 +34,7 @@ path = [
     "TroveiOS/Trove.xcodeproj/**",
     "TroveiOS/Trove/Assets.xcassets/**",
     "TroveiOS/Trove/*.xcstrings",
+    "TroveParticipant/Sources/TroveParticipantUI/Resources/Localizable.xcstrings",
 ]
 SPDX-FileCopyrightText = "2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)"
 SPDX-License-Identifier = "MIT"

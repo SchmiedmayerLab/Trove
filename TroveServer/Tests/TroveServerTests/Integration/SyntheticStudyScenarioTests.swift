@@ -15,12 +15,57 @@ import VaporTesting
 struct SyntheticStudyScenarioTests {
     private typealias Fixture = TaskCompletionFixture
     private typealias Export = FrozenTaskExportTests
+    private typealias StudyReceipts = (bilingual: [Components.Schemas.TaskCompletionReceipt], homeVitals: HomeVitals?)
+
+    private static let authority = GrantorAuthorityProvider { actor in
+        .init(
+            issuer: actor.issuer,
+            subject: actor.subject,
+            enabled: true,
+            roles: [TestApp.researcherRole],
+            groups: ["/Test Group/admin", "/Test Group/data-reader", "/Test Group/principal-investigator"]
+        )
+    }
+
+    private static var usesReceiptDrain: Bool { Environment.get("TROVE_BILINGUAL_PRIVATE_RECEIPT_REPLAY") == "1" }
 
     @Test(.enabled(
-        if: Environment.get("TROVE_TEST_VALIDATOR_ASSETS") != nil,
-        "Requires the isolated pinned full validator, PostgreSQL and S3"
+        if: Environment.get("TROVE_TEST_JOINED_DOCUMENT_AUTHORING") == "1" ||
+            Environment.get("TROVE_BILINGUAL_PRIVATE_RECEIPT_REPLAY") == "1" || Environment.get("TROVE_TEST_VALIDATOR_ASSETS") != nil,
+        "Requires isolated PostgreSQL, retained S3 and the pinned validator"
     ))
     func bilingualStudyCollectsAndReplaysItsFrozenExport() async throws {
+        try #require(!Self.authorsFromDocuments || Self.usesReceiptDrain, "Joined document authoring requires the isolated receipt-drain replay")
+        if Self.usesReceiptDrain {
+            try await replayWithReceiptDrain()
+        } else {
+            try await replayWithStandardFixture()
+        }
+    }
+
+    private func replayWithReceiptDrain() async throws {
+        let endpoint = try #require(Environment.get("FHIR_VALIDATOR_URL").flatMap(URL.init(string:)))
+        try #require(endpoint.scheme == "http" && endpoint.host == "127.0.0.1" && endpoint.path == "/validate")
+        try #require(Environment.get("TASK_OBSERVATION_FINALIZATION_ENABLED") == "true")
+        try #require(Environment.get("TROVE_REQUIRE_FULL_VALIDATOR") == "1")
+        let configuration = try S3ObjectStorageConfiguration()
+        let registration = try ProviderFixture.registration(sourceTokens: ["getmeas:1"])
+        let export = try await Self.withApplication(
+            storage: configuration, authority: Self.authority, registration: registration, authoringWorkerSocket: try Self.documentWorkerSocket()
+        ) { app, researcher in
+            var frozen: Export.Export?
+            try await SyntheticStudyExportCLI.withConfigured(on: app) { cli in
+                let executable = try #require(cli)
+                frozen = try await Self.exercise(
+                    registration: registration, app: app, researcher: researcher, cli: executable
+                )
+            }
+            return try #require(frozen)
+        }
+        try await Self.replayAfterRestart(export, storage: configuration, authority: Self.authority)
+    }
+
+    private func replayWithStandardFixture() async throws {
         try #require(Environment.get("TROVE_TEST_POSTGRES_PORT") != nil)
         try #require(Environment.get("FHIR_VALIDATOR_URL") != nil && Environment.get("FHIR_VALIDATOR_IDENTITY") != nil)
         let port = try #require(Environment.get("TROVE_TEST_S3_PORT").flatMap(Int.init))
@@ -33,36 +78,22 @@ struct SyntheticStudyScenarioTests {
             region: "us-east-1"
         )
         let registration = try ProviderFixture.registration(sourceTokens: ["getmeas:1"])
-        let authority = GrantorAuthorityProvider { actor in
-            .init(
-                issuer: actor.issuer,
-                subject: actor.subject,
-                enabled: true,
-                roles: [TestApp.researcherRole],
-                groups: ["/Test Group/admin", "/Test Group/data-reader", "/Test Group/principal-investigator"]
-            )
-        }
         try await TestApp.withS3Storage(configuration: configuration) { storage in
             try await storage.ensureBucketExists()
-            try await TestApp.withApp(storageProvider: storage, grantorAuthority: authority, providerRuntime: { app, authorization, studies in
-                ProviderRuntime(
-                    registrations: .init(
-                        database: app.db,
-                        clients: [
-                            WithingsMeasurementClient(transport: .init { _, _, _, _ in throw ProviderFailure.unavailable }, limits: .standard)
-                        ],
-                        registrationIDs: [registration.id],
-                        authorization: authorization,
-                        studies: studies
-                    ),
-                    connections: nil
-                )
-            }) { app, researcher in
+            try await TestApp.withApp(
+                storageProvider: storage,
+                grantorAuthority: Self.authority,
+                providerRuntime: { app, authorization, studies in
+                    Self.providerRuntime(registration: registration, authorization: authorization, studies: studies, on: app)
+                }
+            ) { app, researcher in
                 var frozen: Export.Export?
                 try await SyntheticStudyExportCLI.withConfigured(on: app) { cli in
-                    frozen = try await Self.exercise(registration: registration, app: app, researcher: researcher, cli: cli)
+                    frozen = try await Self.exercise(
+                        registration: registration, app: app, researcher: researcher, cli: cli
+                    )
                 }
-                try await Self.replayAfterRestart(#require(frozen), storage: configuration, authority: authority, app: app)
+                try await Self.replayStandardFixtureAfterRestart(#require(frozen), storage: configuration, authority: Self.authority, app: app)
             }
         }
     }
@@ -88,6 +119,8 @@ extension SyntheticStudyScenarioTests {
         } else {
             publication = nil
         }
+        // Home Vitals publication requires the private worker's LOINC terminology.
+        let homeVitals = Self.usesReceiptDrain ? try HomeVitals.questionnaire() : nil
         let assignment = try await Fixture.assign(
             app: app,
             researcher: researcher,
@@ -102,14 +135,40 @@ extension SyntheticStudyScenarioTests {
                     sourceTypeIdentifier: "getmeas:1"
                 )
             ],
-            publication: publication
+            publication: publication,
+            additionalQuestionnaire: homeVitals.map { .init(name: "Home Vitals", bytes: $0, languages: ["en-US"]) },
+            preparePrimary: try Self.documentAuthoring(cli: cli, researcher: researcher)
         )
         let owner = try await Fixture.token()
-        let receipt = try await Self.completeGermanTask(assignment, bearer: owner, on: app)
-        let english = try await Self.completeEnglishTask(assignment, on: app)
+        let receipts = try await Self.completeStudyTasks(assignment, homeVitals: homeVitals, bearer: owner, on: app)
         let coordinator = try await Export.exporter()
-        try await Self.checkAdherence(assignment, receipts: [receipt, english], bearer: coordinator, on: app)
+        let adherenceReceipts = receipts.bilingual + (receipts.homeVitals.map { [$0.receipt] } ?? [])
+        try await Self.checkAdherence(assignment, receipts: adherenceReceipts, bearer: coordinator, on: app)
 
+        try await Self.collectMeasurementsAndCheckClosure(assignment, registration: registration, owner: owner, researcher: researcher, on: app)
+        if let homeVitalsEvidence = receipts.homeVitals {
+            let custody = try await Self.finalizeHomeVitals(homeVitalsEvidence, on: app)
+            try await Self.checkLiveWeights(study: assignment.study, bearer: coordinator, custody: custody, on: app)
+        }
+        return try await Self.checkFrozenExport(assignment, receipts: receipts, bearer: coordinator, cli: cli, on: app)
+    }
+
+    private static func completeStudyTasks(
+        _ assignment: Fixture.Assignment, homeVitals: Data?, bearer: String, on app: Application
+    ) async throws -> StudyReceipts {
+        let german = try await Self.completeGermanTask(assignment, bearer: bearer, on: app)
+        let english = try await Self.completeEnglishTask(assignment, on: app)
+        let homeVitalsEvidence: HomeVitals? = if let homeVitals {
+            try await HomeVitals.complete(in: assignment, questionnaire: homeVitals, bearer: bearer, on: app)
+        } else {
+            nil
+        }
+        return ([german, english], homeVitalsEvidence)
+    }
+
+    private static func collectMeasurementsAndCheckClosure(
+        _ assignment: Fixture.Assignment, registration: ProviderRegistration, owner: String, researcher: String?, on app: Application
+    ) async throws {
         let installation = UUID()
         let source = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
             try await app.grove[SourceBindingService.self].registerSource(registrationID: installation)
@@ -121,9 +180,7 @@ extension SyntheticStudyScenarioTests {
         let sample = try Fixture.decode(Components.Schemas.EventReceipt.self, from: accepted)
         #expect(UUID(uuidString: sample.sourceId) == source.id && sample.nodeCount > 0)
         try await Self.collectWithings(assignment, registration: registration, on: app)
-
         try await Self.checkCollectionClosure(assignment, measuredAt: measuredAt, native: native, researcher: researcher, on: app)
-        return try await Self.checkFrozenExport(assignment, receipts: [receipt, english], bearer: coordinator, cli: cli, on: app)
     }
 
     private static func completeGermanTask(
@@ -172,38 +229,52 @@ extension SyntheticStudyScenarioTests {
         let prepared = try ProviderIngestionFixture.Prepared(
             connection: connection, enrollmentIDs: [assignment.task.enrollmentId.requireId()], studyIDs: [assignment.study], vault: connections.vault
         )
-        let measuredAt = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 30)
+        let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.up))
+        let measuredAt = now.addingTimeInterval(-30) // The synthetic provider reports whole seconds.
         let upstream = ProviderIngestionFixture.Upstream(measuredAt: measuredAt)
         let worker = try ProviderIngestionFixture.worker(
             on: app, prepared: prepared, authorization: authorization, upstream: upstream, validator: FHIRValidationClient(application: app)
         )
         let store = ProviderWorkerStore(database: app.db, registrationIDs: [registration.id], minimumDispatchInterval: 5)
-        let now = Date()
         try #require(try await ProviderWorkerService(store: store, workers: [.withings: worker]).tick(now: now))
         #expect(await upstream.requests == 1)
         #expect(await authorization.exchanges == 1)
-
         let statuses = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) { try await connections.statuses() }
         let status = try #require(statuses.first { $0.id == connection.id })
         let acceptedThrough = try #require(status.acceptedThrough)
         #expect(status.state == .active && status.lastSuccessfulFetch != nil)
         #expect(status.collectionAttempt?.sourceTypeIdentifier == "getmeas:1" && status.collectionAttempt?.outcome == .accepted)
-        #expect(measuredAt < acceptedThrough && acceptedThrough <= now)
+        #expect(measuredAt < acceptedThrough)
+        #expect(acceptedThrough <= now)
     }
 
     private static func checkFrozenExport(
         _ assignment: Fixture.Assignment,
-        receipts: [Components.Schemas.TaskCompletionReceipt],
+        receipts: StudyReceipts,
         bearer: String,
         cli: SyntheticStudyExportCLI?,
         on app: Application
     ) async throws -> Export.Export {
+        var completions: [SyntheticStudyExportCLI.AcceptedCompletion] = []
+        for receipt in receipts.bilingual {
+            let version = try await Export.completionVersion(receipt, on: app)
+            completions.append(.init(receipt: receipt, version: version))
+        }
+        if let homeVitals = receipts.homeVitals { completions.append(homeVitals.acceptedCompletion) }
         let request = UUID()
         let (path, export): (String, Export.Export)
         if let cli {
             path = try await cli.capture(assignment.study, request: request, bearer: bearer)
             export = try await Export.execute(path, app: app, bearer: bearer)
-            try await cli.verify(assignment.study, request: request, exportID: export.manifest.id, bearer: bearer)
+            try await cli.verify(
+                assignment.study,
+                request: request,
+                exportID: export.manifest.id,
+                bearer: bearer,
+                homeVitals: try receipts.homeVitals.map { _ in try HomeVitals.questionnaire() },
+                completions: completions,
+                sourceVersions: sourceVersions(assignment.study, history: export.manifest.versions == .history, on: app)
+            )
         } else {
             path = try await Export.create(assignment.study, app: app, bearer: bearer, request: request)
             export = try await Export.execute(path, app: app, bearer: bearer)
@@ -211,16 +282,20 @@ extension SyntheticStudyScenarioTests {
         try FrozenStudyExportTests.checkArchive(export.data, manifest: export.manifest)
         let definitions = export.members.filter { $0.kind == .definitions }
         #expect(definitions.map(\.publicationRevisions) == [[assignment.task.revision]])
-        for receipt in receipts {
+        for receipt in receipts.bilingual {
             let task = try #require(export.members.first { $0.bundleId == receipt.taskId })
             #expect(task.kind == .task && task.taskStatus == .completed && task.subjectId == receipt.subjectIdentifier.value)
         }
         let clinical = export.members.filter { $0.kind == .record }
-        #expect(clinical.count == 3 && clinical.allSatisfy { $0.subjectId == assignment.task.enrollmentId })
+        #expect(clinical.count == (Self.usesReceiptDrain ? 4 : 3) && clinical.allSatisfy { $0.subjectId == assignment.task.enrollmentId })
         let profiles = Set(clinical.flatMap(\.outputs).flatMap(\.sourceProfiles))
         #expect(profiles.contains(CollectionObservationProfile.heartRate.rawValue))
         #expect(profiles.contains(CollectionObservationProfile.bodyWeight.rawValue))
-        try Self.checkArchiveContent(export, task: assignment.task, receipts: receipts)
+        try Self.checkArchiveContent(export, task: assignment.task, receipts: receipts.bilingual, completions: completions)
+        if let homeVitals = receipts.homeVitals {
+            try homeVitals.checkArchive(export, clinicalScope: .weightAndPressure)
+            try await homeVitals.checkMeasurementOnlyCapture(study: assignment.study, bearer: bearer, on: app)
+        }
 
         let replayPath = try await Export.create(assignment.study, app: app, bearer: bearer, request: request)
         #expect(replayPath == path)
@@ -229,13 +304,30 @@ extension SyntheticStudyScenarioTests {
         return export
     }
 
+    private static func sourceVersions(_ study: UUID, history: Bool, on app: Application) async throws
+        -> SyntheticStudyExportCLI.SourceVersions {
+        let query = StudyDataQuery(database: app.db)
+        func outputs(_ repository: SourceRepositoryKind, code: String) async throws -> [String] {
+            let filter = StudyDataQuery.ObservationFilter(repository: repository, coding: .init(system: "http://loinc.org", code: code))
+            let page = try await query.page(studyID: study, versions: history ? .history : .current, filter: filter)
+            try #require(page.nextBefore == nil)
+            return page.outputs.map { output in
+                FHIRValidationClient.digest(Data("\(study.uuidString)/\(output.nodeID.uuidString)".utf8))
+            }
+        }
+        return try await .init(healthkit: outputs(.healthKit, code: "8867-4"), withings: outputs(.withings, code: "29463-7"))
+    }
+
     private static func canonicals(_ task: StudyProjectionJSON) -> [String] {
         task["input"]?.array?.compactMap { $0["valueCanonical"]?.string } ?? []
     }
 
     /// Each administration language keeps the same instrument, linkIds and answer identities.
     private static func checkArchiveContent(
-        _ export: Export.Export, task: TaskOccurrenceStore.Item, receipts: [Components.Schemas.TaskCompletionReceipt]
+        _ export: Export.Export,
+        task: TaskOccurrenceStore.Item,
+        receipts: [Components.Schemas.TaskCompletionReceipt],
+        completions: [SyntheticStudyExportCLI.AcceptedCompletion]
     ) throws {
         let lines = try FrozenStudyExportTests.lines(export.data)
         let germanTask = try #require(FrozenStudyExportTests.task(lines, id: task.id).resources.first)
@@ -245,7 +337,9 @@ extension SyntheticStudyScenarioTests {
             let response = try #require(line.resources.last)
             #expect(line.resources.count == 2 && exportedTask["status"]?.string == "completed")
             #expect(response["resourceType"]?.string == "QuestionnaireResponse" && response["language"]?.string == receipt.language.rawValue)
-            #expect(response["id"]?.string == receipt.id.lowercased())
+            let accepted = try #require(completions.first { $0.taskId == receipt.taskId })
+            #expect(exportedTask["output"]?.array?.map { $0["valueReference"]?["reference"]?.string } == [accepted.reference])
+            #expect(response["id"]?.string == accepted.receiptId && response["meta"]?["versionId"]?.string == String(accepted.version))
             let items = try #require(response["item"]?.array)
             #expect(items.compactMap { $0["linkId"]?.string } == ["visited", "drink"])
             let visited = try #require(items.first?["answer"]?.array?.first?["valueBoolean"])
@@ -259,9 +353,13 @@ extension SyntheticStudyScenarioTests {
         let observations = try entries.filter { $0.path.hasPrefix("data/Observation/") }.flatMap { entry in
             try entry.bytes.split(separator: 0x0A).map { try StudyProjectionJSON.readResult(Data($0)) }
         }
-        #expect(observations.count == 3)
+        #expect(observations.count == (Self.usesReceiptDrain ? 5 : 3))
+        let intake = observations.filter { observation in
+            !(observation["derivedFrom"]?.array ?? []).contains { $0["type"]?.string == "QuestionnaireResponse" }
+        }
+        #expect(intake.count == 3)
         for (code, unit, value, count) in [("8867-4", "/min", 73.0, 2), ("29463-7", "kg", 72.5, 1)] {
-            let matching = observations.filter { observation in
+            let matching = intake.filter { observation in
                 observation["code"]?["coding"]?.array?.contains { $0["code"]?.string == code } == true
             }
             #expect(matching.count == count)
@@ -357,8 +455,9 @@ extension SyntheticStudyScenarioTests {
         let task = try await AuthContext.$current.withValue(StudyLifecycleFixture.participant(subject)) {
             let enrollment = try await app.grove[ParticipantEnrollmentService.self].enroll(studyId: assignment.study, invitationCode: nil)
             _ = try await ClinicalEventStoreTests.acceptConsent(enrollmentID: enrollment.requireID(), on: app)
-            let page = try await app.grove[ConsentService.self].taskPage(enrollmentID: enrollment.requireID(), cursor: nil, limit: 100)
-            return try #require(page.items.first { $0.scheduleId == assignment.task.scheduleId })
+            let snapshot = try await Fixture.drain(app.grove[ConsentService.self], enrollment: enrollment.requireID(), from: nil)
+            let matching = snapshot.items.filter { $0.scheduleId == assignment.task.scheduleId }
+            return try #require(matching.min { $0.dueAt < $1.dueAt })
         }
         let bearer = try await Fixture.token(subject: subject)
         let session = try await Fixture.startHTTPSession(task, owner: bearer, language: "en-US", on: app)
@@ -373,41 +472,29 @@ extension SyntheticStudyScenarioTests {
         return receipt
     }
 
-    /// A new application on the same database and object storage serves the frozen export unchanged.
+    /// A new restricted serving application opens the same database and object storage.
     private static func replayAfterRestart(
-        _ export: Export.Export, storage: S3ObjectStorageConfiguration, authority: GrantorAuthorityProvider, app: Application
+        _ export: Export.Export, storage: S3ObjectStorageConfiguration, authority: GrantorAuthorityProvider
     ) async throws {
         let bearer = try await Export.exporter()
-        try await TestDatabase.withRestartedApplication(app) { restarted in
-            let reopened = try S3ObjectStorageProvider(application: restarted, config: storage)
-            do {
-                try await configureServices(
-                    for: restarted,
-                    storageProvider: reopened,
-                    validator: FHIRValidationClient(application: restarted),
-                    sourceKeyring: TestApp.sourceKeyring(),
-                    grantorAuthority: authority,
-                    studyCanonicalBase: TestApp.studyCanonicalBase
-                )
-                _ = try await TestApp.configureTransport(for: restarted)
-                let manifest = try await restarted.sendRequest(.GET, export.path) { $0.bearerAuth(bearer) }
-                try #require(manifest.status == .ok)
-                #expect(try FrozenStudyExportTests.manifest(manifest) == export.manifest)
-                #expect(try await Export.index(export.path, app: restarted, bearer: bearer) == export.members)
-                let download = try await restarted.sendRequest(.GET, export.path + "/download") { $0.bearerAuth(bearer) }
-                try #require(download.status == .ok)
-                #expect(Data(download.body.readableBytesView) == export.data)
-                try await SyntheticStudyExportCLI.withConfigured(on: restarted) { cli in
-                    if let cli {
-                        let downloaded = try await cli.download(export.manifest, bearer: bearer)
-                        #expect(downloaded == export.data)
-                    }
-                }
-            } catch {
-                try? await reopened.shutdown()
-                throw error
+        try await Self.withApplication(storage: storage, authority: authority) { restarted, _ in
+            try await Self.checkRestartedExport(export, bearer: bearer, on: restarted)
+        }
+    }
+
+    static func checkRestartedExport(_ export: FrozenTaskExportTests.Export, bearer: String, on restarted: Application) async throws {
+        let manifest = try await restarted.sendRequest(.GET, export.path) { $0.bearerAuth(bearer) }
+        try #require(manifest.status == .ok)
+        #expect(try FrozenStudyExportTests.manifest(manifest) == export.manifest)
+        #expect(try await Export.index(export.path, app: restarted, bearer: bearer) == export.members)
+        let download = try await restarted.sendRequest(.GET, export.path + "/download") { $0.bearerAuth(bearer) }
+        try #require(download.status == .ok)
+        #expect(Data(download.body.readableBytesView) == export.data)
+        try await SyntheticStudyExportCLI.withConfigured(on: restarted) { cli in
+            if let cli {
+                let downloaded = try await cli.download(export.manifest, bearer: bearer)
+                #expect(downloaded == export.data)
             }
-            try await reopened.shutdown()
         }
     }
 }

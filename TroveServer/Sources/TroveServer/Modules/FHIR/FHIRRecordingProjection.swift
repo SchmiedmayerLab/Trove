@@ -88,6 +88,8 @@ enum FHIRRecordingProjection {
             return .init(source: source, format: format, profile: SensorKitContract.recordingDocumentProfile)
         case .withings, .oura, .googleHealthAPI:
             return try providerDescriptor(document, source: source, format: format)
+        case .questionnaireResponse:
+            throw FHIRValidationClient.invalid
         }
     }
 

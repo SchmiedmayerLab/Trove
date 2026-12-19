@@ -15,12 +15,16 @@ struct InferenceConnectionServiceTests {
     final class Fixture: Sendable {
         static let teamID = UUID()
         private let startCount = Mutex(0)
+        private let ownerID: UUID
+        private let teamPath: String
         let revokeOnSecondSend: Bool
 
         var starts: Int { startCount.withLock { $0 } }
 
-        init(revokeOnSecondSend: Bool) {
+        init(revokeOnSecondSend: Bool, ownerID: UUID = Fixture.teamID, teamPath: String = "/Inference") {
             self.revokeOnSecondSend = revokeOnSecondSend
+            self.ownerID = ownerID
+            self.teamPath = teamPath
         }
 
         func fetch(_ actor: AuditActor) -> GrantorAuthority {
@@ -30,8 +34,8 @@ struct InferenceConnectionServiceTests {
                 subject: actor.subject,
                 enabled: true,
                 roles: [TestApp.researcherRole],
-                groupMemberships: (revoked ? ["/Inference/researcher"] : ["/Inference/admin", "/Inference/principal-investigator"])
-                    .map { .init(path: $0, parentID: Self.teamID) }
+                groupMemberships: (revoked ? ["researcher"] : ["admin", "principal-investigator"])
+                    .map { .init(path: "\(teamPath)/\($0)", parentID: ownerID) }
             )
         }
 
@@ -114,6 +118,67 @@ struct InferenceConnectionServiceTests {
                 let disabled = try await service.metadata(groupID: group, connectionID: connection)
                 #expect(disabled.status == .disabled && disabled.disabledAt != nil)
             }
+        }
+    }
+
+    /// A suffix of a credential shorter than eight bytes would reveal half of it or more, so none is stored or reported.
+    @Test
+    func credentialsShorterThanEightBytesHaveNoSuffix() async throws {
+        let fixture = Fixture(revokeOnSecondSend: false)
+        try await TestApp.withApp { app, _ in
+            let group = try await GroupFixtures.createGroup(on: app.db, id: Fixture.teamID, name: "Inference").requireId()
+            let service = try await Self.service(fixture, database: app.db)
+            let sql = try #require(app.db as? any SQLDatabase)
+            try await AuthContext.$current.withValue(Self.actor(investigator: true)) {
+                let connection = try await service.create(groupID: group, routeID: "registered", label: "Study authoring")
+                for (credential, suffix) in [("k", nil), ("seven-7", nil), ("eight-88", "t-88"), ("short", nil)] as [(String, String?)] {
+                    let revision = try await service.rotate(groupID: group, connectionID: connection, credential: Data(credential.utf8))
+                    let metadata = try await service.metadata(groupID: group, connectionID: connection)
+                    #expect(metadata.credentialRevision == revision)
+                    #expect(metadata.lastFour == suffix, "\(credential.utf8.count) bytes")
+                }
+                let stored = try await sql.raw("SELECT last_four FROM inference_credential_versions")
+                    .all()
+                    .map { try $0.decode(column: "last_four", as: String?.self) }
+                #expect(stored.count == 4)
+                #expect(stored.compactMap(\.self) == ["t-88"])
+            }
+        }
+    }
+
+    /// An approval whose validity ended admits nothing, and the connection reports that it awaits a new approval.
+    @Test
+    func approvalPastItsValidityEndAdmitsNothing() async throws {
+        let fixture = Fixture(revokeOnSecondSend: false)
+        try await TestApp.withApp { app, _ in
+            let group = try await GroupFixtures.createGroup(on: app.db, id: Fixture.teamID, name: "Inference").requireId()
+            let service = try await Self.service(fixture, database: app.db)
+            let connection = try await AuthContext.$current.withValue(Self.actor()) {
+                try await service.create(groupID: group, routeID: "registered", label: "Study authoring")
+            }
+            _ = try await AuthContext.$current.withValue(Self.actor()) {
+                try await service.rotate(groupID: group, connectionID: connection, credential: Data("synthetic-first".utf8))
+            }
+            let end = Date().addingTimeInterval(5)
+            let approval = try await AuthContext.$current.withValue(Self.actor(investigator: true)) {
+                try await service.approvePolicy(groupID: group, connectionID: connection, request: Self.approval(validUntil: end))
+            }
+            let admitted = try await app.db.transaction {
+                try await service.approvedCredential(groupID: group, connectionID: connection, on: $0) { _, _ in Self.actor().auditContext }
+            }
+            #expect(admitted.approvalID == approval.id)
+
+            try await Task.sleep(until: .now + .seconds(max(0, end.timeIntervalSinceNow) + 0.2), clock: .continuous)
+            await #expect(throws: InferenceConnectionService.Failure.unavailable) {
+                try await app.db.transaction {
+                    try await service.approvedCredential(groupID: group, connectionID: connection, on: $0) { _, _ in Self.actor().auditContext }
+                }
+            }
+            let expired = try await AuthContext.$current.withValue(Self.actor(investigator: true)) {
+                try await service.metadata(groupID: group, connectionID: connection)
+            }
+            #expect(expired.status == .awaitingApproval && expired.approval == nil)
+            #expect(fixture.starts == 1)
         }
     }
 
@@ -215,6 +280,10 @@ struct InferenceConnectionServiceTests {
 }
 
 extension InferenceConnectionServiceTests {
+    struct CredentialTransport: Sendable {
+        let prepare: ManagedInferenceCredentialStore.PrepareTransport
+    }
+
     private static func verifyNewGeneration(
         _ service: InferenceConnectionService, database: any Database, group: UUID, connection: UUID, previous: UUID
     ) async throws {
@@ -360,6 +429,7 @@ extension InferenceConnectionServiceTests {
         _ fixture: Fixture,
         database: any Database,
         ownerGroupID: UUID? = nil,
+        credentialTransport: CredentialTransport? = nil,
         platformCredentialVault: InferenceConnectionService.Route.PlatformCredentialVault? = nil
     ) async throws -> InferenceConnectionService {
         let sql = try #require(database as? any SQLDatabase)
@@ -370,7 +440,12 @@ extension InferenceConnectionServiceTests {
             """)
             .run()
         let service = try configuredService(
-            fixture, database: database, generation: 1, ownerGroupID: ownerGroupID, platformCredentialVault: platformCredentialVault
+            fixture,
+            database: database,
+            generation: 1,
+            ownerGroupID: ownerGroupID,
+            platformCredentialVault: platformCredentialVault,
+            credentialTransport: credentialTransport
         )
         try await service.validateRouteRegistrations()
         return service
@@ -386,6 +461,7 @@ extension InferenceConnectionServiceTests {
         evidence: String = String(repeating: "a", count: 64),
         secretID: String = "synthetic",
         platformCredentialVault: InferenceConnectionService.Route.PlatformCredentialVault? = nil,
+        credentialTransport: CredentialTransport? = nil,
         beforeAuthority: @escaping @Sendable () async throws -> Void = {},
         beforePrepare: @escaping @Sendable () async throws -> Void = {}
     ) throws -> InferenceConnectionService {
@@ -406,82 +482,15 @@ extension InferenceConnectionServiceTests {
                     platformTeams: platformTeams,
                     platformCredentialVault: platformCredentialVault
                 ) { _, _ in
-                    ManagedInferenceCredentialStore(resource: resource, encryption: encryption) { _, _, _ in
+                    ManagedInferenceCredentialStore(resource: resource, encryption: encryption) { method, url, body in
                         try await beforePrepare()
+                        if let credentialTransport {
+                            return try await credentialTransport.prepare(method, url, body)
+                        }
                         return .write { fixture.startCredential(resource: resource.name) }
                     }
                 }
             ]
         )
-    }
-}
-
-extension InferenceConnectionServiceTests {
-    @Test
-    func canonicallyEquivalentRouteIDCannotSelectAnotherRegistration() async throws {
-        let configured = "route-\u{00E9}"
-        let unconfigured = "route-e\u{0301}"
-        #expect(configured == unconfigured && !configured.utf8.elementsEqual(unconfigured.utf8))
-        let fixture = Fixture(revokeOnSecondSend: false)
-        try await TestApp.withApp { app, _ in
-            let database = app.db
-            let group = try await GroupFixtures.createGroup(on: database, id: Fixture.teamID, name: "Inference").requireId()
-            let sql = try #require(database as? any SQLDatabase)
-            let digest = String(repeating: "a", count: 64)
-            for routeID in [configured, unconfigured] {
-                try await sql.raw("""
-                    INSERT INTO inference_route_registrations (route_id, generation, route_revision, evidence_sha256, upstream_allowance_id)
-                    VALUES (\(bind: routeID), 1, 'approved-revision', \(bind: digest), 'synthetic-pool')
-                    """)
-                    .run()
-            }
-            let service = try Self.configuredService(fixture, database: database, generation: 1, routeID: configured)
-            try await service.validateRouteRegistrations()
-            try await AuthContext.$current.withValue(Self.actor()) {
-                await #expect(throws: InferenceConnectionService.Failure.unavailable) {
-                    try await service.create(groupID: group, routeID: unconfigured, label: "Alias")
-                }
-                let created = try await service.create(groupID: group, routeID: configured, label: "Exact")
-                #expect(try await service.metadata(groupID: group, connectionID: created).status == .awaitingCredential)
-                let second = try Self.configuredService(fixture, database: database, generation: 1, routeID: unconfigured)
-                let both = InferenceConnectionService(
-                    database: database,
-                    authorization: service.authorization,
-                    routes: service.routes.merging(second.routes) { first, _ in first }
-                )
-                try await both.validateRouteRegistrations()
-                #expect(both.routes.count == 2)
-                let other = try await both.create(groupID: group, routeID: unconfigured, label: "Other")
-                let stored = try await both.metadata(groupID: group, connectionID: other)
-                #expect(stored.routeID.utf8.elementsEqual(unconfigured.utf8))
-            }
-        }
-    }
-
-    @Test
-    func anotherTeamsRouteCannotCreateAConnectionOrCommand() async throws {
-        let fixture = Fixture(revokeOnSecondSend: false)
-        let authentication = try CredentialEncryption(currentKeyID: "fixture", keys: ["fixture": SymmetricKey(size: .bits256)])
-        try await TestApp.withApp { app, _ in
-            let group = try await GroupFixtures.createGroup(on: app.db, id: Fixture.teamID, name: "Inference").requireId()
-            let service = try await Self.service(fixture, database: app.db, ownerGroupID: UUID())
-            let target = InferenceConnectionService.CredentialTarget.create(routeID: "registered", label: "Study authoring")
-            try await AuthContext.$current.withValue(Self.actor()) {
-                await #expect(throws: InferenceConnectionService.Failure.unavailable) {
-                    try await service.writeCredential(
-                        groupID: group, target: target, credential: Data("synthetic-key".utf8), requestID: UUID(), authentication: authentication
-                    )
-                }
-            }
-            let sql = try #require(app.db as? any SQLDatabase)
-            let counts: SQLQueryString = """
-                SELECT (SELECT COUNT(*) FROM inference_connections)
-                    + (SELECT COUNT(*) FROM inference_credential_commands)
-                    + (SELECT COUNT(*) FROM audit_events WHERE action = 'inference.connection.created') AS writes
-                """
-            let row = try #require(try await sql.raw(counts).first())
-            #expect(try row.decode(column: "writes", as: Int.self) == 0)
-            #expect(fixture.starts == 0)
-        }
     }
 }

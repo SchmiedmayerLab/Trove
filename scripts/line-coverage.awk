@@ -11,7 +11,13 @@
 /^SF:/ {
     if (in_record) invalid = 1
     records++; in_record = 1; lines = 0
-    found_seen = 0; hit_seen = 0; print; next
+    found_seen = 0; hit_seen = 0
+    # LCOV merges by source path. Use the same repository-relative path in each container.
+    path = substr($0, 4)
+    if (source_root != "" && index(path, source_root) == 1)
+        path = substr(path, length(source_root) + 1)
+    print "SF:" path
+    next
 }
 /^DA:/ {
     if (!in_record || $0 !~ /^DA:[0-9]+,[0-9]+(,.*)?$/) invalid = 1

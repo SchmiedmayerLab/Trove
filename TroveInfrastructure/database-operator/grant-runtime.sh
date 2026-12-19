@@ -23,6 +23,10 @@ if [[ ${#DATABASE_PASSWORD} -lt 16 || ${#DATABASE_PASSWORD} -gt 1024 || "$DATABA
 fi
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
+case "${TASK_OBSERVATION_FINALIZATION_ENABLED:-false}" in
+    true|false) export TASK_OBSERVATION_FINALIZATION_ENABLED="${TASK_OBSERVATION_FINALIZATION_ENABLED:-false}" ;;
+    *) echo "Invalid task observation finalization configuration" >&2; exit 1 ;;
+esac
 psql -X --no-password --set ON_ERROR_STOP=1 --file "$script_dir/grant-runtime.sql"
 # psql hashes this password client-side; neither plaintext SQL nor command arguments contain it.
 printf '%s\n%s\n' "$DATABASE_PASSWORD" "$DATABASE_PASSWORD" \

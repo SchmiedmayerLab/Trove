@@ -81,7 +81,7 @@ struct ClinicalRequestBodyMiddleware: ServerMiddleware {
              Operations.SubmitParticipantRecordBundle.id:
             limit = limits.envelopeBytes
         case Operations.LookupParticipantEventReceipt.id, Operations.AttributeParticipantEvent.id: limit = 1024 * 1024
-        case Operations.EvaluateQuestionnaireScenarios.id:
+        case Operations.EvaluateQuestionnaireScenarios.id, Operations.PreviewQuestionnaireObservations.id:
             // Researcher draft access is authorized by the operation itself.
             limit = Self.scenarioBytes
             participantOnly = false

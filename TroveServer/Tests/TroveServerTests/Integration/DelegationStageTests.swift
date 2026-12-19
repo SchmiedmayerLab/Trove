@@ -280,6 +280,18 @@ struct DelegationStageTests {
 
 
 extension DelegationStageTests {
+    private struct Operation {
+        let method: HTTPMethod
+        let path: String
+        let body: [String: Any]
+
+        init(_ method: HTTPMethod, _ path: String, _ body: [String: Any]) {
+            self.method = method
+            self.path = path
+            self.body = body
+        }
+    }
+
     private static func withStudy(
         denial: Denial? = nil,
         _ body: (Application, JWTKeyCollection, Study, DelegationGrant) async throws -> Void
@@ -357,5 +369,72 @@ extension DelegationStageTests {
         let sql = try #require(app.db as? any SQLDatabase)
         let row = try #require(try await sql.raw("SELECT COUNT(*) AS count FROM audit_events").first())
         return try row.decode(column: "count", as: Int.self)
+    }
+
+    private static func operations(studyID: UUID, groupID: UUID) -> [Operation] {
+        let export: [String: Any] = ["requestId": UUID().uuidString, "versions": ["schema": 1]]
+        return [
+            .init(.POST, "/studies/\(studyID)/exports", export),
+            .init(.POST, "/studies/\(studyID)/exports/\(UUID())/execution", [:]),
+            .init(.GET, "/studies/\(studyID)/exports/\(UUID())/download", [:]),
+            .init(.POST, "/studies/\(studyID)/exports/\(UUID())/browser-downloads", [:]),
+            .init(.POST, "/studies/\(studyID)/invitation-codes", ["count": 1]),
+            .init(.DELETE, "/studies/\(studyID)/invitation-codes/\(UUID())", [:]),
+            .init(.POST, "/participant/studies/\(studyID)/enrollments", [:]),
+            .init(.GET, "/studies/\(studyID)/participants", [:]),
+            .init(.POST, "/studies/\(studyID)/tasks/\(UUID())/excusal", [:]),
+            .init(.POST, "/studies/\(studyID)/publish", ["validationId": UUID().uuidString]),
+            .init(.POST, "/studies/\(studyID)/lifecycle-transitions", ["action": "pause"]),
+            .init(.POST, "/studies/\(studyID)/delegations", ["clientId": "trove-draft-editor", "preset": "editStudyDraft"]),
+            .init(.POST, "/studies/\(studyID)/components/\(UUID())/language-approvals", [:]),
+            .init(.POST, "/groups/\(groupID)/inference-connections", ["routeId": "registered", "label": "Draft"]),
+            .init(.POST, "/groups/\(groupID)/inference-connections/\(UUID())/rotate-credential", ["credential": "synthetic-key"]),
+            .init(.POST, "/groups/\(groupID)/inference-connections/\(UUID())/policy-approvals", [:]),
+            .init(.GET, "/platform/inference/credentials", [:])
+        ]
+    }
+
+    private static func verifyNoOperationSideEffects(_ app: Application, study: Study) async throws {
+        let studyID = try study.requireId()
+        let sql = try #require(app.db as? any SQLDatabase)
+        for table in ["study_export_jobs", "invitation_codes", "enrollments", "study_delegations", "inference_connections"] {
+            let row = try #require(try await sql.raw("SELECT COUNT(*) AS count FROM \(ident: table)").first())
+            #expect(try row.decode(column: "count", as: Int.self) == (table == "study_delegations" ? 1 : 0), "\(table)")
+        }
+        #expect(try await Study.find(studyID, on: app.db)?.draftRevision == study.draftRevision)
+    }
+
+    /// A live edit grant whose grantor holds every study role still cannot export, enroll, send invitations,
+    /// publish, change the lifecycle, excuse tasks, delegate further or administer credentials through any route.
+    @Test
+    func delegatedGrantsCannotExportEnrollOrSendInvitations() async throws {
+        try await Self.withStudy { app, keys, study, grant in
+            let studyID = try study.requireId()
+            let groupID = study.$group.id
+            let token = try await TestApp.signToken(
+                keys: keys,
+                subject: "grantor",
+                roles: [TestApp.researcherRole, TestApp.participantRole],
+                groups: ["/Test Group/admin", "/Test Group/data-reader", "/Test Group/principal-investigator", "/Test Group/audit-reader"],
+                clientID: "trove-draft-editor"
+            )
+            let operations = Self.operations(studyID: studyID, groupID: groupID)
+            let before = try await Self.auditCount(app)
+            for operation in operations {
+                try await app.test(operation.method, apiBasePath + operation.path, beforeRequest: { request in
+                    request.bearerAuth(token)
+                    request.headers.replaceOrAdd(name: "Trove-Delegation-ID", value: grant.id.uuidString)
+                    request.headers.replaceOrAdd(name: "If-Match", value: "\"\(study.draftRevision)\"")
+                    if operation.method != .GET && operation.method != .DELETE {
+                        try request.encodeJSONBody(operation.body)
+                    }
+                }) { response in
+                    #expect(response.status == .forbidden, "\(operation.method) \(operation.path)")
+                    #expect(!response.body.string.contains(studyID.uuidString), "\(operation.path)")
+                }
+            }
+            #expect(try await Self.auditCount(app) == before)
+            try await Self.verifyNoOperationSideEffects(app, study: study)
+        }
     }
 }

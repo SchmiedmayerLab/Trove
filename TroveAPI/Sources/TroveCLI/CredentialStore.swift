@@ -73,6 +73,15 @@ struct KeychainCredentialStore: CredentialStore {
     }()
 
     var service: String = Self.service
+    #if os(macOS)
+    // Tests share an immutable Keychain reference across tasks. Security synchronizes access to the database.
+    nonisolated(unsafe) let keychain: SecKeychain?
+
+    init(service: String = Self.service, keychain: SecKeychain? = nil) {
+        self.service = service
+        self.keychain = keychain
+    }
+    #endif
 
     static func decode(_ result: CFTypeRef?, status: OSStatus, for key: SessionKey) throws -> StoredSession? {
         switch status {
@@ -110,7 +119,13 @@ struct KeychainCredentialStore: CredentialStore {
         ]
         var status = SecItemUpdate(query(key) as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
-            status = SecItemAdd(query(key).merging(attributes) { $1 } as CFDictionary, nil)
+            var item = identity(key).merging(attributes) { $1 }
+            #if os(macOS)
+            if let keychain {
+                item[kSecUseKeychain as String] = keychain
+            }
+            #endif
+            status = SecItemAdd(item as CFDictionary, nil)
         }
         guard status == errSecSuccess else {
             throw CLIError.credentialStoreFailed
@@ -127,6 +142,18 @@ struct KeychainCredentialStore: CredentialStore {
     }
 
     private func query(_ key: SessionKey) -> [String: Any] {
+        #if os(macOS)
+        var query = identity(key)
+        if let keychain {
+            query[kSecMatchSearchList as String] = [keychain]
+        }
+        return query
+        #else
+        return identity(key)
+        #endif
+    }
+
+    private func identity(_ key: SessionKey) -> [String: Any] {
         [
             kSecUseDataProtectionKeychain as String: false,
             kSecClass as String: kSecClassGenericPassword,

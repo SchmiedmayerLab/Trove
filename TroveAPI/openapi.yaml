@@ -691,6 +691,10 @@ paths:
         not an authorization token. Changed eligibility can require restarting from
         the first page. Newly attributed historical data also requires a fresh first
         page. This is a live view, not a frozen dataset snapshot.
+        Observation mode selects Observation resources. A source or coding filter also
+        enables Observation mode. Primary coding matches the exact system and code.
+        A component code does not select its parent panel. Start from the first page
+        when changing the filters.
         Device unit identifiers are withheld from a record unless every grant of this
         study for the record comes from a publication that receives them; the
         derivation Provenance then names the withholding policy.
@@ -712,6 +716,34 @@ paths:
           in: query
           schema:
             $ref: '#/components/schemas/StudyDataVersions'
+        - name: observationsOnly
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: sourceRepository
+          in: query
+          description: Match the server-registered repository of the Observation.
+          schema:
+            $ref: '#/components/schemas/StudyDataSourceRepository'
+        - name: codeSystem
+          in: query
+          description: >-
+            Exact primary Observation coding system. Requires code.
+            The decoded query value is limited to 512 UTF-8 bytes.
+            Percent-encode non-ASCII characters in the absolute URI.
+          schema:
+            type: string
+            format: uri
+            minLength: 1
+        - name: code
+          in: query
+          description: >-
+            Exact primary Observation code. Requires codeSystem.
+            The decoded query value is limited to 512 UTF-8 bytes.
+          schema:
+            type: string
+            minLength: 1
       responses:
         '200':
           description: Derived study data after committed disclosure intent
@@ -1236,6 +1268,39 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/QuestionnaireScenarioReport'
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /studies/{studyId}/components/{componentId}/observation-preview:
+    parameters:
+      - $ref: '#/components/parameters/DelegationId'
+    post:
+      operationId: previewQuestionnaireObservations
+      tags:
+        - Components
+      summary: Preview the measurements extracted from synthetic questionnaire answers
+      description: >
+        Applies Grove's Observation extraction rules to the exact stored Questionnaire and the
+        supplied synthetic answers. The response gives the codes, values, categories and panel
+        components that the instrument maps. Preview creates no participant records, draft
+        changes or publication evidence. A stale draft revision returns 412.
+      parameters:
+        - $ref: '#/components/parameters/StudyId'
+        - $ref: '#/components/parameters/ComponentId'
+        - $ref: '#/components/parameters/DraftIfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QuestionnaireObservationPreviewInput'
+      responses:
+        '200':
+          description: Measurement preview bound to the exact draft resource and active guide revision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuestionnaireObservationPreviewReport'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -4687,7 +4752,6 @@ components:
   schemas:
     ProviderRedirect:
       type: object
-      additionalProperties: false
       required:
         - id
         - uri
@@ -4703,7 +4767,6 @@ components:
           format: uri
     ProviderCollectionMeasurement:
       type: object
-      additionalProperties: false
       required:
         - profile
         - displayNameEnglish
@@ -4724,7 +4787,6 @@ components:
           maxLength: 512
     ProviderCollectionCapability:
       type: object
-      additionalProperties: false
       required:
         - sourceTypeIdentifier
         - measurements
@@ -4748,7 +4810,6 @@ components:
             - point-or-interval
     ProviderRegistration:
       type: object
-      additionalProperties: false
       required:
         - id
         - provider
@@ -4805,7 +4866,6 @@ components:
           maxLength: 64
     ProviderLinkIntent:
       type: object
-      additionalProperties: false
       required:
         - id
         - authorizationUrl
@@ -4848,7 +4908,6 @@ components:
           maxLength: 4096
     ProviderConnection:
       type: object
-      additionalProperties: false
       required:
         - id
         - registrationId
@@ -4897,7 +4956,6 @@ components:
           $ref: '#/components/schemas/ProviderCollectionAttempt'
     ProviderCollectionAttempt:
       type: object
-      additionalProperties: false
       description: Most recent collection attempt for one exact source. This is not a completeness claim for every source on the connected account.
       required: [sourceTypeIdentifier, outcome, nextAttempt]
       properties:
@@ -4974,7 +5032,6 @@ components:
 
     StudyDataOutput:
       type: object
-      additionalProperties: false
       required: [fullUrl, isCurrent, sourceProfiles]
       properties:
         fullUrl:
@@ -4988,9 +5045,14 @@ components:
           items:
             type: string
 
+    StudyDataSourceRepository:
+      type: string
+      description: Registered clinical repository kind.
+      enum: [healthkit, sensorkit, withings, oura, google-health-api, questionnaire-response]
+
     StudyDataRecord:
       type: object
-      additionalProperties: false
+      description: One derived FHIR Bundle. Live Observation responses also identify its registered source repository.
       required: [id, bundleBase64, outputs]
       properties:
         id:
@@ -5001,6 +5063,8 @@ components:
           type: string
           maxLength: 89478488
           description: Base64 encoded FHIR R4 collection Bundle. The configured decoded budget defaults to 16 MiB and cannot exceed 64 MiB.
+        sourceRepository:
+          $ref: '#/components/schemas/StudyDataSourceRepository'
         outputs:
           type: array
           minItems: 1
@@ -5107,7 +5171,6 @@ components:
           description: Exact collection catalog source token. Omit to match every source of the given profile. Null is invalid.
     FrozenExport:
       type: object
-      additionalProperties: false
       required: [id, studyId, versions, capturedAt, status, outputCount, codebook, exclusions]
       properties:
         id: {type: string, format: uuid}
@@ -5137,7 +5200,6 @@ components:
         no longer permits preparation. The original requester can retry when authorization permits.
     FrozenExportMember:
       type: object
-      additionalProperties: false
       description: One logical record of a ready export. Clinical records and tasks name their study-scoped subject. The embedded archive manifest describes the downloadable files.
       required: [line, kind, bundleId, versions, outputs, sha256, byteCount, publicationRevisions]
       properties:
@@ -5157,7 +5219,6 @@ components:
         publicationRevisions: {type: array, items: {type: integer}}
     FrozenExportPage:
       type: object
-      additionalProperties: false
       required: [exportId, members]
       properties:
         exportId: {type: string, format: uuid}
@@ -5167,7 +5228,6 @@ components:
         nextOffset: {type: integer}
     StudyDataPage:
       type: object
-      additionalProperties: false
       required: [id, studyId, versions, policy, records]
       properties:
         id:
@@ -5249,7 +5309,6 @@ components:
       enum: [biologicalSex, bloodType, dateOfBirth, fitzpatrickSkinType, wheelchairUse]
     AccountAttributeValue:
       type: object
-      additionalProperties: false
       required: [value, observedAt]
       properties:
         value:
@@ -5293,7 +5352,6 @@ components:
 
     ValidationDiagnostic:
       type: object
-      additionalProperties: false
       required: [severity, source, rule, path, message]
       properties:
         severity:
@@ -5333,7 +5391,6 @@ components:
 
     QuestionnaireValidation:
       type: object
-      additionalProperties: false
       required: [componentId, draftRevision, status, sha256, translationLanguages, contractVersion, contractRevision, executionCapability, diagnostics]
       properties:
         componentId:
@@ -5375,7 +5432,6 @@ components:
 
     StudyDraftValidation:
       type: object
-      additionalProperties: false
       required: [draftRevision, status, blockers, advisories, questionnaires, routes]
       properties:
         draftRevision:
@@ -5407,7 +5463,6 @@ components:
 
     StudyRouteValidation:
       type: object
-      additionalProperties: false
       required: [index, profile, sourceKind, requirement, availability]
       properties:
         index:
@@ -5437,7 +5492,6 @@ components:
 
     StudyAdministrationLanguage:
       type: object
-      additionalProperties: false
       required: [language, translationComplete, approved]
       properties:
         language:
@@ -5456,7 +5510,6 @@ components:
 
     StudyPublicationCandidate:
       type: object
-      additionalProperties: false
       description: Present only when the status is `valid`.
       required: [id, publicationRevision, bundleSha256, validatorIdentity, contractRevision, executionCapability, createdAt, expiresAt]
       properties:
@@ -5485,7 +5538,6 @@ components:
 
     StudyQuestionnaireValidation:
       type: object
-      additionalProperties: false
       required: [componentId, status, sha256, translationLanguages, administrationLanguages]
       properties:
         componentId:
@@ -5667,7 +5719,6 @@ components:
 
     QuestionnaireScenarioReport:
       type: object
-      additionalProperties: false
       required: [componentId, draftRevision, sha256, evaluator, graph, scenarios]
       properties:
         componentId:
@@ -5692,9 +5743,83 @@ components:
           items:
             $ref: '#/components/schemas/QuestionnaireScenarioResult'
 
-    QuestionnaireGraph:
+    QuestionnaireObservationPreviewInput:
       type: object
       additionalProperties: false
+      required: [item]
+      properties:
+        item:
+          type: array
+          maxItems: 512
+          description: Synthetic items in the shape of `QuestionnaireResponse.item`, with no participant identifiers.
+          items:
+            $ref: '#/components/schemas/QuestionnaireScenarioItem'
+
+    QuestionnaireObservationPreviewReport:
+      type: object
+      required: [componentId, draftRevision, sha256, guideRevision, observations]
+      properties:
+        componentId:
+          type: string
+          format: uuid
+        draftRevision:
+          type: string
+          format: uuid
+        sha256:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: SHA-256 of the exact stored Questionnaire.
+        guideRevision:
+          type: string
+          description: Source revision of the pinned Grove FHIR guide.
+        observations:
+          type: array
+          description: One preview per extractable measurement, including panel components where declared.
+          items:
+            $ref: '#/components/schemas/QuestionnaireObservationPreviewReading'
+
+    QuestionnaireObservationPreviewReading:
+      type: object
+      required: [code]
+      properties:
+        code:
+          $ref: '#/components/schemas/QuestionnaireObservationPreviewConcept'
+        category:
+          type: array
+          items:
+            $ref: '#/components/schemas/QuestionnaireObservationPreviewConcept'
+        valueQuantity:
+          $ref: '#/components/schemas/QuestionnaireScenarioQuantity'
+        valueBoolean:
+          type: boolean
+        valueCodeableConcept:
+          $ref: '#/components/schemas/QuestionnaireObservationPreviewConcept'
+        component:
+          type: array
+          items:
+            $ref: '#/components/schemas/QuestionnaireObservationPreviewComponent'
+
+    QuestionnaireObservationPreviewComponent:
+      type: object
+      required: [code, valueQuantity]
+      properties:
+        code:
+          $ref: '#/components/schemas/QuestionnaireObservationPreviewConcept'
+        valueQuantity:
+          $ref: '#/components/schemas/QuestionnaireScenarioQuantity'
+
+    QuestionnaireObservationPreviewConcept:
+      type: object
+      properties:
+        coding:
+          type: array
+          items:
+            $ref: '#/components/schemas/QuestionnaireScenarioCoding'
+        text:
+          type: string
+
+    QuestionnaireGraph:
+      type: object
       required: [complete, nodes, edges, diagnostics]
       properties:
         complete:
@@ -5724,7 +5849,6 @@ components:
 
     QuestionnaireGraphNode:
       type: object
-      additionalProperties: false
       required: [path, repeats, required]
       properties:
         path:
@@ -5749,7 +5873,6 @@ components:
 
     QuestionnaireGraphEdge:
       type: object
-      additionalProperties: false
       required: [kind, from, to]
       properties:
         kind:
@@ -5766,7 +5889,6 @@ components:
 
     QuestionnaireCondition:
       type: object
-      additionalProperties: false
       required: [index, question]
       properties:
         index:
@@ -5782,7 +5904,6 @@ components:
 
     QuestionnaireScenarioResult:
       type: object
-      additionalProperties: false
       required: [name, complete, items, response, diagnostics]
       properties:
         name:
@@ -5814,7 +5935,6 @@ components:
 
     QuestionnaireScenarioItemState:
       type: object
-      additionalProperties: false
       required: [path, instance, state, reason, conditions]
       properties:
         path:
@@ -5867,7 +5987,6 @@ components:
 
     QuestionnaireScenarioConditionResult:
       type: object
-      additionalProperties: false
       required: [index, outcome, answers]
       properties:
         index:
@@ -5923,7 +6042,6 @@ components:
 
     StudyDelegation:
       type: object
-      additionalProperties: false
       required: [id, studyId, clientId, preset, operations, createdAt, expiresAt]
       properties:
         id:
@@ -5955,7 +6073,6 @@ components:
 
     StudyDelegationPage:
       type: object
-      additionalProperties: false
       required: [items]
       properties:
         items:
@@ -5969,7 +6086,6 @@ components:
 
     AuditActor:
       type: object
-      additionalProperties: false
       required: [issuer, subject]
       properties:
         issuer:
@@ -5979,7 +6095,6 @@ components:
 
     StudyAuditRecord:
       type: object
-      additionalProperties: false
       required: [id, occurredAt, actor, action, targetId, outcome, correlationId]
       properties:
         id:
@@ -6017,7 +6132,6 @@ components:
 
     StudyAuditPage:
       type: object
-      additionalProperties: false
       required: [studyId, records]
       properties:
         studyId:
@@ -6178,7 +6292,6 @@ components:
         the clinical attachment.
     RecordingTransferRegistration:
       type: object
-      additionalProperties: false
       required:
       - sourceId
       - transferId
@@ -6206,7 +6319,6 @@ components:
           pattern: ^[0-9a-f]{64}$
     RecordingTransferReceipt:
       type: object
-      additionalProperties: false
       required:
       - sourceId
       - transferId
@@ -6427,6 +6539,7 @@ components:
 
     CollectionOmissionReceipt:
       type: object
+      # A mixed problem response must never confirm custody.
       additionalProperties: false
       description: >
         Retention acknowledgement for one omission entry and its exact submitted targets.
@@ -6475,7 +6588,6 @@ components:
 
     StudyOmissionCount:
       type: object
-      additionalProperties: false
       required: [profile, sourceTypeIdentifier, kind, code, count]
       properties:
         profile:
@@ -6493,7 +6605,6 @@ components:
 
     StudyOmission:
       type: object
-      additionalProperties: false
       required: [omissionId, subject, origin, record, receivedAt]
       properties:
         omissionId:
@@ -6515,7 +6626,6 @@ components:
 
     StudyOmissionPage:
       type: object
-      additionalProperties: false
       required: [id, studyId, total, counts, omissions]
       properties:
         id:
@@ -6570,7 +6680,6 @@ components:
 
     EventAttributionReceipt:
       type: object
-      additionalProperties: false
       required: [commandId, eventId, targetIntentSHA256, acceptedAt, authorizedOutputCount]
       properties:
         commandId:
@@ -6617,6 +6726,7 @@ components:
 
     EventReceipt:
       type: object
+      # A mixed problem response must never confirm custody.
       additionalProperties: false
       description: >
         Durable custody acknowledgement for one source-record version or retraction, not a
@@ -6678,7 +6788,6 @@ components:
 
     StudyParticipantStatusPage:
       type: object
-      additionalProperties: false
       required: [studyId, computedAt, items]
       properties:
         studyId: {type: string, format: uuid}
@@ -6694,7 +6803,6 @@ components:
 
     StudyParticipantStatus:
       type: object
-      additionalProperties: false
       required: [enrollmentId, currentRevision, latestPublishedRevision, state]
       description: >
         Status of one enrollment. A withdrawn enrollment carries no consent, task or collection details.
@@ -6715,7 +6823,6 @@ components:
 
     StudyParticipantConsentStatus:
       type: object
-      additionalProperties: false
       required: [consentId, publicationId, acceptedAt]
       properties:
         consentId: {type: string, format: uuid}
@@ -6724,7 +6831,6 @@ components:
 
     StudyParticipantTaskStatus:
       type: object
-      additionalProperties: false
       required: [watermark, computedThrough, due, completedDue, completed, completedOnTime, completedLate, missed, open, failed, excused, cancelled, upcoming]
       description: >
         Counts over the enrollment's materialized assignments. Every assignment is required work. An assignment
@@ -6774,7 +6880,6 @@ components:
 
     StudyParticipantCollectionStatus:
       type: object
-      additionalProperties: false
       required: [sourceKind, profile, requirement, expectedFrom, state, refusedRecords]
       description: >
         Delivery status of one expected data window. It describes what reached the study, not whether the
@@ -6831,7 +6936,6 @@ components:
 
     StudyTaskPage:
       type: object
-      additionalProperties: false
       required: [studyId, items]
       properties:
         studyId: {type: string, format: uuid}
@@ -6843,7 +6947,6 @@ components:
 
     ParticipantTaskPage:
       type: object
-      additionalProperties: false
       required: [snapshotVersion, items, invalidated]
       properties:
         snapshotVersion: {type: integer, format: int64}
@@ -6860,7 +6963,6 @@ components:
 
     ParticipantTaskOccurrence:
       type: object
-      additionalProperties: false
       required: [id, enrollmentId, publicationId, revision, artifactId, bundleSha256, componentId, scheduleId, sha256, questionnaireCanonical, language, administrationLanguages, opensAt, dueAt, timeZone, notification, state, version, assignedAt, resultReferences]
       properties:
         id: {type: string, pattern: '^[0-9a-f]{64}$'}
@@ -6937,7 +7039,6 @@ components:
 
     TaskPerformanceWindow:
       type: object
-      additionalProperties: false
       required: [start]
       description: Performance period of the occurrence. Without an end, the occurrence has no deadline.
       properties:
@@ -6946,7 +7047,6 @@ components:
 
     TaskSession:
       type: object
-      additionalProperties: false
       required: [id, taskId, consentId, language, startedAt, subjectIdentifier, performanceWindow]
       properties:
         id: {type: string, format: uuid}
@@ -6959,7 +7059,6 @@ components:
 
     TaskSubjectIdentifier:
       type: object
-      additionalProperties: false
       required: [system, value]
       description: Study-scoped enrollment identifier for the Patient reference on the assignment and its result.
       properties:
@@ -6968,7 +7067,6 @@ components:
 
     TaskCompletionReceipt:
       type: object
-      additionalProperties: false
       required: [id, taskId, sessionId, consentId, revision, questionnaireSHA256, responseSHA256, language, authored, acceptedAt, performanceWindow, subjectIdentifier]
       properties:
         id: {type: string, format: uuid}
@@ -6988,7 +7086,6 @@ components:
 
     TaskFailureReceipt:
       type: object
-      additionalProperties: false
       required: [id, taskId, sessionId, version, failedAt]
       properties:
         id: {type: string, format: uuid}
@@ -7007,7 +7104,6 @@ components:
 
     ParticipantCollectionPlan:
       type: object
-      additionalProperties: false
       required: [enrollmentId, studyId, title, stateVersion, asOf, windows]
       properties:
         enrollmentId:
@@ -7052,7 +7148,6 @@ components:
 
     NativeCollectionReconciliationResponse:
       type: object
-      additionalProperties: false
       required: [instructions]
       properties:
         instructions:
@@ -7063,7 +7158,6 @@ components:
 
     NativeCollectionReconciliationInstruction:
       type: object
-      additionalProperties: false
       description: >
         Current online authority for one finite sweep of an ended, originally accepted
         window. It does not extend the enrollment's cached collection plan. Renewal
@@ -7143,7 +7237,6 @@ components:
 
     ConsentCollectionWindow:
       type: object
-      additionalProperties: false
       required: [consentId, publicationId, revision, start, requirements]
       properties:
         consentId:
@@ -7226,7 +7319,6 @@ components:
 
     CollectionPlanRequirement:
       type: object
-      additionalProperties: false
       description: Exact measurement scope retained for an accepted publication.
       required: [profile, sourceKind, start]
       properties:
@@ -7263,7 +7355,6 @@ components:
 
     CollectionCapability:
       type: object
-      additionalProperties: false
       required:
         - profile
         - repositoryKind
@@ -7384,7 +7475,6 @@ components:
 
     SourceBusinessIdentifier:
       type: object
-      additionalProperties: false
       required: [system, value]
       properties:
         system:
@@ -7398,7 +7488,6 @@ components:
 
     ParticipantSource:
       type: object
-      additionalProperties: false
       description: >
         Server-assigned logical source shared by a participant's authorized
         installations for one native repository. Identifiers are not credentials
@@ -7439,7 +7528,6 @@ components:
             conversions and retain exact staged record bytes across retries.
         participantIdentifier:
           type: object
-          additionalProperties: false
           description: Complete FHIR Patient business identifier assigned to this participant within this deployment.
           required: [system, value]
           properties:
@@ -7458,7 +7546,6 @@ components:
 
     ParticipantSourceInstallation:
       type: object
-      additionalProperties: false
       required: [registrationID, sourceID, createdAt]
       properties:
         registrationID:
@@ -7477,7 +7564,6 @@ components:
 
     ParticipantSourceRegistration:
       type: object
-      additionalProperties: false
       required: [source, installation]
       properties:
         source:
@@ -7487,7 +7573,6 @@ components:
 
     ParticipantSourceIdentityRecovery:
       type: object
-      additionalProperties: false
       required: [registration, identityKeyBase64]
       properties:
         registration:
@@ -7579,7 +7664,7 @@ components:
 
     StudyDetailContent:
       type: object
-      description: Study detail fields in one language
+      description: Study detail fields in one language. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
       required:
         - title
       properties:
@@ -7855,6 +7940,7 @@ components:
 
     StudyCreateInput:
       type: object
+      additionalProperties: false
       description: Request body for creating a new study
       required:
         - title
@@ -7876,6 +7962,7 @@ components:
 
     StudyPatchInput:
       type: object
+      additionalProperties: false
       description: Partial update for a study. All fields are optional.
       properties:
         enrollmentPeriod:
@@ -8071,7 +8158,6 @@ components:
 
     PublishedInstrument:
       type: object
-      additionalProperties: false
       required: [componentId, sha256, language, translationLanguages, administrationLanguages]
       properties:
         componentId:
@@ -8095,7 +8181,6 @@ components:
 
     PublishedAdministrationLanguage:
       type: object
-      additionalProperties: false
       required: [language, approvalId, approvedAt]
       properties:
         language:
@@ -8135,6 +8220,7 @@ components:
 
     ComponentScheduleInput:
       type: object
+      additionalProperties: false
       description: Request body for creating or updating a component schedule
       required:
         - scheduleDefinition
@@ -8504,7 +8590,7 @@ components:
 
     InformationalContent:
       type: object
-      description: Content for a single locale in an informational component
+      description: Content for a single locale in an informational component. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
       required:
         - title
         - content
@@ -8536,6 +8622,7 @@ components:
 
     InformationalComponentInput:
       type: object
+      additionalProperties: false
       description: Request body for creating or updating an informational component
       required:
         - name
@@ -8584,7 +8671,7 @@ components:
 
     QuestionnaireComponentInput:
       type: object
-      description: Request body for creating or updating a questionnaire component
+      description: Request body for creating or updating a questionnaire component. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
       required:
         - name
         - data
@@ -8629,7 +8716,6 @@ components:
 
     QuestionnaireLanguageApproval:
       type: object
-      additionalProperties: false
       required: [id, componentId, sha256, language, approvedAt]
       properties:
         id:
@@ -8759,7 +8845,7 @@ components:
 
     HealthDataComponentData:
       type: object
-      description: A health data component for collecting health metrics
+      description: A health data component for collecting health metrics. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
       required:
         - sampleTypes
       properties:
@@ -8777,6 +8863,7 @@ components:
 
     HealthDataComponentInput:
       type: object
+      additionalProperties: false
       description: Request body for creating or updating a health data component
       required:
         - name
@@ -8907,7 +8994,6 @@ components:
 
     StudyLifecycleState:
       type: object
-      additionalProperties: false
       required: [studyId, version, stateTag, recruitment, execution, archived]
       properties:
         studyId:
@@ -8961,7 +9047,6 @@ components:
 
     StudyLifecycleTransition:
       type: object
-      additionalProperties: false
       required: [id, version, command, reason, occurredAt]
       properties:
         id:
@@ -8984,7 +9069,6 @@ components:
 
     StudyLifecycleTransitionReceipt:
       type: object
-      additionalProperties: false
       required: [transition, state]
       properties:
         transition:
@@ -8994,7 +9078,6 @@ components:
 
     StudyLifecycleHistory:
       type: object
-      additionalProperties: false
       required: [state, transitions]
       properties:
         state:
@@ -9059,7 +9142,7 @@ components:
 
     ConsentContent:
       type: object
-      description: Localized consent form content (title and markdown body)
+      description: Localized consent form content (title and markdown body). Request bodies that add members are rejected; stored and response data may carry members a later version adds.
       required:
         - title
         - content
@@ -9147,7 +9230,6 @@ components:
 
     RevisionOffer:
       type: object
-      additionalProperties: false
       required: [enrollmentId, currentRevision, currentBundleSha256, enrollmentStateVersion, enrollmentETag, reconsentRequired]
       properties:
         enrollmentId:
@@ -9216,7 +9298,6 @@ components:
 
     RevisionCapabilities:
       type: object
-      additionalProperties: false
       required: [definitionSchemaVersion, executionCapability]
       properties:
         definitionSchemaVersion:
@@ -9370,7 +9451,6 @@ components:
           maxLength: 30
     GroupInferenceRoute:
       type: object
-      additionalProperties: false
       required: [routeId, model, routeGeneration, evidenceSHA256]
       properties:
         routeId: {type: string, minLength: 1, maxLength: 120}
@@ -9392,7 +9472,6 @@ components:
 
     PlatformInferenceRoutes:
       type: object
-      additionalProperties: false
       required: [routes, defaultSettings]
       properties:
         defaultSettings: {$ref: '#/components/schemas/PlatformInferenceDefault'}
@@ -9400,7 +9479,6 @@ components:
           type: array
           items:
             type: object
-            additionalProperties: false
             required: [routeId, routeGeneration, routeRevision, evidenceSHA256, model, active]
             properties:
               routeId: {type: string, minLength: 1, maxLength: 120}
@@ -9444,7 +9522,6 @@ components:
 
     PlatformInferenceCredentialMetadata:
       type: object
-      additionalProperties: false
       required: [id, label, route, revoked]
       properties:
         id: {type: string, format: uuid}
@@ -9490,7 +9567,6 @@ components:
 
     PlatformInferenceCredentialAssignmentMetadata:
       type: object
-      additionalProperties: false
       required: [id, groupId]
       properties:
         id: {type: string, format: uuid}
@@ -9498,7 +9574,6 @@ components:
 
     PlatformInferenceDefault:
       type: object
-      additionalProperties: false
       required: [revision]
       properties:
         revision: {type: string, format: uuid}
@@ -9515,7 +9590,6 @@ components:
 
     PlatformInferenceDefaultTeamPage:
       type: object
-      additionalProperties: false
       required: [defaultRevision, teams]
       properties:
         defaultRevision: {type: string, format: uuid}
@@ -9531,7 +9605,6 @@ components:
 
     PlatformInferenceDefaultTeam:
       type: object
-      additionalProperties: false
       required: [groupId, name, grantSequence, eligible]
       properties:
         groupId: {type: string, format: uuid}
@@ -9550,7 +9623,6 @@ components:
 
     PlatformInferenceDefaultEligibility:
       type: object
-      additionalProperties: false
       required: [defaultRevision, grantSequence, eligible]
       properties:
         defaultRevision: {type: string, format: uuid}
@@ -9624,7 +9696,6 @@ components:
 
     GroupInferenceCredentialAssignment:
       type: object
-      additionalProperties: false
       required: [id, versionId, label]
       properties:
         id: {type: string, format: uuid}
@@ -9633,7 +9704,6 @@ components:
 
     InferenceCredentialSelection:
       type: object
-      additionalProperties: false
       required: [supportsTeamOwnedCredential, choices]
       properties:
         supportsTeamOwnedCredential:
@@ -9656,13 +9726,11 @@ components:
 
     InferenceCredentialSelectionEpoch:
       type: object
-      additionalProperties: false
       properties:
         credentialSelectionId: {type: string, format: uuid}
 
     InferenceConnectionMetadata:
       type: object
-      additionalProperties: false
       required: [connectionId, routeId, label, status]
       properties:
         connectionId: {type: string, format: uuid}
@@ -9751,7 +9819,6 @@ components:
 
     InferencePolicyApproval:
       type: object
-      additionalProperties: false
       required: [approvalId, purpose, routeGeneration, routeRevision, evidenceSHA256, validFrom, validUntil]
       properties:
         approvalId: {type: string, format: uuid}
@@ -9764,7 +9831,6 @@ components:
 
     InferenceConnectionCheckResult:
       type: object
-      additionalProperties: false
       required: [outcome]
       properties:
         outcome:
@@ -9840,6 +9906,8 @@ components:
       description: >
         A proposed questionnaire with its citations and synthetic scenarios. The request body is at
         most 2 MiB. A new proposal replaces an unapplied candidate whose review has finished.
+        A request that adds members to the proposal, its citations or scenarios is rejected; stored and
+        response proposals may carry members a later version adds.
       required: [componentId, instrument, citations, unresolved, scenarios]
       properties:
         componentId: {type: string, format: uuid}
@@ -9851,9 +9919,14 @@ components:
           maxItems: 256
           items:
             type: object
-            required: [linkId, language, location, quote]
+            required: [language, location, quote]
             properties:
-              linkId: {type: string}
+              linkId:
+                type: string
+                description: Item linkId for an item or option citation. Omit when supplying a path.
+              path:
+                type: string
+                description: Indexed Questionnaire path for a translated metadata field. Omit linkId and option when supplying a path.
               option:
                 type: string
                 description: Code of the cited `answerOption.valueCoding`, or its `valueString`. Omitted for the item's text.
@@ -9862,7 +9935,7 @@ components:
               quote:
                 type: string
                 description: >
-                  The item's text or the option's display in this language, byte for byte, as it appears in the
+                  The cited wording in this language, byte for byte, as it appears in the
                   passage at `location`.
         unresolved:
           type: array

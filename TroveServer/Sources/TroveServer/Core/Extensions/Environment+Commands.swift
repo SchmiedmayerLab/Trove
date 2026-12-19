@@ -12,12 +12,18 @@ import Vapor
 extension Environment {
     // Use the parsed command position, never an option value that happens to match a command.
     var isServing: Bool {
-        let commands = ["migrate", "revert", CleanupArtifactsCommand.name, CreateSourceIdentityKeyringCommand.name]
+        let commands = [
+            "migrate", "revert", CleanupArtifactsCommand.name, CreateSourceIdentityKeyringCommand.name, TaskObservationDrainCommand.name
+        ]
         return !commands.contains(commandInput.arguments.first ?? "serve")
     }
 
     var isArtifactCleanup: Bool {
         commandInput.arguments.first == CleanupArtifactsCommand.name
+    }
+
+    var isTaskObservationDrain: Bool {
+        commandInput.arguments.first == TaskObservationDrainCommand.name
     }
 
     var isDatabaseMigration: Bool {

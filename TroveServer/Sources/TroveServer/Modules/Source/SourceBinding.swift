@@ -15,6 +15,7 @@ import SQLKit
 enum SourceKind: String, Codable, Sendable {
     case participantApp = "participant-app"
     case serverWorker = "server-worker"
+    case taskResponseWorker = "task-response-worker"
 }
 
 

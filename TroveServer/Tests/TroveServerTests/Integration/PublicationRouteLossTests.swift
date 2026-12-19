@@ -30,12 +30,16 @@ struct PublicationRouteLossTests {
         }
     }
 
-    private static func withApp(
-        registration: ProviderRegistration, _ test: @escaping @Sendable (Application, String?) async throws -> Void
+    static func withApp(
+        registration: ProviderRegistration,
+        storageProvider: any ObjectStorageProvider = InMemoryObjectStorageProvider(),
+        grantorAuthority: GrantorAuthorityProvider? = nil,
+        _ test: @escaping @Sendable (Application, String?) async throws -> Void
     ) async throws {
         try await TestApp.withApp(
+            storageProvider: storageProvider,
             validator: QuestionnaireWorkerReply.validator(),
-            grantorAuthority: authority,
+            grantorAuthority: grantorAuthority ?? authority,
             providerRuntime: { app, authorization, studies in
                 ProviderRuntime(
                     registrations: .init(
@@ -54,7 +58,7 @@ struct PublicationRouteLossTests {
         )
     }
 
-    private static func setApproval(_ approved: Bool, for registration: ProviderRegistration, on app: Application) async throws {
+    static func setApproval(_ approved: Bool, for registration: ProviderRegistration, on app: Application) async throws {
         try await ProviderRegistrationStore(database: app.db).configure(
             registration, approved: approved, audit: ClinicalEventStoreTests.researcher.auditContext
         )
@@ -66,7 +70,7 @@ struct PublicationRouteLossTests {
         return try JSONDecoder().decode(Components.Schemas.ProblemDetails.self, from: Data(buffer: response.body))
     }
 
-    private static func providerRequirement(
+    static func providerRequirement(
         _ registration: ProviderRegistration, _ requirement: Components.Schemas.CollectionRequirementLevel?
     ) -> Components.Schemas.CollectionRequirement {
         var provider = Components.Schemas.CollectionRequirement(

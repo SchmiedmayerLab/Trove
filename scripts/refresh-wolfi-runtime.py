@@ -26,6 +26,23 @@ MANIFEST = Path("TroveInfrastructure/validator/manifest.json")
 AUTHORING = Path("TroveInfrastructure/authoring/Dockerfile")
 IMAGES = (SERVER, RUNTIME, AUTHORING)
 PIN_PATTERN = re.compile(r"^(\s+)([a-z0-9][a-z0-9.+_-]*)=(\S+)( \\)?$", re.MULTILINE)
+ELIGIBLE_PACKAGE_VERSIONS = """
+apk update -q >/dev/null
+for pin do
+    name="${pin%%=*}"
+    current="${pin#*=}"
+    policy="$(apk policy "$name")"
+    printf '%s policy:\n' "$name"
+    candidates="$(printf '%s\n' "$policy" | awk '/^  [^ ]+:$/ { sub(/^  /, ""); sub(/:$/, ""); print }')"
+    for version in $candidates; do
+        case "$(apk version -t "$version" "$current")" in
+            '='|'>') printf '  %s:\n' "$version" ;;
+            '<') ;;
+            *) exit 1 ;;
+        esac
+    done
+done
+"""
 
 
 def pins(text):
@@ -44,20 +61,14 @@ def parse_policy(output):
     return versions
 
 
-def newest_common(name, current, architectures):
-    """Return the newest version listed for every architecture, using the first one's order.
-
-    The current pin must be listed and must not be newer than the result, so an index in an
-    unexpected order fails instead of downgrading the pin.
-    """
+def newest_common(name, architectures):
+    """Return the newest eligible version listed for every architecture."""
     first, *others = architectures
     listed = first.get(name, [])
     for version in reversed(listed):
         if all(version in other.get(name, []) for other in others):
-            if current not in listed or listed.index(current) > listed.index(version):
-                raise ValueError(f"The current {name} pin {current} is not older than {version}")
             return version
-    raise ValueError(f"No version of {name} is available on every architecture")
+    raise ValueError(f"No current or newer version of {name} is available on every architecture")
 
 
 def refresh(root, digest, architectures):
@@ -67,7 +78,7 @@ def refresh(root, digest, architectures):
     base = f"{BASE}@{digest}"
     runtime = (root / RUNTIME).read_text()
     old_pins = pins(runtime)
-    new_pins = {name: newest_common(name, old_pins[name], architectures) for name in old_pins}
+    new_pins = {name: newest_common(name, architectures) for name in old_pins}
     changes = []
     for path in IMAGES:
         match = BASE_PATTERN.search((root / path).read_text())
@@ -98,9 +109,10 @@ def main():
     apply.add_argument("versions", nargs="+", type=Path, help="One `versions` output per architecture.")
     arguments = parser.parse_args()
     if arguments.command == "versions":
-        names = list(pins((ROOT / RUNTIME).read_text()))
-        script = "apk update -q >/dev/null && apk policy " + " ".join(names)
-        result = subprocess.run(["docker", "run", "--rm", arguments.image, "sh", "-c", script],
+        current = pins((ROOT / RUNTIME).read_text())
+        packages = [f"{name}={version}" for name, version in current.items()]
+        result = subprocess.run(["docker", "run", "--rm", arguments.image, "sh", "-euc",
+                                 ELIGIBLE_PACKAGE_VERSIONS, "wolfi-versions", *packages],
                                 capture_output=True, text=True, check=True, timeout=300)
         json.dump(parse_policy(result.stdout), sys.stdout, indent=2)
         print()

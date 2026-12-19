@@ -44,7 +44,7 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-crypto.git", from: "5.0.0"),
         .package(url: "https://github.com/apple/swift-certificates.git", from: "1.19.4"),
         .package(url: "https://github.com/weichsel/ZIPFoundation.git", from: "0.9.0"),
-        .package(url: "https://github.com/SchmiedmayerLab/Grove.git", revision: "d0f5068f7b77b365b5298a2ec7345302284fee31"),
+        .package(url: "https://github.com/SchmiedmayerLab/Grove.git", revision: "b828e06601503cde68734dc10de50bf3d19ffb25"),
         .package(url: "https://github.com/soto-project/soto.git", from: "7.0.0"),
         .package(url: "https://github.com/apple/FHIRModels.git", .upToNextMinor(from: "0.9.4"))
     ] + swiftLintPackage() + (testParticipantArchive ? [.package(path: "../TroveParticipant")] : []),
@@ -75,6 +75,7 @@ let package = Package(
                 .product(name: "GroveProviderFHIR", package: "Grove"),
                 .product(name: "GroveSensorKitFHIR", package: "Grove"),
                 .product(name: "GroveQuestionnaireFHIR", package: "Grove"),
+                .product(name: "GroveQuestionnaireExtraction", package: "Grove"),
                 .target(name: "GroveVapor"),
                 .product(name: "JWTKit", package: "jwt-kit"),
                 .product(name: "Crypto", package: "swift-crypto"),
@@ -85,6 +86,7 @@ let package = Package(
                 .product(name: "SotoSTS", package: "soto"),
                 .product(name: "ModelsR4", package: "FHIRModels")
             ],
+            resources: [.copy("Migrations/Postgres/SQL/CreateTaskObservationFinalization.sql")],
             swiftSettings: swiftSettings,
             plugins: [] + swiftLintPlugin()
         ),
@@ -104,10 +106,13 @@ let package = Package(
                 .product(name: "TroveAPIClient", package: "TroveAPI"),
                 .product(name: "VaporTesting", package: "vapor"),
                 .product(name: "GroveFHIRContract", package: "Grove"),
+                .product(name: "GroveQuestionnaireExtraction", package: "Grove"),
+                .product(name: "ModelsR4", package: "FHIRModels"),
                 .product(name: "GroveLLM", package: "Grove"),
                 .product(name: "GroveLLMOpenAI", package: "Grove"),
                 .product(name: "GroveProviderFHIR", package: "Grove"),
                 .product(name: "GroveSensorKitFHIR", package: "Grove"),
+                .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "CryptoExtras", package: "swift-crypto"),
                 .product(name: "X509", package: "swift-certificates"),
                 .product(name: "ZIPFoundation", package: "ZIPFoundation"),
@@ -119,14 +124,16 @@ let package = Package(
                 "Resources/ImmutablePointEvent.json.license", "Resources/HealthKitPointEvent.json.license",
                 "Resources/HealthKitSleepEvent.json.license", "Resources/HealthKitWorkoutEvent.json.license",
                 "Resources/HealthKitWorkoutRouteEvent.json.license", "Resources/HealthKitBodyWeightEvent.json.license",
-                "Resources/HealthKitHeartbeatSeriesWriterRecordEvent.json.license"
+                "Resources/HealthKitHeartbeatSeriesWriterRecordEvent.json.license",
+                "Resources/HomeVitals/questionnaire.json.license", "Resources/HomeVitals/questionnaire-response.json.license",
+                "Resources/HomeVitals/unit12-conformance-draft.json.license"
             ],
             resources: [
                 .copy("Resources/ImmutablePointEvent.json"), .copy("Resources/HealthKitPointEvent.json"),
                 .copy("Resources/HealthKitSleepEvent.json"), .copy("Resources/HealthKitWorkoutEvent.json"),
                 .copy("Resources/HealthKitWorkoutRouteEvent.json"), .copy("Resources/HealthKitBodyWeightEvent.json"),
                 .copy("Resources/HealthKitComponentEvents"), .copy("Resources/HealthKitClinicalDocuments"),
-                .copy("Resources/HealthKitHeartbeatSeriesWriterRecordEvent.json")
+                .copy("Resources/HealthKitHeartbeatSeriesWriterRecordEvent.json"), .copy("Resources/HomeVitals")
             ],
             swiftSettings: swiftSettings + (testParticipantArchive ? [.define("TROVE_TEST_PARTICIPANT_ARCHIVE")] : []),
             plugins: [] + swiftLintPlugin()

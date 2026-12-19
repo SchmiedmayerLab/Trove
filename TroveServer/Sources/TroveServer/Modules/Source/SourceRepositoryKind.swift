@@ -17,6 +17,7 @@ enum SourceRepositoryKind: String, Codable, Sendable {
     case withings
     case oura
     case googleHealthAPI = "google-health-api"
+    case questionnaireResponse = "questionnaire-response"
 }
 
 

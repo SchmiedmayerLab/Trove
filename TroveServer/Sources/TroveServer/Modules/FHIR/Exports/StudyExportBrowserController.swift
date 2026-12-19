@@ -58,7 +58,7 @@ extension Controller {
         let target = try StudyExportBrowserDownloads.Target(study: input.path.studyId.requireId(), export: input.path.exportId.requireId())
         let archive = try StudyExportBrowserDownloads.Archive(bytes: body.byteCount, sha256: body.sha256)
         try await browserDownloads.verifySession(.init(actor))
-        let descriptor = try await studyService.withStudyExport(studyID: target.study, id: target.export, part: nil) { job in
+        let descriptor = try await studyService.withStudyExport(studyID: target.study, id: target.export, part: nil, readCommitted: true) { job in
             let descriptor = try await job.archiveDescriptor()
             guard descriptor.byteCount == UInt64(archive.bytes), descriptor.contentSHA256 == archive.sha256 else {
                 throw ServerError.conflict("The archive does not match the requested capture")
@@ -78,21 +78,17 @@ extension Controller {
         do {
             let actor = try await browserActor(redemption)
             let descriptor = redemption.descriptor
-            let source = try await AuthContext.$current.withValue(actor) {
-                try await studyService.withStudyExport(studyID: target.study, id: target.export, part: "download") { job in
-                    guard try await job.archiveDescriptor() == descriptor else { throw ServerError.forbidden }
-                    return try studyService.authorizedArchiveDownload(descriptor, job: job, actor: actor)
-                }
+            let download = try await AuthContext.$current.withValue(actor) {
+                try await studyService.openArchiveDownload(studyID: target.study, id: target.export, expectedDescriptor: descriptor)
             }
             try await browserDownloads.checkStreaming(redemption.id)
             let archive = StudyExportBrowserBody(
-                source: source,
+                source: download.body,
                 descriptor: descriptor,
                 downloads: browserDownloads,
-                id: redemption.id
-            ) { [studyService] in
-                try await studyService.authorizeArchiveSegment(studyID: target.study, id: target.export, actor: actor)
-            }
+                id: redemption.id,
+                authorizeTail: download.authorizeSegment
+            )
             return .ok(.init(headers: .init(
                 cacheControl: .noStore,
                 contentDisposition: "attachment; filename=\"study-export-\(target.export.uuidString.lowercased()).tar\""

@@ -65,6 +65,7 @@ struct FrozenTaskExportTests {
     private static func status(_ lines: [FrozenStudyExportTests.Line], _ id: String) throws -> String? {
         try FrozenStudyExportTests.task(lines, id: id).resources.first?["status"]?.string
     }
+
     private static func checkDenied(_ path: String, study: UUID, request: UUID, app: Application, bearer: String) async throws {
         for suffix in ["", "/records", "/download"] {
             try await app.test(.GET, path + suffix, beforeRequest: { $0.bearerAuth(bearer) }) { #expect($0.status == .forbidden) }
@@ -136,6 +137,8 @@ struct FrozenTaskExportTests {
             #expect(Data(again.body.readableBytesView) == export.data)
             let replay = try await Self.execute(try await Self.create(assignment.study, app: app, bearer: exporter), app: app, bearer: exporter)
             let (lines, replayed) = (try FrozenStudyExportTests.lines(export.data), try FrozenStudyExportTests.lines(replay.data))
+            let enrollment = try Self.checkTaskEnrollment(export.data, study: assignment.study, id: assignment.task.enrollmentId)
+            #expect(try Self.checkTaskEnrollment(replay.data, study: assignment.study, id: assignment.task.enrollmentId) == enrollment)
             let original = try FrozenStudyExportTests.task(lines, id: assignment.task.id).bytes
             #expect(try FrozenStudyExportTests.task(replayed, id: assignment.task.id).bytes == original)
             #expect(try Self.status(replayed, open.id) == "completed")
@@ -169,6 +172,7 @@ struct FrozenTaskExportTests {
             try FrozenStudyExportTests.retain(export.data, name: "http-cancelled")
             let lines = try FrozenStudyExportTests.lines(export.data)
             #expect(export.members.filter { $0.kind == .definitions }.map(\.publicationRevisions) == [[1], [2]])
+            _ = try Self.checkTaskEnrollment(export.data, study: assignment.study, id: assignment.task.enrollmentId)
             try Self.checkExcusals(export, lines: lines, excused: excusable.id, lapsed: lapsed.id)
             let sql = try #require(app.db as? any SQLDatabase)
             let replaced = export.members.filter {

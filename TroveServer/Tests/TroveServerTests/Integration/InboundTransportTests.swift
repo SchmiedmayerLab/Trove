@@ -18,14 +18,17 @@ struct InboundTransportTests {
         (["TroveServer"], true, false),
         (["TroveServer", "serve", "--hostname", "migrate"], true, false),
         (["TroveServer", "serve", "--hostname", "cleanup-artifacts"], true, false),
+        (["TroveServer", "serve", "--hostname", "drain-task-observations"], true, false),
         (["TroveServer", "migrate", "--yes"], false, true),
         (["TroveServer", "revert", "--yes"], false, true),
-        (["TroveServer", "cleanup-artifacts"], false, false)
+        (["TroveServer", "cleanup-artifacts"], false, false),
+        (["TroveServer", "drain-task-observations", "--limit", "1"], false, false)
     ])
     func onlyExplicitOperatorCommandsSkipServingIdentity(arguments: [String], serving: Bool, migration: Bool) {
         let environment = Environment(name: "production", arguments: arguments)
         #expect(environment.isServing == serving)
         #expect(environment.isDatabaseMigration == migration)
+        #expect(environment.isTaskObservationDrain == (arguments.dropFirst().first == TaskObservationDrainCommand.name))
     }
 
     @Test(arguments: [
