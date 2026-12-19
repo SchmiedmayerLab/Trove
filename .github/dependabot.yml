@@ -103,7 +103,7 @@ updates:
     cooldown:
       default-days: 7
     ignore:
-      # The Wolfi Runtime Refresh workflow moves this base together with the validator and authoring worker runtimes.
+      # The Wolfi Runtime Refresh workflow moves this base together with the web, validator and authoring worker runtimes.
       - dependency-name: "chainguard/wolfi-base"
     groups:
       compatible-updates:
@@ -116,7 +116,7 @@ updates:
     cooldown:
       default-days: 7
     ignore:
-      # The Wolfi Runtime Refresh workflow moves this base with the server and validator runtimes.
+      # The Wolfi Runtime Refresh workflow moves this base with the server, web and validator runtimes.
       - dependency-name: "chainguard/wolfi-base"
     groups:
       compatible-updates:
@@ -128,6 +128,9 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    ignore:
+      # The Wolfi Runtime Refresh workflow moves this base with the server, validator and authoring worker runtimes.
+      - dependency-name: "chainguard/wolfi-base"
     groups:
       compatible-updates:
         patterns: ["*"]
