@@ -184,9 +184,9 @@ a:hover,
   cursor: pointer;
 }
 
-/* Grove focus-ring: ring-2 ring-ring ring-offset-2 ring-offset-surface. */
+/* Grove focus-ring: ring-2 ring-ring ring-offset-2 ring-offset-surface, in a brand step with 3:1 contrast. */
 :focus-visible {
-  outline: 2px solid var(--color-border-focus);
+  outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }
 
@@ -243,6 +243,13 @@ a:hover,
   line-height: var(--text-sm--line-height);
 }
 
+/* iOS zooms into fields with text below 16px, so touch screens get the base size. */
+@media (pointer: coarse) {
+  .input {
+    font-size: var(--text-base);
+  }
+}
+
 textarea.input {
   min-height: 5rem;
 }
@@ -291,7 +298,7 @@ textarea.input {
 }
 
 .input-group-button:hover {
-  background: var(--color-bg-secondary);
+  background: var(--color-bg-secondary-hover);
   color: var(--color-text-secondary);
 }
 
@@ -370,10 +377,6 @@ input[type="radio"] {
   margin-bottom: 1.25rem;
 }
 
-#kc-form-options .form-options-item:empty {
-  display: none;
-}
-
 .form-buttons {
   display: flex;
   flex-direction: column;
@@ -429,7 +432,7 @@ input[type="radio"] {
 }
 
 .button-outline:hover {
-  background: var(--color-bg-secondary);
+  background: var(--color-bg-secondary-hover);
 }
 
 .button-ghost {
@@ -438,7 +441,7 @@ input[type="radio"] {
 }
 
 .button-ghost:hover {
-  background: var(--color-bg-secondary);
+  background: var(--color-bg-secondary-hover);
 }
 
 /* Messages of a page. A border and a tint of the status color mark the kind; the text says it. */
@@ -498,15 +501,20 @@ input[type="radio"] {
 
 .option {
   display: block;
+  width: 100%;
   padding: 0.75rem 1rem;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
+  background: transparent;
   color: inherit;
+  font: inherit;
+  text-align: start;
   text-decoration: none;
+  cursor: pointer;
 }
 
 .option:hover {
-  background: var(--color-bg-secondary);
+  background: var(--color-bg-secondary-hover);
 }
 
 .option-title {
@@ -534,10 +542,7 @@ input[type="radio"] {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-layer);
-}
-
-/* The menu script of the base theme shows the list with an inline style. */
-.locale .locale-list {
+  /* The menu script of the base theme shows the list with an inline style. */
   display: none;
 }
 
@@ -550,7 +555,7 @@ input[type="radio"] {
 }
 
 .locale-item:hover {
-  background: var(--color-bg-secondary);
+  background: var(--color-bg-secondary-hover);
 }
 
 .recovery-codes {
@@ -560,9 +565,29 @@ input[type="radio"] {
   font-family: ui-monospace, monospace;
 }
 
-.clearfix,
-#kc-info-message:empty {
+.clearfix {
   display: none;
+}
+
+/* Markup that base templates keep from PatternFly. */
+.pf-screen-reader {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.pf-c-button.pf-m-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-link);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  cursor: pointer;
 }
 
 #kc-info-message p + p,

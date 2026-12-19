@@ -51,6 +51,11 @@ class KeycloakThemeTests(unittest.TestCase):
                         keycloak_theme.composite(appearance[f"color-{foreground}"], appearance["color-bg"]),
                         keycloak_theme.composite(appearance[f"color-{background}"], appearance["color-bg"]))
                     self.assertGreaterEqual(ratio, 4.5)
+            # A focus indicator needs 3:1 against the background.
+            with self.subTest(appearance=name, focus=True):
+                self.assertGreaterEqual(keycloak_theme.contrast(
+                    keycloak_theme.composite(appearance["color-focus"], appearance["color-bg"]),
+                    keycloak_theme.composite(appearance["color-bg"], appearance["color-bg"])), 3)
 
     def test_email_colors_are_hexadecimal_and_keep_contrast(self):
         for appearance in keycloak_theme.appearances():
@@ -97,7 +102,7 @@ class KeycloakThemeTests(unittest.TestCase):
                 entries = dict(line.split("=", 1) for line in text.splitlines() if line and not line.startswith("#"))
                 self.assertTrue(entries)
                 for key, value in entries.items():
-                    self.assertNotRegex(value, "—|«|»|--", key)
+                    self.assertNotRegex(value, "\u2014|\u00ab|\u00bb|--", key)
                     # MessageFormat reads a single quote as the start of a quoted part.
                     self.assertNotRegex(value, r"(?<!')'(?!')", key)
 

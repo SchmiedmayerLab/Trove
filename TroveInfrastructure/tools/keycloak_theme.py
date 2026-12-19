@@ -65,16 +65,18 @@ TAILWIND_SCALE = {
 }
 # The semantic tokens that the theme uses. The dashboard's Grove aliases map primary to fill-brand,
 # ring to border-focus and input to border.
-SEMANTIC = ("bg", "bg-secondary", "layer", "fill-brand", "fill-critical", "fill-info", "fill-success", "fill-warning",
+SEMANTIC = ("bg", "bg-secondary", "bg-secondary-hover", "layer", "fill-brand", "fill-critical", "fill-info", "fill-success", "fill-warning",
             "border", "border-secondary", "border-focus", "text", "text-secondary", "text-tertiary", "text-critical",
             "text-brand-on-fill", "brand-50", "brand-500")
 # Tokens of the theme in the light and the dark appearance, from the brand ramp. Text on the
 # dashboard's primary fill, brand-500, and brand-500 text on the background stay below the WCAG AA
-# contrast of 4.5:1, so buttons and links use darker or lighter steps of the same ramp.
+# contrast of 4.5:1, and its brand-500 focus ring below 3:1 in light, so buttons, links and the
+# focus ring use darker or lighter steps of the same ramp.
 DERIVED = {
     "link": ("brand-800", "brand-400"),
     "button": ("brand-700", "brand-700"),
     "button-hover": ("brand-800", "brand-800"),
+    "focus": ("brand-700", "brand-400"),
 }
 HEADER = "This file is written by TroveInfrastructure/tools/keycloak_theme.py from TroveWeb/src/styles/color.css. Do not edit it."
 LICENSE = ("SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)",

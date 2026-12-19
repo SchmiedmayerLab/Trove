@@ -20,7 +20,7 @@ The layout of every sign-in page. It keeps the scripts and sections of Keycloak'
     <link rel="icon" href="${url.resourcesPath}/img/favicon.svg" type="image/svg+xml">
     <#if properties.styles?has_content>
         <#list properties.styles?split(' ') as style>
-            <link href="${url.resourcesPath}/${style}?${properties.stylesVersion}" rel="stylesheet">
+            <link href="${url.resourcesPath}/${style}?${properties.stylesVersion!''}" rel="stylesheet">
         </#list>
     </#if>
     <script type="importmap">
