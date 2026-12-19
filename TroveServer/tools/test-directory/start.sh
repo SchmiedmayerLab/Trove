@@ -31,7 +31,8 @@ fixtures="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # and versions give the same directory. Should Wolfi withdraw a version, apk fails here and the pins move together
 # with the validator runtime's.
 image=cgr.dev/chainguard/wolfi-base:latest@sha256:a3d83c66a74e1b56efd55040a69a92e1f7b6d23176636e404379be291b7902f2
-packages=(openldap-2.6=2.6.14-r0 openldap-2.6-back-mdb=2.6.14-r0)
+# run.sh installs every OpenLDAP package at this version and checks that slapd loads its libraries from it.
+openldap_version=2.6.14-r0
 
 mkdir -p "$certificates"
 if [[ -n "$(ls -A "$certificates")" ]]; then
@@ -54,15 +55,13 @@ docker run --detach --name "$name" \
     --publish "127.0.0.1:$ldaps_port:636" --publish "127.0.0.1:$ldap_port:389" \
     --volume "$fixtures:/directory:ro" --volume "$certificates:/certs:ro" \
     --tmpfs /var/lib/openldap:rw,size=64m --tmpfs /run:rw,size=1m \
-    "$image" sh -euc "
-        apk add --no-cache ${packages[*]} >/dev/null
-        mkdir -p /var/lib/openldap/data
-        slapadd -q -f /directory/slapd.conf -l /directory/people.ldif
-        exec slapd -d 0 -f /directory/slapd.conf -h 'ldap:/// ldaps:///'
-    " >/dev/null
+    "$image" sh /directory/run.sh "$openldap_version" >/dev/null
 
-# Ready once the LDAPS port completes a TLS handshake with the new authority.
+# Ready once the LDAPS port completes a TLS handshake with the new authority. A container that stopped fails at once.
 for _ in $(seq 1 60); do
+    if [[ "$(docker inspect --format '{{.State.Running}}' "$name" 2>/dev/null)" != true ]]; then
+        break
+    fi
     if python3 -c '
 import socket, ssl, sys
 context = ssl.create_default_context(cafile=sys.argv[1])
