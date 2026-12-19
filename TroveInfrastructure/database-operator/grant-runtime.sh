@@ -22,6 +22,15 @@ if [[ ${#DATABASE_PASSWORD} -lt 16 || ${#DATABASE_PASSWORD} -gt 1024 || "$DATABA
     exit 1
 fi
 
+case "${DATABASE_RUNTIME_CLEANUP:-false}" in
+    true) [[ "$DATABASE_USERNAME" != "${SERVING_DATABASE_USERNAME:-}" ]] || {
+        echo "The cleanup login must be distinct from the serving login" >&2
+        exit 1
+    } ;;
+    false) ;;
+    *) echo "Invalid cleanup login configuration" >&2; exit 1 ;;
+esac
+
 script_dir=$(cd "$(dirname "$0")" && pwd)
 case "${TASK_OBSERVATION_FINALIZATION_ENABLED:-false}" in
     true|false) export TASK_OBSERVATION_FINALIZATION_ENABLED="${TASK_OBSERVATION_FINALIZATION_ENABLED:-false}" ;;

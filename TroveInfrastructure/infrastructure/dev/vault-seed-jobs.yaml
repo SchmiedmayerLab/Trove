@@ -63,6 +63,8 @@ spec:
                 vault kv put secret/server-db-credentials username=trove password=trove
               vault kv get secret/server-runtime-db-credentials >/dev/null 2>&1 || \
                 vault kv put secret/server-runtime-db-credentials username=trove_runtime password=dev-runtime-password-change-me
+              vault kv get secret/server-cleanup-db-credentials >/dev/null 2>&1 || \
+                vault kv put secret/server-cleanup-db-credentials username=trove_cleanup password=dev-cleanup-password-change-me
 ---
 apiVersion: batch/v1
 kind: Job

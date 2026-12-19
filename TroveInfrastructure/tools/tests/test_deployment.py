@@ -23,6 +23,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 OWNER = "trove-postgres-credentials"
 RUNTIME = "trove-postgres-runtime-credentials"
+CLEANUP = "trove-postgres-cleanup-credentials"
 EXTENSION_IMAGE = (r"^ghcr\.io/schmiedmayerlab/trove-timescaledb-oss:2\.32\.3-18-sha-[0-9a-f]{40}-\d+-\d+"
                    r"@sha256:[0-9a-f]{64}$")
 
@@ -701,10 +702,11 @@ class DeploymentContractTests(unittest.TestCase):
                 web = named(apps, "ConfigMap", "trove-web-config")["data"]
                 self.assertEqual(server["TROVE_STUDY_CANONICAL_BASE"], web["VITE_API_BASE_PATH"] + "/fhir")
 
-    def test_gke_iam_names_cover_all_seven_external_secrets(self):
+    def test_gke_iam_names_cover_every_external_secret(self):
         expected = {
             "server-db-credentials": {OWNER},
             "server-runtime-db-credentials": {RUNTIME},
+            "server-cleanup-db-credentials": {CLEANUP},
             "keycloak-db-credentials": {"keycloak-db-secret", "keycloak-postgres-credentials"},
             "keycloak-admin-credentials": {"keycloak-admin-secret"},
             "server-credentials": {"trove-server-secret"},
@@ -1289,8 +1291,9 @@ class DeploymentContractTests(unittest.TestCase):
         job = named(apps, "Job", "trove-database-operator")["spec"]["template"]
         self.assertEqual([container["name"] for container in job["spec"]["initContainers"]],
                          ["initialize-schema", "provision-inference"])
-        self.assertEqual([container["name"] for container in job["spec"]["containers"]], ["grant-runtime"])
-        self.assertEqual(job["metadata"]["annotations"]["eks.amazonaws.com/skip-containers"], "initialize-schema,grant-runtime")
+        self.assertEqual([container["name"] for container in job["spec"]["containers"]], ["grant-runtime", "grant-cleanup"])
+        self.assertEqual(job["metadata"]["annotations"]["eks.amazonaws.com/skip-containers"],
+                         "initialize-schema,grant-runtime,grant-cleanup")
         provision = job["spec"]["initContainers"][1]
         self.assertEqual(provision["image"], f"ghcr.io/schmiedmayerlab/trove-server@sha256:{'a' * 64}")
         self.assertEqual(provision["command"], ["./TroveServer", "provision-inference"])
@@ -1705,15 +1708,28 @@ class DeploymentContractTests(unittest.TestCase):
                 self.assertEqual(pod["serviceAccountName"], "trove-database-operator")
                 self.assertTrue(pod["securityContext"]["runAsNonRoot"])
                 self.assertEqual(len(pod["initContainers"]), 1)
-                self.assertEqual(len(pod["containers"]), 1)
-                initialize, grant = pod["initContainers"][0], pod["containers"][0]
+                self.assertEqual([container["name"] for container in pod["containers"]], ["grant-runtime", "grant-cleanup"])
+                initialize, grant, cleanup = pod["initContainers"][0], *pod["containers"]
                 self.assertEqual(initialize["command"], ["./TroveServer", "migrate", "--yes"])
                 self.assertEqual(grant["command"], ["bash", "/operator/grant-runtime.sh"])
                 self.assertEqual(secrets(initialize), {OWNER})
                 self.assertEqual(secrets(grant), {OWNER, RUNTIME})
+                # The cleanup login uses the same grant script in its restricted mode. It reads only the serving
+                # login's name, which the script refuses as the cleanup login.
+                self.assertEqual({key: value for key, value in cleanup.items() if key != "env"},
+                                 {key: value for key, value in grant.items() if key not in ("env", "name")} | {"name": "grant-cleanup"})
+                environment_of = {entry["name"]: entry.get("value", entry.get("valueFrom")) for entry in cleanup["env"]}
+                grant_environment = {entry["name"]: entry.get("value", entry.get("valueFrom")) for entry in grant["env"]}
+                self.assertEqual(environment_of["DATABASE_RUNTIME_CLEANUP"], "true")
+                self.assertNotIn("DATABASE_RUNTIME_CLEANUP", grant_environment)
+                for variable, key in (("DATABASE_USERNAME", "username"), ("DATABASE_PASSWORD", "password")):
+                    self.assertEqual(environment_of[variable], {"secretKeyRef": {"name": CLEANUP, "key": key}})
+                self.assertEqual(environment_of["SERVING_DATABASE_USERNAME"], {"secretKeyRef": {"name": RUNTIME, "key": "username"}})
+                self.assertEqual({name: value for name, value in environment_of.items() if not name.startswith(("DATABASE_", "SERVING_"))},
+                                 {name: value for name, value in grant_environment.items() if not name.startswith("DATABASE_")})
                 server = named(self.rendered["apps", environment], "Deployment", "trove-server")
                 self.assertEqual(initialize["image"], server["spec"]["template"]["spec"]["containers"][0]["image"])
-                for container in (initialize, grant):
+                for container in (initialize, grant, cleanup):
                     self.assertFalse(container["securityContext"]["allowPrivilegeEscalation"])
                     self.assertEqual(container["securityContext"]["capabilities"]["drop"], ["ALL"])
 
@@ -1825,7 +1841,7 @@ class DeploymentContractTests(unittest.TestCase):
         benchmark = [image for path, image in references if path == "TroveServer/Benchmarks/docker-compose.yml"]
         images = [image for path, image in references if path != "TroveServer/Benchmarks/docker-compose.yml"]
         pinned = re.compile(r"timescale/timescaledb:(\S+)@(sha256:[0-9a-f]{64})")
-        self.assertEqual(len(images), 6)
+        self.assertEqual(len(images), 7)
         self.assertEqual(len(set(images)), 1)
         self.assertEqual(len(benchmark), 1)
         tag, digest = pinned.fullmatch(images[0]).groups()

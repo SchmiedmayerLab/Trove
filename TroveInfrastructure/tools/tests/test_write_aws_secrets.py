@@ -19,6 +19,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "write_aws_secrets.py"
 NAMES = (
     "server-db-credentials",
     "server-runtime-db-credentials",
+    "server-cleanup-db-credentials",
     "keycloak-db-credentials",
     "keycloak-admin-credentials",
     "server-credentials",
@@ -81,7 +82,7 @@ class WriteAwsSecretsTests(unittest.TestCase):
         disclosed = result.stdout + result.stderr + self.log.read_text()
         for value in values:
             for part in [value, *[str(item) for item in json.loads(value).values() if isinstance(item, str)]]:
-                if part not in ("trove", "trove_runtime", "keycloak", "admin"):
+                if part not in ("trove", "trove_runtime", "trove_cleanup", "keycloak", "admin"):
                     self.assertNotIn(part, disclosed)
 
     def test_first_run_writes_every_secret_in_the_documented_format(self):
@@ -91,11 +92,14 @@ class WriteAwsSecretsTests(unittest.TestCase):
         current = {name: json.loads(versions[-1]) for name, versions in self.values().items()}
         self.assertEqual(current["server-db-credentials"]["username"], "trove")
         self.assertEqual(current["server-runtime-db-credentials"]["username"], "trove_runtime")
+        self.assertEqual(current["server-cleanup-db-credentials"]["username"], "trove_cleanup")
         self.assertEqual(current["keycloak-db-credentials"]["username"], "keycloak")
         self.assertEqual(set(current["keycloak-admin-credentials"]), {"username", "password"})
         self.assertEqual(set(current["server-credentials"]), {"KEYCLOAK_CLIENT_SECRET"})
-        passwords = [current[name]["password"] for name in NAMES[:4]] + [current["server-credentials"]["KEYCLOAK_CLIENT_SECRET"]]
-        self.assertEqual(len(set(passwords)), 5)
+        logins = ("server-db-credentials", "server-runtime-db-credentials", "server-cleanup-db-credentials",
+                  "keycloak-db-credentials", "keycloak-admin-credentials")
+        passwords = [current[name]["password"] for name in logins] + [current["server-credentials"]["KEYCLOAK_CLIENT_SECRET"]]
+        self.assertEqual(len(set(passwords)), 6)
         self.assertTrue(all(len(password) >= 40 for password in passwords))
         for name in ("source-identity-keyring", "inference-keyring"):
             keyring = current[name]
@@ -112,6 +116,21 @@ class WriteAwsSecretsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [f"{name}: kept" for name in NAMES])
         self.assertEqual(self.values(), before)
+
+    def test_rerun_writes_only_a_secret_without_value(self):
+        self.run_script()
+        store = self.values()
+        store["server-cleanup-db-credentials"] = []
+        self.store.write_text(json.dumps(store))
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            f"{name}: {'written' if name == 'server-cleanup-db-credentials' else 'kept'}" for name in NAMES])
+        after = self.values()
+        self.assertEqual(json.loads(after["server-cleanup-db-credentials"][-1])["username"], "trove_cleanup")
+        self.assertEqual({name: versions for name, versions in after.items() if name != "server-cleanup-db-credentials"},
+                         {name: versions for name, versions in store.items() if name != "server-cleanup-db-credentials"})
+        self.assert_not_disclosed(result)
 
     def test_replacing_a_named_secret_changes_only_that_secret(self):
         self.run_script()

@@ -36,6 +36,7 @@ PROVIDER_KEY = "inference-provider-key"
 NAMES = (
     "server-db-credentials",
     "server-runtime-db-credentials",
+    "server-cleanup-db-credentials",
     "keycloak-db-credentials",
     "keycloak-admin-credentials",
     "server-credentials",
@@ -54,6 +55,8 @@ def generate(name):
         value = {"username": "trove", "password": password()}
     elif name == "server-runtime-db-credentials":
         value = {"username": "trove_runtime", "password": password()}
+    elif name == "server-cleanup-db-credentials":
+        value = {"username": "trove_cleanup", "password": password()}
     elif name == "keycloak-db-credentials":
         value = {"username": "keycloak", "password": password()}
     elif name == "keycloak-admin-credentials":

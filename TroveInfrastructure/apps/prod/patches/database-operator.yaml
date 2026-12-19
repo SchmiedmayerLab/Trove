@@ -28,6 +28,14 @@ spec:
             - name: database-ca
               mountPath: /run/secrets/database
               readOnly: true
+        - name: grant-cleanup
+          env:
+            - name: PGSSLROOTCERT
+              value: /run/secrets/database/ca.crt
+          volumeMounts:
+            - name: database-ca
+              mountPath: /run/secrets/database
+              readOnly: true
       volumes:
         - name: database-ca
           secret:

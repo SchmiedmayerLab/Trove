@@ -25,7 +25,7 @@ spec:
   template:
     metadata:
       annotations:
-        eks.amazonaws.com/skip-containers: initialize-schema,grant-runtime
+        eks.amazonaws.com/skip-containers: initialize-schema,grant-runtime,grant-cleanup
     spec:
       securityContext:
         fsGroup: 999

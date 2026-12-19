@@ -10,6 +10,8 @@ locals {
   secrets = toset([
     "server-db-credentials",
     "server-runtime-db-credentials",
+    # The login of the artifact cleanup CronJob.
+    "server-cleanup-db-credentials",
     "keycloak-db-credentials",
     "keycloak-admin-credentials",
     "server-credentials",

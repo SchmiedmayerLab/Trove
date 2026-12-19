@@ -314,6 +314,7 @@ The shared ExternalSecret definitions map all but `inference-provider-key` to Ku
 | --- | --- |
 | `server-db-credentials` | JSON with `username` set to `trove` and a `password`. |
 | `server-runtime-db-credentials` | JSON with a restricted runtime `username` distinct from `trove`, and a `password`. |
+| `server-cleanup-db-credentials` | JSON with the `username` of the artifact cleanup login, distinct from `trove` and the runtime login, and a `password`. |
 | `keycloak-db-credentials` | JSON with `username` set to `keycloak` and a `password`. |
 | `keycloak-admin-credentials` | JSON with `username` and `password`. |
 | `server-credentials` | JSON with `KEYCLOAK_CLIENT_SECRET`. |
@@ -1012,8 +1013,8 @@ aws iam get-role --role-name trove-ENVIRONMENT-server \
 - The role trusts only `system:serviceaccount:trove:trove-server` with audience `sts.amazonaws.com`, and `RoleLastUsed` follows the server pod's start.
 - The server pod is ready. In web identity mode the server checks the bucket and its versioning before it serves, so readiness shows that these requests succeeded with the role.
 
-The deployment has ten Secrets Manager secrets from OpenTofu: the seven that the secret script writes, `identity-provider-credentials`, `inference-provider-key` and `directory-credentials`, and one more for each platform inference credential.
-Seven ExternalSecrets map six of the generated secrets, because `keycloak-db-credentials` feeds both `keycloak-db-secret` and `keycloak-postgres-credentials`.
+The deployment has eleven Secrets Manager secrets from OpenTofu: the eight that the secret script writes, `identity-provider-credentials`, `inference-provider-key` and `directory-credentials`, and one more for each platform inference credential.
+Eight ExternalSecrets map seven of the generated secrets, because `keycloak-db-credentials` feeds both `keycloak-db-secret` and `keycloak-postgres-credentials`.
 With an identity provider, `keycloak-identity-provider-secret` maps `identity-provider-credentials`, with an inference provider, `trove-inference-keyring` maps `inference-keyring`, and with a directory, `trove-directory-credentials` maps `directory-credentials`.
 The store is valid and ready, and every ExternalSecret reports `SecretSynced`:
 
@@ -1169,9 +1170,9 @@ Confirm the prices on those pages before relying on the figures.
 | Interface endpoints | S3, STS and Secrets Manager in two zones | 0.01 per hour per zone | 1.44 | 43.80 |
 | Network Load Balancer | One load balancer, at most one capacity unit | 0.0225 per hour and 0.006 per capacity unit hour | 0.68 | 20.81 |
 | Public IPv4 addresses | NAT gateway and two load balancer addresses | 0.005 per hour each | 0.36 | 10.95 |
-| Secrets Manager | Nine secrets and one per platform inference credential, assuming ten | 0.40 per secret-month | 0.13 | 4.00 |
+| Secrets Manager | Ten secrets and one per platform inference credential, assuming eleven | 0.40 per secret-month | 0.14 | 4.40 |
 | S3 backups | Base backups and WAL of both databases for 14 days and noncurrent versions for seven more, assuming 4.5 GB, and about 18,000 PUT requests for WAL segments every five minutes | 0.023 per GB-month and 0.005 per 1,000 PUT requests | 0.01 | 0.19 |
-| Total | | | 10.25 | 311.87 |
+| Total | | | 10.26 | 312.27 |
 
 A month has 730 hours.
 The account setup bills the hosted zone at 0.50 USD per month and the state bucket's storage, a few cents per month.

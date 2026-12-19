@@ -51,7 +51,7 @@ deletion of the namespace or KIND cluster; they are not backups or high availabi
 Development schema changes require a fresh disposable database, not an in-place upgrade.
 
 A separate [database operator Job](database-operator/README.md) initializes the schema
-and provisions the restricted runtime login. Serving pods receive no owner credential
+and provisions the restricted runtime and artifact cleanup logins. Serving pods receive no owner credential
 and run no initializer. Docker, Kubernetes and recovery verification reuse the same
 grant scripts. The production secret resources contain no seeded passwords: operators
 must supply real values through Secret Manager before synchronization.
@@ -61,8 +61,8 @@ must supply real values through Secret Manager before synchronization.
 Use the [OpenTofu configuration](terraform/gke/) for GKE and `make prod-bootstrap` on the intended GKE context.
 The configuration keeps local state in `terraform/gke`; move an existing `terraform.tfstate` and `terraform.tfvars` from `terraform/` into that directory before running OpenTofu there.
 New clusters use GKE Regular channel version `1.36.4-gke.1469000` or later and create the managed node pool directly.
-Supply the production TLS Secret and the six values named in [the Secret Manager inventory](terraform/gke/secrets.tf).
-The External Secrets Operator's Google service account reads those six secrets through Workload Identity.
+Supply the production TLS Secret and the seven values named in [the Secret Manager inventory](terraform/gke/secrets.tf).
+The External Secrets Operator's Google service account reads those seven secrets through Workload Identity.
 For an existing deployment, follow [the IAM adoption procedure](#gke-secret-access-adoption) before removing the legacy project grant.
 
 The GKE site supplies S3-compatible artifact storage through the [GKE-only serving overlay](apps/gke/kustomization.yaml).
@@ -80,6 +80,7 @@ A new deployment can use the normal `make prod-plan` and `make prod-apply` seque
 | --- | --- |
 | `server-db-credentials` | `trove-postgres-credentials` |
 | `server-runtime-db-credentials` | `trove-postgres-runtime-credentials` |
+| `server-cleanup-db-credentials` | `trove-postgres-cleanup-credentials` |
 | `keycloak-db-credentials` | `keycloak-db-secret`, `keycloak-postgres-credentials` |
 | `keycloak-admin-credentials` | `keycloak-admin-secret` |
 | `server-credentials` | `trove-server-secret` |
@@ -102,7 +103,7 @@ tofu -chdir=terraform/gke show "$plan_dir/secret-access.tfplan"
 ```
 
 After reviewing the first plan, apply it and confirm the cluster's secret store uses the project and service account from OpenTofu.
-Check that all six secrets have the direct secret-level grant.
+Check that all seven secrets have the direct secret-level grant.
 
 ```bash
 tofu -chdir=terraform/gke apply "$plan_dir/secret-access.tfplan"
@@ -120,14 +121,14 @@ accessor_present() {
     'any(.bindings[]?; .role == "roles/secretmanager.secretAccessor" and any(.members[]?; . == $member))'
 }
 
-for secret in server-db-credentials server-runtime-db-credentials keycloak-db-credentials \
+for secret in server-db-credentials server-runtime-db-credentials server-cleanup-db-credentials keycloak-db-credentials \
               keycloak-admin-credentials server-credentials source-identity-keyring; do
   present=$(gcloud secrets get-iam-policy "$secret" --project="$project" --format=json | accessor_present)
   test "$present" = true
 done
 ```
 
-Verify that all seven ExternalSecrets can complete a fresh reconciliation before planning stage two.
+Verify that all eight ExternalSecrets can complete a fresh reconciliation before planning stage two.
 This check reads only ExternalSecret status and requires a successful refresh strictly after the supplied cutoff.
 
 ```bash
@@ -135,7 +136,7 @@ verify_gke_refresh() {
   local cutoff=$1
   local -a eso_objects=(
     keycloak-admin-secret keycloak-db-secret keycloak-postgres-credentials
-    trove-postgres-credentials trove-postgres-runtime-credentials
+    trove-postgres-credentials trove-postgres-runtime-credentials trove-postgres-cleanup-credentials
     trove-server-secret trove-source-identity-keyring
   )
   local -a kubectl_gke=(kubectl --context "$GKE_CONTEXT" -n trove)
@@ -154,7 +155,7 @@ verify_gke_refresh() {
     fi
     sleep 5
   done
-  printf '%s\n' 'All seven ExternalSecrets must refresh successfully.' >&2
+  printf '%s\n' 'All eight ExternalSecrets must refresh successfully.' >&2
   return 1
 }
 
@@ -163,9 +164,9 @@ tofu -chdir=terraform/gke plan -out="$plan_dir/remove-project-access.tfplan"
 tofu -chdir=terraform/gke show "$plan_dir/remove-project-access.tfplan"
 ```
 
-For stage two, apply only a reviewed plan that removes `google_project_iam_member.external_secrets_accessor` and retains all six secret-level grants.
+For stage two, apply only a reviewed plan that removes `google_project_iam_member.external_secrets_accessor` and retains all seven secret-level grants.
 Verify the removed project binding for the same service account before triggering another reconciliation.
-Record the post-removal cutoff and the seven resulting refresh timestamps as deployment evidence.
+Record the post-removal cutoff and the eight resulting refresh timestamps as deployment evidence.
 
 ```bash
 tofu -chdir=terraform/gke apply "$plan_dir/remove-project-access.tfplan"
