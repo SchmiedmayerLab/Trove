@@ -1,0 +1,87 @@
+#
+# This source file is part of the Trove open-source project
+#
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+#
+# SPDX-License-Identifier: MIT
+#
+
+variable "environment" {
+  description = "Environment name. Every name starts with trove-<environment>-, matching the account setup."
+  type        = string
+  default     = "dev"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9]{1,15}$", var.environment))
+    error_message = "The environment is 2 to 16 lowercase letters and digits, starting with a letter."
+  }
+}
+
+variable "region" {
+  description = "AWS region of every resource. The account setup permits one region."
+  type        = string
+  default     = "us-west-2"
+}
+
+variable "kubernetes_version" {
+  description = "EKS Kubernetes version. CloudNativePG image volumes need 1.35 or later."
+  type        = string
+  default     = "1.35"
+
+  validation {
+    condition = (
+      can(regex("^1\\.[0-9]+$", var.kubernetes_version)) &&
+      try(tonumber(split(".", var.kubernetes_version)[1]) >= 35, false)
+    )
+    error_message = "The Kubernetes version is 1.35 or later, written as major.minor."
+  }
+}
+
+variable "api_access" {
+  description = "Kubernetes API endpoint access: development (private, plus a public endpoint for listed addresses) or production (private only, reached through a Session Manager instance)."
+  type        = string
+  default     = "development"
+
+  validation {
+    condition     = contains(["development", "production"], var.api_access)
+    error_message = "The API access is development or production."
+  }
+}
+
+variable "api_allowed_cidrs" {
+  description = "IPv4 ranges that reach the public Kubernetes API endpoint in the development setting."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for cidr in var.api_allowed_cidrs : can(cidrnetmask(cidr)) && try(tonumber(split("/", cidr)[1]) >= 8, false)])
+    error_message = "Each entry is an IPv4 CIDR block with a prefix of /8 or longer."
+  }
+
+  validation {
+    condition     = var.api_access != "development" || length(var.api_allowed_cidrs) > 0
+    error_message = "The development setting needs at least one allowed CIDR block."
+  }
+}
+
+variable "dns_zone_name" {
+  description = "Name of the existing public Route 53 hosted zone that the account setup created."
+  type        = string
+}
+
+variable "hostname" {
+  description = "Deployment hostname in that zone. Defaults to <environment>.<dns_zone_name>."
+  type        = string
+  default     = null
+}
+
+variable "secret_recovery_window_days" {
+  description = "Days Secrets Manager keeps a deleted secret recoverable. Defaults to 0 for the dev environment, so it can be destroyed and rebuilt at once, and 7 otherwise."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.secret_recovery_window_days == null || try(var.secret_recovery_window_days == 0 || (var.secret_recovery_window_days >= 7 && var.secret_recovery_window_days <= 30), false)
+    error_message = "The recovery window is 0 or 7 to 30 days."
+  }
+}

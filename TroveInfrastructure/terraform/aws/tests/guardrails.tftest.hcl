@@ -1,0 +1,375 @@
+#
+# This source file is part of the Trove open-source project
+#
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+#
+# SPDX-License-Identifier: MIT
+#
+
+# Offline checks of the properties the account guardrails depend on. The AWS
+# provider is mocked; nothing is created.
+
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "111122223333" }
+  }
+  mock_data "aws_availability_zones" {
+    defaults = { names = ["us-west-2c", "us-west-2a", "us-west-2b"] }
+  }
+  mock_data "aws_iam_policy_document" {
+    defaults = { json = "{}" }
+  }
+  mock_data "aws_route53_zone" {
+    defaults = { zone_id = "Z0123456789EXAMPLE", arn = "arn:aws:route53:::hostedzone/Z0123456789EXAMPLE" }
+  }
+  mock_data "aws_ssm_parameter" {
+    defaults = { insecure_value = "ami-0123456789abcdef0" }
+  }
+  mock_resource "aws_eks_cluster" {
+    defaults = {
+      endpoint = "https://EXAMPLE.gr7.us-west-2.eks.amazonaws.com"
+      identity = [{ oidc = [{ issuer = "https://oidc.eks.us-west-2.amazonaws.com/id/EXAMPLE" }] }]
+    }
+  }
+  mock_resource "aws_iam_openid_connect_provider" {
+    defaults = { arn = "arn:aws:iam::111122223333:oidc-provider/oidc.eks.us-west-2.amazonaws.com/id/EXAMPLE" }
+  }
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::111122223333:role/trove-dev-example" }
+  }
+  mock_resource "aws_launch_template" {
+    defaults = { id = "lt-0123456789abcdef0", latest_version = 1 }
+  }
+  mock_resource "aws_s3_bucket" {
+    defaults = { id = "trove-dev-artifacts-example", arn = "arn:aws:s3:::trove-dev-artifacts-example" }
+  }
+  mock_resource "aws_secretsmanager_secret" {
+    defaults = { arn = "arn:aws:secretsmanager:us-west-2:111122223333:secret:example" }
+  }
+  mock_resource "aws_security_group" {
+    defaults = { id = "sg-0123456789abcdef0" }
+  }
+  mock_resource "aws_eip" {
+    defaults = { public_ip = "198.51.100.10", allocation_id = "eipalloc-0123456789abcdef0" }
+  }
+}
+
+variables {
+  dns_zone_name     = "trove.example.org"
+  api_allowed_cidrs = ["198.51.100.0/24"]
+}
+
+run "development" {
+  assert {
+    condition     = local.tags == { Project = "Trove", Environment = "dev" }
+    error_message = "Default tags name the project and environment."
+  }
+
+  assert {
+    condition = alltrue([
+      for role in concat([aws_iam_role.cluster, aws_iam_role.node], values(aws_iam_role.workload)) :
+      startswith(role.name, "trove-dev-") && role.permissions_boundary == "arn:aws:iam::111122223333:policy/trove-dev-boundary"
+    ])
+    error_message = "Every role is named trove-dev- and carries the permission boundary."
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.workload["ebs-csi/service-role/AmazonEBSCSIDriverPolicy"].policy_arn == "arn:aws:iam::aws:policy/service-role/AmazonEBSCSIDriverPolicy"
+    error_message = "The EBS CSI driver role uses the managed policy under its service-role path."
+  }
+
+  assert {
+    condition     = length(aws_iam_role.session_manager) == 0 && length(aws_instance.session_manager) == 0
+    error_message = "The development setting has no Session Manager instance."
+  }
+
+  assert {
+    condition     = length(aws_eks_cluster.this.enabled_cluster_log_types) == 0 && length(aws_cloudwatch_log_group.cluster) == 0
+    error_message = "The development setting keeps no control plane logs."
+  }
+
+  assert {
+    condition     = alltrue([for secret in aws_secretsmanager_secret.deployment : secret.recovery_window_in_days == 0])
+    error_message = "The dev environment deletes secrets at once, so it can be rebuilt the same day."
+  }
+
+  assert {
+    condition = (
+      aws_eks_cluster.this.upgrade_policy[0].support_type == "STANDARD" &&
+      aws_eks_cluster.this.control_plane_scaling_config[0].tier == "standard" &&
+      length(aws_eks_cluster.this.compute_config) == 0 &&
+      aws_eks_cluster.this.version == "1.35"
+    )
+    error_message = "The cluster uses standard support, the standard tier, no Auto Mode and Kubernetes 1.35."
+  }
+
+  assert {
+    condition = (
+      aws_eks_cluster.this.access_config[0].authentication_mode == "API" &&
+      !aws_eks_cluster.this.access_config[0].bootstrap_cluster_creator_admin_permissions &&
+      aws_eks_access_entry.provisioning.principal_arn == "arn:aws:iam::111122223333:role/trove-dev-deployer"
+    )
+    error_message = "Cluster access uses access entries, with one for the provisioning role."
+  }
+
+  assert {
+    condition = (
+      aws_eks_cluster.this.vpc_config[0].endpoint_private_access &&
+      aws_eks_cluster.this.vpc_config[0].endpoint_public_access &&
+      aws_eks_cluster.this.vpc_config[0].public_access_cidrs == toset(["198.51.100.0/24"])
+    )
+    error_message = "The development setting has private access and a public endpoint for the listed addresses."
+  }
+
+  assert {
+    condition = (
+      aws_eks_node_group.this.instance_types == tolist(["t3.large"]) &&
+      aws_eks_node_group.this.capacity_type == "ON_DEMAND" &&
+      aws_eks_node_group.this.ami_type == "AL2023_x86_64_STANDARD" &&
+      aws_eks_node_group.this.scaling_config[0].desired_size == 2 &&
+      aws_eks_node_group.this.scaling_config[0].max_size == 2
+    )
+    error_message = "Two on-demand t3.large Amazon Linux 2023 amd64 nodes."
+  }
+
+  assert {
+    condition = (
+      aws_launch_template.nodes.metadata_options[0].http_tokens == "required" &&
+      aws_launch_template.nodes.metadata_options[0].http_put_response_hop_limit == 1
+    )
+    error_message = "Pods cannot reach instance metadata."
+  }
+
+  assert {
+    condition = alltrue([
+      for specification in aws_launch_template.nodes.tag_specifications :
+      specification.tags["Project"] == "Trove" && specification.tags["Environment"] == "dev"
+    ]) && length(aws_launch_template.nodes.tag_specifications) == 3
+    error_message = "Node instances, volumes and interfaces carry the tags."
+  }
+
+  assert {
+    condition     = jsondecode(aws_eks_addon.after_nodes["aws-ebs-csi-driver"].configuration_values).controller.extraVolumeTags == local.tags
+    error_message = "Volumes from the EBS CSI driver carry the tags."
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_eks_addon.before_nodes["vpc-cni"].configuration_values).enableNetworkPolicy == "false" &&
+      jsondecode(aws_eks_addon.before_nodes["vpc-cni"].configuration_values).env.ANNOTATE_POD_IP == "true"
+    )
+    error_message = "The VPC CNI leaves policy enforcement to Calico and annotates pod addresses."
+  }
+
+  assert {
+    condition = alltrue([
+      for name, workload in local.workloads :
+      data.aws_iam_policy_document.workload_trust[name].statement[0].condition == toset([
+        { test = "StringEquals", variable = "oidc.eks.us-west-2.amazonaws.com/id/EXAMPLE:sub", values = tolist(["system:serviceaccount:${workload.service_account}"]) },
+        { test = "StringEquals", variable = "oidc.eks.us-west-2.amazonaws.com/id/EXAMPLE:aud", values = tolist(["sts.amazonaws.com"]) },
+      ])
+    ])
+    error_message = "Each workload role trusts exactly its service account and audience."
+  }
+
+  assert {
+    condition = (
+      local.workloads.server.service_account == "trove:trove-server" &&
+      local.workloads["secret-reader"].service_account == "external-secrets:external-secrets-sa"
+    )
+    error_message = "The workload roles use the service accounts from AWS.md."
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_role_policy.workload["server"].policy).Statement == [
+      { Effect = "Allow", Action = ["s3:ListBucket", "s3:GetBucketVersioning"], Resource = "arn:aws:s3:::trove-dev-artifacts-example" },
+      { Effect = "Allow", Action = ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"], Resource = "arn:aws:s3:::trove-dev-artifacts-example/*" },
+    ]
+    error_message = "The server role has exactly the bucket permissions from AWS.md."
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_role_policy.workload["secret-reader"].policy).Statement == [
+      { Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [for secret in aws_secretsmanager_secret.deployment : secret.arn] },
+    ]
+    error_message = "The secret reader may only read the deployment secrets."
+  }
+
+  assert {
+    condition = (
+      !aws_s3_bucket.artifacts.object_lock_enabled &&
+      !aws_s3_bucket.artifacts.force_destroy &&
+      startswith(aws_s3_bucket.artifacts.bucket_prefix, "trove-dev-") &&
+      aws_s3_bucket_public_access_block.artifacts.block_public_acls &&
+      aws_s3_bucket_public_access_block.artifacts.block_public_policy &&
+      aws_s3_bucket_public_access_block.artifacts.ignore_public_acls &&
+      aws_s3_bucket_public_access_block.artifacts.restrict_public_buckets &&
+      one(one(aws_s3_bucket_server_side_encryption_configuration.artifacts.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256"
+    )
+    error_message = "The artifact bucket has no Object Lock, blocks public access and uses SSE-S3."
+  }
+
+  assert {
+    condition = (
+      data.aws_iam_policy_document.artifacts.statement[0].actions == toset(["s3:PutBucketVersioning"]) &&
+      data.aws_iam_policy_document.artifacts.statement[0].effect == "Deny" &&
+      one(data.aws_iam_policy_document.artifacts.statement[0].condition).values == tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"])
+    )
+    error_message = "Only the provisioning role may change bucket versioning."
+  }
+
+  assert {
+    condition = toset(keys(aws_secretsmanager_secret.deployment)) == toset([
+      "server-db-credentials", "server-runtime-db-credentials", "keycloak-db-credentials",
+      "keycloak-admin-credentials", "server-credentials", "source-identity-keyring",
+    ])
+    error_message = "The six secrets from AWS.md exist."
+  }
+
+  assert {
+    condition = (
+      aws_route53_record.hostname.name == "dev.trove.example.org" &&
+      aws_route53_record.hostname.zone_id == "Z0123456789EXAMPLE" &&
+      length(aws_eip.load_balancer) == 2
+    )
+    error_message = "The hostname record is in the existing zone and points at two addresses."
+  }
+
+  assert {
+    condition = (
+      length(aws_subnet.private) == 2 &&
+      toset(aws_subnet.private[*].availability_zone) == toset(["us-west-2a", "us-west-2b"]) &&
+      length(aws_vpc_endpoint.interface) == 3 &&
+      aws_vpc_endpoint.interface["s3"].dns_options[0].private_dns_only_for_inbound_resolver_endpoint == false
+    )
+    error_message = "Two zones, one NAT gateway and three interface endpoints with private DNS."
+  }
+
+  assert {
+    condition = alltrue([
+      output.cluster_name == "trove-dev",
+      output.cluster_endpoint != null,
+      output.load_balancer_addresses == ["198.51.100.10", "198.51.100.10"],
+      output.secret_reader_identity != null,
+      output.credentials_command == "aws eks update-kubeconfig --region us-west-2 --name trove-dev --alias trove-dev",
+      output.kubernetes_service_ip == "172.20.0.1",
+      output.hostname == "dev.trove.example.org",
+      output.port_forward_command == null,
+    ])
+    error_message = "The shared and site outputs are set."
+  }
+}
+
+run "production" {
+  variables {
+    api_access        = "production"
+    api_allowed_cidrs = []
+  }
+
+  assert {
+    condition = (
+      aws_eks_cluster.this.vpc_config[0].endpoint_private_access &&
+      !aws_eks_cluster.this.vpc_config[0].endpoint_public_access
+    )
+    error_message = "The production setting has private access only."
+  }
+
+  assert {
+    condition = (
+      aws_iam_role.session_manager[0].name == "trove-dev-session-manager" &&
+      aws_iam_role.session_manager[0].permissions_boundary == "arn:aws:iam::111122223333:policy/trove-dev-boundary" &&
+      aws_iam_instance_profile.session_manager[0].name == "trove-dev-session-manager"
+    )
+    error_message = "The Session Manager role and profile follow the naming and boundary rules."
+  }
+
+  assert {
+    condition = (
+      aws_instance.session_manager[0].instance_type == "t3.micro" &&
+      !aws_instance.session_manager[0].associate_public_ip_address &&
+      aws_instance.session_manager[0].metadata_options[0].http_tokens == "required" &&
+      aws_instance.session_manager[0].credit_specification[0].cpu_credits == "standard" &&
+      aws_instance.session_manager[0].volume_tags == tomap(merge(local.tags, { Name = "trove-dev-session-manager" }))
+    )
+    error_message = "The Session Manager instance is small, private and tagged."
+  }
+
+  assert {
+    condition = (
+      aws_eks_cluster.this.enabled_cluster_log_types == toset(["audit", "authenticator"]) &&
+      aws_cloudwatch_log_group.cluster[0].name == "/aws/eks/trove-dev/cluster" &&
+      aws_cloudwatch_log_group.cluster[0].retention_in_days == 7
+    )
+    error_message = "The production setting keeps audit and authenticator logs for a week."
+  }
+
+  assert {
+    condition     = aws_eks_access_entry.provisioning.principal_arn == "arn:aws:iam::111122223333:role/trove-dev-deployer"
+    error_message = "The provisioning role keeps its access entry."
+  }
+
+  assert {
+    condition     = startswith(output.port_forward_command, "aws ssm start-session")
+    error_message = "The port forward command is available."
+  }
+}
+
+run "other_environment" {
+  variables {
+    environment   = "test"
+    dns_zone_name = "Trove.Example.org."
+  }
+
+  assert {
+    condition     = alltrue([for secret in aws_secretsmanager_secret.deployment : secret.recovery_window_in_days == 7])
+    error_message = "Other environments keep deleted secrets recoverable for a week."
+  }
+
+  assert {
+    condition = alltrue([
+      for role in concat([aws_iam_role.cluster, aws_iam_role.node], values(aws_iam_role.workload)) :
+      startswith(role.name, "trove-test-") && role.permissions_boundary == "arn:aws:iam::111122223333:policy/trove-test-boundary"
+    ]) && aws_eks_cluster.this.name == "trove-test" && output.hostname == "test.trove.example.org"
+    error_message = "Names and the boundary follow the environment."
+  }
+}
+
+run "kubernetes_version_below_1_35" {
+  command = plan
+
+  variables {
+    kubernetes_version = "1.34"
+  }
+
+  expect_failures = [var.kubernetes_version]
+}
+
+run "development_needs_allowed_addresses" {
+  command = plan
+
+  variables {
+    api_allowed_cidrs = []
+  }
+
+  expect_failures = [var.api_allowed_cidrs]
+}
+
+run "public_endpoint_is_never_open_to_all" {
+  command = plan
+
+  variables {
+    api_allowed_cidrs = ["0.0.0.0/1", "128.0.0.0/1"]
+  }
+
+  expect_failures = [var.api_allowed_cidrs]
+}
+
+run "secret_recovery_window_is_bounded" {
+  command = plan
+
+  variables {
+    secret_recovery_window_days = 3
+  }
+
+  expect_failures = [var.secret_recovery_window_days]
+}

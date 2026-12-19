@@ -69,9 +69,13 @@ jobs:
   tofu-validate:
     name: Tofu Validate
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [aws, gke]
     defaults:
       run:
-        working-directory: TroveInfrastructure/terraform
+        working-directory: TroveInfrastructure/terraform/${{ matrix.configuration }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install OpenTofu
@@ -85,6 +89,9 @@ jobs:
         run: tofu init -backend=false -lockfile=readonly
       - name: Validate
         run: tofu validate
+      - name: Test
+        # Tests use mocked providers and create nothing.
+        run: tofu test
 
   kind-smoke-test:
     name: KIND Smoke Test

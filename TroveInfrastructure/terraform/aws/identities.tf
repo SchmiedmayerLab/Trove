@@ -1,0 +1,235 @@
+#
+# This source file is part of the Trove open-source project
+#
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+#
+# SPDX-License-Identifier: MIT
+#
+
+locals {
+  oidc_issuer = replace(aws_eks_cluster.this.identity[0].oidc[0].issuer, "https://", "")
+
+  # Roles for Kubernetes service accounts. Each role trusts exactly one
+  # service account through the cluster's OIDC provider.
+  workloads = {
+    vpc-cni = {
+      service_account = "kube-system:aws-node"
+      managed         = ["AmazonEKS_CNI_Policy"]
+    }
+    ebs-csi = {
+      service_account = "kube-system:ebs-csi-controller-sa"
+      # This managed policy sits under the service-role path, unlike the others.
+      managed = ["service-role/AmazonEBSCSIDriverPolicy"]
+    }
+    load-balancer-controller = {
+      service_account = "kube-system:aws-load-balancer-controller"
+      managed         = []
+    }
+    server = {
+      service_account = "trove:trove-server"
+      managed         = []
+    }
+    secret-reader = {
+      service_account = "external-secrets:external-secrets-sa"
+      managed         = []
+    }
+  }
+
+  # Inline policies by workload. Values may be unknown until apply; the keys are static.
+  workload_policies = {
+    load-balancer-controller = local.load_balancer_controller_policy
+
+    # Exactly the bucket permissions from AWS.md. Changing versioning is not
+    # granted here and is denied by the bucket policy.
+    server = jsonencode({
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Effect   = "Allow"
+          Action   = ["s3:ListBucket", "s3:GetBucketVersioning"]
+          Resource = aws_s3_bucket.artifacts.arn
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"]
+          Resource = "${aws_s3_bucket.artifacts.arn}/*"
+        },
+      ]
+    })
+
+    secret-reader = jsonencode({
+      Version = "2012-10-17"
+      Statement = [{
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = sort([for secret in aws_secretsmanager_secret.deployment : secret.arn])
+      }]
+    })
+  }
+
+  # The AWS Load Balancer Controller policy without the Cognito, ACM, WAF and
+  # Shield statements, which the account boundary denies; the controller needs
+  # those integrations disabled.
+  elb_cluster_tag = "aws:ResourceTag/elbv2.k8s.aws/cluster"
+  elb_request_tag = "aws:RequestTag/elbv2.k8s.aws/cluster"
+  elb_arn         = "arn:aws:elasticloadbalancing:*:*"
+  load_balancer_controller_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect    = "Allow"
+        Action    = "iam:CreateServiceLinkedRole"
+        Resource  = "*"
+        Condition = { StringEquals = { "iam:AWSServiceName" = "elasticloadbalancing.amazonaws.com" } }
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "ec2:DescribeAccountAttributes", "ec2:DescribeAddresses", "ec2:DescribeAvailabilityZones",
+          "ec2:DescribeInternetGateways", "ec2:DescribeVpcs", "ec2:DescribeVpcPeeringConnections",
+          "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups", "ec2:DescribeInstances",
+          "ec2:DescribeNetworkInterfaces", "ec2:DescribeTags", "ec2:GetCoipPoolUsage", "ec2:DescribeCoipPools",
+          "ec2:GetSecurityGroupsForVpc", "ec2:ValidateSecurityGroupQuotasForInterface", "ec2:DescribeIpamPools",
+          "ec2:DescribeRouteTables", "elasticloadbalancing:Describe*",
+        ]
+        Resource = "*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["ec2:AuthorizeSecurityGroupIngress", "ec2:RevokeSecurityGroupIngress", "ec2:CreateSecurityGroup"]
+        Resource = "*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = "ec2:CreateTags"
+        Resource = "arn:aws:ec2:*:*:security-group/*"
+        Condition = {
+          StringEquals = { "ec2:CreateAction" = "CreateSecurityGroup" }
+          Null         = { (local.elb_request_tag) = "false" }
+        }
+      },
+      {
+        Effect    = "Allow"
+        Action    = ["ec2:CreateTags", "ec2:DeleteTags"]
+        Resource  = "arn:aws:ec2:*:*:security-group/*"
+        Condition = { Null = { (local.elb_request_tag) = "true", (local.elb_cluster_tag) = "false" } }
+      },
+      {
+        Effect    = "Allow"
+        Action    = ["ec2:AuthorizeSecurityGroupIngress", "ec2:RevokeSecurityGroupIngress", "ec2:DeleteSecurityGroup"]
+        Resource  = "*"
+        Condition = { Null = { (local.elb_cluster_tag) = "false" } }
+      },
+      {
+        Effect    = "Allow"
+        Action    = ["elasticloadbalancing:CreateLoadBalancer", "elasticloadbalancing:CreateTargetGroup"]
+        Resource  = "*"
+        Condition = { Null = { (local.elb_request_tag) = "false" } }
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "elasticloadbalancing:CreateListener", "elasticloadbalancing:DeleteListener",
+          "elasticloadbalancing:CreateRule", "elasticloadbalancing:DeleteRule",
+          "elasticloadbalancing:ModifyListener", "elasticloadbalancing:AddListenerCertificates",
+          "elasticloadbalancing:RemoveListenerCertificates", "elasticloadbalancing:ModifyRule",
+          "elasticloadbalancing:SetRulePriorities",
+        ]
+        Resource = "*"
+      },
+      {
+        Effect    = "Allow"
+        Action    = ["elasticloadbalancing:AddTags", "elasticloadbalancing:RemoveTags"]
+        Resource  = ["${local.elb_arn}:targetgroup/*/*", "${local.elb_arn}:loadbalancer/net/*/*", "${local.elb_arn}:loadbalancer/app/*/*"]
+        Condition = { Null = { (local.elb_request_tag) = "true", (local.elb_cluster_tag) = "false" } }
+      },
+      {
+        Effect = "Allow"
+        Action = ["elasticloadbalancing:AddTags", "elasticloadbalancing:RemoveTags"]
+        Resource = [
+          "${local.elb_arn}:listener/net/*/*/*", "${local.elb_arn}:listener/app/*/*/*",
+          "${local.elb_arn}:listener-rule/net/*/*/*", "${local.elb_arn}:listener-rule/app/*/*/*",
+        ]
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "elasticloadbalancing:ModifyLoadBalancerAttributes", "elasticloadbalancing:SetIpAddressType",
+          "elasticloadbalancing:SetSecurityGroups", "elasticloadbalancing:SetSubnets",
+          "elasticloadbalancing:DeleteLoadBalancer", "elasticloadbalancing:ModifyTargetGroup",
+          "elasticloadbalancing:ModifyTargetGroupAttributes", "elasticloadbalancing:DeleteTargetGroup",
+          "elasticloadbalancing:ModifyListenerAttributes", "elasticloadbalancing:ModifyCapacityReservation",
+          "elasticloadbalancing:ModifyIpPools",
+        ]
+        Resource  = "*"
+        Condition = { Null = { (local.elb_cluster_tag) = "false" } }
+      },
+      {
+        Effect   = "Allow"
+        Action   = "elasticloadbalancing:AddTags"
+        Resource = ["${local.elb_arn}:targetgroup/*/*", "${local.elb_arn}:loadbalancer/net/*/*", "${local.elb_arn}:loadbalancer/app/*/*"]
+        Condition = {
+          StringEquals = { "elasticloadbalancing:CreateAction" = ["CreateTargetGroup", "CreateLoadBalancer"] }
+          Null         = { (local.elb_request_tag) = "false" }
+        }
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["elasticloadbalancing:RegisterTargets", "elasticloadbalancing:DeregisterTargets"]
+        Resource = "${local.elb_arn}:targetgroup/*/*"
+      },
+    ]
+  })
+}
+
+data "aws_iam_policy_document" "workload_trust" {
+  for_each = local.workloads
+
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+
+    principals {
+      type        = "Federated"
+      identifiers = [aws_iam_openid_connect_provider.cluster.arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "${local.oidc_issuer}:sub"
+      values   = ["system:serviceaccount:${each.value.service_account}"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "${local.oidc_issuer}:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "workload" {
+  for_each = local.workloads
+
+  name                 = "${local.name}-${each.key}"
+  assume_role_policy   = data.aws_iam_policy_document.workload_trust[each.key].json
+  permissions_boundary = local.permissions_boundary
+}
+
+resource "aws_iam_role_policy_attachment" "workload" {
+  for_each = merge([
+    for workload, settings in local.workloads : {
+      for policy in settings.managed : "${workload}/${policy}" => { role = workload, policy = policy }
+    }
+  ]...)
+
+  role       = aws_iam_role.workload[each.value.role].name
+  policy_arn = "arn:aws:iam::aws:policy/${each.value.policy}"
+}
+
+resource "aws_iam_role_policy" "workload" {
+  for_each = local.workload_policies
+
+  name   = each.key
+  role   = aws_iam_role.workload[each.key].id
+  policy = each.value
+}

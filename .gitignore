@@ -73,10 +73,12 @@ yarn-debug.log*
 yarn-error.log*
 
 # Infrastructure
-/TroveInfrastructure/terraform/.terraform/
-/TroveInfrastructure/terraform/*.tfstate
-/TroveInfrastructure/terraform/*.tfstate.*
-/TroveInfrastructure/terraform/terraform.tfvars
+/TroveInfrastructure/terraform/*/.terraform/
+/TroveInfrastructure/terraform/*/*.tfstate
+/TroveInfrastructure/terraform/*/*.tfstate.*
+/TroveInfrastructure/terraform/*/*.tfplan
+/TroveInfrastructure/terraform/*/terraform.tfvars
+/TroveInfrastructure/terraform/*/backend.hcl
 .kind-kubeconfig
 
 # Python tooling

@@ -18,7 +18,7 @@ The GitOps deployment layer: manages deployment of the [TroveServer](../TroveSer
 
 - **Local development.** Start the backing services with [Docker Compose](docker/README.md) or run the full GitOps stack on [local Kubernetes](#local-kubernetes).
 - **Google Cloud.** Use the [GKE deployment configuration](#google-kubernetes-engine) and the production `make prod-*` targets.
-- **AWS.** Follow the [AWS deployment guide](AWS.md) to set up the account and run the production overlays on an EKS cluster.
+- **AWS.** Follow the [AWS deployment guide](AWS.md) to set up the account, create an EKS cluster with the [OpenTofu configuration](terraform/aws/) and run the production overlays on it.
 
 ## Prerequisites
 
@@ -58,9 +58,10 @@ must supply real values through Secret Manager before synchronization.
 
 ### Google Kubernetes Engine
 
-Use the [OpenTofu configuration](terraform/) for GKE and `make prod-bootstrap` on the intended GKE context.
+Use the [OpenTofu configuration](terraform/gke/) for GKE and `make prod-bootstrap` on the intended GKE context.
+The configuration keeps local state in `terraform/gke`; move an existing `terraform.tfstate` and `terraform.tfvars` from `terraform/` into that directory before running OpenTofu there.
 New clusters use GKE Regular channel version `1.36.4-gke.1469000` or later and create the managed node pool directly.
-Supply the production TLS Secret and the six values named in [the Secret Manager inventory](terraform/secrets.tf).
+Supply the production TLS Secret and the six values named in [the Secret Manager inventory](terraform/gke/secrets.tf).
 The External Secrets Operator's Google service account reads those six secrets through Workload Identity.
 For an existing deployment, follow [the IAM adoption procedure](#gke-secret-access-adoption) before removing the legacy project grant.
 
@@ -93,20 +94,20 @@ set -euo pipefail
 : "${GKE_CONTEXT:?Set GKE_CONTEXT to the intended GKE context}"
 plan_dir=$(mktemp -d)
 trap 'rm -f "$plan_dir/secret-access.tfplan" "$plan_dir/remove-project-access.tfplan"; rmdir "$plan_dir"' EXIT
-tofu -chdir=terraform state show google_project_iam_member.external_secrets_accessor
-tofu -chdir=terraform plan \
+tofu -chdir=terraform/gke state show google_project_iam_member.external_secrets_accessor
+tofu -chdir=terraform/gke plan \
   -target=google_secret_manager_secret_iam_member.external_secrets_accessor \
   -out="$plan_dir/secret-access.tfplan"
-tofu -chdir=terraform show "$plan_dir/secret-access.tfplan"
+tofu -chdir=terraform/gke show "$plan_dir/secret-access.tfplan"
 ```
 
 After reviewing the first plan, apply it and confirm the cluster's secret store uses the project and service account from OpenTofu.
 Check that all six secrets have the direct secret-level grant.
 
 ```bash
-tofu -chdir=terraform apply "$plan_dir/secret-access.tfplan"
-project=$(tofu -chdir=terraform output -raw project_id)
-eso_account=$(tofu -chdir=terraform output -raw external_secrets_sa_email)
+tofu -chdir=terraform/gke apply "$plan_dir/secret-access.tfplan"
+project=$(tofu -chdir=terraform/gke output -raw project_id)
+eso_account=$(tofu -chdir=terraform/gke output -raw secret_reader_identity)
 store_project=$(kubectl --context "$GKE_CONTEXT" get clustersecretstore secret-store \
   -o 'jsonpath={.spec.provider.gcpsm.projectID}')
 store_account=$(kubectl --context "$GKE_CONTEXT" -n external-secrets get serviceaccount external-secrets-sa \
@@ -158,8 +159,8 @@ verify_gke_refresh() {
 }
 
 verify_gke_refresh "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-tofu -chdir=terraform plan -out="$plan_dir/remove-project-access.tfplan"
-tofu -chdir=terraform show "$plan_dir/remove-project-access.tfplan"
+tofu -chdir=terraform/gke plan -out="$plan_dir/remove-project-access.tfplan"
+tofu -chdir=terraform/gke show "$plan_dir/remove-project-access.tfplan"
 ```
 
 For stage two, apply only a reviewed plan that removes `google_project_iam_member.external_secrets_accessor` and retains all six secret-level grants.
@@ -167,7 +168,7 @@ Verify the removed project binding for the same service account before triggerin
 Record the post-removal cutoff and the seven resulting refresh timestamps as deployment evidence.
 
 ```bash
-tofu -chdir=terraform apply "$plan_dir/remove-project-access.tfplan"
+tofu -chdir=terraform/gke apply "$plan_dir/remove-project-access.tfplan"
 present=$(gcloud projects get-iam-policy "$project" --format=json | accessor_present)
 if [ "$present" != false ]; then
   printf '%s\n' 'The project-level Secret Manager grant is still present.' >&2

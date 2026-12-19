@@ -11,7 +11,7 @@
        prod-scale-down prod-scale-up \
        argocd-password validate lint test
 
-TOFU := tofu -chdir=terraform
+TOFU := tofu -chdir=terraform/gke
 KIND_CLUSTER := trove
 BRANCH ?=
 
