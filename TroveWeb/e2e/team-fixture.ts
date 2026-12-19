@@ -180,12 +180,27 @@ export const revokeInvitation = async (
     throw new Error(`Fixture revocation failed (${response.status})`);
 };
 
-/** Invites the account back as administrator and accepts for it, after it removed itself. */
+/**
+ * Invites the account back as administrator and accepts for it, after it removed itself. A test that failed before
+ * the removal leaves the account a member, which the server answers with 409; that is tolerated so that the
+ * original failure stays the reported one.
+ */
 export const rejoinAsAdministrator = async (
   groupId: string,
   account: string,
 ) => {
-  await invite(platformAdministrator, groupId, account, "admin");
+  const response = await fetch(`${api}/groups/${groupId}/invitations`, {
+    method: "POST",
+    redirect: "error",
+    headers: {
+      Authorization: `Bearer ${await tokenFor(platformAdministrator)}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ identity: account, role: "admin" }),
+  });
+  if (response.status === 409) return;
+  if (!response.ok)
+    throw new Error(`Fixture invitation failed (${response.status})`);
   await acceptInvitations(account);
 };
 
