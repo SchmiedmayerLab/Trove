@@ -15,7 +15,8 @@ with the provisioning role from terraform/aws during the removal in AWS.md:
 
 It deletes only secrets whose name is the namespace, a hyphen and a lowercase
 UUID, with the recovery window of the deployment's other secrets: 0 deletes
-them at once, as in the dev environment. Afterwards it lists the secrets with
+them at once, as in the dev environment, also those already scheduled for
+deletion. Afterwards it lists the secrets with
 the namespace prefix that remain, those scheduled for deletion included when
 the window is 0, and exits with 1 when any remain. It never reads a secret's
 value.
@@ -72,7 +73,8 @@ def main(arguments=None):
 
     credential = re.compile(re.escape(options.namespace) + "-" + UUID)
     deletion = ["--force-delete-without-recovery"] if window == 0 else ["--recovery-window-in-days", str(window)]
-    for name in names(options.region, options.namespace, planned_deletion=False):
+    # At once, a secret that is already scheduled for deletion is deleted as well, so a rerun clears it.
+    for name in names(options.region, options.namespace, planned_deletion=window == 0):
         if not credential.fullmatch(name):
             print(f"{name}: kept, not a platform credential")
             continue

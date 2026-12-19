@@ -1167,7 +1167,8 @@ python3 ../../tools/remove_aws_platform_credentials.py --region "$(tofu output -
   --recovery-window-days "$(tofu output -raw secret_recovery_window_days)"
 ```
 
-[The removal script](tools/remove_aws_platform_credentials.py) deletes only the secrets named `trove-ENVIRONMENT-inference-platform-` followed by a credential UUID, with the recovery window of the deployment's other secrets: at once in the dev environment, after seven days in the others.
+[The removal script](tools/remove_aws_platform_credentials.py) deletes only the secrets named `trove-ENVIRONMENT-inference-platform-` followed by a credential UUID, with the recovery window of the deployment's other secrets: at once in the dev environment, where it also deletes those already scheduled for deletion, and after `secret_recovery_window_days`, seven days by default, in the others.
+A rebuild with the same environment name within that window needs these secrets deleted without recovery first, because the first credential of a route has the same name again.
 It then lists every secret with that prefix that remains, in the dev environment also those scheduled for deletion, and exits with 1 when one remains.
 
 The backup bucket is versioned, so `aws s3 rm` leaves its versions.

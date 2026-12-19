@@ -85,6 +85,19 @@ class RemovePlatformCredentialsTests(unittest.TestCase):
         # The leftover check also counts secrets scheduled for deletion.
         self.assertIn("--include-planned-deletion", self.calls()[-1])
 
+    def test_dev_also_deletes_credentials_already_scheduled_for_deletion(self):
+        result = self.run_script({FIRST: "planned", SECOND: "active"}, 0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.store.read_text()), {})
+        self.assertEqual(result.stdout.splitlines(), [f"{FIRST}: deleted", f"{SECOND}: deleted", "No platform credentials remain."])
+
+    def test_other_environments_leave_scheduled_credentials_to_their_window(self):
+        result = self.run_script({FIRST: "planned", SECOND: "active"}, 7)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.store.read_text()), {FIRST: "planned", SECOND: "planned"})
+        deletions = [call for call in self.calls() if "delete-secret" in call]
+        self.assertEqual([call[call.index("--secret-id") + 1] for call in deletions], [SECOND])
+
     def test_other_environments_keep_the_recovery_window(self):
         result = self.run_script({FIRST: "active"}, 7)
         self.assertEqual(result.returncode, 0, result.stderr)
