@@ -59,6 +59,7 @@ struct StudyExportPrivilegesTests {
         try await sql.raw("GRANT SELECT (id, attempt_id, lease_expires_at) ON public.study_export_executions TO \(ident: role)").run()
         try await sql.raw("GRANT SELECT (id, attempt_id) ON public.study_export_files TO \(ident: role)").run()
         try await sql.raw("GRANT EXECUTE ON FUNCTION public.trove_claim_study_export_cleanup(uuid, uuid) TO \(ident: role)").run()
+        try await sql.raw("GRANT EXECUTE ON FUNCTION public.trove_finish_study_export_cleanup(uuid, uuid) TO \(ident: role)").run()
     }
 
     private static func verifyOmissionCapture(
@@ -110,6 +111,26 @@ struct StudyExportPrivilegesTests {
                 StudyExportArchiveStorage.Scope(jobID: $0.jobID, attemptID: $0.attemptID).prefix + "/"
             }
             #expect(swept == Set(expected))
+        }
+    }
+
+    @Test
+    func cleanupLoginRetiresSweptAttempts() async throws {
+        try await DatabaseRuntimePrivilegesTests.withRuntime(mode: .cleanup) { fixture in
+            try await DatabaseRuntimePrivileges.validate(on: fixture.database, mode: .cleanup)
+            let attempt = try await StudyExportCleanupTests.abandonAttempt(on: fixture.operatorDatabase, sql: fixture.admin)
+            let runtime = try #require(fixture.database as? any SQLDatabase)
+            for (due, deleted) in [(false, 1), (false, 0), (true, 1), (true, 0)] {
+                if due { try await StudyExportCleanupTests.makeDue(attempt, on: fixture.admin) }
+                let result = try await StudyExportExecution.cleanup(on: fixture.database, limit: 100) { _ in }
+                #expect((result.deleted, result.failed) == (deleted, 0))
+            }
+            let state = try await StudyExportCleanupTests.attemptState(attempt, on: fixture.admin)
+            #expect(state.deleted && !state.queued)
+            // The login can only move an attempt through the functions; it cannot change the queue directly.
+            await #expect {
+                try await runtime.raw("UPDATE study_export_attempts SET cleanup_after = NULL WHERE false").run()
+            } throws: { ($0 as? PSQLError)?.serverInfo?[.sqlState] == "42501" }
         }
     }
 
@@ -303,6 +324,7 @@ extension StudyExportPrivilegesTests {
         "DELETE ON public.study_export_dispatch", "TRUNCATE ON public.study_export_dispatch",
         "SELECT ON public.study_export_attempts", "INSERT (attempt_id) ON public.study_export_attempts",
         "EXECUTE ON FUNCTION public.trove_claim_study_export_cleanup(uuid, uuid)",
+        "EXECUTE ON FUNCTION public.trove_finish_study_export_cleanup(uuid, uuid)",
         "EXECUTE ON FUNCTION public.trove_guard_study_export_file()", "EXECUTE ON FUNCTION public.trove_guard_study_export_file_member()"
     ])
     func excessiveExportPrivilegesAreRejected(grant: String) async throws {
@@ -437,7 +459,8 @@ extension StudyExportPrivilegesTests {
         "SELECT (attempt_id) ON public.study_export_attempts",
         "SELECT (lease_expires_at) ON public.study_export_executions",
         "SELECT (id) ON public.study_export_files",
-        "EXECUTE ON FUNCTION public.trove_claim_study_export_cleanup(uuid, uuid)"
+        "EXECUTE ON FUNCTION public.trove_claim_study_export_cleanup(uuid, uuid)",
+        "EXECUTE ON FUNCTION public.trove_finish_study_export_cleanup(uuid, uuid)"
     ])
     func missingCleanupExportGrantIsRejected(grant: String) async throws {
         try await DatabaseRuntimePrivilegesTests.withRuntime(mode: .cleanup) { fixture in

@@ -71,7 +71,7 @@ in PostgreSQL.
 The Job's `grant-cleanup` container provisions a distinct cleanup login with the same grant script and `DATABASE_RUNTIME_CLEANUP=true`.
 It runs next to `grant-runtime` after schema initialization; the provisioning lock serializes their grants.
 The script refuses a cleanup login with the name in `SERVING_DATABASE_USERNAME`, the serving login.
-The cleanup login can read the artifact registry, update its cleanup state, probe the referencing columns, append audit events and claim abandoned export attempts; it has no other table privileges.
+The cleanup login can read the artifact registry, update its cleanup state, probe the referencing columns, append audit events, and claim and retire abandoned export attempts through two security-definer functions; it has no other table privileges.
 Only the [`trove-artifact-cleanup` CronJob](../apps/base/server/artifact-cleanup.yaml) receives its credentials and runs `TroveServer cleanup-artifacts` every hour.
 The command checks these privileges at start and uses the same database and object storage locations as the serving process.
 Docker Compose provisions the same login with its `server-cleanup-grants` service.

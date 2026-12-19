@@ -394,7 +394,7 @@ The serving process deletes stored objects only when an export attempt fails.
 The CronJob `trove-artifact-cleanup` of the [application base](apps/base/server/artifact-cleanup.yaml) runs `TroveServer cleanup-artifacts` from the server image every hour at minute 30 UTC.
 Each run claims up to 100 expired unaccepted artifacts under `artifacts/` and the objects of up to 100 abandoned export attempts under `study-export-archives/`, and sweeps unreachable derived artifacts under `derived/`.
 A deletion that fails stays claimed in the database for an hour, the job fails, and a later run retries it.
-A deleted artifact is deleted once more 24 hours later, in case an interrupted upload wrote it again, and then leaves the cleanup queue, so finished work never takes a place in a run's batch.
+A deleted artifact or export attempt is deleted once more 24 hours later, in case an interrupted upload wrote it again, and then leaves the cleanup queue, so finished work never takes a place in a run's batch.
 See [Artifact Storage](../TroveServer/README.md#artifact-storage) for what the command deletes.
 
 The job uses the server's ConfigMap and the database CA, and the login from `server-cleanup-db-credentials`, which the `grant-cleanup` container of the [database operator Job](database-operator/README.md#artifact-cleanup) provisions with only the cleanup privileges.

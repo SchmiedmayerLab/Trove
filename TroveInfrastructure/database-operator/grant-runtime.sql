@@ -134,7 +134,8 @@ WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
 \gexec
 REVOKE ALL ON FUNCTION public.trove_claim_study_export(uuid), public.trove_release_study_export(uuid, uuid),
     public.trove_renew_study_export(uuid, uuid), public.trove_lock_study_export_execution(uuid),
-    public.trove_claim_study_export_cleanup(uuid, uuid), public.trove_guard_study_export_file(),
+    public.trove_claim_study_export_cleanup(uuid, uuid), public.trove_finish_study_export_cleanup(uuid, uuid),
+    public.trove_guard_study_export_file(),
     public.trove_guard_study_export_file_member(), public.trove_guard_study_export_capture(),
     public.trove_guard_browser_export_expiry()
 FROM PUBLIC, :"runtime_name";
@@ -194,7 +195,8 @@ GRANT INSERT ON public.audit_events TO :"runtime_name";
 GRANT SELECT (job_id, attempt_id, cleanup_after) ON public.study_export_attempts TO :"runtime_name";
 GRANT SELECT (id, attempt_id, lease_expires_at) ON public.study_export_executions TO :"runtime_name";
 GRANT SELECT (id, attempt_id) ON public.study_export_files TO :"runtime_name";
-GRANT EXECUTE ON FUNCTION public.trove_claim_study_export_cleanup(uuid, uuid) TO :"runtime_name";
+GRANT EXECUTE ON FUNCTION public.trove_claim_study_export_cleanup(uuid, uuid),
+    public.trove_finish_study_export_cleanup(uuid, uuid) TO :"runtime_name";
 \else
 GRANT SELECT, INSERT, UPDATE, DELETE ON
     public.groups, public.studies, public.components, public.component_schedules,
