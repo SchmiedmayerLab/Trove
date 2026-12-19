@@ -18,6 +18,19 @@ export const platformAdministrator = "admin@example.com";
 export const teamAdministrator = "jane@example.com";
 export const member = platformAdministrator;
 
+// Accounts without a team, one per browser project, so that only the acceptance test of that project
+// accepts invitations for them while the projects run in parallel on one stack.
+const invitees: Record<string, string> = {
+  chromium: "kim@example.com",
+  firefox: "lee@example.com",
+  webkit: "max@example.com",
+};
+export const inviteeFor = (project: string) => {
+  const invitee = invitees[project];
+  if (!invitee) throw new Error(`No invitee account for project ${project}`);
+  return invitee;
+};
+
 export const tokenFor = async (username: string) => {
   const password = process.env.KEYCLOAK_DEV_PASSWORD;
   if (!password) throw new Error("KEYCLOAK_DEV_PASSWORD is required");
@@ -110,6 +123,37 @@ export const createTeamWithMembers = async (prefix: string) => {
   await invite(teamAdministrator, team.id, member, "researcher");
   await acceptInvitations(member);
   return team;
+};
+
+const zMembers = z.object({
+  members: z.array(
+    z.object({
+      id: z.string(),
+      person: z.object({ email: z.string().optional() }),
+    }),
+  ),
+});
+
+/**
+ * Removes the account's membership as the platform administrator, who manages every team, so that the
+ * account's team list does not grow with every run.
+ */
+export const removeMembership = async (groupId: string, account: string) => {
+  const token = await tokenFor(platformAdministrator);
+  const { members } = await request(
+    token,
+    "GET",
+    `/groups/${groupId}/members?limit=100`,
+    zMembers,
+  );
+  const membership = members.find(({ person }) => person.email === account);
+  if (membership)
+    await request(
+      token,
+      "POST",
+      `/groups/${groupId}/members/${membership.id}/remove`,
+      z.object({ id: z.string() }),
+    );
 };
 
 export const createStudy = async (groupId: string, title: string) =>

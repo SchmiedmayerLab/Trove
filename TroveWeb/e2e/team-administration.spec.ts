@@ -5,11 +5,13 @@ import { z } from "zod";
 import { expect, signInResearcher, test } from "./fixtures";
 import {
   createStudy,
-  createTeam,
+  createTeam as createEmptyTeam,
   createTeamWithMembers,
   invite,
-  platformAdministrator,
+  inviteeFor,
   member,
+  platformAdministrator,
+  removeMembership,
   teamAdministrator,
   uniqueName,
 } from "./team-fixture";
@@ -19,14 +21,26 @@ const isAcceptance = (url: string, method: string) =>
   new URL(url).pathname.endsWith("/team-invitations/accept");
 
 test.describe("team administration", () => {
-  test("accepts a pending invitation at sign-in", async ({ page }) => {
-    const team = await createTeam(uniqueName("Invited Lab"));
-    await invite(
-      platformAdministrator,
-      team.id,
-      teamAdministrator,
-      "researcher",
-    );
+  // The member account also serves as the platform administrator; removing its memberships after each test
+  // keeps its team list from growing with every run. The last administrator of a team cannot be removed, so
+  // jane@example.com keeps the teams, which no other spec reads.
+  const teamsWithMember: string[] = [];
+  const createTeamWithMember = async (prefix: string) => {
+    const team = await createTeamWithMembers(prefix);
+    teamsWithMember.push(team.id);
+    return team;
+  };
+  test.afterEach(async () => {
+    for (const groupId of teamsWithMember.splice(0))
+      await removeMembership(groupId, member);
+  });
+
+  test("accepts a pending invitation at sign-in", async ({
+    page,
+  }, testInfo) => {
+    const invitee = inviteeFor(testInfo.project.name);
+    const team = await createEmptyTeam(uniqueName("Invited Lab"));
+    await invite(platformAdministrator, team.id, invitee, "researcher");
     let acceptances = 0;
     page.on("request", (request) => {
       if (isAcceptance(request.url(), request.method())) acceptances += 1;
@@ -35,28 +49,34 @@ test.describe("team administration", () => {
       isAcceptance(response.url(), response.request().method()),
     );
 
-    await signInResearcher(page, teamAdministrator);
-    const response = await acceptance;
-    expect(response.status()).toBe(200);
-    const { accepted } = z
-      .object({ accepted: z.array(z.object({ groupId: z.string() })) })
-      .parse(await response.json());
-    // Another browser project may sign in as the same person and accept this invitation first.
-    if (accepted.some(({ groupId }) => groupId === team.id))
-      await expect(page.getByText(`${team.name} as a member`)).toBeVisible();
-    expect(acceptances).toBe(1);
+    try {
+      await signInResearcher(page, invitee);
+      const response = await acceptance;
+      expect(response.status()).toBe(200);
+      const { accepted } = z
+        .object({ accepted: z.array(z.object({ groupId: z.string() })) })
+        .parse(await response.json());
+      expect(accepted.map(({ groupId }) => groupId)).toEqual([team.id]);
+      await expect(
+        page.getByText(`You joined ${team.name} as a member.`),
+      ).toBeVisible();
+      expect(acceptances).toBe(1);
 
-    await page.goto(`/${team.id}`);
-    await expect(page.getByText(team.name).first()).toBeVisible();
-    await expect(
-      page.getByText("An administrator of the team creates"),
-    ).toBeVisible();
+      await page.goto(`/${team.id}`);
+      await expect(page.getByText(team.name).first()).toBeVisible();
+      await expect(
+        page.getByText("An administrator of the team creates"),
+      ).toBeVisible();
+    } finally {
+      // The invitee starts every run without a team.
+      await removeMembership(team.id, invitee);
+    }
   });
 
   test("lists members, changes a role and keeps the last administrator", async ({
     page,
   }) => {
-    const team = await createTeamWithMembers("Members Lab");
+    const team = await createTeamWithMember("Members Lab");
     await signInResearcher(page, teamAdministrator);
     await page.goto(`/${team.id}/settings/members`);
     await expect(
@@ -106,7 +126,7 @@ test.describe("team administration", () => {
   });
 
   test("invites a person and revokes the invitation", async ({ page }) => {
-    const team = await createTeamWithMembers("Invitations Lab");
+    const team = await createTeamWithMember("Invitations Lab");
     const identity = `${uniqueName("invitee").replace(" ", "-")}@example.com`;
     await signInResearcher(page, teamAdministrator);
     await page.goto(`/${team.id}/settings/members`);
@@ -149,7 +169,7 @@ test.describe("team administration", () => {
   });
 
   test("grants and revokes study access", async ({ page }) => {
-    const team = await createTeamWithMembers("Access Lab");
+    const team = await createTeamWithMember("Access Lab");
     const study = uniqueName("Sleep study");
     await createStudy(team.id, study);
     await signInResearcher(page, teamAdministrator);
