@@ -22,7 +22,7 @@ struct DatabaseAuthorityTests {
         case expected
     }
 
-    @Test(arguments: [170011, 180006], ["2.29.2", "2.29.3", "2.30.0"])
+    @Test(arguments: [180006, 180007], ["2.29.2", "2.29.3", "2.32.3"])
     func supportedEnginePairsAreAccepted(serverVersion: Int, extensionVersion: String) throws {
         try DatabaseConfiguration.validatePrerequisites(
             serverVersion: serverVersion,
@@ -33,6 +33,7 @@ struct DatabaseAuthorityTests {
 
     @Test(arguments: [
         (160000, "2.29.2", "timescaledb"),
+        (170011, "2.29.2", "timescaledb"),
         (190000, "2.29.2", "timescaledb"),
         (180006, "2.28.0", "timescaledb"),
         (180006, "2.29.1", "timescaledb"),

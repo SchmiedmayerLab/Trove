@@ -208,13 +208,14 @@ not identity recovery. Production never uses this development seeder.
 ### Production Database
 
 Production uses CloudNativePG 1.30.1 (chart 0.29.1), PostgreSQL 18.7 and TimescaleDB
-2.32.0, with immutable multi-architecture image references. Its supported
+2.32.3, with immutable multi-architecture image references. Its supported
 [image-volume extension mechanism](https://cloudnative-pg.io/docs/1.30/imagevolume_extensions/)
 requires Kubernetes 1.35 or later and a compatible runtime (containerd 2.1+ or
 CRI-O 1.31+). Confirm ImageVolume support before bootstrap. The PostgreSQL and
 extension images both target PostgreSQL 18 on Debian Trixie; do not mix their OS,
-major version or architecture. The pinned extension image loads only into the
-PostgreSQL 18.7 server, which Keycloak's database, without an extension, also uses.
+major version or architecture. The pinned extension image is built from the
+TimescaleDB packages for PostgreSQL 18.7, the server version that Keycloak's
+database, without an extension, also uses.
 
 The Cluster preloads TimescaleDB and disables its telemetry. The `Database/trove`
 resource installs the extension at the pinned SQL version. On first installation,
@@ -223,11 +224,15 @@ before running the schema Job. The server verifies these prerequisites and fails
 closed if they are missing. These are fresh-database definitions, not in-place
 upgrades.
 
-The maintained extension image contains the Apache-2 edition. It supports the
-receiver and basic hypertables; it does not provide the additional
-Timescale-licensed features used by the historical compression benchmark. That
-benchmark is not production-capacity evidence. Clinical facts are stored in
-ordinary indexed tables without partitioning or compression.
+The extension image, `ghcr.io/schmiedmayerlab/trove-timescaledb-oss`, contains the
+Apache-2 edition. The Docker Compose stack, the development cluster, the schema
+Job, the restart verifier and the PostgreSQL test job use the matching Apache-2
+image `timescale/timescaledb:2.32.3-pg18-oss`, so every environment runs the same
+edition. The Apache-2 edition supports the receiver and basic hypertables; it does
+not provide the additional Timescale-licensed features, such as compression, that
+the benchmark uses. The benchmark therefore runs the community edition and is not
+production-capacity evidence. Clinical facts are stored in ordinary indexed tables
+without partitioning or compression.
 
 The schema owner receives only `CREATEROLE` and `pg_read_all_settings` in addition
 to database ownership, through two fixed bootstrap statements. Its Secret username

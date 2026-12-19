@@ -14,9 +14,8 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "0"
 spec:
-  # The pinned timescaledb-oss 2.32.0 extension image loads only into the
-  # PostgreSQL 18.7 server; with 18.6 the server fails at start with an
-  # undefined symbol in timescaledb.so.
+  # The pinned TimescaleDB 2.32.3 extension image is built from packages for
+  # PostgreSQL 18.7 and loads into this server version.
   imageName: ghcr.io/cloudnative-pg/postgresql:18.7-minimal-trixie@sha256:452a15584e2aa1ce658c4ae8538b5dc157eb031d41b82fd19882e0c03bcec01d
   instances: 1
   storage:

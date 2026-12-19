@@ -25,6 +25,8 @@ RUNTIME = Path("TroveInfrastructure/validator/runtime/Dockerfile")
 MANIFEST = Path("TroveInfrastructure/validator/manifest.json")
 AUTHORING = Path("TroveInfrastructure/authoring/Dockerfile")
 IMAGES = (SERVER, RUNTIME, AUTHORING)
+# The characters of an apk package version, such as 3.15.2_git20261120-r0.
+VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_~-]*")
 PIN_PATTERN = re.compile(r"^(\s+)([a-z0-9][a-z0-9.+_-]*)=(\S+)( \\)?$", re.MULTILINE)
 ELIGIBLE_PACKAGE_VERSIONS = """
 apk update -q >/dev/null
@@ -50,14 +52,21 @@ def pins(text):
     return {name: version for _, name, version, _ in PIN_PATTERN.findall(text)}
 
 
+def valid_version(version):
+    """Return an apk package version, which a Dockerfile RUN line and a pull request body receive; refuse other text."""
+    if VERSION.fullmatch(version) is None:
+        raise ValueError(f"Not an apk package version: {version!r}")
+    return version
+
+
 def parse_policy(output):
     """Map each package of `apk policy` output to its versions, oldest first."""
     versions, current = {}, None
     for line in output.splitlines():
         if match := re.fullmatch(r"(\S+) policy:", line):
             current = versions.setdefault(match.group(1), [])
-        elif current is not None and (match := re.fullmatch(r"  (\S+):", line)):
-            current.append(match.group(1))
+        elif current is not None and (match := re.fullmatch(r"  (\S.*):", line)):
+            current.append(valid_version(match.group(1)))
     return versions
 
 
@@ -78,7 +87,7 @@ def refresh(root, digest, architectures):
     base = f"{BASE}@{digest}"
     runtime = (root / RUNTIME).read_text()
     old_pins = pins(runtime)
-    new_pins = {name: newest_common(name, architectures) for name in old_pins}
+    new_pins = {name: valid_version(newest_common(name, architectures)) for name in old_pins}
     changes = []
     for path in IMAGES:
         match = BASE_PATTERN.search((root / path).read_text())

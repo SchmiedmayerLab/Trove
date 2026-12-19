@@ -22,12 +22,14 @@ jobs:
     name: Publish the Verified Candidate
     # This job holds the package credential. It runs only the workflow revision's scripts and
     # never checks out or executes the requested source commit; it loads the verified archives.
+    # The candidate job runs the requested commit's code next to its own scan, so this job scans
+    # the loaded bytes again before it pushes them.
     # Branch admission and approval belong to the image-publication environment.
     if: >-
       (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish == 'true')) &&
       vars.TROVE_CANDIDATE_PUBLICATION_ENABLED == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     environment: image-publication
     outputs:
       evidence-artifact-id: ${{ steps.evidence.outputs.artifact-id }}
@@ -72,6 +74,30 @@ jobs:
       - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
         with:
           daemon-config: '{"features":{"containerd-snapshotter":true}}'
+      - uses: ./.github/actions/setup-trivy
+      - name: Scan the verified archives again
+        run: |
+          set -euo pipefail
+          plan="$RUNNER_TEMP/publication-plan.json"
+          result=0
+          for component in $(jq -r '.images | keys[]' "$plan"); do
+            for architecture in amd64 arm64; do
+              identity="$(jq -r --arg c "$component" --arg a "$architecture" '.images[$c][$a]' "$plan")"
+              docker image load --input "$RUNNER_TEMP/candidates/$architecture/$component/image.tar"
+              [[ "$(docker image inspect "$identity" --format '{{.Id}}')" == "$identity" ]]
+              python3 -B scripts/check-vulnerabilities.py image --image "$identity" \
+                --output "$RUNNER_TEMP/publication-scans/$component-$architecture" --cache "$RUNNER_TEMP/trivy-cache" || result=1
+            done
+          done
+          exit "$result"
+      - name: Retain the publication scans
+        if: success() || failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Trove-Publication-Scans
+          path: ${{ runner.temp }}/publication-scans
+          # An earlier failure leaves no scans; the failing step already reports it.
+          if-no-files-found: warn
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:

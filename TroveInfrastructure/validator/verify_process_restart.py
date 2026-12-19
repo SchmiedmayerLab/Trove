@@ -47,7 +47,7 @@ READINESS = {
         "coEnrollment": "Synthetic participants may enroll in other studies."}},
     "contacts": [{"name": "Synthetic Coordinator", "role": "Coordinator", "email": "coordinator@example.org"}],
 }
-POSTGRES_IMAGE = "timescale/timescaledb:2.32.0-pg18@sha256:83952d54cfc74d9aebe4aba6ecf2af829c2bcf1f30058dded4c18ab3720a247a"
+POSTGRES_IMAGE = "timescale/timescaledb:2.32.3-pg18-oss@sha256:5a5ffbf915cbbf5dddd5faa4f3b184d7f0a2e986480b3b66bd2baee9f4379fb7"
 STORAGE_IMAGE = "chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15"
 
 # The relay can reach only its fixed worker destination in this implementation.
