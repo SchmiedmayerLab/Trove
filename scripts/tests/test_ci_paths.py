@@ -77,8 +77,9 @@ class CIPathTests(unittest.TestCase):
         # PyYAML's YAML 1.1 loader reads the unquoted workflow key `on` as True.
         triggers = workflow[True]
         self.assertEqual(triggers["schedule"], [{"cron": "17 6 * * 0"}])
-        self.assertEqual(set(triggers["workflow_dispatch"]["inputs"]), {"revision", "publish"})
+        self.assertEqual(set(triggers["workflow_dispatch"]["inputs"]), {"revision", "publish", "deploy"})
         self.assertIs(triggers["workflow_dispatch"]["inputs"]["publish"]["default"], False)
+        self.assertIs(triggers["workflow_dispatch"]["inputs"]["deploy"]["default"], False)
         changes = workflow["jobs"]["changes"]
         selection = "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs."
         for name in SELECTORS:
@@ -103,6 +104,7 @@ class CIPathTests(unittest.TestCase):
         # Which branches may publish is decided by the environment, not by the workflow.
         self.assertNotIn("refs/heads/main", (workflows / "build-and-test.yml").read_text())
         self.assertNotIn("refs/heads/main", (workflows / "publish-images.yml").read_text())
+        self.assertNotIn("refs/heads/", (workflows / "deploy.yml").read_text())
         self.assertIn("^[0-9a-f]{40}$", source["run"])
         steps = jobs["changes"]["steps"]
         reachable = next(step for step in steps if step.get("name") == "Require the requested commit on a branch of this repository")
@@ -111,6 +113,11 @@ class CIPathTests(unittest.TestCase):
         self.assertEqual(reachable["env"], {"REQUESTED_REVISION": "${{ steps.source.outputs.revision }}"})
         self.assertEqual(reachable["run"], "python3 -B scripts/check-requested-revision.py")
         self.assertIn("inputs.revision", workflow["concurrency"]["group"])
+        # A later push must not cancel an earlier push's deployment; pull requests still cancel.
+        self.assertEqual(workflow["concurrency"]["group"], "build-and-test-${{ github.event_name }}-"
+                         "${{ github.event_name == 'push' && github.sha || github.ref }}"
+                         "${{ inputs.revision && format('-{0}', inputs.revision) || '' }}")
+        self.assertEqual(workflow["concurrency"]["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}")
         hosted = {"api": "swift-package.yml", "server": "swift-package.yml", "web": "web.yml",
                   "infrastructure": "infrastructure.yml", "dev-stack": "dev-stack.yml",
                   "secret-scan": "secret-scan.yml", "vulnerability-scan": "vulnerability-scan.yml"}

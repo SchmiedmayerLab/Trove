@@ -18,6 +18,7 @@ A deployment follows these steps:
 2. The operator provisions the infrastructure and writes the secret values, as described under [Provisioning](#provisioning).
 3. The operator installs Argo CD with the site values, as described under [Argo CD and Site Values](#argo-cd-and-site-values).
 4. The operator sets the commit, image digests and validator identity to deploy, as described under [Revision and Image Digests](#revision-and-image-digests), and Argo CD synchronizes the cluster.
+5. Later commits deploy from GitHub Actions, as described under [Automatic Deployment](#automatic-deployment).
 
 ## Account Setup
 
@@ -42,7 +43,7 @@ Every name starts with `trove-ENVIRONMENT-`.
 
 Store the ARN of the GitHub deployment role as a secret of that GitHub environment, which keeps the account number out of public logs.
 Protect the GitHub environment with a branch rule or required reviewers: any workflow in the repository that names an unprotected environment obtains the role.
-OpenTofu creates the deploy function with the provisioning role.
+OpenTofu creates the deploy function with the provisioning role, as described under [Automatic Deployment](#automatic-deployment).
 Its resource must not set a reserved concurrency, because the spend limit uses it to block the function.
 
 With `--dns-zone`, the stack creates a public Route 53 hosted zone of that name or uses the existing one, and the script prints its name servers for the delegation by the parent zone's administrators.
@@ -469,7 +470,7 @@ Replace a lost cluster from its backups instead, through the infrastructure over
                serverName: trove-db-2
    ```
 
-   The earlier `serverName` is the cluster name, or the name of the previous replacement. The new one must start with the cluster name, because the cluster's role may write only below `databases/CLUSTER*`.
+   The earlier `serverName` is the cluster name, or the name of the previous replacement. The new one is the cluster name followed by `-` and the next number, such as `trove-db-2` and then `trove-db-3`, because the cluster's role may write only below `databases/CLUSTER*` and the [development database reset](#development-database-reset) deletes exactly these names.
 2. Deploy the commit as described under [Revision and Image Digests](#revision-and-image-digests), with `--revision` and the digests and validator identity that run.
 3. Delete the cluster, and with it its volume claims; Argo CD creates it again from the recovery bootstrap:
 
@@ -550,6 +551,111 @@ Start a new sync of a child whose sync of the current commit failed from the Arg
 `--revision` with `--server-digest`, `--web-digest`, `--fhir-validator-digest`, `--document-extractor-digest` and `--fhir-validator-identity` replaces `--candidate`.
 Argo CD then synchronizes the root and its children; follow it with `kubectl get applications -n argocd`.
 Access Argo CD through a port forward to the `argocd-server` Service in the `argocd` namespace at `/argo`.
+
+## Automatic Deployment
+
+The [Deploy workflow](../.github/workflows/deploy.yml) deploys a published candidate to an environment.
+[Build and Test](../.github/workflows/build-and-test.yml) runs it for `dev` after Publish Verified Images on every push to `main`, and on a manual run with `revision`, `publish` and `deploy` set, which deploys a feature-branch commit.
+The workflow runs on a GitHub-hosted runner in the GitHub environment of the same name and never contacts the Kubernetes API.
+It runs only while the repository variable `TROVE_DEPLOYMENT_ENABLED` is `true`, so candidates can be published without being deployed.
+
+### Deployment Function
+
+The [infrastructure configuration](terraform/aws/deploy-function.tf) creates the function `trove-ENVIRONMENT-deploy` from [`deploy_function.py`](tools/deploy_function.py) and [`set_aws_revision.py`](tools/set_aws_revision.py), with the Python standard library and the runtime's AWS SDK.
+It accepts exactly the commit, the four images and the validator identity of a candidate's `candidate.json`:
+
+```json
+{"revision": "COMMIT",
+ "images": {"server": {"repository": "ghcr.io/schmiedmayerlab/trove-server", "digest": "sha256:..."},
+            "web": {"repository": "ghcr.io/schmiedmayerlab/trove-web", "digest": "sha256:..."},
+            "validator": {"repository": "ghcr.io/schmiedmayerlab/trove-fhir-validator", "digest": "sha256:..."},
+            "authoring": {"repository": "ghcr.io/schmiedmayerlab/trove-authoring-worker", "digest": "sha256:..."}},
+ "validatorIdentity": "sha256:..."}
+```
+
+It refuses other fields, other repositories, malformed values and the all-zero placeholder digest and identity.
+The validator identity is not part of the image, so it is checked only for its format; the publication approval covers it.
+For each digest it reads the image index from GitHub Container Registry anonymously, checks the digest of every document it reads, requires a `linux/amd64` image, and requires the `org.opencontainers.image.revision` label of every platform image to name the commit.
+It then performs the calls of the operator command under [Revision and Image Digests](#revision-and-image-digests), ending a running operation of another source, starting a new sync after a failed sync of the same source, and waiting up to 150 seconds for a sync of the new source to run, and returns the previous and the new revision.
+It does not check that a commit is on `main`.
+It neither lists nor patches child Applications, so a child whose running sync still uses an older commit ends at the six-hour sync limit; the operator command under [Revision and Image Digests](#revision-and-image-digests) ends it sooner.
+
+The function runs in the private subnets with a security group that allows outbound HTTPS only.
+It reaches the Kubernetes API through the private endpoint, which admits the security group, and the registry through the NAT gateway.
+Its Kubernetes token is a presigned STS `GetCallerIdentity` request, made like `aws eks get-token` without a network call.
+
+| Identity | Access |
+| --- | --- |
+| `trove-ENVIRONMENT-deploy` role | Carries the boundary. Writes the function's log group and manages its network interfaces; nothing else. |
+| EKS access entry of that role | No access policy; the Kubernetes group `trove-deployment`. |
+| `trove-deployment` Role in `argocd` | `get` and `patch` on the Application `root-aws`, created by the [cluster configuration](terraform/aws-cluster/deployment.tf). |
+
+Kubernetes RBAC cannot limit which fields a patch writes.
+The function's client sends only three bodies: the patch of the revision and the six annotations of the request, the patch that ends a running operation, and the `.operation` patch that starts a new sync of the root's source after a failed one, whose source must carry the request's revision and annotations. It refuses every other body; the [function tests](tools/tests/test_deploy_function.py) confirm it.
+The first stage of the [budget controls](#budget-controls) sets the function's reserved concurrency to zero, so invocations are refused until an administrator runs the recovery step.
+
+### Deploy Workflow
+
+A deployment runs these steps:
+
+1. Read `candidate.json` from the `Trove-Published-Candidate` artifact that the run's publication job uploaded, by its artifact ID, and require its commit to be the run's commit.
+2. Request the revision endpoint `https://HOSTNAME/api/v0/revision`, which answers without authentication with `{"revision": "COMMIT"}`. If it does not answer within about a minute, stop and use the operator command under [Revision and Image Digests](#revision-and-image-digests); this is also how the first commit of an instance is deployed.
+3. If the instance serves the commit, skip to the smoke check. If the commit is an ancestor of the deployed commit, a push run ends without deploying, because a later push deployed first, and a manual run stops; returning to an earlier commit is the operator command. Stop if `TroveServer/Sources/TroveServer/Migrations` or `TroveInfrastructure/database-operator` differ between the deployed commit and the commit, as described under [Development Database Reset](#development-database-reset).
+4. Assume the GitHub deployment role through OpenID Connect and invoke the function once.
+5. Poll the revision endpoint for up to 30 minutes until the instance serves the commit. The Argo CD values end a sync after six hours.
+6. Smoke check: the revision endpoint, the dashboard at `https://HOSTNAME/` and the OpenID configuration of the `trove` realm at `https://HOSTNAME/auth/realms/trove/.well-known/openid-configuration` each answer 200 over TLS with a certificate valid for the hostname.
+
+One deployment runs at a time per environment, and a running deployment is never cancelled: Build and Test runs each push in its own concurrency group without cancellation, and scheduled and manual runs in groups of their own, so a later push to `main` does not cancel the earlier commit's deployment; its own deployment waits for the running one.
+GitHub keeps one pending deployment per environment, so a newer run replaces a pending one.
+GitHub's deployment history of the environment lists each deployment.
+
+A repository administrator creates the GitHub environment `dev` with a deployment branch policy that admits only `main` and no required reviewers, and gives it:
+
+| Setting | Value |
+| --- | --- |
+| Secret `AWS_DEPLOY_ROLE_ARN` | ARN of the role `trove-dev-github-deploy` |
+| Variable `AWS_REGION` | Region of the account setup |
+| Variable `TROVE_HOSTNAME` | The `hostname` output of the infrastructure configuration |
+
+The administrator then sets the repository variable `TROVE_DEPLOYMENT_ENABLED` to `true`, after the operator has deployed the first commit.
+
+The environment decides who may deploy: only jobs in it receive the role, and its branch policy admits only runs on `main`.
+A manual candidate run on `main` with `revision` set to a feature-branch commit deploys that commit.
+A deployment applies the commit's manifests, including Applications, RBAC and NetworkPolicies, with Argo CD's cluster permissions.
+The approval of the `image-publication` environment before a candidate is published therefore also approves what its deployment applies.
+The next deployment from `main` replaces a feature-branch commit.
+
+## Development Database Reset
+
+Development schemas target fresh databases, so a commit whose schema sources differ from the deployed commit stops the Deploy workflow.
+[`reset_aws_database.py`](tools/reset_aws_database.py) recreates the Trove database at the new commit and deletes its data.
+It refuses every environment other than `dev`, a role other than `trove-dev-deployer` and a kubeconfig for another cluster.
+Run it from `TroveInfrastructure/aws/account` with the `candidate.json` of the new commit and the `artifact_bucket` and `backup_bucket` outputs of the infrastructure configuration.
+The prefixes it deletes follow from these names alone, and it fails when the deployed manifests name other buckets or lack the `trove-backup` ObjectStore or the `trove-artifact-backup` CronJob, so a deployed commit cannot direct it elsewhere.
+In an environment without backups, `--no-backups` replaces `--backup-bucket`, and nothing in a backup bucket is deleted.
+Before it changes anything, it also checks that the EBS CSI driver's tags of each volume name the volume's claim.
+First list what it would delete, then run it with `--yes`:
+
+```bash
+reset=(./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/reset_aws_database.py
+  --environment dev --candidate candidate.json
+  --artifact-bucket "$(./tofu-operator.sh ../../terraform/aws output -raw artifact_bucket)"
+  --backup-bucket "$(./tofu-operator.sh ../../terraform/aws output -raw backup_bucket)")
+"${reset[@]}"         # lists the Cluster, claims, volumes and S3 prefixes
+"${reset[@]}" --yes   # deletes them and deploys the new commit
+```
+
+It runs these steps in order:
+
+1. Turn off automated sync on `root-aws`, then on `infrastructure` and `apps`, and end their running operations. The root goes first, because its sync restores the children's sync policy, and the self-heal of `infrastructure` would recreate the database at the old commit.
+2. Delete the `trove-db` Cluster and its volume claims, then for each retained volume first its EBS volume and then the PersistentVolume, so a rerun after an interruption still finds what is left.
+3. Delete the base backups and WAL of `trove-db` under `databases/trove-db/` and every `databases/trove-db-NUMBER/` prefix in the backup bucket: the cluster's server name and the names of earlier archives that a replacement under [Replacing a Cluster](#replacing-a-cluster) left, such as `databases/trove-db-2/`. Without them, the new cluster could not archive to a destination that already holds WAL of the same server name.
+   The backup bucket is versioned, so the deleted objects stay as noncurrent versions until its lifecycle rule expires them after seven days; archiving lists only current objects.
+4. Delete every object in the artifact bucket, then the artifact copy under `artifacts/` in the backup bucket.
+5. Set the new commit, digests and validator identity with `set_aws_revision.py` and turn automated sync on for `root-aws` again. Its sync restores the children's sync policy, and Argo CD creates the database and runs the schema Job.
+
+The Keycloak database, its backups under `databases/keycloak-db/` and the keyring records under `keyring-versions/` are kept.
+Run the Deploy workflow again afterwards; it finds the new commit deployed and runs the smoke check.
 
 ## Development Sizing
 
@@ -681,6 +787,7 @@ Deleting the volumes and emptying the buckets remove study data, artifacts and t
 A bucket is not deleted while it holds objects.
 Outside the dev environment, Secrets Manager keeps deleted secrets recoverable for seven days, and a new apply within that time needs them restored with `aws secretsmanager restore-secret` and imported.
 If a spend limit stage has stopped the cluster's controllers, scale the node group up after the account setup's resume step before removing these resources.
+AWS removes the deployment function's network interfaces some minutes after the function, so the destroy in `terraform/aws` can wait on its security group.
 
 After the destroy, these keep billing:
 
