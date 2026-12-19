@@ -360,6 +360,38 @@ class DeploymentContractTests(unittest.TestCase):
                     api = next(scope for scope in realm["clientScopes"] if scope["name"] == "trove-api")
                     self.assertNotIn("oidc-usersessionmodel-note-mapper", {mapper["protocolMapper"] for mapper in api["protocolMappers"]})
 
+    def test_keycloak_mounts_the_theme_that_every_realm_names(self):
+        theme = ROOT / "infrastructure/base/keycloak/theme"
+        files = sorted(str(path.relative_to(theme)) for path in theme.rglob("*") if path.is_file())
+        for environment in ("dev", "prod", "aws"):
+            with self.subTest(environment=environment):
+                documents = self.rendered["infrastructure", environment]
+                keycloak = named(documents, "Deployment", "keycloak")["spec"]["template"]["spec"]
+                container, = keycloak["containers"]
+                mount, = [item for item in container["volumeMounts"] if item["mountPath"] == "/opt/keycloak/themes/trove"]
+                self.assertIs(mount["readOnly"], True)
+                volume = next(item for item in keycloak["volumes"] if item["name"] == mount["name"])["configMap"]
+                # A changed theme renames the ConfigMap and so starts new pods; Keycloak caches themes until it restarts.
+                self.assertRegex(volume["name"], r"^keycloak-theme-[a-z0-9]{10}$")
+                data = named(documents, "ConfigMap", volume["name"])["data"]
+                self.assertEqual(sorted(item["path"] for item in volume["items"]), files)
+                self.assertEqual(sorted(data), sorted(item["key"] for item in volume["items"]))
+                for item in volume["items"]:
+                    self.assertEqual(item["key"], item["path"].replace("/", "_"))
+                    self.assertEqual(data[item["key"]], (theme / item["path"]).read_text())
+                # Kubernetes refuses a ConfigMap over 1 MiB; the theme stays far below it.
+                self.assertLess(sum(len(value.encode()) for value in data.values()), 256 * 1024)
+        compose = yaml.safe_load((ROOT / "docker/docker-compose.yml").read_text())
+        self.assertIn("../infrastructure/base/keycloak/theme:/opt/keycloak/themes/trove:ro", compose["services"]["keycloak"]["volumes"])
+        environment = {"WEB_URL": "https://example.org", "SERVER_CLIENT_SECRET": "x"}
+        for path in sorted((ROOT / "docker/keycloak").glob("*-realm.json")) + sorted((ROOT / "infrastructure").glob("*/realm/*-realm.json")) \
+                + sorted((ROOT / "infrastructure/base/keycloak/realm").glob("*-realm.json")):
+            with self.subTest(path=str(path.relative_to(ROOT))):
+                realm = substituted(path.read_text(), environment)
+                # The account console stays Keycloak's own.
+                self.assertEqual({key: realm.get(key) for key in ("displayName", "loginTheme", "emailTheme", "accountTheme")},
+                                 {"displayName": "Trove", "loginTheme": "trove", "emailTheme": "trove", "accountTheme": None})
+
     def test_server_dashboard_and_argo_cd_name_the_realm_of_their_population(self):
         researcher = json.loads((ROOT / "docker/keycloak/researcher-realm.json").read_text())["realm"]
         participant = json.loads((ROOT / "docker/keycloak/participant-realm.json").read_text())["realm"]

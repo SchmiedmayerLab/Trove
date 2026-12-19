@@ -22,8 +22,26 @@ configMapGenerator:
   # default to [].
   - name: keycloak-realm-config
     namespace: trove
+    options:
+      disableNameSuffixHash: true
     files:
       - participant-realm.json=realm/participant-realm.json
       - researcher-realm.json=realm/researcher-realm.json
-generatorOptions:
-  disableNameSuffixHash: true
+  # The login and email theme trove, which keycloak.yaml mounts at /opt/keycloak/themes/trove. Each
+  # key is the file's path in the theme with underscores for slashes. The name carries a hash of
+  # the content, so a changed theme starts new Keycloak pods; Keycloak caches themes until restart.
+  - name: keycloak-theme
+    namespace: trove
+    files:
+      - email_html_palette.ftl=theme/email/html/palette.ftl
+      - email_html_template.ftl=theme/email/html/template.ftl
+      - email_messages_messages_en.properties=theme/email/messages/messages_en.properties
+      - email_theme.properties=theme/email/theme.properties
+      - login_login-idp-link-confirm-override.ftl=theme/login/login-idp-link-confirm-override.ftl
+      - login_login-page-expired.ftl=theme/login/login-page-expired.ftl
+      - login_login.ftl=theme/login/login.ftl
+      - login_messages_messages_en.properties=theme/login/messages/messages_en.properties
+      - login_resources_css_trove.css=theme/login/resources/css/trove.css
+      - login_resources_img_favicon.svg=theme/login/resources/img/favicon.svg
+      - login_template.ftl=theme/login/template.ftl
+      - login_theme.properties=theme/login/theme.properties

@@ -23,6 +23,8 @@
   "scripts": {
     "dev": "vite --port 3000",
     "build": "tsc && vite build",
+    "build:keycloak-theme": "node scripts/keycloak-theme.ts",
+    "check:keycloak-theme": "node scripts/keycloak-theme.ts --check",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint .",
@@ -71,6 +73,8 @@
     "@hey-api/openapi-ts": "^0.99.0",
     "@playwright/test": "^1.66.1",
     "@schmiedmayerlab/grove-configurations": "^0.1.2",
+    "@tailwindcss/node": "^4.3.5",
+    "@tailwindcss/oxide": "^4.3.5",
     "@tanstack/router-plugin": "^1.170.1",
     "@total-typescript/ts-reset": "^0.6.1",
     "@types/node": "^26",

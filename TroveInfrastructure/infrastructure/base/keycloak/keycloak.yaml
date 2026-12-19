@@ -97,6 +97,10 @@ spec:
             tcpSocket:
               port: 8080
             periodSeconds: 15
+          volumeMounts:
+            - name: theme
+              mountPath: /opt/keycloak/themes/trove
+              readOnly: true
           resources:
             requests:
               cpu: 500m
@@ -104,6 +108,36 @@ spec:
             limits:
               cpu: "1"
               memory: 2048Mi
+      volumes:
+        # The theme trove of the realm imports, from the files of theme/.
+        - name: theme
+          configMap:
+            name: keycloak-theme
+            items:
+              - key: email_html_palette.ftl
+                path: email/html/palette.ftl
+              - key: email_html_template.ftl
+                path: email/html/template.ftl
+              - key: email_messages_messages_en.properties
+                path: email/messages/messages_en.properties
+              - key: email_theme.properties
+                path: email/theme.properties
+              - key: login_login-idp-link-confirm-override.ftl
+                path: login/login-idp-link-confirm-override.ftl
+              - key: login_login-page-expired.ftl
+                path: login/login-page-expired.ftl
+              - key: login_login.ftl
+                path: login/login.ftl
+              - key: login_messages_messages_en.properties
+                path: login/messages/messages_en.properties
+              - key: login_resources_css_trove.css
+                path: login/resources/css/trove.css
+              - key: login_resources_img_favicon.svg
+                path: login/resources/img/favicon.svg
+              - key: login_template.ftl
+                path: login/template.ftl
+              - key: login_theme.properties
+                path: login/theme.properties
 ---
 apiVersion: v1
 kind: Service

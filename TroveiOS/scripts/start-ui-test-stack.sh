@@ -66,6 +66,9 @@ jq '
 ' TroveInfrastructure/docker/keycloak/participant-realm.json \
     | expand_client_scopes > "$KEYCLOAK_HOME/data/import/trove-realm.json"
 
+# The realms name the theme trove, which the deployment mounts from this folder.
+ln -sfn "$PWD/TroveInfrastructure/infrastructure/base/keycloak/theme" "$KEYCLOAK_HOME/themes/trove"
+
 keycloak_log="$runtime_directory/keycloak.log"
 KC_BOOTSTRAP_ADMIN_USERNAME=admin \
 KC_BOOTSTRAP_ADMIN_PASSWORD=admin \

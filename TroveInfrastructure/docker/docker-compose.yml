@@ -56,6 +56,9 @@ services:
       KC_DB_URL: jdbc:postgresql://keycloak-db:5432/${KEYCLOAK_DB_NAME}
       KC_DB_USERNAME: ${KEYCLOAK_DB_USERNAME}
       KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD}
+    volumes:
+      # The theme trove that the realm imports name, the same files that Kubernetes mounts.
+      - ../infrastructure/base/keycloak/theme:/opt/keycloak/themes/trove:ro
     depends_on:
       keycloak-db:
         condition: service_healthy

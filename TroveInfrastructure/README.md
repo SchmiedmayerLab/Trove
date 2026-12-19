@@ -371,6 +371,24 @@ With the provider, the researcher realm refuses registration, password reset and
 A session of a local account from before the provider continues until the account is deleted, and a group created outside the import stays.
 An import without the settings removes the provider and its sign-in flow and restores the built-in browser flow, and an import creates the researcher realm with the provider in one run.
 The infrastructure workflow runs it; locally it needs Docker and Python 3.
+It also checks that Keycloak reads the mounted theme, that both realms name it and that their sign-in pages use its stylesheets.
+A mail catcher receives a password reset email of the participant realm, whose HTML part has the Trove layout and whose plain text part has the same link.
+
+### Sign-In Theme
+
+Both realms show their sign-in pages and send their emails with the theme `trove` in [`infrastructure/base/keycloak/theme`](infrastructure/base/keycloak/theme); the account console keeps Keycloak's own theme.
+The theme extends Keycloak's `base` theme: its layout, the sign-in form, the expired page and the English texts replace those of `base`, and every other page keeps the template of `base` within the Trove layout.
+Pages follow the system's light or dark appearance and print in the light palette.
+
+The upstream Keycloak image reads the theme from `/opt/keycloak/themes/trove`.
+Kubernetes mounts it read-only from the ConfigMap `keycloak-theme`, which [`kustomization.yaml`](infrastructure/base/keycloak/kustomization.yaml) generates with a hash of the content in its name, so a changed theme starts new Keycloak pods; Keycloak caches themes until it restarts.
+The Compose stack mounts the same folder.
+A new file in the theme needs an entry in the ConfigMap generator and in the volume's `items` of [`keycloak.yaml`](infrastructure/base/keycloak/keycloak.yaml).
+
+The pages use the class names of the dashboard's Grove components and its Tailwind utilities.
+[`TroveWeb/scripts/keycloak-theme.ts`](../TroveWeb/scripts/keycloak-theme.ts) writes the class names into the login theme's `theme.properties` and compiles its stylesheet `trove.css` from [`keycloak-theme.css`](../TroveWeb/src/styles/keycloak-theme.css) with the dashboard's Tailwind configuration and colors.
+After a change to the dashboard's colors, Tailwind, Grove or the theme's templates, run `npm run build:keycloak-theme` in `TroveWeb`; the web checks fail while the committed files differ from its output.
+[`tools/keycloak_theme.py`](tools/keycloak_theme.py) writes the emails' colors to `palette.ftl` from the dashboard's [`color.css`](../TroveWeb/src/styles/color.css), as hexadecimal values for email clients; the tooling tests fail while it is stale.
 
 ### Identity Provider
 

@@ -120,6 +120,8 @@ jobs:
             web:
               - ".github/codecov.yml"
               - "TroveWeb/**"
+              # The web checks rebuild the Keycloak theme from the dashboard's styles.
+              - "TroveInfrastructure/infrastructure/base/keycloak/theme/**"
               - "TroveAPI/openapi.yaml"
               - ".dockerignore"
               - "TroveInfrastructure/tools/verify_web_image.py"
@@ -143,6 +145,7 @@ jobs:
               - "scripts/native-line-coverage.py"
               - "TroveInfrastructure/docker/keycloak/participant-realm.json"
               - "TroveInfrastructure/docker/keycloak/researcher-realm.json"
+              - "TroveInfrastructure/infrastructure/base/keycloak/theme/**"
               - "TroveInfrastructure/validator/manifest.json"
               - ".github/workflows/build-and-test.yml"
             infrastructure:
