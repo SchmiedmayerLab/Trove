@@ -1,0 +1,187 @@
+// SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+// SPDX-License-Identifier: MIT
+
+// The Keycloak sign-in page and the dashboard share their styles: the dashboard's sign-in page and
+// its Grove components, rendered with the dashboard's stylesheet, set the expected computed styles of
+// the sign-in page that the theme trove renders, in both appearances.
+import { resolve } from "node:path";
+import type { Locator, Page } from "@playwright/test";
+import tailwindcss from "@tailwindcss/vite";
+import { createServer, type ViteDevServer } from "vite";
+import { expect, test } from "./fixtures";
+
+const fixture = "/e2e/keycloak-theme.fixture.tsx";
+const properties = [
+  "font-family",
+  "font-size",
+  "font-weight",
+  "line-height",
+  "color",
+  "background-color",
+  "border-top-left-radius",
+  "border-bottom-right-radius",
+  "padding-top",
+  "padding-right",
+  "padding-bottom",
+  "padding-left",
+  "border-top-width",
+  "border-top-style",
+  "border-top-color",
+  "box-shadow",
+  "outline-style",
+] as const;
+// The Keycloak page combines the app surface with the sign-in page's padding.
+const surface = properties.filter((name) => !name.startsWith("padding"));
+
+/** The computed styles of an element without focus, which a page can give a field on load. */
+const styles = async (
+  locator: Locator,
+  names: readonly string[] = properties,
+) => {
+  await locator.page().evaluate(() => {
+    if (document.activeElement instanceof HTMLElement)
+      document.activeElement.blur();
+  });
+  return locator.evaluate(
+    async (element, names) => {
+      await Promise.all(
+        element.getAnimations().map((animation) => animation.finished),
+      );
+      const computed = getComputedStyle(element);
+      return Object.fromEntries(
+        names.map((name) => [name, computed.getPropertyValue(name)]),
+      );
+    },
+    [...names],
+  );
+};
+
+/** The focus ring after keyboard focus, which :focus-visible styles, once its transition ends. */
+const focusRing = async (page: Page, locator: Locator) => {
+  // A key press makes browsers treat the next focus as keyboard focus.
+  await page.keyboard.press("Shift");
+  await locator.focus();
+  await expect(locator).toBeFocused();
+  return locator.evaluate(async (element) => {
+    await Promise.all(
+      element.getAnimations().map((animation) => animation.finished),
+    );
+    const computed = getComputedStyle(element);
+    return {
+      boxShadow: computed.boxShadow,
+      outlineStyle: computed.outlineStyle,
+    };
+  });
+};
+
+let server: ViteDevServer | undefined;
+let origin: string;
+
+test.beforeAll(async () => {
+  const root = resolve(import.meta.dirname, "..");
+  server = await createServer({
+    configFile: false,
+    root,
+    plugins: [tailwindcss()],
+    // Its own dependency cache, so the dashboard's dev server does not re-optimize and reload.
+    cacheDir: resolve(root, "node_modules/.vite-keycloak-theme"),
+    resolve: { alias: { "@": resolve(root, "src") } },
+    optimizeDeps: { entries: [fixture.slice(1)] },
+    server: { host: "127.0.0.1", port: 0 },
+  });
+  await server.listen();
+  const url = server.resolvedUrls?.local[0];
+  if (!url) throw new Error("Component fixture server did not start.");
+  origin = url;
+});
+
+test.afterAll(async () => {
+  await server?.close();
+});
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`the Keycloak sign-in page has the dashboard's styles in the ${colorScheme} appearance`, async ({
+    browser,
+    baseURL,
+  }) => {
+    const reference = await browser.newPage({ colorScheme, baseURL });
+    const components = await browser.newPage({ colorScheme });
+    const keycloak = await browser.newPage({ colorScheme, baseURL });
+    try {
+      // The dashboard's own sign-in page and the Keycloak page it leads to.
+      await reference.goto("/");
+      const signIn = reference.getByRole("button", {
+        name: "Sign into the dashboard",
+      });
+      // Authentication initializes after the document loads.
+      await expect(signIn).toBeVisible({ timeout: 30_000 });
+      await keycloak.goto("/");
+      await keycloak
+        .getByRole("button", { name: "Sign into the dashboard" })
+        .click();
+      await expect(keycloak.locator("#kc-form-login")).toBeVisible();
+
+      const fixtureUrl = new URL("/keycloak-theme", origin).href;
+      await components.route(fixtureUrl, (route) =>
+        route.fulfill({
+          contentType: "text/html",
+          body: `<!doctype html><html lang="en"><body><script type="module" src="${fixture}"></script></body></html>`,
+        }),
+      );
+      await components.goto(fixtureUrl);
+      await expect(
+        components.getByRole("button", { name: "Sign in" }),
+      ).toBeVisible();
+
+      expect
+        .soft(await styles(keycloak.locator("main"), surface), "surface")
+        .toEqual(await styles(reference.getByTestId("app-surface"), surface));
+      expect
+        .soft(await styles(keycloak.locator("h1")), "heading")
+        .toEqual(await styles(reference.locator("h1")));
+      expect
+        .soft(await styles(keycloak.locator("#kc-login")), "primary button")
+        .toEqual(
+          await styles(components.getByRole("button", { name: "Sign in" })),
+        );
+      expect
+        .soft(await styles(keycloak.locator("#username")), "text input")
+        .toEqual(await styles(components.locator("#field")));
+      expect
+        .soft(await styles(keycloak.locator("label[for=username]")), "label")
+        .toEqual(await styles(components.locator("label[for=field]")));
+      expect
+        .soft(
+          await focusRing(keycloak, keycloak.locator("#username")),
+          "input focus ring",
+        )
+        .toEqual(await focusRing(components, components.locator("#field")));
+      expect
+        .soft(
+          await focusRing(keycloak, keycloak.locator("#kc-login")),
+          "button focus ring",
+        )
+        .toEqual(
+          await focusRing(
+            components,
+            components.getByRole("button", { name: "Sign in" }),
+          ),
+        );
+
+      // A wrong password shows the error text below the fields.
+      await keycloak.locator("#username").fill("nobody@example.com");
+      await keycloak.locator("#password").fill("not-the-password");
+      await keycloak.locator("#kc-login").click();
+      await expect(keycloak.locator("#input-error")).toBeVisible();
+      expect
+        .soft(await styles(keycloak.locator("#input-error")), "error text")
+        .toEqual(await styles(components.locator("[data-slot=error]")));
+    } finally {
+      await Promise.all([
+        reference.close(),
+        components.close(),
+        keycloak.close(),
+      ]);
+    }
+  });
+}
