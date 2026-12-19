@@ -13,7 +13,7 @@ import XCTest
 extension TroveUITests {
     @MainActor
     func testReturningAccountRetriesProfileAndReachesStudies() async throws {
-        let fixture = try ProfileRetryFixture()
+        let fixture = try ParticipantReadFixture()
         defer { fixture.stop() }
         let app = try await launchReturningAccount(fixture)
         let retry = app.buttons["Retry loading profile"]
@@ -39,7 +39,7 @@ extension TroveUITests {
 
     @MainActor
     func testLogoutWhileProfileRetryIsPending() async throws {
-        let fixture = try ProfileRetryFixture()
+        let fixture = try ParticipantReadFixture()
         defer { fixture.stop() }
         let app = try await launchReturningAccount(fixture)
 
@@ -67,7 +67,7 @@ extension TroveUITests {
     }
 
     @MainActor
-    private func launchReturningAccount(_ fixture: ProfileRetryFixture) async throws -> XCUIApplication {
+    private func launchReturningAccount(_ fixture: ParticipantReadFixture) async throws -> XCUIApplication {
         let baseURL = try await fixture.start()
         let app = launchAndSignIn()
         app.terminate()
