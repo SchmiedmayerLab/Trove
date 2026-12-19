@@ -97,9 +97,11 @@ argocd-password: ## Print ArgoCD admin password
 # Validation & Testing
 # ---------------------------------------------------------------------------
 
-OVERLAYS := infrastructure/dev infrastructure/prod infrastructure/aws apps/dev apps/prod apps/gke apps/aws \
+OVERLAYS := infrastructure/dev infrastructure/prod infrastructure/aws infrastructure/aws-dev \
+            apps/dev apps/prod apps/gke apps/aws apps/aws-dev \
             bootstrap/dev bootstrap/prod argocd-apps/dev argocd-apps/prod argocd-apps/aws
-ROOT_APPLICATIONS := argocd-apps/dev/root-app.yaml argocd-apps/prod/root-app.yaml argocd-apps/aws/root-app.yaml
+ROOT_APPLICATIONS := argocd-apps/dev/root-app.yaml argocd-apps/prod/root-app.yaml argocd-apps/aws/root-app.yaml \
+                     argocd-apps/aws/project.yaml
 
 validate: ## Validate all Kustomize overlays build cleanly
 	@failed=0; \

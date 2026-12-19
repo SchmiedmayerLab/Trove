@@ -33,6 +33,10 @@ locals {
       service_account = "external-secrets:external-secrets-sa"
       managed         = []
     }
+    cert-manager = {
+      service_account = "cert-manager:cert-manager"
+      managed         = []
+    }
   }
 
   # Inline policies by workload. Values may be unknown until apply; the keys are static.
@@ -64,6 +68,35 @@ locals {
         Action   = "secretsmanager:GetSecretValue"
         Resource = sort([for secret in aws_secretsmanager_secret.deployment : secret.arn])
       }]
+    })
+
+    # The DNS-01 validation record of the deployment hostname in the one
+    # hosted zone. The issuer names the zone, so no zone lookup is granted.
+    cert-manager = jsonencode({
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Effect   = "Allow"
+          Action   = "route53:GetChange"
+          Resource = "arn:aws:route53:::change/*"
+        },
+        {
+          Effect   = "Allow"
+          Action   = "route53:ListResourceRecordSets"
+          Resource = data.aws_route53_zone.this.arn
+        },
+        {
+          Effect   = "Allow"
+          Action   = "route53:ChangeResourceRecordSets"
+          Resource = data.aws_route53_zone.this.arn
+          Condition = {
+            "ForAllValues:StringEquals" = {
+              "route53:ChangeResourceRecordSetsRecordTypes"           = ["TXT"]
+              "route53:ChangeResourceRecordSetsNormalizedRecordNames" = ["_acme-challenge.${local.hostname}"]
+            }
+          }
+        },
+      ]
     })
   }
 

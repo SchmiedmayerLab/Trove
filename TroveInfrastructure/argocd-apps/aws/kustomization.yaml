@@ -2,20 +2,32 @@
 # SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 # SPDX-License-Identifier: MIT
 
+# The committed site values are placeholders: the root Application adds the
+# site values as patches (terraform/aws-cluster/site-patches.yaml.tftpl), and
+# root-app.yaml and project.yaml are created by OpenTofu, not by this overlay.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../base
+  - calico.yaml
+  - aws-load-balancer-controller.yaml
+  - default-project.yaml
 patches:
   - target:
       kind: Application
-      name: (bootstrap|cert-manager)
+      name: bootstrap
     patch: |
       apiVersion: argoproj.io/v1alpha1
       kind: Application
       metadata:
         name: unused
       $patch: delete
+  - target:
+      kind: Application
+    patch: |
+      - op: replace
+        path: /spec/project
+        value: trove
   - target:
       kind: Application
       name: traefik
@@ -47,6 +59,23 @@ patches:
                   eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/trove-secret-reader
               rbac:
                 serviceAccountTokenCreate: false
+  - patch: |
+      apiVersion: argoproj.io/v1alpha1
+      kind: Application
+      metadata:
+        name: cert-manager
+        namespace: argocd
+      spec:
+        source:
+          helm:
+            valuesObject:
+              serviceAccount:
+                name: cert-manager
+                annotations:
+                  eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/trove-cert-manager
+              # The controller reads the web identity token as this group.
+              securityContext:
+                fsGroup: 1001
   - target:
       kind: Application
       name: infrastructure
@@ -61,6 +90,14 @@ patches:
       - op: replace
         path: /spec/source/path
         value: TroveInfrastructure/apps/aws
+      - op: add
+        path: /spec/source/kustomize
+        value:
+          images:
+            - ghcr.io/schmiedmayerlab/trove-server@sha256:0000000000000000000000000000000000000000000000000000000000000000
+            - ghcr.io/schmiedmayerlab/trove-web@sha256:0000000000000000000000000000000000000000000000000000000000000000
+            - ghcr.io/schmiedmayerlab/trove-fhir-validator@sha256:0000000000000000000000000000000000000000000000000000000000000000
+            - ghcr.io/schmiedmayerlab/trove-authoring-worker@sha256:0000000000000000000000000000000000000000000000000000000000000000
   - target:
       kind: Application
       labelSelector: troveplatform.org/revision-source=single
@@ -71,3 +108,81 @@ patches:
       - op: replace
         path: /spec/source/repoURL
         value: https://github.com/SchmiedmayerLab/Trove.git
+# A deployment sets the root's revision and these annotations in the root's
+# kustomize.commonAnnotations, which replace the placeholders below. The
+# replacements copy them into each source that reads this repository and into
+# the image digests of the apps.
+commonAnnotations:
+  troveplatform.org/revision: DEPLOYMENT_REVISION
+  troveplatform.org/server-digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  troveplatform.org/web-digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  troveplatform.org/fhir-validator-digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  troveplatform.org/document-extractor-digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+replacements:
+  - source:
+      kind: Application
+      name: apps
+      fieldPath: metadata.annotations.[troveplatform.org/revision]
+    targets:
+      - select:
+          kind: Application
+          labelSelector: troveplatform.org/revision-source=single
+        fieldPaths:
+          - spec.source.targetRevision
+      - select:
+          kind: Application
+          name: traefik
+        fieldPaths:
+          - spec.sources.1.targetRevision
+  - source:
+      kind: Application
+      name: apps
+      fieldPath: metadata.annotations.[troveplatform.org/server-digest]
+    targets:
+      - select:
+          kind: Application
+          name: apps
+        fieldPaths:
+          - spec.source.kustomize.images.0
+        options:
+          delimiter: "@"
+          index: 1
+  - source:
+      kind: Application
+      name: apps
+      fieldPath: metadata.annotations.[troveplatform.org/web-digest]
+    targets:
+      - select:
+          kind: Application
+          name: apps
+        fieldPaths:
+          - spec.source.kustomize.images.1
+        options:
+          delimiter: "@"
+          index: 1
+  - source:
+      kind: Application
+      name: apps
+      fieldPath: metadata.annotations.[troveplatform.org/fhir-validator-digest]
+    targets:
+      - select:
+          kind: Application
+          name: apps
+        fieldPaths:
+          - spec.source.kustomize.images.2
+        options:
+          delimiter: "@"
+          index: 1
+  - source:
+      kind: Application
+      name: apps
+      fieldPath: metadata.annotations.[troveplatform.org/document-extractor-digest]
+    targets:
+      - select:
+          kind: Application
+          name: apps
+        fieldPaths:
+          - spec.source.kustomize.images.3
+        options:
+          delimiter: "@"
+          index: 1

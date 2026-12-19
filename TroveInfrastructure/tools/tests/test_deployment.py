@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import urllib.parse
 
 import yaml
 
@@ -50,6 +51,79 @@ def undigested_images(value):
         else:
             found.extend(undigested_images(item))
     return found
+
+
+def copy_tree(directory):
+    copy = Path(directory) / "TroveInfrastructure"
+    shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".terraform", "*.tfstate*"))
+    return copy
+
+
+def render_source(tree, source):
+    """Render an Application source in a copied tree the way Argo CD's kustomize support does.
+
+    Argo CD runs `kustomize edit add annotation` for commonAnnotations, which fails on a
+    key the kustomization already has unless forceCommonAnnotations adds `--force`,
+    `kustomize edit set image` for images, and appends patches.
+    """
+    path = tree / Path(source["path"]).relative_to("TroveInfrastructure")
+    options = source.get("kustomize", {})
+    kustomization = yaml.safe_load((path / "kustomization.yaml").read_text())
+    if "commonAnnotations" in options:
+        existing = kustomization.setdefault("commonAnnotations", {})
+        if set(existing) & set(options["commonAnnotations"]) and not options.get("forceCommonAnnotations"):
+            raise ValueError("annotation already in kustomization file; Argo CD needs forceCommonAnnotations")
+        existing.update(options["commonAnnotations"])
+    for image in options.get("images", []):
+        name, digest = image.split("@")
+        entries = [entry for entry in kustomization.get("images", []) if entry["name"] != name]
+        kustomization["images"] = entries + [{"name": name, "digest": digest}]
+    kustomization["patches"] = kustomization.get("patches", []) + options.get("patches", [])
+    (path / "kustomization.yaml").write_text(yaml.safe_dump(kustomization))
+    return render(path)
+
+# Test site values in the form terraform/aws-cluster/site.tf passes them to the template.
+SITE_VALUES = {
+    "overlay": "aws-dev",
+    "hostname": "test.trove.example.net",
+    "region": "eu-central-1",
+    "cluster_name": "trove-test",
+    "vpc_id": "vpc-0a1b2c3d4e5f60718",
+    "hosted_zone_id": "Z0123456789EXAMPLE",
+    "server_role_arn": "arn:aws:iam::111122223333:role/trove-test-server",
+    "secret_reader_role_arn": "arn:aws:iam::111122223333:role/trove-test-secret-reader",
+    "cert_manager_role_arn": "arn:aws:iam::111122223333:role/trove-test-cert-manager",
+    "load_balancer_controller_role_arn": "arn:aws:iam::111122223333:role/trove-test-load-balancer-controller",
+    "artifact_bucket": "trove-test-artifacts-20260101",
+    "load_balancer_subnets": "subnet-0aaaaaaaaaaaaaaaa,subnet-0bbbbbbbbbbbbbbbb",
+    "load_balancer_allocations": "eipalloc-0aaaaaaaaaaaaaaaa,eipalloc-0bbbbbbbbbbbbbbbb",
+    "default_tags": json.dumps({"Environment": "test", "Project": "Trove"}),
+    "api_peers": json.dumps([{"ipBlock": {"cidr": f"{address}/32"}} for address in ("172.20.0.1", "10.20.32.10")]),
+    "load_balancer_peers": json.dumps([{"ipBlock": {"cidr": f"{address}/32"}} for address in ("16.0.0.10", "16.0.0.11")]),
+    "storage_endpoint_peers": json.dumps([{"ipBlock": {"cidr": f"10.20.32.{host}/32"}} for host in (20, 21, 22, 23)]),
+}
+# Committed placeholders of the AWS overlays; none may survive the site values and a deployment.
+PLACEHOLDERS = ("trove.example.org", "000000000000", "-REPLACE", "REPLACE_", "replace-me", "us-west-2", "192.0.2.", "198.51.100.",
+                "203.0.113.", "DEPLOYMENT_REVISION", "sha256:" + "0" * 64, "console.troveplatform.org", "34.182.76.103")
+SITE_TEMPLATE = ROOT / "terraform/aws-cluster/site-patches.yaml.tftpl"
+
+
+def site_patches(values):
+    """Render the site patch template like OpenTofu's templatefile with plain string values."""
+    template = SITE_TEMPLATE.read_text()
+    if "%{" in template:
+        raise AssertionError("The template uses only plain interpolations")
+    return yaml.safe_load(re.sub(r"\$\{([a-z_]+)\}", lambda match: values[match.group(1)], template))
+
+
+def merged(base, override):
+    if not isinstance(base, dict) or not isinstance(override, dict):
+        return override
+    return {**base, **{key: merged(base.get(key), value) for key, value in override.items()}}
+
+
+def applications_of(documents):
+    return [document for document in documents if document["kind"] == "Application"]
 
 
 def secrets(container):
@@ -378,7 +452,7 @@ class DeploymentContractTests(unittest.TestCase):
 
     def test_aws_gitops_uses_the_deployment_revision_for_all_trove_sources(self):
         root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())["spec"]["source"]
-        applications = self.rendered["argocd-apps", "aws"]
+        applications = applications_of(self.rendered["argocd-apps", "aws"])
         for name, layer in (("infrastructure", "infrastructure"), ("apps", "apps")):
             source = named(applications, "Application", name)["spec"]["source"]
             self.assertEqual(source["path"], f"TroveInfrastructure/{layer}/aws")
@@ -391,6 +465,316 @@ class DeploymentContractTests(unittest.TestCase):
             "$values/TroveInfrastructure/argocd-apps/prod/traefik-values.yaml",
             "$values/TroveInfrastructure/argocd-apps/aws/traefik-values.yaml",
         ])
+
+    def test_aws_installs_the_cluster_components_the_overlays_need(self):
+        applications = applications_of(self.rendered["argocd-apps", "aws"])
+        infrastructure = self.rendered["infrastructure", "aws"]
+        self.assertNotIn("bootstrap", [item["metadata"]["name"] for item in applications])
+        for application in applications:
+            with self.subTest(application=application["metadata"]["name"]):
+                for source in application["spec"].get("sources", [application["spec"].get("source")]):
+                    if "chart" in source:
+                        self.assertRegex(source["targetRevision"], r"^v?\d+\.\d+\.\d+$")
+
+        calico = named(applications, "Application", "calico")["spec"]["source"]
+        self.assertEqual(calico["chart"], "tigera-operator")
+        values = calico["helm"]["valuesObject"]
+        self.assertRegex(values["tigeraOperator"]["version"], r"^v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$")
+        self.assertEqual(values["installation"], {"kubernetesProvider": "EKS", "cni": {"type": "AmazonVPC"},
+                                                  "calicoNetwork": {"bgp": "Disabled"}})
+        argocd = yaml.safe_load((ROOT / "bootstrap/helm-values/aws.yaml").read_text())
+        self.assertIn("resource.customizations.health.operator.tigera.io_Installation", argocd["configs"]["cm"])
+
+        controller = named(applications, "Application", "aws-load-balancer-controller")
+        values = controller["spec"]["source"]["helm"]["valuesObject"]
+        version = controller["spec"]["source"]["targetRevision"]
+        self.assertRegex(values["image"]["tag"], rf"^v{re.escape(version)}@sha256:[0-9a-f]{{64}}$")
+        for integration in ("enableShield", "enableWaf", "enableWafv2", "enableServiceMutatorWebhook"):
+            self.assertIs(values[integration], False)
+        self.assertEqual(values["serviceAccount"]["name"], "aws-load-balancer-controller")
+        self.assertEqual(controller["spec"]["destination"]["namespace"], "kube-system")
+        self.assertEqual(set(values["defaultTags"]), {"Project", "Environment"})
+        self.assertTrue(values["enableCertManager"])
+        waves = {item["metadata"]["name"]: int(item["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"])
+                 for item in applications}
+        self.assertGreater(waves["aws-load-balancer-controller"], waves["cert-manager"])
+        self.assertLess(waves["calico"], waves["infrastructure"])
+
+        manager = named(applications, "Application", "cert-manager")
+        values = manager["spec"]["source"]["helm"]["valuesObject"]
+        self.assertEqual(values["serviceAccount"]["name"], "cert-manager")
+        self.assertIn("eks.amazonaws.com/role-arn", values["serviceAccount"]["annotations"])
+
+        storage = named(infrastructure, "StorageClass", "trove-ebs")
+        self.assertEqual(storage["provisioner"], "ebs.csi.aws.com")
+        self.assertEqual(storage["parameters"], {"type": "gp3", "encrypted": "true"})
+        self.assertEqual(storage["volumeBindingMode"], "WaitForFirstConsumer")
+        self.assertEqual(storage["reclaimPolicy"], "Retain")
+
+        issuer = named(infrastructure, "ClusterIssuer", "letsencrypt-prod")["spec"]["acme"]
+        self.assertEqual(issuer["server"], "https://acme-v02.api.letsencrypt.org/directory")
+        solver, = issuer["solvers"]
+        self.assertEqual(set(solver), {"dns01"})
+        store = named(infrastructure, "ClusterSecretStore", "secret-store")["spec"]["provider"]["aws"]
+        self.assertEqual(solver["dns01"]["route53"]["region"], store["region"])
+        certificate = named(infrastructure, "Certificate", "trove-main-tls-cert")["spec"]
+        host = named(infrastructure, "ServersTransport", "platform-https")["spec"]["serverName"]
+        self.assertEqual(certificate["dnsNames"], [host])
+        self.assertEqual(certificate["issuerRef"], {"name": "letsencrypt-prod", "kind": "ClusterIssuer"})
+        # Every consumer of the TLS Secret reads the issued certificate.
+        consumers = [route["spec"]["tls"]["secretName"] for route in infrastructure
+                     if route["kind"] == "IngressRoute" and "tls" in route["spec"]]
+        for document in infrastructure + self.rendered["apps", "aws"]:
+            if document["kind"] == "Deployment":
+                consumers += [volume["secret"]["secretName"] for volume in document["spec"]["template"]["spec"]
+                              .get("volumes", []) if volume.get("secret", {}).get("secretName", "").endswith("-tls-secret")]
+        self.assertEqual(len(consumers), 5)
+        self.assertEqual(set(consumers), {certificate["secretName"]})
+
+    def test_every_extension_database_runs_the_server_the_extension_image_was_built_for(self):
+        # The pinned TimescaleDB extension image loads only into PostgreSQL 18.7.
+        for environment in ("prod", "aws", "aws-dev"):
+            with self.subTest(environment=environment):
+                documents = render(ROOT / "infrastructure" / environment)
+                trove, keycloak = (named(documents, "Cluster", name)["spec"] for name in ("trove-db", "keycloak-db"))
+                self.assertEqual(trove["imageName"], keycloak["imageName"])
+                self.assertRegex(trove["imageName"],
+                                 r"^ghcr\.io/cloudnative-pg/postgresql:18\.7-minimal-trixie@sha256:[0-9a-f]{64}$")
+                extension, = trove["postgresql"]["extensions"]
+                self.assertRegex(extension["image"]["reference"],
+                                 r"^ghcr\.io/cloudnative-pg/timescaledb-oss:2\.32\.0-18-trixie@sha256:[0-9a-f]{64}$")
+
+    def test_aws_development_overlays_change_only_sizing(self):
+        def sizing(documents):
+            sizes, others = [], []
+            for document in documents:
+                document = json.loads(json.dumps(document))
+                key = (document["kind"], document["metadata"]["name"])
+                if document["kind"] == "PodDisruptionBudget":
+                    sizes.append((key, "budget", document["spec"]))
+                    continue
+                if document["kind"] == "Cluster":
+                    sizes.append((key, "storage", document["spec"]["storage"].pop("size")))
+                    sizes.append((key, "resources", document["spec"].pop("resources", {}).get("requests", {})))
+                if document["kind"] == "Deployment":
+                    sizes.append((key, "replicas", document["spec"].pop("replicas", 1)))
+                    for container in document["spec"]["template"]["spec"]["containers"]:
+                        sizes.append((key, container["name"], container.get("resources", {}).pop("requests", {})))
+                others.append(document)
+            return sizes, others
+
+        def quantity(value):
+            value = str(value)
+            for suffix, factor in (("m", 0.001), ("Mi", 2 ** 20), ("Gi", 2 ** 30)):
+                if value.endswith(suffix):
+                    return float(value[:-len(suffix)]) * factor
+            return float(value)
+
+        requests = {"cpu": 0.0, "memory": 0.0}
+        for layer in ("apps", "infrastructure"):
+            with self.subTest(layer=layer):
+                production, development = render(ROOT / layer / "aws"), render(ROOT / layer / "aws-dev")
+                production_sizes, production_rest = sizing(production)
+                development_sizes, development_rest = sizing(development)
+                self.assertEqual(development_rest, production_rest)
+                self.assertNotEqual(development_sizes, production_sizes)
+                self.assertFalse(any(kind == "PodDisruptionBudget" for (kind, _), *_ in development_sizes))
+                for document in development:
+                    if document["kind"] == "Cluster":
+                        self.assertEqual(document["spec"]["instances"], 1)
+                        for resource, value in document["spec"]["resources"]["requests"].items():
+                            requests[resource] += quantity(value)
+                    if document["kind"] == "Deployment":
+                        replicas = document["spec"].get("replicas", 1)
+                        self.assertEqual(replicas, 1)
+                        for container in document["spec"]["template"]["spec"]["containers"]:
+                            for resource, value in container.get("resources", {}).get("requests", {}).items():
+                                requests[resource] += replicas * quantity(value)
+        # AWS.md states the sum with the controllers and add-ons on two t3.large nodes.
+        self.assertLessEqual(requests["cpu"], 0.6)
+        self.assertLessEqual(requests["memory"], 1.7 * 2 ** 30)
+
+    def test_aws_revision_and_digests_reach_every_source_of_this_repository(self):
+        root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())["spec"]["source"]
+
+        def deploy(revision, digit):
+            annotations = {"troveplatform.org/revision": revision}
+            annotations.update({f"troveplatform.org/{name}-digest": f"sha256:{digit * 64}"
+                                for name in ("server", "web", "fhir-validator", "document-extractor")})
+            with tempfile.TemporaryDirectory() as directory:
+                return render_source(copy_tree(directory), {**root, "kustomize": {
+                    "commonAnnotations": annotations, "forceCommonAnnotations": True}})
+
+        first, second = deploy("1" * 40, "a"), deploy("2" * 40, "b")
+        # Without --force, kustomize refuses keys that the overlay already holds.
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(ValueError):
+            render_source(copy_tree(directory), {**root, "kustomize": {
+                "commonAnnotations": {"troveplatform.org/revision": "1" * 40}}})
+        self.assertEqual([item["metadata"]["name"] for item in first], [item["metadata"]["name"] for item in second])
+        for before, after in zip(first, second):
+            name = before["metadata"]["name"]
+            with self.subTest(application=name):
+                spec = after["spec"]
+                if before["metadata"].get("labels", {}).get("troveplatform.org/revision-source") == "single":
+                    self.assertEqual(before["spec"]["source"]["targetRevision"], "1" * 40)
+                    self.assertEqual(spec["source"]["targetRevision"], "2" * 40)
+                    self.assertEqual(spec["source"]["repoURL"], root["repoURL"])
+                    spec["source"]["targetRevision"] = "1" * 40
+                if name == "traefik":
+                    self.assertEqual(spec["sources"][1]["targetRevision"], "2" * 40)
+                    self.assertEqual(spec["sources"][1]["repoURL"], root["repoURL"])
+                    spec["sources"][1]["targetRevision"] = "1" * 40
+                if name == "apps":
+                    images = spec["source"]["kustomize"]["images"]
+                    self.assertEqual([image.split("@")[1] for image in images], [f"sha256:{'b' * 64}"] * 4)
+                    spec["source"]["kustomize"]["images"] = [image.replace("b" * 64, "a" * 64) for image in images]
+                    self.assertEqual([image.split("@")[0] for image in images], [
+                        "ghcr.io/schmiedmayerlab/trove-server", "ghcr.io/schmiedmayerlab/trove-web",
+                        "ghcr.io/schmiedmayerlab/trove-fhir-validator",
+                        "ghcr.io/schmiedmayerlab/trove-authoring-worker"])
+                after["metadata"]["annotations"] = before["metadata"]["annotations"]
+                # Only revisions and digests differ; chart versions stay as committed.
+                self.assertEqual(after, before)
+
+    def test_aws_site_values_and_a_deployment_leave_no_placeholder(self):
+        variables = set(re.findall(r"\$\{([a-z_]+)\}", SITE_TEMPLATE.read_text()))
+        site = (ROOT / "terraform/aws-cluster/site.tf").read_text()
+        supplied = set(re.findall(r"^    ([a-z_]+) += ", site[site.index("site_values = {"):], re.MULTILINE))
+        self.assertEqual(variables, set(SITE_VALUES))
+        self.assertEqual(supplied, set(SITE_VALUES))
+
+        revision = "0123456789abcdef0123456789abcdef01234567"
+        annotations = {"troveplatform.org/revision": revision}
+        annotations.update({f"troveplatform.org/{name}-digest": f"sha256:{'a' * 64}"
+                            for name in ("server", "web", "fhir-validator", "document-extractor")})
+        root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())
+        source = {**root["spec"]["source"], "targetRevision": revision,
+                  "kustomize": {"patches": site_patches(SITE_VALUES), "commonAnnotations": annotations,
+                                "forceCommonAnnotations": True}}
+        with tempfile.TemporaryDirectory() as directory:
+            tree = copy_tree(directory)
+            root_documents = render_source(tree, source)
+            applications = applications_of(root_documents)
+            children = {application["metadata"]["name"]: render_source(tree, application["spec"]["source"])
+                        for application in applications if "path" in application["spec"].get("source", {})}
+
+        self.assertEqual(set(children), {"infrastructure", "apps"})
+        traefik = named(applications, "Application", "traefik")["spec"]["sources"][0]["helm"]
+        values = {}
+        for path in traefik["valueFiles"]:
+            values = merged(values, yaml.safe_load((ROOT.parent / path.removeprefix("$values/")).read_text()))
+        values = merged(values, traefik["valuesObject"])
+        rendered = {"root": root_documents, "traefik values": values, **children}
+        for name, documents in rendered.items():
+            text = json.dumps(documents)
+            for placeholder in PLACEHOLDERS:
+                with self.subTest(rendered=name, placeholder=placeholder):
+                    self.assertNotIn(placeholder, text)
+
+        infrastructure, apps = children["infrastructure"], children["apps"]
+        for application in applications:
+            self.assertEqual(application["spec"]["project"], root["spec"]["project"])
+        self.assertEqual(named(applications, "Application", "infrastructure")["spec"]["source"]["path"],
+                         "TroveInfrastructure/infrastructure/aws-dev")
+        self.assertEqual(named(infrastructure, "Cluster", "trove-db")["spec"]["storage"]["size"], "10Gi")
+        self.assertEqual(named(apps, "Deployment", "trove-server")["spec"]["replicas"], 1)
+        host = SITE_VALUES["hostname"]
+        self.assertEqual(named(infrastructure, "Certificate", "trove-main-tls-cert")["spec"]["dnsNames"], [host])
+        self.assertEqual(named(infrastructure, "ClusterIssuer", "letsencrypt-prod")["spec"]["acme"]["solvers"][0],
+                         {"dns01": {"route53": {"region": "eu-central-1", "hostedZoneID": "Z0123456789EXAMPLE"}}})
+        self.assertEqual(named(apps, "ConfigMap", "trove-server-config")["data"]["KEYCLOAK_ISSUER"],
+                         f"https://{host}/auth/realms/trove")
+        server = named(apps, "Deployment", "trove-server")["spec"]["template"]["spec"]["containers"][0]
+        self.assertEqual(server["image"], f"ghcr.io/schmiedmayerlab/trove-server@sha256:{'a' * 64}")
+        peers = {name: named(infrastructure, "NetworkPolicy", name)["spec"]["egress"][index]["to"] for name, index in (
+            ("allow-cnpg-to-k8s-api", 0), ("allow-traefik-egress", 2), ("allow-server-to-keycloak-egress", 0),
+            ("allow-config-cli-to-keycloak-egress", 0), ("allow-server-to-aws-storage", 0))}
+        self.assertEqual(peers["allow-cnpg-to-k8s-api"], json.loads(SITE_VALUES["api_peers"]))
+        self.assertEqual(peers["allow-traefik-egress"], json.loads(SITE_VALUES["api_peers"]))
+        self.assertEqual(peers["allow-server-to-keycloak-egress"], json.loads(SITE_VALUES["load_balancer_peers"]))
+        self.assertEqual(peers["allow-config-cli-to-keycloak-egress"], json.loads(SITE_VALUES["load_balancer_peers"]))
+        self.assertEqual(peers["allow-server-to-aws-storage"], json.loads(SITE_VALUES["storage_endpoint_peers"]))
+        annotations = values["service"]["annotations"]
+        self.assertEqual(annotations["service.beta.kubernetes.io/aws-load-balancer-subnets"],
+                         SITE_VALUES["load_balancer_subnets"])
+        self.assertEqual(annotations["service.beta.kubernetes.io/aws-load-balancer-eip-allocations"],
+                         SITE_VALUES["load_balancer_allocations"])
+        controller = named(applications, "Application", "aws-load-balancer-controller")["spec"]["source"]["helm"]
+        self.assertEqual(controller["valuesObject"]["defaultTags"], {"Environment": "test", "Project": "Trove"})
+
+    def test_aws_project_admits_only_this_repository_and_the_platform_namespaces(self):
+        project = yaml.safe_load((ROOT / "argocd-apps/aws/project.yaml").read_text())["spec"]
+        root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())["spec"]
+        applications = applications_of(self.rendered["argocd-apps", "aws"])
+        sources = {source["repoURL"] for application in applications + [{"spec": root}]
+                   for source in application["spec"].get("sources", [application["spec"].get("source")])}
+        self.assertEqual(set(project["sourceRepos"]), sources)
+        self.assertEqual([url for url in sources if urllib.parse.urlsplit(url).hostname == "github.com"],
+                         ["https://github.com/SchmiedmayerLab/Trove.git"])
+        destinations = {(item["server"], item["namespace"]) for item in project["destinations"]}
+        used = {(application["spec"]["destination"]["server"], application["spec"]["destination"]["namespace"])
+                for application in applications + [{"spec": root}]}
+        # cert-manager keeps its leader election lease in kube-system.
+        self.assertEqual(destinations, used | {("https://kubernetes.default.svc", "kube-system")})
+        for layer in ("infrastructure", "apps"):
+            for document in self.rendered[layer, "aws"]:
+                namespace = document["metadata"].get("namespace")
+                if namespace:
+                    self.assertIn(("https://kubernetes.default.svc", namespace), destinations)
+        self.assertNotIn({"group": "*", "kind": "*"}, project["clusterResourceWhitelist"])
+        # The root empties the default project that Argo CD creates with everything allowed.
+        default = named(self.rendered["argocd-apps", "aws"], "AppProject", "default")
+        self.assertEqual(default["metadata"]["namespace"], "argocd")
+        self.assertEqual(default["spec"], {"sourceRepos": [], "destinations": [], "clusterResourceWhitelist": []})
+        self.assertEqual([item["kind"] for item in self.rendered["argocd-apps", "aws"] if item["kind"] != "Application"],
+                         ["AppProject"])
+
+    @unittest.skipUnless(os.environ.get("TROVE_TEST_CHART_RENDERS"),
+                         "set TROVE_TEST_CHART_RENDERS to the output of tools/render_charts.py argocd-apps/aws")
+    def test_aws_project_admits_every_chart_resource(self):
+        project = yaml.safe_load((ROOT / "argocd-apps/aws/project.yaml").read_text())["spec"]
+        allowed = {(item["group"], item["kind"]) for item in project["clusterResourceWhitelist"]}
+        destinations = {item["namespace"] for item in project["destinations"]}
+        renders = Path(os.environ["TROVE_TEST_CHART_RENDERS"])
+        documents = {}
+        for application in applications_of(self.rendered["argocd-apps", "aws"]):
+            if "path" not in application["spec"].get("source", {}):
+                path = renders / f"{application['metadata']['name']}.yaml"
+                documents[application["spec"]["destination"]["namespace"], path.stem] = [
+                    item for item in yaml.safe_load_all(path.read_text()) if item]
+        documents["trove", "overlays"] = self.rendered["infrastructure", "aws"] + self.rendered["apps", "aws"]
+        # Built-in cluster-scoped kinds, and the Installation, whose CRD the Calico operator creates.
+        cluster = {("", "Namespace"), ("rbac.authorization.k8s.io", "ClusterRole"),
+                   ("rbac.authorization.k8s.io", "ClusterRoleBinding"), ("storage.k8s.io", "StorageClass"),
+                   ("networking.k8s.io", "IngressClass"), ("apiextensions.k8s.io", "CustomResourceDefinition"),
+                   ("admissionregistration.k8s.io", "MutatingWebhookConfiguration"),
+                   ("admissionregistration.k8s.io", "ValidatingWebhookConfiguration"),
+                   ("scheduling.k8s.io", "PriorityClass"), ("apiregistration.k8s.io", "APIService"),
+                   ("operator.tigera.io", "Installation")}
+        for items in documents.values():
+            cluster |= {(item["spec"]["group"], item["spec"]["names"]["kind"]) for item in items
+                        if item["kind"] == "CustomResourceDefinition" and item["spec"]["scope"] == "Cluster"}
+        for (namespace, name), items in documents.items():
+            for item in items:
+                group = item["apiVersion"].rpartition("/")[0]
+                with self.subTest(application=name, kind=item["kind"], name=item["metadata"]["name"]):
+                    if (group, item["kind"]) in cluster:
+                        self.assertIn((group, item["kind"]), allowed)
+                    else:
+                        self.assertIn(item["metadata"].get("namespace", namespace), destinations)
+
+    @unittest.skipUnless(os.environ.get("TROVE_TEST_CHART_RENDERS"),
+                         "set TROVE_TEST_CHART_RENDERS to the output of tools/render_charts.py argocd-apps/aws")
+    def test_aws_argocd_bounds_each_sync_and_calico_runs_by_digest(self):
+        documents = [item for item in yaml.safe_load_all(
+            (Path(os.environ["TROVE_TEST_CHART_RENDERS"]) / "argocd.yaml").read_text()) if item]
+        # Every sync ends, children included, but leaves a first deployment hours for the certificate.
+        parameters = named(documents, "ConfigMap", "argocd-cmd-params-cm")["data"]
+        self.assertGreaterEqual(int(parameters["controller.sync.timeout.seconds"]), 4 * 3600)
+        operator = [item for item in yaml.safe_load_all(
+            (Path(os.environ["TROVE_TEST_CHART_RENDERS"]) / "calico.yaml").read_text()) if item]
+        image = named(operator, "Deployment", "tigera-operator")["spec"]["template"]["spec"]["containers"][0]["image"]
+        self.assertRegex(image, r"^quay\.io/tigera/operator:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$")
 
     def test_source_keyring_is_restricted_to_serving_and_never_seeded_in_production(self):
         for environment in ("dev", "prod"):
@@ -547,9 +931,9 @@ class DeploymentContractTests(unittest.TestCase):
         documents = self.rendered["infrastructure", "prod"]
         database = named(documents, "Cluster", "trove-db")["spec"]
         identity = named(documents, "Cluster", "keycloak-db")["spec"]
-        # TimescaleDB 2.32.0 supports PostgreSQL up to 18.6; the identity database has no extension.
-        self.assertRegex(database["imageName"], r"postgresql:18\.6-minimal-trixie@sha256:[a-f0-9]{64}$")
-        self.assertRegex(identity["imageName"], r"postgresql:18\.7-minimal-trixie@sha256:[a-f0-9]{64}$")
+        # The pinned extension image loads only into PostgreSQL 18.7; the identity database has no extension.
+        self.assertRegex(database["imageName"], r"postgresql:18\.7-minimal-trixie@sha256:[a-f0-9]{64}$")
+        self.assertEqual(identity["imageName"], database["imageName"])
         self.assertFalse(database["enableSuperuserAccess"])
         engine = database["postgresql"]
         self.assertEqual(engine["shared_preload_libraries"], ["timescaledb"])

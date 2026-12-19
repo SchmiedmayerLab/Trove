@@ -1,0 +1,64 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# Creates the Network Load Balancer for the Traefik Service. The cluster name,
+# region, VPC, role and default tags are site values.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: aws-load-balancer-controller
+  namespace: argocd
+  annotations:
+    # cert-manager issues the webhook certificate, so a render stays stable.
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  project: default
+  source:
+    repoURL: https://aws.github.io/eks-charts
+    chart: aws-load-balancer-controller
+    targetRevision: 3.7.1
+    helm:
+      valuesObject:
+        image:
+          tag: v3.7.1@sha256:3b1fefd03bd43924976913851073826f690c80c78d9a03f2ee4b605bb6c8bcc4
+        clusterName: trove-cluster-replace-me
+        region: us-west-2
+        vpcId: vpc-REPLACE
+        serviceAccount:
+          name: aws-load-balancer-controller
+          annotations:
+            eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/trove-load-balancer-controller
+        defaultTags:
+          Project: Trove
+          Environment: replace-me
+        # The account boundary denies these integrations.
+        enableShield: false
+        enableWaf: false
+        enableWafv2: false
+        enableCertManager: true
+        # Traefik sets its load balancer class itself; without this webhook a
+        # stopped controller cannot block Service creation.
+        enableServiceMutatorWebhook: false
+        createIngressClassResource: false
+        ingressClassParams:
+          create: false
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kube-system
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m
+    syncOptions:
+      - ServerSideApply=true

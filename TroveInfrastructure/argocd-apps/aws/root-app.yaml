@@ -2,13 +2,17 @@
 # SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 # SPDX-License-Identifier: MIT
 
+# Not part of the kustomization. OpenTofu (terraform/aws-cluster) creates this
+# Application with an initial revision and the site values as
+# kustomize.patches; a deployment then sets the revision and the
+# troveplatform.org annotations in kustomize.commonAnnotations.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
   name: root-aws
   namespace: argocd
 spec:
-  project: default
+  project: trove
   source:
     repoURL: https://github.com/SchmiedmayerLab/Trove.git
     path: TroveInfrastructure/argocd-apps/aws
@@ -16,3 +20,15 @@ spec:
   destination:
     server: https://kubernetes.default.svc
     namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m
+    syncOptions:
+      - ServerSideApply=true

@@ -6,16 +6,18 @@ SPDX-License-Identifier: MIT
 
 # OpenTofu Configurations
 
-Each directory provisions one cloud provider with that provider's resources directly.
+Each infrastructure configuration provisions one cloud provider with that provider's resources directly.
+`aws-cluster` installs Argo CD and the root Application on the cluster that `aws` creates and reads its outputs from the `aws` state.
 
 | Directory | Provider | Guide |
 | --- | --- | --- |
 | [`aws`](aws) | Amazon EKS | [AWS deployment](../AWS.md) |
+| [`aws-cluster`](aws-cluster) | Argo CD on Amazon EKS | [AWS deployment](../AWS.md#argo-cd-and-site-values) |
 | [`gke`](gke) | Google Kubernetes Engine | [Google Kubernetes Engine](../README.md#google-kubernetes-engine) |
 
 ## Shared Outputs
 
-Every configuration exposes these outputs, which the deployment steps read on either provider.
+Every infrastructure configuration exposes these outputs, which the deployment steps read on either provider.
 A configuration may add provider-specific outputs.
 
 | Output | Value |

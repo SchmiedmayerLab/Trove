@@ -8,6 +8,8 @@ resources:
   - ../prod
   - server-aws-egress.yaml
   - external-secrets-token.yaml
+  - storage-class.yaml
+  - certificate.yaml
 patches:
   - path: secret-store.yaml
   - path: network.yaml

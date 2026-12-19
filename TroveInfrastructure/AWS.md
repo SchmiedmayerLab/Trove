@@ -9,7 +9,15 @@ SPDX-License-Identifier: MIT
 Trove runs on an Amazon EKS cluster in a dedicated AWS account.
 The AWS overlays reuse the production Traefik routes, database and schema provisioning, Keycloak, and application TLS.
 The deployment uses a public TCP Network Load Balancer (NLB), Amazon EBS for the two databases, AWS Secrets Manager for bootstrap secrets, and Amazon S3 for artifacts.
-The [OpenTofu configuration](terraform/aws) creates the network, cluster, identities, bucket, secret containers and hostname record that the sections below describe.
+The [infrastructure configuration](terraform/aws) creates the network, cluster, identities, bucket, secret containers and hostname record that the sections below describe.
+The [cluster configuration](terraform/aws-cluster) installs Argo CD and the root Application, which installs everything else in the cluster.
+
+A deployment follows these steps:
+
+1. An account administrator prepares the account, as described under [Account Setup](#account-setup).
+2. The operator provisions the infrastructure and writes the secret values, as described under [Provisioning](#provisioning).
+3. The operator installs Argo CD with the site values, as described under [Argo CD and Site Values](#argo-cd-and-site-values).
+4. The operator sets the commit and image digests to deploy, as described under [Revision and Image Digests](#revision-and-image-digests), and Argo CD synchronizes the cluster.
 
 ## Account Setup
 
@@ -62,7 +70,7 @@ Two stages on actual spend run the function `trove-ENVIRONMENT-spend-limit` in t
 
 Neither stage deletes clusters, volumes, snapshots, buckets, secrets or hosted zones; data on the nodes themselves is lost.
 After stage 2, OpenTofu recreates the NAT gateways, endpoints and Elastic IPs with new addresses, and the AWS Load Balancer Controller recreates the load balancer once nodes run again.
-Update the DNS record and site values to the new addresses.
+Apply both OpenTofu configurations to update the DNS record and site values to the new addresses.
 When a stage is reached early in a month, the remaining resources keep billing until the month ends; remove the deployment in that case.
 
 Each run sends a report to the alert address once the address has confirmed its subscription.
@@ -199,15 +207,17 @@ The Session Manager plugin for the AWS CLI must be installed.
 
 ### Cluster Prerequisites
 
-The configuration creates the cluster with its node group, the managed add-ons for the Amazon VPC CNI, kube-proxy, CoreDNS and the EBS CSI driver, and the IAM roles below.
+The infrastructure configuration creates the cluster with its node group, the managed add-ons for the Amazon VPC CNI, kube-proxy, CoreDNS and the EBS CSI driver, and the IAM roles below.
 The VPC CNI runs with native network policy enforcement disabled and `ANNOTATE_POD_IP=true`.
 Volumes that the EBS CSI driver creates carry the deployment tags.
 
-Before the AWS overlays work, the cluster also needs:
+The cluster configuration installs only Argo CD, its project and the root Application.
+Every other component in the cluster is an Argo CD Application or a resource in the AWS overlays, so one commit defines it:
 
-- Calico in policy-only mode, with an `Installation` using `kubernetesProvider: EKS`, `cni.type: AmazonVPC` and BGP disabled. See [Cluster and Network](#cluster-and-network).
-- The `trove-ebs` StorageClass described under [Cluster and Network](#cluster-and-network).
-- The AWS Load Balancer Controller in `kube-system` with the service account `aws-load-balancer-controller`, the role from `load_balancer_controller_role_arn`, and the `region` and `vpc_id` outputs as settings, because pods cannot reach instance metadata. Its Shield, WAF and WAFv2 integrations must be disabled, because the account boundary denies them. Setting the deployment tags as its default tags tags the load balancer.
+- Calico in policy-only mode, from the [Tigera operator chart](argocd-apps/aws/calico.yaml), with an `Installation` using `kubernetesProvider: EKS`, `cni.type: AmazonVPC` and BGP disabled. Later sync waves start once the `Installation` reports ready. See [Cluster and Network](#cluster-and-network).
+- The [`trove-ebs` StorageClass](infrastructure/aws/storage-class.yaml) described under [Cluster and Network](#cluster-and-network).
+- The [AWS Load Balancer Controller](argocd-apps/aws/aws-load-balancer-controller.yaml) in `kube-system` with the service account `aws-load-balancer-controller`, the role from `load_balancer_controller_role_arn`, and the `region` and `vpc_id` outputs as settings, because pods cannot reach instance metadata. Its Shield, WAF and WAFv2 integrations are disabled, because the account boundary denies them. The deployment tags are its default tags, and cert-manager issues its webhook certificate.
+- cert-manager with the role from `cert_manager_role_arn`, which may change only the TXT record `_acme-challenge.HOSTNAME` in the hosted zone `hosted_zone_id`, the DNS-01 issuer and the [platform certificate](infrastructure/aws/certificate.yaml), as described under [Identity and Storage](#identity-and-storage).
 - External Secrets with the role from `secret_reader_identity`, as described under [Identity and Storage](#identity-and-storage).
 
 ## Cluster and Network
@@ -248,6 +258,7 @@ See [EKS service-account roles](https://docs.aws.amazon.com/eks/latest/userguide
 | --- | --- |
 | `system:serviceaccount:trove:trove-server` | `s3:ListBucket` (for HeadBucket) and `s3:GetBucketVersioning` on `arn:aws:s3:::BUCKET`. Grant `s3:PutObject`, `s3:GetObject` and `s3:DeleteObject` on `arn:aws:s3:::BUCKET/*`. |
 | `system:serviceaccount:external-secrets:external-secrets-sa` | `secretsmanager:GetSecretValue` on the exact AWS Secrets Manager secret ARNs for this deployment. A customer-managed Secrets Manager key also requires `kms:Decrypt` on that key. |
+| `system:serviceaccount:cert-manager:cert-manager` | `route53:ChangeResourceRecordSets` on the hosted zone, limited to the TXT record `_acme-challenge.HOSTNAME`, `route53:ListResourceRecordSets` on the hosted zone and `route53:GetChange`. |
 
 Create a dedicated, same-region, general-purpose S3 bucket with a dot-free name, Block Public Access and default encryption.
 SSE-S3 works with the permissions above.
@@ -276,36 +287,89 @@ The shared ExternalSecret definitions map them to Kubernetes Secrets.
 | `server-credentials` | JSON with `KEYCLOAK_CLIENT_SECRET`. |
 | `source-identity-keyring` | Complete keyring JSON. See [Source Identity Encryption Keys](README.md#source-identity-encryption-keys). |
 
-Create the `trove` namespace and provision its `trove-main-tls-secret` TLS Secret with the trusted certificate chain and key for the chosen hostname.
-Plan external issuance and renewal before starting sync.
+cert-manager issues the certificate for the hostname into the `trove-main-tls-secret` Secret, which Traefik, Keycloak, the server and the web pods mount, and renews it.
+It uses the Let's Encrypt production endpoint, because the server and the realm import verify the chain and hostname, which a staging certificate fails.
+Let's Encrypt issues at most five certificates for the same hostname in seven days, which limits how often a deployment can be rebuilt; see [Let's Encrypt rate limits](https://letsencrypt.org/docs/rate-limits/).
 See [Production Transport](README.md#production-transport) for the shared trust and renewal behavior.
 
-## Site Configuration
+## Argo CD and Site Values
 
-Set the site values in the AWS files before rendering or synchronizing.
+The [cluster configuration](terraform/aws-cluster) installs Argo CD with the chart version pinned in [the bootstrap script](tools/setup.py), the [shared](bootstrap/helm-values/base.yaml) and [AWS](bootstrap/helm-values/aws.yaml) values, the [`trove` project](argocd-apps/aws/project.yaml) and the [`root-aws` Application](argocd-apps/aws/root-app.yaml) with automated sync.
+The project admits this repository and the pinned chart repositories as sources, the platform's namespaces as destinations and the cluster-scoped kinds the charts and overlays install; the root and every child Application belong to it.
+The root also empties the `default` project, which Argo CD creates with every source and destination allowed, so an Application outside the `trove` project cannot synchronize.
+The projects guard against mistakes; they do not confine the manifests of the deployed commit, which can change Argo CD's own configuration in the `argocd` namespace, and the publication approval of a candidate controls what is deployed.
+An Application is healthy only after its children are synchronized and healthy, so the root becomes healthy only once secrets, certificate and images exist.
+The AWS health check for the CloudNativePG `Database` waits for the database extension before the schema Job runs.
 
-| File | Values | OpenTofu outputs |
-| --- | --- | --- |
-| [Application overlay](apps/aws/kustomization.yaml) | Site hostname in the server and web URLs and `TROVE_STUDY_CANONICAL_BASE`, published server and web image digests, server IRSA role ARN, bucket name and bucket region. | `hostname`, `server_role_arn`, `artifact_bucket`, `region` |
-| [Infrastructure overlay](infrastructure/aws/kustomization.yaml) | Same site hostname in the route matches, Traefik backend identity, and Keycloak and realm import URLs. | `hostname` |
-| [Secret store patch](infrastructure/aws/secret-store.yaml) | Secrets Manager region. | `region` |
-| [AWS External Secrets Helm values](argocd-apps/aws/kustomization.yaml) | Reader IRSA role ARN in the controller's ServiceAccount annotation. | `secret_reader_identity` |
-| [Network policy patches](infrastructure/aws/network.yaml) | Kubernetes Service IP and reachable private EKS API IPs on both control-plane allowlists. Set both identity-client allowlists to the NLB's Elastic IPs. | `kubernetes_service_ip`, `kubernetes_api_private_ips`, `load_balancer_addresses` |
-| [S3 and STS network policy](infrastructure/aws/server-aws-egress.yaml) | Private IPs returned by DNS for the regional S3 and STS interface endpoints. Keep the policy limited to the serving pods and TCP 443. | `storage_endpoint_ips` |
-| [Traefik values](argocd-apps/aws/traefik-values.yaml) | Public subnet IDs and matching Elastic IP allocation IDs in the same order. | `load_balancer_subnet_ids`, `load_balancer_allocation_ids` |
-| [Root Application](argocd-apps/aws/root-app.yaml) and [child overlay](argocd-apps/aws/kustomization.yaml) | Replace every `DEPLOYMENT_REVISION` with the same protected release tag for the site configuration. For a deployment fork containing these manifests, use its repository URL in the root and both child source patches. | |
+The committed AWS overlays hold placeholders for every account-specific value.
+The cluster configuration reads the values from the outputs of the infrastructure configuration's state and writes them into the root's `spec.source.kustomize.patches`, rendered from [`site-patches.yaml.tftpl`](terraform/aws-cluster/site-patches.yaml.tftpl): hostname, region, hosted zone, VPC, cluster name, role ARNs, bucket, subnets and Elastic IP allocations, the NetworkPolicy addresses and the overlay paths.
+The variable `overlay` selects `aws-dev`, the development sizing, or `aws`.
 
-EKS can replace its private API interfaces, for example during a version update.
-Run `tofu apply -refresh-only` afterwards and update the allowlists when `kubernetes_api_private_ips` changes.
+From `TroveInfrastructure/terraform/aws-cluster`, with credentials of the provisioning role, after the [provisioning](#provisioning) steps:
 
-From `TroveInfrastructure`, run `make validate` for local Kustomize renders.
-Render Traefik with the pinned chart from the [base Application](argocd-apps/base/traefik.yaml) using the production values followed by the AWS values.
+1. Copy `backend.hcl.example` to `backend.hcl` and `terraform.tfvars.example` to `terraform.tfvars`, and set the state bucket, the region and the commit that the root starts from. Git ignores both files. In the production API setting, start the port forward and set `kubernetes_api_url`.
+2. Run `tofu init -backend-config=backend.hcl`.
+3. Run `tofu apply -target=helm_release.argocd` once to install Argo CD, whose resource definitions the project and root need at planning time.
+4. Run `tofu plan -out=cluster.tfplan`, review the plan, and run `tofu apply cluster.tfplan`.
 
-Install Argo CD in the `argocd` namespace with the chart version pinned in [the bootstrap script](tools/setup.py), the [shared bootstrap values](bootstrap/helm-values/base.yaml) and then the [AWS bootstrap values](bootstrap/helm-values/aws.yaml).
-Give Argo CD read access to the deployment revision and Helm chart repositories.
-On the explicit EKS context, apply the configured [root Application](argocd-apps/aws/root-app.yaml) and sync `root-aws`.
-The AWS bootstrap health check waits for CloudNativePG to apply the database extension before the schema Job runs.
-Access Argo CD through your cluster's management interface at `/argo`.
+After the first apply, the children stay at the placeholder revision `DEPLOYMENT_REVISION` and do not synchronize until the operator command under [Revision and Image Digests](#revision-and-image-digests) has run; this state is expected and is no failure.
+
+`make validate` renders the overlays locally, and `python3 tools/render_charts.py argocd-apps/aws DIRECTORY` renders their charts the way Argo CD does.
+The [deployment tests](tools/tests/test_deployment.py) render the root with test site values and annotations and then each child, and fail on any remaining placeholder.
+
+Apply again after the infrastructure outputs change, for example when EKS replaces its private API interfaces during a version update or a spend limit stage has released the load balancer addresses: run `tofu apply -refresh-only` in `terraform/aws` and then plan and apply here.
+The apply changes only the site values.
+
+## Revision and Image Digests
+
+The root's `spec.source.targetRevision` and five annotations in its `spec.source.kustomize.commonAnnotations` select what runs: `troveplatform.org/revision` with the commit, and `troveplatform.org/server-digest`, `troveplatform.org/web-digest`, `troveplatform.org/fhir-validator-digest` and `troveplatform.org/document-extractor-digest` with the image digests.
+Committed replacements in the [AWS Argo CD overlay](argocd-apps/aws/kustomization.yaml) copy them into every child that reads this repository, the Traefik values source and the image digests of the `apps` Application; chart versions stay as committed.
+
+A deployment writes only these fields and OpenTofu never writes them.
+The cluster configuration sets the revision only when it creates the root and treats both fields as computed afterwards, so a plan reads them from the cluster and reports no change after a deployment.
+An apply sends their current values back unchanged; if a deployment changes them between plan and apply, the apply fails with a field conflict and is planned again.
+
+The first deployment of an instance and a return to an earlier commit are operator steps with the provisioning role.
+From `TroveInfrastructure/aws/account`, with the kubeconfig from the `credentials_command` output and the `candidate.json` from the `Trove-Published-Candidate` artifact of a published candidate:
+
+```bash
+./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/set_aws_revision.py --candidate candidate.json
+```
+
+Before the first deployment, confirm that the parent zone delegates the hosted zone: `dig +short NS ZONE` must print the name servers that `setup-account.sh` printed.
+Without the delegation, Let's Encrypt cannot validate the DNS-01 challenge, so the certificate, the `infrastructure` and `apps` Applications and the root stay progressing, and the hostname does not resolve.
+
+The command reads the commit and the four index digests from the publication evidence, checks the image repositories, patches only these fields of `root-aws` and prints the previous and new revision.
+An automated sync keeps the source it started with, revision and annotations included, so the command then ends a running operation of the root whose source differs from the patched one, as `argocd app terminate-op` does, and waits until an operation with the patched source has started; it fails if none starts within `--wait-seconds`.
+The Argo CD values end any sync after six hours, which leaves a first deployment time for the zone delegation and the certificate and keeps a child whose resources stay unhealthy from holding an old revision indefinitely.
+Argo CD does not retry a failed sync of the same commit and digests, for example one that ran out of time or retries: fix the cause and run the command again with the same candidate; it starts a new sync and succeeds once a sync of the patched source runs or has succeeded.
+A child Application that reads this repository keeps an older commit while its own sync waits on a resource that stays unhealthy, for example a broken database that the new commit repairs.
+After the root's sync has started, the command waits until the root has given each such child the new commit, ends a child's running sync of an older commit and prints what it did per child; Argo CD then syncs the child at the new commit.
+The deployment function may only read and patch `root-aws`, so an automatic deployment relies on the six-hour limit for such a child, and this command repairs a stuck child sooner.
+Start a new sync of a child whose sync of the current commit failed from the Argo CD interface or with `argocd app sync NAME`.
+`--revision` with `--server-digest`, `--web-digest`, `--fhir-validator-digest` and `--document-extractor-digest` replaces `--candidate`.
+Argo CD then synchronizes the root and its children; follow it with `kubectl get applications -n argocd`.
+Access Argo CD through a port forward to the `argocd-server` Service in the `argocd` namespace at `/argo`.
+
+## Development Sizing
+
+The `aws-dev` overlays, [`apps/aws-dev`](apps/aws-dev/kustomization.yaml) and [`infrastructure/aws-dev`](infrastructure/aws-dev/kustomization.yaml), change only sizing: one server and one web replica without disruption budgets, 10 GiB database volumes, and requests of 100m CPU and 256 MiB for the server and each database and 250m CPU and 768 MiB for Keycloak.
+`apps/dev` and `infrastructure/dev` are the local kind overlays.
+
+The two `t3.large` nodes provide about 3.8 CPUs and 14 GiB of allocatable memory.
+The declared requests add up to about 1.4 CPUs and 3 GiB:
+
+| Pods | CPU | Memory |
+| --- | ---: | ---: |
+| Server, web and Keycloak in the `aws-dev` overlays | 400m | 1,152 MiB |
+| The two database instances | 200m | 512 MiB |
+| Schema Job while it runs | 100m | 256 MiB |
+| AWS Load Balancer Controller, two replicas | 100m | 256 MiB |
+| EKS add-ons: VPC CNI, kube-proxy, CoreDNS and EBS CSI driver | about 630m | about 860 MiB |
+
+Argo CD, Calico, cert-manager, External Secrets, the CloudNativePG operator and Traefik declare no requests.
+A drain does not fit on one node: a `t3.large` node holds at most 35 pods with the VPC CNI, fewer than the platform runs, and the database volumes are bound to the availability zone of their node.
+With one node in each of the two zones, a node drain or replacement stops the pods that do not fit and the databases on that node until it returns.
 
 ## Deployment Verification
 
@@ -333,6 +397,8 @@ Backups, high availability and egress for additional integrations require site c
 Local renders establish configuration shape.
 EKS reconciliation, TLS, workload identity and data operations require verification on the target cluster.
 
+If an Application's health looks stale, for example Progressing while every resource it names is ready, refresh it with `kubectl annotate application -n argocd NAME argocd.argoproj.io/refresh=normal`.
+
 ## Cost Estimate
 
 Estimated cost of the development sizing in `us-west-2`, from the on-demand list prices on the AWS pricing pages for [EKS](https://aws.amazon.com/eks/pricing/), [EC2](https://aws.amazon.com/ec2/pricing/on-demand/), [EBS](https://aws.amazon.com/ebs/pricing/), [VPC, NAT gateway and public IPv4 addresses](https://aws.amazon.com/vpc/pricing/), [PrivateLink](https://aws.amazon.com/privatelink/pricing/), [Elastic Load Balancing](https://aws.amazon.com/elasticloadbalancing/pricing/), [Secrets Manager](https://aws.amazon.com/secrets-manager/pricing/), [CloudWatch](https://aws.amazon.com/cloudwatch/pricing/) and [Route 53](https://aws.amazon.com/route53/pricing/).
@@ -343,13 +409,13 @@ Confirm the prices on those pages before relying on the figures.
 | --- | --- | --- | ---: | ---: |
 | EKS | One cluster, standard support | 0.10 per hour | 2.40 | 73.00 |
 | EC2 | Two `t3.large` on-demand nodes | 0.0832 per hour each | 3.99 | 121.47 |
-| EBS | Two 20 GiB node volumes and two 50 GiB database volumes, gp3 | 0.08 per GiB-month | 0.37 | 11.20 |
+| EBS | Two 20 GiB node volumes and two 10 GiB database volumes, gp3 | 0.08 per GiB-month | 0.16 | 4.80 |
 | NAT gateway | One gateway | 0.045 per hour | 1.08 | 32.85 |
 | Interface endpoints | S3, STS and Secrets Manager in two zones | 0.01 per hour per zone | 1.44 | 43.80 |
 | Network Load Balancer | One load balancer, at most one capacity unit | 0.0225 per hour and 0.006 per capacity unit hour | 0.68 | 20.81 |
 | Public IPv4 addresses | NAT gateway and two load balancer addresses | 0.005 per hour each | 0.36 | 10.95 |
 | Secrets Manager | Six secrets | 0.40 per secret-month | 0.08 | 2.40 |
-| Total | | | 10.40 | 316.48 |
+| Total | | | 10.19 | 310.08 |
 
 A month has 730 hours.
 The account setup bills the hosted zone at 0.50 USD per month and the state bucket's storage, a few cents per month.
@@ -366,10 +432,19 @@ The log volume depends on the API traffic; check the log group's ingestion in th
 ## Deployment Removal
 
 `tofu destroy` removes every resource in the OpenTofu state and leaves the account setup, the hosted zone and the state bucket.
-Kubernetes controllers create the load balancer, its security groups and the database volumes outside the state.
-Stop Argo CD from recreating them, for example by deleting its Applications, and remove them while the cluster still runs:
+Kubernetes controllers create the load balancer, its security groups, the database volumes and the DNS-01 validation record outside the state.
+Remove them while the cluster still runs, in this order:
+
+1. Run `tofu destroy` in `terraform/aws-cluster`, which removes Argo CD so it no longer recreates them. Applications whose resources carry the pre-delete finalizer of the Calico chart remain as objects without a controller; they go away with the cluster.
+2. Delete the Certificate, so cert-manager removes the TXT record `_acme-challenge.HOSTNAME` that it created in the hosted zone.
+3. Delete the Traefik Service; the controller deletes the NLB and its security groups within about a minute.
+4. Delete the volume claims and then the retained volumes.
+5. Run `tofu destroy` in `terraform/aws`.
+
+From `terraform/aws`, steps 2 to 4 are:
 
 ```bash
+kubectl delete certificate -n trove trove-main-tls-cert   # cert-manager removes the TXT record
 kubectl delete service -n trove traefik   # the controller deletes the NLB and its security groups
 kubectl delete pvc -n trove --all         # trove-ebs retains the volumes
 aws ec2 describe-volumes --region "$(tofu output -raw region)" \
@@ -388,5 +463,6 @@ After the destroy, these keep billing:
 
 - The hosted zone and the state bucket, which belong to the account setup.
 - EBS volumes, snapshots and objects that were not deleted with the commands above.
+- The TXT record `_acme-challenge.HOSTNAME` in the hosted zone if the Certificate was not deleted first; delete it in Route 53.
 - The artifact bucket while it holds objects; the destroy then stops with an error and leaves it.
 

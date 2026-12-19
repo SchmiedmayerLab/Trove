@@ -40,6 +40,11 @@ output "region" {
   value       = var.region
 }
 
+output "tags" {
+  description = "Tags of every resource, for the resources that controllers in the cluster create."
+  value       = local.tags
+}
+
 output "vpc_id" {
   description = "VPC of the cluster, for the AWS Load Balancer Controller."
   value       = aws_vpc.this.id
@@ -83,6 +88,16 @@ output "hostname" {
 output "server_role_arn" {
   description = "Role of the trove-server service account."
   value       = aws_iam_role.workload["server"].arn
+}
+
+output "hosted_zone_id" {
+  description = "Hosted zone of the hostname, for the cert-manager DNS-01 issuer."
+  value       = data.aws_route53_zone.this.zone_id
+}
+
+output "cert_manager_role_arn" {
+  description = "Role of the cert-manager service account for DNS-01 validation."
+  value       = aws_iam_role.workload["cert-manager"].arn
 }
 
 output "artifact_bucket" {

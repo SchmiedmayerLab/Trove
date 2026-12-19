@@ -24,6 +24,11 @@ def configurations():
     return sorted(path for path in TERRAFORM.iterdir() if path.is_dir() and list(path.glob("*.tf")))
 
 
+def infrastructure_configurations():
+    """Configurations that provision a provider's cluster; aws-cluster configures the cluster from aws."""
+    return [path for path in configurations() if path.name in ("aws", "gke")]
+
+
 def outputs(directory):
     return {name for path in directory.glob("*.tf")
             for name in re.findall(r'^output "([a-z0-9_]+)"', path.read_text(), re.MULTILINE)}
@@ -31,8 +36,8 @@ def outputs(directory):
 
 class OpenTofuContractTests(unittest.TestCase):
     def test_every_configuration_exposes_the_shared_outputs(self):
-        self.assertTrue(configurations())
-        for directory in configurations():
+        self.assertEqual([path.name for path in configurations()], ["aws", "aws-cluster", "gke"])
+        for directory in infrastructure_configurations():
             with self.subTest(configuration=directory.name):
                 self.assertLessEqual(SHARED_OUTPUTS, outputs(directory))
 
@@ -85,6 +90,16 @@ class OpenTofuContractTests(unittest.TestCase):
 
     def test_aws_guardrail_tests_exist(self):
         self.assertTrue(list((TERRAFORM / "aws" / "tests").glob("*.tftest.hcl")))
+        self.assertTrue(list((TERRAFORM / "aws-cluster" / "tests").glob("*.tftest.hcl")))
+
+    def test_aws_cluster_reads_only_outputs_that_aws_defines(self):
+        source = "\n".join(path.read_text() for path in sorted((TERRAFORM / "aws-cluster").glob("*.tf")))
+        used = set(re.findall(r"local\.infrastructure\.([a-z_]+)", source))
+        self.assertTrue(used)
+        self.assertLessEqual(used, outputs(TERRAFORM / "aws"))
+        # Only the Argo CD release, the project and the root; no cloud resources.
+        self.assertEqual(sorted(re.findall(r'^resource "([a-z_]+)"', source, re.MULTILINE)), [
+            "helm_release", "kubernetes_manifest", "kubernetes_manifest", "terraform_data", "terraform_data"])
 
 
 if __name__ == "__main__":
