@@ -4,9 +4,10 @@
 
 """Import the participant and researcher realms with and without an identity provider and check sign-in.
 
-Starts a Keycloak container for the Trove realms and a second one as the upstream
-identity provider, both at the image the deployment pins, and imports the realms of
-infrastructure/base/keycloak/realm with the pinned keycloak-config-cli. The identity
+Starts a Keycloak container for the Trove realms, with the theme of infrastructure/base/keycloak/theme
+mounted like the deployment mounts it, and a second one as the upstream identity provider, both at the
+image the deployment pins, and imports the realms of infrastructure/base/keycloak/realm with the pinned
+keycloak-config-cli. The identity
 provider settings are those that terraform/modules/identity-provider renders for its test values,
 with the endpoints of the upstream container. Fixture credentials only.
 """
@@ -36,6 +37,10 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 REALMS = ROOT / "infrastructure/base/keycloak/realm"
 REALM_FILES = ("participant-realm.json", "researcher-realm.json")
+# The login and email theme of both realms, in the folder where Keycloak reads themes.
+THEME = ROOT / "infrastructure/base/keycloak/theme"
+THEME_NAME = "trove"
+THEME_DIR = f"/opt/keycloak/themes/{THEME_NAME}"
 PARTICIPANT_REALM, RESEARCHER_REALM = "trove", "trove-researchers"
 SETTINGS = ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json"
 # The administrator of both Keycloak containers. Its password and the client secret are generated for each run
@@ -176,7 +181,7 @@ class Page(html.parser.HTMLParser):
 
     def __init__(self, text):
         super().__init__()
-        self.forms, self.links = {}, []
+        self.forms, self.links, self.stylesheets = {}, [], []
         self.feed(text or "")
 
     def handle_starttag(self, tag, attrs):
@@ -185,6 +190,8 @@ class Page(html.parser.HTMLParser):
             self.forms[attributes["id"]] = attributes.get("action", "")
         if tag == "a" and attributes.get("href"):
             self.links.append(attributes["href"])
+        if tag == "link" and attributes.get("rel") == "stylesheet" and attributes.get("href"):
+            self.stylesheets.append(attributes["href"])
 
 
 class LoopbackCookies(http.cookiejar.DefaultCookiePolicy):
@@ -286,7 +293,8 @@ class Check:
         self.start("upstream", self.ports["upstream"], "--import-realm", environment=[f"KC_HOSTNAME={self.upstream}"],
                    mounts=[(realm, "/opt/keycloak/data/import/upstream.json")])
         self.start("trove", self.ports["trove"], environment=[f"KC_HOSTNAME={self.trove}", "KC_HTTP_RELATIVE_PATH=/auth",
-                                                             "KC_VAULT=file", f"KC_VAULT_DIR={VAULT_DIR}"])
+                                                             "KC_VAULT=file", f"KC_VAULT_DIR={VAULT_DIR}"],
+                   mounts=[(THEME, THEME_DIR)])
         self.wait(self.upstream + "/realms/upstream", f"{self.name}-upstream")
         self.wait(self.trove + "/realms/master", f"{self.name}-trove")
         # The vault file is written over standard input, readable only by Keycloak's user.
@@ -346,6 +354,36 @@ class Check:
         with urllib.request.urlopen(request, timeout=30) as response:
             text = response.read()
             return json.loads(text) if text else None
+
+    def server_info(self):
+        data = urllib.parse.urlencode({"grant_type": "password", "client_id": "admin-cli",
+                                       "username": ADMIN_USER, "password": self.admin_login}).encode()
+        with urllib.request.urlopen(f"{self.trove}/realms/master/protocol/openid-connect/token", data, timeout=30) as response:
+            token = json.load(response)["access_token"]
+        request = urllib.request.Request(f"{self.trove}/admin/serverinfo", headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.load(response)
+
+    def themed(self, realm):
+        """Whether both realms name the trove login and email theme and keep Keycloak's account console."""
+        representation = self.admin("", realm=realm)
+        settings = {key: representation.get(key) for key in ("loginTheme", "emailTheme", "accountTheme", "displayName")}
+        return settings == {"loginTheme": THEME_NAME, "emailTheme": THEME_NAME, "accountTheme": None,
+                            "displayName": "Trove"}, json.dumps(settings)
+
+    def serves_theme(self, client, redirect, realm):
+        """Whether a sign-in page links the theme's stylesheets and Keycloak serves them as committed."""
+        url, page = self.first_page(client, redirect, realm)
+        stylesheets = Page(page).stylesheets
+        expected = [f"/login/{THEME_NAME}/css/{name}" for name in ("tokens.css", "trove.css")]
+        if [urllib.parse.urlparse(link).path.rsplit("/resources/", 1)[-1].split("/", 1)[-1] for link in stylesheets] \
+                != [path.lstrip("/") for path in expected]:
+            return False, f"{url.split('?')[0]} {stylesheets}"
+        for link, path in zip(stylesheets, expected):
+            with urllib.request.urlopen(urllib.parse.urljoin(url, link), timeout=30) as response:
+                if response.read() != (THEME / "login/resources/css" / path.rsplit("/", 1)[-1]).read_bytes():
+                    return False, f"{link} differs from the committed file"
+        return True, ""
 
     def authorization(self, client, redirect, realm=RESEARCHER_REALM, **parameters):
         verifier = secrets.token_urlsafe(48)
@@ -449,6 +487,14 @@ class Check:
         self.setup()
 
         self.record("import without an identity provider", self.import_realm(False))
+        self.attempt("Keycloak reads the mounted trove theme as a login and an email theme", lambda: (
+            all(THEME_NAME in {theme["name"] for theme in self.server_info()["themes"][kind]} for kind in ("login", "email")), ""))
+        for realm in (PARTICIPANT_REALM, RESEARCHER_REALM):
+            self.attempt(f"the realm {realm} names the trove login and email theme and keeps the default account console",
+                         lambda realm=realm: self.themed(realm))
+        for client, redirect, realm in (("trove-app", APP_REDIRECT, PARTICIPANT_REALM), ("trove-web", WEB_REDIRECT, RESEARCHER_REALM)):
+            self.attempt(f"the {realm} sign-in page uses the stylesheets of the mounted theme",
+                         lambda client=client, redirect=redirect, realm=realm: self.serves_theme(client, redirect, realm))
         self.attempt("the researcher realm has no identity provider", lambda: (self.admin("identity-provider/instances") == [], ""))
         for client, redirect in RESEARCHER_CLIENTS.items():
             self.attempt(f"{client} shows the password form without an identity provider",
@@ -795,6 +841,7 @@ class Check:
             return (browser == self.settings["RESEARCHER_SIGN_IN_FLOW"] and PLATFORM_ADMIN_ROLE in claims.get("roles", [])
                     and api_claims(claims, "trove-web")), browser
         self.attempt("the created realm signs in through the identity provider", created_realm_signs_in)
+        self.attempt("the created researcher realm names the trove login and email theme", lambda: self.themed(RESEARCHER_REALM))
 
         logs = self.docker("logs", f"{self.name}-trove", check=False)
         exposed = any(self.broker_login in text for text in [logs.stdout, logs.stderr, *self.imports])
