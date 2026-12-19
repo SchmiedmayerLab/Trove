@@ -7,7 +7,7 @@
 Starts a Keycloak container for the Trove realms, with the theme of infrastructure/base/keycloak/theme
 mounted like the deployment mounts it, and a second one as the upstream identity provider, both at the
 image the deployment pins, and imports the realms of infrastructure/base/keycloak/realm with the pinned
-keycloak-config-cli. The identity
+keycloak-config-cli. A mail catcher receives the emails that the participant realm sends. The identity
 provider settings are those that terraform/modules/identity-provider renders for its test values,
 with the endpoints of the upstream container. Fixture credentials only.
 """
@@ -41,6 +41,8 @@ REALM_FILES = ("participant-realm.json", "researcher-realm.json")
 THEME = ROOT / "infrastructure/base/keycloak/theme"
 THEME_NAME = "trove"
 THEME_DIR = f"/opt/keycloak/themes/{THEME_NAME}"
+# Receives the participant realm's emails over SMTP on port 1025 and lists them over HTTP on port 8025.
+MAIL_CATCHER = "axllent/mailpit:v1.29@sha256:757f22b56c1da03570afdb3d259effe5091018008a81bbedc8158cee7e16fdbc"
 PARTICIPANT_REALM, RESEARCHER_REALM = "trove", "trove-researchers"
 SETTINGS = ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json"
 # The administrator of both Keycloak containers. Its password and the client secret are generated for each run
@@ -234,11 +236,12 @@ class Check:
         self.config_cli = pinned_image(ROOT / "infrastructure/base/keycloak/keycloak-config-cli-job.yaml",
                                        "quay.io/adorsys/keycloak-config-cli")
         self.containers, self.network, self.results, self.imports = [], False, [], []
-        trove_port, upstream_port = free_ports(2)
+        trove_port, upstream_port, mail_port = free_ports(3)
+        self.mail = f"http://127.0.0.1:{mail_port}"
         self.trove = f"http://localhost:{trove_port}/auth"
         self.upstream = f"http://localhost:{upstream_port}"
         self.settings, self.provider = provider_settings(self.upstream, f"http://{self.name}-upstream:8080")
-        self.ports = {"trove": trove_port, "upstream": upstream_port}
+        self.ports = {"trove": trove_port, "upstream": upstream_port, "mail": mail_port}
         self.admin_login, self.broker_login = secrets.token_urlsafe(24), secrets.token_urlsafe(32)
 
     def redact(self, text):
@@ -295,6 +298,9 @@ class Check:
         self.start("trove", self.ports["trove"], environment=[f"KC_HOSTNAME={self.trove}", "KC_HTTP_RELATIVE_PATH=/auth",
                                                              "KC_VAULT=file", f"KC_VAULT_DIR={VAULT_DIR}"],
                    mounts=[(THEME, THEME_DIR)])
+        self.containers.append(f"{self.name}-mail")
+        self.docker("run", "--detach", "--name", f"{self.name}-mail", "--network", self.name,
+                    "--publish", f"127.0.0.1:{self.ports['mail']}:8025", MAIL_CATCHER, timeout=600)
         self.wait(self.upstream + "/realms/upstream", f"{self.name}-upstream")
         self.wait(self.trove + "/realms/master", f"{self.name}-trove")
         # The vault file is written over standard input, readable only by Keycloak's user.
@@ -384,6 +390,49 @@ class Check:
                 if response.read() != (THEME / "login/resources/css" / path.rsplit("/", 1)[-1]).read_bytes():
                     return False, f"{link} differs from the committed file"
         return True, ""
+
+    def reset_email(self):
+        """Request a password reset for a participant account; return the subject, HTML and plain text of the email."""
+        address = "reset-participant@example.org"
+        realm = self.admin("", realm=PARTICIPANT_REALM)
+        self.admin("", "PUT", {**realm, "smtpServer": {"host": f"{self.name}-mail", "port": "1025",
+                                                       "from": "no-reply@trove.example.org", "fromDisplayName": "Trove"}},
+                   realm=PARTICIPANT_REALM)
+        self.admin("users", "POST", {"username": address, "email": address, "emailVerified": True, "enabled": True},
+                   realm=PARTICIPANT_REALM)
+        browser = Browser()
+        url, page = browser.follow(f"{self.trove}/realms/{PARTICIPANT_REALM}/login-actions/reset-credentials?client_id=trove-app")
+        action = Page(page).forms.get("kc-reset-password-form")
+        if not action:
+            raise RuntimeError(f"No password reset form at {url.split('?')[0]}")
+        browser.follow(urllib.parse.urljoin(url, action.replace("&amp;", "&")), urllib.parse.urlencode({"username": address}).encode())
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            with urllib.request.urlopen(f"{self.mail}/api/v1/messages", timeout=30) as response:
+                found = [item for item in json.load(response)["messages"] if address in [to["Address"] for to in item["To"]]]
+            if found:
+                with urllib.request.urlopen(f"{self.mail}/api/v1/message/{found[0]['ID']}", timeout=30) as response:
+                    message = json.load(response)
+                return message["Subject"], message["HTML"], message["Text"]
+            time.sleep(1)
+        raise RuntimeError("No password reset email arrived")
+
+    def themed_email(self):
+        """Whether the reset email has the Trove layout and texts in its HTML part, the same link in both parts, and no secret."""
+        subject, html_part, text = self.reset_email()
+        palette = (THEME / "email/html/palette.ftl").read_text()
+        background = re.search(r'<#assign light = \{"background": "(#[0-9a-f]{6})"', palette).group(1)
+        links = re.findall(r'<a class="button" href="([^"]+)"', html_part)
+        text_links = re.findall(r"https?://\S+", text)
+        checks = {
+            "subject": subject == "Reset your password",
+            "layout": 'class="brand"' in html_part and '<td class="realm">Trove</td>' in html_part and background in html_part,
+            "button": len(links) == 1 and links[0].startswith(f"{self.trove}/realms/{PARTICIPANT_REALM}/login-actions/action-token?"),
+            "text": "password of your Trove account" in text and "<" not in text,
+            "same link": len(text_links) == 1 and [html.unescape(link) for link in links] == text_links,
+            "no secret": not any(value in part for value in (self.admin_login, self.broker_login) for part in (html_part, text)),
+        }
+        return all(checks.values()), json.dumps({name: passed for name, passed in checks.items() if not passed})
 
     def authorization(self, client, redirect, realm=RESEARCHER_REALM, **parameters):
         verifier = secrets.token_urlsafe(48)
@@ -495,6 +544,8 @@ class Check:
         for client, redirect, realm in (("trove-app", APP_REDIRECT, PARTICIPANT_REALM), ("trove-web", WEB_REDIRECT, RESEARCHER_REALM)):
             self.attempt(f"the {realm} sign-in page uses the stylesheets of the mounted theme",
                          lambda client=client, redirect=redirect, realm=realm: self.serves_theme(client, redirect, realm))
+        self.attempt("a password reset email has the Trove layout in HTML, the same link in plain text and no secret",
+                     self.themed_email)
         self.attempt("the researcher realm has no identity provider", lambda: (self.admin("identity-provider/instances") == [], ""))
         for client, redirect in RESEARCHER_CLIENTS.items():
             self.attempt(f"{client} shows the password form without an identity provider",

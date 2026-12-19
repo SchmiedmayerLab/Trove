@@ -139,6 +139,9 @@ class KeycloakRealmCheckTests(unittest.TestCase):
                 check.start("trove", 1)
         self.assertEqual(check.containers, [f"{check.name}-trove"])
 
+    def test_the_mail_catcher_is_pinned_by_digest(self):
+        self.assertRegex(keycloak_realm.MAIL_CATCHER, r"^axllent/mailpit:v[\d.]+@sha256:[0-9a-f]{64}$")
+
     def test_free_ports_are_distinct(self):
         ports = keycloak_realm.free_ports(2)
         self.assertEqual(len(set(ports)), 2)

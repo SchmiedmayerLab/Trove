@@ -372,6 +372,7 @@ A session of a local account from before the provider continues until the accoun
 An import without the settings removes the provider and its sign-in flow and restores the built-in browser flow, and an import creates the researcher realm with the provider in one run.
 The infrastructure workflow runs it; locally it needs Docker and Python 3.
 It also checks that Keycloak reads the mounted theme, that both realms name it and that their sign-in pages use its stylesheets.
+A mail catcher receives a password reset email of the participant realm, whose HTML part has the Trove layout and whose plain text part has the same link.
 
 ### Sign-In Theme
 
