@@ -10,9 +10,10 @@ import Fluent
 import SQLKit
 
 
-/// Team memberships that Trove grants, and the invitations that grant them.
+/// Team memberships that Trove grants, the invitations that grant them, and the names of the initial teams that the
+/// server provisioned from `INITIAL_TEAMS`.
 /// The server never deletes rows, so audit targets stay resolvable. A removal, revocation or acceptance sets its time
-/// and actor once; triggers refuse any other change. Deleting a team deletes its rows.
+/// and actor once; triggers refuse any other change. Deleting a team deletes its rows but not its initial team record.
 struct CreateTeamMemberships: AsyncMigration {
     /// Only an active membership changes, and only its role or its removal.
     private static let membershipUpdate = """
@@ -33,6 +34,7 @@ struct CreateTeamMemberships: AsyncMigration {
             guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
             try await self.createMemberships(on: transaction, sql: sql)
             try await self.createInvitations(on: transaction, sql: sql)
+            try await self.createInitialTeams(on: transaction)
             let membershipMessage = "Team memberships change only by a role change or removal"
             try await RowUpdateGuard.create(table: "team_memberships", admits: Self.membershipUpdate, message: membershipMessage, on: transaction)
             let invitationMessage = "Team invitations change only by revocation or acceptance"
@@ -42,6 +44,7 @@ struct CreateTeamMemberships: AsyncMigration {
 
 
     func revert(on database: any Database) async throws {
+        try await database.schema("initial_teams").delete()
         try await database.schema("team_invitations").delete()
         try await database.schema("team_memberships").delete()
         try await RowUpdateGuard.drop(table: "team_invitations", on: database)
@@ -123,5 +126,16 @@ struct CreateTeamMemberships: AsyncMigration {
             """)
             .run()
         try await sql.raw("CREATE INDEX team_invitations_group ON team_invitations (group_id, created_at, id)").run()
+    }
+
+    /// One row per provisioned initial team name, which keeps a renamed or deleted team from being created again.
+    private func createInitialTeams(on database: any Database) async throws {
+        try await database.schema("initial_teams")
+            .field("name", .string, .identifier(auto: false))
+            .field("provisioned_at", .datetime, .required)
+            .constraint(.custom(SQLConstraint(algorithm: SQLTableConstraintAlgorithm.check(SQLRaw("""
+                length(name) BETWEEN 1 AND 100
+                """)), name: SQLIdentifier("initial_teams_valid"))))
+            .create()
     }
 }

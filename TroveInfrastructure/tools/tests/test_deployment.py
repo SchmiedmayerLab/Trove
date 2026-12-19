@@ -4,6 +4,7 @@
 
 """Check the rendered deployment contract, not just individual YAML fragments."""
 
+import hashlib
 import json
 from ipaddress import ip_network
 import os
@@ -116,6 +117,8 @@ SITE_VALUES = {
     "identity_provider_settings": "{}",
     "identity_claim": json.dumps(""),
     "team_invitation_domains": json.dumps(""),
+    "initial_teams": json.dumps(""),
+    "initial_teams_digest": hashlib.sha256(b"").hexdigest(),
 }
 # What terraform/modules/identity-provider renders for its test values; its tests compare the two.
 IDENTITY_PROVIDER_SETTINGS = json.loads((ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json").read_text())
@@ -290,6 +293,7 @@ class DeploymentContractTests(unittest.TestCase):
     def test_local_stacks_list_the_domain_of_their_accounts_for_invitations(self):
         compose = yaml.safe_load((ROOT / "docker/docker-compose.yml").read_text())
         self.assertEqual(compose["services"]["server"]["environment"]["TEAM_INVITATION_DOMAINS"], "${TEAM_INVITATION_DOMAINS}")
+        self.assertEqual(compose["services"]["server"]["environment"]["INITIAL_TEAMS"], "${INITIAL_TEAMS:-}")
         self.assertIn("TEAM_INVITATION_DOMAINS=example.com\n", (ROOT / "docker/.env.example").read_text())
         server = named(self.rendered["apps", "dev"], "ConfigMap", "trove-server-config")["data"]
         self.assertEqual(server["TEAM_INVITATION_DOMAINS"], "example.com")
@@ -1307,23 +1311,32 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertIs(provider["trustEmail"], True)
         self.assertIs(realm["verifyEmail"], False)
 
-    def test_aws_server_pods_are_replaced_when_its_invitation_settings_change(self):
+    def test_aws_server_pods_are_replaced_when_its_team_settings_change(self):
         # The server reads trove-server-config through envFrom at start. Its pod template carries the invitation
-        # settings as annotations, so a changed setting rolls the Deployment.
+        # settings and the initial teams as annotations, so a changed setting rolls the Deployment.
         def server(values):
             apps = render_site(values, deployment_annotations())[2]["apps"]
             return named(apps, "ConfigMap", "trove-server-config")["data"], named(apps, "Deployment", "trove-server")
         listed = {**SITE_VALUES, "team_invitation_domains": json.dumps("example.edu,med.example.edu")}
+        # As terraform/aws-cluster encodes the module's JSON once more for the YAML of the patch.
+        teams = [{"administrators": ["jane@example.edu"], "name": "R&D \"Lab\""}]
+        encoded = json.dumps(teams, separators=(",", ":"))
+        initial = {**SITE_VALUES, "initial_teams": json.dumps(encoded),
+                   "initial_teams_digest": hashlib.sha256(encoded.encode()).hexdigest()}
         rendered = {name: server(values) for name, values in (("unset", SITE_VALUES), ("domains", listed),
-                                                                ("provider", IDENTITY_PROVIDER_SITE_VALUES))}
+                                                                ("provider", IDENTITY_PROVIDER_SITE_VALUES), ("teams", initial))}
+        self.assertEqual(json.loads(rendered["teams"][0]["INITIAL_TEAMS"]), teams)
+        self.assertEqual(rendered["unset"][0]["INITIAL_TEAMS"], "")
         for name, (config, deployment) in rendered.items():
             with self.subTest(site=name):
                 template = deployment["spec"]["template"]
                 self.assertIn({"configMapRef": {"name": "trove-server-config"}}, template["spec"]["containers"][0]["envFrom"])
                 annotations = template["metadata"]["annotations"]
                 self.assertEqual((annotations["troveplatform.org/identity-claim"],
-                                  annotations["troveplatform.org/team-invitation-domains"]),
-                                 (config["KEYCLOAK_IDENTITY_CLAIM"], config["TEAM_INVITATION_DOMAINS"]))
+                                  annotations["troveplatform.org/team-invitation-domains"],
+                                  annotations["troveplatform.org/initial-teams-digest"]),
+                                 (config["KEYCLOAK_IDENTITY_CLAIM"], config["TEAM_INVITATION_DOMAINS"],
+                                  hashlib.sha256(config["INITIAL_TEAMS"].encode()).hexdigest()))
         templates = {name: json.dumps(deployment["spec"]["template"], sort_keys=True) for name, (_, deployment) in rendered.items()}
         self.assertEqual(len(set(templates.values())), len(templates))
 

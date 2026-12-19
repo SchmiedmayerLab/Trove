@@ -139,6 +139,7 @@ struct AuditEvent: Sendable {
         case teamInvitationCreated = "team.invitation.created"
         case teamInvitationRevoked = "team.invitation.revoked"
         case teamInvitationAccepted = "team.invitation.accepted"
+        case teamInitialRecorded = "team.initial.recorded"
         case studyAccessGranted = "study.access.granted"
         case studyAccessRevoked = "study.access.revoked"
 
@@ -150,7 +151,7 @@ struct AuditEvent: Sendable {
                  .inferencePolicyRevoked, .inferenceCredentialActivated, .inferenceCredentialSelectionChanged: .group
             case .integrationCredentialCreated, .integrationCredentialRevoked, .integrationCredentialActivated: .group
             case .teamCreated, .teamSettingsChanged, .teamMemberAdded, .teamMemberRoleChanged, .teamMemberRemoved,
-                 .teamInvitationCreated, .teamInvitationRevoked, .teamInvitationAccepted: .group
+                 .teamInvitationCreated, .teamInvitationRevoked, .teamInvitationAccepted, .teamInitialRecorded: .group
             case .inferencePlatformDefaultChanged, .inferenceDefaultEligibilityChanged,
                  .platformIntegrationCredentialCreated, .platformIntegrationCredentialRevoked, .platformIntegrationCredentialActivated,
                  .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked: .platform
@@ -192,7 +193,7 @@ struct AuditEvent: Sendable {
                  .platformIntegrationCredentialCreated, .platformIntegrationCredentialRevoked, .platformIntegrationCredentialActivated,
                  .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked: false
             case .teamCreated, .teamSettingsChanged, .teamMemberAdded, .teamMemberRoleChanged, .teamMemberRemoved,
-                 .teamInvitationCreated, .teamInvitationRevoked, .teamInvitationAccepted,
+                 .teamInvitationCreated, .teamInvitationRevoked, .teamInvitationAccepted, .teamInitialRecorded,
                  .studyAccessGranted, .studyAccessRevoked: false
             case .providerStatusDisclosure, .providerRegistrationDisclosure: true
             case .providerRegistrationChanged, .providerLinkStarted, .providerLinkDispatched, .providerLinkCompleted, .providerConnectionDisconnected,

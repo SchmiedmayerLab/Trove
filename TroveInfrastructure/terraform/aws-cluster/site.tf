@@ -49,10 +49,13 @@ locals {
     # Settings of the server's team invitations; an empty value counts as unset.
     identity_claim          = jsonencode(local.configured ? local.server_identity_claim : "")
     team_invitation_domains = jsonencode(join(",", var.team_invitation_domains))
+    initial_teams           = jsonencode(local.server_initial_teams)
+    # Rolls the server pods when the list changes, without identities in the pod metadata.
+    initial_teams_digest = sha256(local.server_initial_teams)
   }
 
   # Built here with jsonencode from validated variables; JSON on one line is valid YAML.
-  encoded_site_values = ["infrastructure_components", "identity_provider_settings", "identity_claim", "team_invitation_domains"]
+  encoded_site_values = ["infrastructure_components", "identity_provider_settings", "identity_claim", "team_invitation_domains", "initial_teams"]
 
   # Known at plan time, so a plan shows the changed patches. A value with
   # characters that break the YAML yields null here; the root depends on the

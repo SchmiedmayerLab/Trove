@@ -33,6 +33,7 @@ extension DatabaseRuntimePrivilegesTests {
                 ON public.team_invitations TO \(ident: role)
             """)
             .run()
+        try await sql.raw("GRANT SELECT, INSERT ON public.initial_teams TO \(ident: role)").run()
         try await sql.raw("GRANT SELECT, INSERT, DELETE ON public.researcher_identities TO \(ident: role)").run()
         try await sql.raw("""
             GRANT UPDATE (identity_kind, identity, email, display_name, last_seen_at) ON public.researcher_identities TO \(ident: role)
@@ -101,6 +102,21 @@ extension DatabaseRuntimePrivilegesTests {
                 "UPDATE study_grants SET kind = kind WHERE false", "UPDATE study_grants SET membership_id = membership_id WHERE false",
                 "DELETE FROM study_grants WHERE false", "TRUNCATE study_grants"
             ] {
+                await #expect {
+                    try await sql.raw(SQLQueryString(statement)).run()
+                } throws: { ($0 as? PSQLError)?.serverInfo?[.sqlState] == "42501" }
+            }
+        }
+    }
+
+    @Test
+    func runtimeRecordsInitialTeamsOnce() async throws {
+        try await Self.withRuntime { fixture in
+            try await DatabaseRuntimePrivileges.validate(on: fixture.database)
+            let sql = try #require(fixture.database as? any SQLDatabase)
+            try await sql.raw("INSERT INTO initial_teams (name, provisioned_at) VALUES ('Lab', CURRENT_TIMESTAMP)").run()
+            #expect(try await sql.raw("SELECT name FROM initial_teams").all().count == 1)
+            for statement in ["UPDATE initial_teams SET name = name", "DELETE FROM initial_teams", "TRUNCATE initial_teams"] {
                 await #expect {
                     try await sql.raw(SQLQueryString(statement)).run()
                 } throws: { ($0 as? PSQLError)?.serverInfo?[.sqlState] == "42501" }
@@ -236,7 +252,8 @@ extension DatabaseRuntimePrivilegesTests {
         ("UPDATE (accepted_at) ON public.team_invitations", true), ("DELETE ON public.researcher_identities", true),
         ("UPDATE (kind) ON public.study_grants", false), ("UPDATE (membership_id) ON public.study_grants", false),
         ("DELETE ON public.study_grants", false), ("INSERT ON public.study_grants", true),
-        ("UPDATE (revoked_at) ON public.study_grants", true)
+        ("UPDATE (revoked_at) ON public.study_grants", true), ("UPDATE (name) ON public.initial_teams", false),
+        ("DELETE ON public.initial_teams", false), ("INSERT ON public.initial_teams", true)
     ])
     func excessiveTeamPrivilegesAreRejected(grant: String, delegated: Bool) async throws {
         try await Self.withRuntime { fixture in
@@ -246,7 +263,7 @@ extension DatabaseRuntimePrivilegesTests {
         }
     }
 
-    @Test(arguments: ["SELECT", "INSERT"], ["team_memberships", "team_invitations", "researcher_identities", "study_grants"])
+    @Test(arguments: ["SELECT", "INSERT"], ["team_memberships", "team_invitations", "researcher_identities", "study_grants", "initial_teams"])
     func missingTeamPrivilegesAreRejected(privilege: String, table: String) async throws {
         try await Self.withRuntime { fixture in
             try await fixture.admin.raw("REVOKE \(unsafeRaw: privilege) ON public.\(ident: table) FROM \(ident: fixture.role)").run()
@@ -254,7 +271,9 @@ extension DatabaseRuntimePrivilegesTests {
         }
     }
 
-    @Test(arguments: ["public.team_memberships", "public.team_invitations", "public.researcher_identities", "public.study_grants"])
+    @Test(arguments: [
+        "public.team_memberships", "public.team_invitations", "public.researcher_identities", "public.study_grants", "public.initial_teams"
+    ])
     func absentTeamTablesFailClosed(table: String) async throws {
         try await Self.withRuntime { fixture in
             try await fixture.admin.raw("ALTER TABLE \(unsafeRaw: table) RENAME TO runtime_test_hidden").run()

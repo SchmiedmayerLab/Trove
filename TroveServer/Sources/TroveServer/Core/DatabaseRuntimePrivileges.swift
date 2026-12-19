@@ -70,10 +70,10 @@ enum DatabaseRuntimePrivileges {
                         'provider_global_scopes', 'provider_query_coverage', 'provider_conversion_instants',
                         'collection_omissions', 'collection_omission_reasons', 'collection_omission_targets',
                         'account_attribute_observations', 'account_attribute_disclosures', 'account_attribute_policy',
-                        'team_memberships', 'team_invitations', 'researcher_identities', 'study_grants')
+                        'team_memberships', 'team_invitations', 'researcher_identities', 'study_grants', 'initial_teams')
             )
             SELECT
-                (SELECT count(*) FROM protected_relations) = 52
+                (SELECT count(*) FROM protected_relations) = 53
                 AND current_user = session_user
                 AND EXISTS (
                     SELECT 1 FROM pg_catalog.pg_trigger t
@@ -166,7 +166,7 @@ enum DatabaseRuntimePrivileges {
                 AND (cleanup OR NOT EXISTS (
                     SELECT 1 FROM protected_relations p
                     WHERE p.relname IN ('collection_omissions', 'collection_omission_reasons', 'collection_omission_targets',
-                            'team_memberships', 'team_invitations', 'researcher_identities', 'study_grants')
+                            'team_memberships', 'team_invitations', 'researcher_identities', 'study_grants', 'initial_teams')
                         AND (NOT pg_catalog.has_table_privilege(current_user, p.oid, 'SELECT')
                             OR NOT pg_catalog.has_table_privilege(current_user, p.oid, 'INSERT'))
                 ))

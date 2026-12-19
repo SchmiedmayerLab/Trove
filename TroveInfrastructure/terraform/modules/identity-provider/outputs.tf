@@ -25,3 +25,8 @@ output "server_identity_claim" {
   description = "Claim of researcher tokens that the server receives as KEYCLOAK_IDENTITY_CLAIM; empty without an identity provider."
   value       = local.configured ? local.server_identity_claim : ""
 }
+
+output "server_initial_teams" {
+  description = "Initial teams that the server receives as INITIAL_TEAMS, as JSON; empty when none are listed."
+  value       = length(var.initial_teams) == 0 ? "" : jsonencode(var.initial_teams)
+}
