@@ -43,6 +43,8 @@ let package = Package(
         .package(url: "https://github.com/vapor/jwt-kit.git", from: "5.0.0"),
         .package(url: "https://github.com/apple/swift-crypto.git", from: "5.0.0"),
         .package(url: "https://github.com/apple/swift-certificates.git", from: "1.19.4"),
+        // BER encoding of the directory lookup's LDAP messages.
+        .package(url: "https://github.com/apple/swift-asn1.git", from: "1.8.1"),
         .package(url: "https://github.com/weichsel/ZIPFoundation.git", from: "0.9.0"),
         .package(url: "https://github.com/SchmiedmayerLab/Grove.git", revision: "b828e06601503cde68734dc10de50bf3d19ffb25"),
         .package(url: "https://github.com/soto-project/soto.git", from: "7.0.0"),
@@ -84,6 +86,7 @@ let package = Package(
                 .product(name: "SotoS3", package: "soto"),
                 .product(name: "SotoSecretsManager", package: "soto"),
                 .product(name: "SotoSTS", package: "soto"),
+                .product(name: "SwiftASN1", package: "swift-asn1"),
                 .product(name: "ModelsR4", package: "FHIRModels")
             ],
             resources: [.copy("Migrations/Postgres/SQL/CreateTaskObservationFinalization.sql")],
