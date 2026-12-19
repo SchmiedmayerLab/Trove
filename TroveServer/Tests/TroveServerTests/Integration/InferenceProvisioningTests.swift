@@ -26,6 +26,8 @@ struct InferenceProvisioningTests {
         let bodies = Mutex<[Data]>([])
         /// The versions that the vault read, by number.
         let vaultReads = Mutex<[Int]>([])
+        /// Runs once when the next vault read is answered, after the read was handed over.
+        let beforeNextReadAnswer = Mutex<(@Sendable () async throws -> Void)?>(nil)
     }
 
     static let key = "synthetic-gateway-key"
@@ -50,17 +52,30 @@ struct InferenceProvisioningTests {
         return try .init(routeBytes: Data(#"{"version":1,"routes":[\#(route)]}"#.utf8), keyBytes: Data(keyring.utf8))
     }
 
+    private static func read(_ url: URL, secret: String, provider: Provider) throws -> ManagedInferenceCredentialStore.PreparedRequest {
+        let path = url.absoluteString.replacingOccurrences(of: "https://secretmanager.googleapis.com/v1/\(secret)/versions/", with: "")
+        let version = try #require(Int(path.replacingOccurrences(of: ":access", with: "")))
+        provider.vaultReads.withLock { $0.append(version) }
+        let stored = try #require(provider.bodies.withLock { $0.indices.contains(version - 1) ? $0[version - 1] : nil })
+        let object = try #require(try JSONSerialization.jsonObject(with: stored) as? [String: Any])
+        let reply = try JSONSerialization.data(withJSONObject: ["name": "\(secret)/versions/\(version)", "payload": object["payload"] ?? [:]])
+        return .read {
+            .init(response: {
+                let hook = provider.beforeNextReadAnswer.withLock { hook in
+                    defer { hook = nil }
+                    return hook
+                }
+                try await hook?()
+                return reply
+            }, cancel: {})
+        }
+    }
+
     private static func transport(_ provider: Provider) -> ManagedInferenceCredentialStore.PrepareTransport {
         { method, url, body in
             let secret = "projects/1/secrets/synthetic-platform"
             if method == .get {
-                let path = url.absoluteString.replacingOccurrences(of: "https://secretmanager.googleapis.com/v1/\(secret)/versions/", with: "")
-                let version = try #require(Int(path.replacingOccurrences(of: ":access", with: "")))
-                provider.vaultReads.withLock { $0.append(version) }
-                let stored = try #require(provider.bodies.withLock { $0.indices.contains(version - 1) ? $0[version - 1] : nil })
-                let object = try #require(try JSONSerialization.jsonObject(with: stored) as? [String: Any])
-                let reply = try JSONSerialization.data(withJSONObject: ["name": "\(secret)/versions/\(version)", "payload": object["payload"] ?? [:]])
-                return .read { .init(response: { reply }, cancel: {}) }
+                return try read(url, secret: secret, provider: provider)
             }
             #expect(method == .post)
             #expect(url.absoluteString == "https://secretmanager.googleapis.com/v1/\(secret):addVersion")

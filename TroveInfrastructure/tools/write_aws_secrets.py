@@ -15,7 +15,9 @@ credentials need them.
 With --inference-provider-key, the script writes only the inference
 provider's key, which it reads from standard input, such as from the macOS
 Keychain with security find-generic-password -w. It removes one trailing line
-break and requires 1 to 4096 printable ASCII characters without spaces.
+break and requires 1 to 4096 printable ASCII characters without spaces. A
+rerun replaces the value; the deployment reads it only for the first
+credential of its route.
 """
 
 import argparse

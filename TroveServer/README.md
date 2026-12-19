@@ -435,26 +435,31 @@ credential has no version yet, the command registers, writes and activates it th
 of a platform administrator, so the vault holds the sealed key with its write receipt and the
 audit history records each step with the actor `urn:trove:system`/`inference-provisioning`. The
 first generation's credential holds the key from the source. A later generation's holds the key
-of the previous generation's active credential, read from the vault, so a key that an
-administrator rotated carries over and the source is not read again; when an administrator
-revoked the previous generation's credential, the command creates none for the new generation,
-reports it, and a platform administrator registers one. Once a credential has an active or
-retired version or is revoked, later runs leave it unchanged; platform administrators rotate and
-revoke it like any platform credential.
+of the latest earlier generation's credential that held a key, read from the vault, so a key that
+an administrator rotated carries over and the source is not read again. A credential that never
+held a key, such as an unconfirmed one that an administrator revoked, is skipped, and without an
+earlier key the source is read. When an administrator revoked the credential that held the key,
+the command creates none for the new generation, reports it, and a platform administrator
+registers one. The read holds the earlier credential, and after the write the command checks it
+again: a revocation in between revokes the new credential. A rotation cannot come in between,
+because the earlier generation is no longer registered. Once a credential has an active or retired version or is revoked, later runs leave it
+unchanged; platform administrators rotate and revoke it like any platform credential.
 
-The command assigns the credential to each route team that exists, except a team whose
-assignment of a credential of any generation of the route was revoked. It selects the route as
-the platform default when no default was ever selected or when the command selected an earlier
-generation of the route, and grants that default to each route team without an eligibility
-record whose eligibility for a default of the route was never revoked. Changes of an
-administrator therefore stay in every later generation. A team still creates its connection and
+The command assigns the credential to each route team that exists, except a team whose latest
+assignment of a credential of any generation of the route is revoked. It selects the route as the
+platform default when no default was ever selected or when the command selected an earlier
+generation of the route, and grants that default to each route team without an eligibility record
+whose latest eligibility record for a default of the route is not a revocation. The latest
+decision of an administrator, a revocation or a restored assignment or grant, therefore stays in
+every later generation. A team still creates its connection and
 approves its policy as for any route. The route binds the initial teams by their name-based
 identifiers, so a team that existed under its name before the deployment listed it keeps another
 identifier and is not reached; the command names such teams in a warning. The command prints
 team names and counts, never identities or keys.
 
 A secret store that refuses a write, for example while a new role's permissions propagate,
-changes nothing, and the next run writes again; the command names the error. When the response
+changes nothing; the command names the error and fails after its report, so the operator Job
+fails, the sync runs it again, and the next run writes again. When the response
 to a first write is lost, the next run locates the version that the attempt created by its
 request identifier, verifies it and activates it, which AWS Secrets Manager supports. When the
 vault cannot locate it, as with Google Secret Manager or when the attempt created no version,

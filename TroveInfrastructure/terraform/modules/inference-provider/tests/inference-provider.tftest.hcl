@@ -103,7 +103,22 @@ run "invalid_address_ranges" {
       base_url             = "https://gateway.example.edu/v1"
       model                = "gpt-example"
       data_handling_policy = "Policy"
-      egress_cidrs         = ["192.0.2.1/24"]
+      egress_cidrs         = ["192.0.2.1/24", "0.0.0.0/0"]
+    }
+  }
+
+  expect_failures = [var.inference_provider]
+}
+
+run "every_address_is_refused_as_a_range" {
+  command = plan
+
+  variables {
+    inference_provider = {
+      base_url             = "https://gateway.example.edu/v1"
+      model                = "gpt-example"
+      data_handling_policy = "Policy"
+      egress_cidrs         = ["::/0"]
     }
   }
 

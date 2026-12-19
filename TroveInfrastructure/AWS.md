@@ -729,7 +729,9 @@ A team creates its connection and approves its policy as for any route.
 
 Changing a value of `inference_provider` or the list of initial teams changes the route, so raise `generation` by one in the same apply; the operator Job stops on a changed route without its next generation.
 The next generation gets its own platform credential with the key of the previous generation's active credential, and a platform default that the Job selected follows it.
-Revocations stay: after an administrator revoked the previous credential, the next generation gets none and an administrator registers one; a team whose assignment or default grant was revoked does not get it back.
+The latest decision of an administrator stays: after an administrator revoked the credential that held the key, the next generation gets none and an administrator registers one, and a team whose latest assignment or default grant is revoked does not get it back, while one that an administrator restored keeps it.
+A credential that never held a key, such as an unconfirmed one that was revoked, does not count as a revoked key.
+A write that the secret store refuses fails the Job, so the sync runs it again.
 Only teams that the server created from `initial_teams` have the identifiers that the route binds; the Job names a listed team that existed under its name before in a warning, and such a team is not reached.
 When the Job reports an unconfirmed credential, revoke it as a platform administrator and register one with the provider's key.
 

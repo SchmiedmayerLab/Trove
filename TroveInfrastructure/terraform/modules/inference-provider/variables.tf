@@ -37,10 +37,10 @@ variable "inference_provider" {
   validation {
     condition = var.inference_provider == null || try(
       length(var.inference_provider.egress_cidrs) >= 1 && length(var.inference_provider.egress_cidrs) <= 50 &&
-      alltrue([for range in var.inference_provider.egress_cidrs : can(cidrhost(range, 0)) && cidrsubnet(range, 0, 0) == range]),
+      alltrue([for range in var.inference_provider.egress_cidrs : can(cidrhost(range, 0)) && cidrsubnet(range, 0, 0) == range && !endswith(range, "/0")]),
       var.inference_provider.egress_cidrs == null
     )
-    error_message = "The provider's address ranges are 1 to 50 CIDR blocks in canonical form, such as 192.0.2.0/24."
+    error_message = "The provider's address ranges are 1 to 50 CIDR blocks in canonical form with a prefix length above 0, such as 192.0.2.0/24; leave egress_cidrs unset to admit every public address."
   }
 
   validation {
