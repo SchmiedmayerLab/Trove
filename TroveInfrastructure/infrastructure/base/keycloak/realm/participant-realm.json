@@ -1,6 +1,9 @@
 {
   "realm": "trove",
   "enabled": true,
+  "displayName": "Trove",
+  "loginTheme": "trove",
+  "emailTheme": "trove",
   "ssoSessionIdleTimeout": 86400,
   "ssoSessionMaxLifespan": 86400,
   "accessTokenLifespan": 300,
