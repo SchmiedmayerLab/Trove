@@ -63,8 +63,9 @@ class OpenTofuContractTests(unittest.TestCase):
             source = (TERRAFORM / configuration / "secrets.tf").read_text()
             return set(re.findall(r'^    "([a-z-]+)",$', source, re.MULTILINE))
 
-        # Both create the client secret of the identity provider and the inference keyring, which only their components read.
-        self.assertEqual(len(names("gke")), 8)
+        # Both create the client secret of the identity provider, the inference keyring and the directory password,
+        # which only their components read.
+        self.assertEqual(len(names("gke")), 9)
         self.assertEqual(names("aws"), names("gke"))
 
     def test_aws_configuration_avoids_what_the_account_denies_or_cannot_bound(self):

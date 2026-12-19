@@ -435,9 +435,9 @@ run "development" {
     condition = toset(keys(aws_secretsmanager_secret.deployment)) == toset([
       "server-db-credentials", "server-runtime-db-credentials", "keycloak-db-credentials",
       "keycloak-admin-credentials", "server-credentials", "source-identity-keyring", "identity-provider-credentials",
-      "inference-keyring",
+      "inference-keyring", "directory-credentials",
     ]) && aws_secretsmanager_secret.inference_provider_key.name == "inference-provider-key"
-    error_message = "The nine secrets from AWS.md exist."
+    error_message = "The ten secrets from AWS.md exist."
   }
 
   assert {

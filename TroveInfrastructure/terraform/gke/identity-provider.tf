@@ -30,3 +30,20 @@ output "initial_teams_server_settings" {
   description = "Settings of trove-server-config with the initial teams; empty without initial teams."
   value       = module.identity_provider.server_initial_teams == "" ? {} : { INITIAL_TEAMS = module.identity_provider.server_initial_teams }
 }
+
+# The server's directory lookup, rendered and validated by the module that every deployment shares. The overlay adds
+# infrastructure/components/directory and these settings when the deployment has a directory.
+module "directory" {
+  source    = "../modules/directory"
+  directory = var.directory
+}
+
+output "directory_server_settings" {
+  description = "Settings of trove-server-config for the directory lookup; empty without a directory."
+  value       = module.directory.server_settings
+}
+
+output "directory_port" {
+  description = "Port of the directory that allow-server-to-directory-egress allows; the component allows 636."
+  value       = module.directory.port
+}

@@ -1,0 +1,31 @@
+#
+# This source file is part of the Trove open-source project
+#
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+#
+# SPDX-License-Identifier: MIT
+#
+
+# Connects the server's invitation form to an LDAP directory. Add it to the stack with
+# `docker compose -f docker-compose.yml -f directory.yml up`; the stack without it has no directory.
+# The DIRECTORY_* values come from .env, and the bind password from the file DIRECTORY_BIND_PASSWORD_PATH names,
+# which Compose mounts as a secret.
+
+services:
+  server:
+    environment:
+      DIRECTORY_URL: ${DIRECTORY_URL:?Set DIRECTORY_URL in .env}
+      DIRECTORY_BIND_DN: ${DIRECTORY_BIND_DN:?Set DIRECTORY_BIND_DN in .env}
+      DIRECTORY_BIND_PASSWORD_FILE: /run/secrets/directory_password
+      DIRECTORY_SEARCH_BASE: ${DIRECTORY_SEARCH_BASE:?Set DIRECTORY_SEARCH_BASE in .env}
+      DIRECTORY_IDENTITY_ATTRIBUTE: ${DIRECTORY_IDENTITY_ATTRIBUTE:-}
+      DIRECTORY_NAME_ATTRIBUTE: ${DIRECTORY_NAME_ATTRIBUTE:-}
+      DIRECTORY_EMAIL_ATTRIBUTE: ${DIRECTORY_EMAIL_ATTRIBUTE:-}
+      DIRECTORY_OBJECT_CLASS: ${DIRECTORY_OBJECT_CLASS:-}
+      DIRECTORY_RESULT_FIELDS: ${DIRECTORY_RESULT_FIELDS:-}
+    secrets:
+      - directory_password
+
+secrets:
+  directory_password:
+    file: ${DIRECTORY_BIND_PASSWORD_PATH:?Set DIRECTORY_BIND_PASSWORD_PATH in .env}
