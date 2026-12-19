@@ -1,5 +1,5 @@
 {
-  "originHash" : "fd7e0b7a367bc23a77bd4c2968dc36a1e29ef4b3bb85b4668ba30c61d4041f41",
+  "originHash" : "30d86a9ad263520ca1cd5825abcbfd112ba4c4fe0573e857e5c358558188f30a",
   "pins" : [
     {
       "identity" : "abseil-cpp-binary",
@@ -96,7 +96,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/SchmiedmayerLab/Grove.git",
       "state" : {
-        "revision" : "d6c7346bcadfbf1b19158164b22cec5fc44119bc"
+        "revision" : "aea937d1c85074d423cf2957a6c682e8ece6a47b"
       }
     },
     {

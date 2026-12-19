@@ -106,17 +106,37 @@ struct FHIRPointProjectionTests {
     }
 
     @Test
-    func validSharedGraphDoesNotEnableUnsupportedReceiverContent() throws {
+    func validSharedGraphDoesNotEnableUnsupportedReceiverContent() async throws {
         let bytes = try changedObservation { observation in
             let author = try #require(observation["subject"] as? [String: Any])
             observation["note"] = [
                 ["text": "A note with unsupported author attribution.", "authorReference": author]
             ]
         }
-        _ = try ExchangeGraph(validating: bytes, kind: .active)
+        let shadow = FHIRValidationShadow { .valid }
         #expect {
-            try FHIRPointProjection.project(validatedBytes: bytes, validatorIdentity: "test-validator")
+            try FHIRPointProjection.project(
+                validatedBytes: bytes, validatorIdentity: "test-validator", live: .init(path: .participant, observer: shadow)
+            )
         } throws: { ($0 as? ServerError)?.status.code == 422 }
+        #expect(shadow.count(.nativeValid, path: .participant) == 1)
+
+        let cancelling = FHIRValidationShadow {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return .valid
+        }
+        let task = Task {
+            _ = try FHIRPointProjection.project(
+                validatedBytes: bytes, validatorIdentity: "test-validator", live: .init(path: .participant, observer: cancelling)
+            )
+        }
+        await #expect {
+            try await task.value
+        } throws: { error in
+            let failure = error as? ServerError
+            return failure?.status.code == 422 && failure?.detail == "Invalid or unsupported Grove FHIR event"
+        }
+        #expect(cancelling.count(.cancelled, path: .participant) == 1)
     }
 
     @Test

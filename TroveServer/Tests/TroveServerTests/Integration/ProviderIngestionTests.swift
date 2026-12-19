@@ -9,6 +9,7 @@
 import Fluent
 import Foundation
 import SQLKit
+import Synchronization
 import Testing
 @testable import TroveServer
 import Vapor
@@ -175,6 +176,45 @@ struct ProviderIngestionTests {
         }
     }
 
+    @Test(arguments: [FHIRValidationShadow.Path.providerStage, .providerDrain])
+    func cancellingAComparisonPreservesTheProviderCheckpoint(path: FHIRValidationShadow.Path) async throws {
+        try await TestApp.withApp { app, _ in
+            let authorization = ProviderFixture.Authorization()
+            let prepared = try await ProviderIngestionFixture.prepare(on: app, authorization: authorization)
+            let upstream = ProviderIngestionFixture.Upstream(measuredAt: Date().addingTimeInterval(-30))
+            let calls = Atomic<Int>(0)
+            let comparisons = Atomic<Int>(0)
+            let shadow = FHIRValidationShadow {
+                if comparisons.wrappingAdd(1, ordering: .relaxed).newValue == (path == .providerStage ? 1 : 2) {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+                return .invalid
+            }
+            let validator = ClinicalEventBatchTests.validator { calls.wrappingAdd(1, ordering: .relaxed) }
+            var worker = try ProviderIngestionFixture.worker(
+                on: app, prepared: prepared, authorization: authorization, upstream: upstream, validator: validator
+            )
+            worker.shadowObserver = shadow
+            let task = Task { [worker] in try await worker.run(connectionID: prepared.connection.id, sourceToken: "getmeas:1") }
+            let sql = try ProviderSQL.sql(app.db)
+            if path == .providerStage {
+                // The existing drain check runs after the complete page has been staged.
+                await #expect(throws: CancellationError.self) { try await task.value }
+                _ = try await Self.requireStagedRecord(on: sql)
+                #expect(calls.load(ordering: .relaxed) == 1)
+            } else {
+                #expect(try await task.value)
+                let row = try #require(try await sql.raw("SELECT record_bytes FROM provider_staged_records WHERE event_id IS NOT NULL").first())
+                let bytes = try row.decode(column: "record_bytes", as: Data.self)
+                try await Self.verifyCustody(on: app, prepared: prepared, exactBytes: bytes, withdrawFirstStudy: false)
+                #expect(calls.load(ordering: .relaxed) == 2)
+            }
+            #expect(shadow.count(.cancelled, path: path) == 1)
+            #expect(shadow.count(.nativeInvalid, path: path) == 0)
+            #expect(await upstream.requests == 1)
+        }
+    }
+
     /// Each provider audit record names the service's registration and targets the connection, or its link intent or
     /// checkpoint, that holds the authorizing remote account; the linking participant is the actor or the worker's initiator.
     @Test
@@ -183,11 +223,15 @@ struct ProviderIngestionTests {
             let authorization = ProviderFixture.Authorization()
             let prepared = try await ProviderIngestionFixture.prepare(on: app, authorization: authorization)
             let upstream = ProviderIngestionFixture.Upstream(measuredAt: Date().addingTimeInterval(-30))
-            let worker = try ProviderIngestionFixture.worker(
+            let shadow = FHIRValidationShadow { .invalid }
+            var worker = try ProviderIngestionFixture.worker(
                 on: app, prepared: prepared, authorization: authorization, upstream: upstream, validator: ClinicalEventBatchTests.validator()
             )
+            worker.shadowObserver = shadow
             _ = try await worker.run(connectionID: prepared.connection.id, sourceToken: "getmeas:1")
             #expect(await upstream.requests == 1)
+            #expect(shadow.count(.nativeInvalid, path: .providerStage) == 1)
+            #expect(shadow.count(.nativeInvalid, path: .providerDrain) == 1)
 
             let sql = try ProviderSQL.sql(app.db)
             let rows = try await Self.auditRows(on: sql)

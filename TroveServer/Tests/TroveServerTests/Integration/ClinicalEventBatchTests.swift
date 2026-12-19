@@ -61,6 +61,7 @@ struct ClinicalEventBatchTests {
     @Test
     func maximumBatchOfExactRetriesKeepsOneEvent() async throws {
         try await TestApp.withApp { app, _ in
+            #expect(app.grove[ClinicalEventService.self].shadowObserver == nil)
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
             let submission = try Self.submission(LocalPointEventFixture.bytes(source: fixture.source), fixture: fixture)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
@@ -99,6 +100,66 @@ struct ClinicalEventBatchTests {
                     .accept(submission: submissions[0], sourceID: fixture.source.id, installation: fixture.installation)
                 try await ClinicalEventStoreTests.expectRows(events: 1, nodes: recovered.nodeCount, facts: 1, grants: 2, on: app.db)
             }
+        }
+    }
+
+    @Test
+    func cancellationDuringComparisonLeavesTheAcceptedBatchPrefixRecoverable() async throws {
+        let calls = ValidationCalls()
+        let shadow = FHIRValidationShadow {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return .valid
+        }
+        let validator = Self.validator { _ = await calls.next() }
+        try await TestApp.withApp(validator: validator, syntheticShadowObserver: shadow) { app, _ in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            let bytes = try LocalPointEventFixture.bytes(source: fixture.source)
+            let submission = try Self.submission(bytes, fixture: fixture)
+            let event = try FHIRPointProjection.project(validatedBytes: bytes, validatorIdentity: Self.identity)
+            let task = Task {
+                try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                    _ = try await app.grove[ClinicalEventService.self].acceptBatch(
+                        [submission, submission], sourceID: fixture.source.id, installation: fixture.installation
+                    )
+                }
+            }
+            await #expect(throws: CancellationError.self) { try await task.value }
+            #expect(await calls.invocations == 1)
+            #expect(shadow.count(.cancelled, path: .participant) == 1)
+            #expect(shadow.count(.nativeValid, path: .participant) == 0)
+            try await ClinicalEventStoreTests.expectRows(events: 1, nodes: event.nodes.count, facts: 1, grants: 2, on: app.db)
+            let receipt = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                try await TestApp.clinicalService(database: app.db, validator: Self.validator())
+                    .accept(submission: submission, sourceID: fixture.source.id, installation: fixture.installation)
+            }
+            #expect(receipt.payloadSHA256 == FHIRValidationClient.digest(bytes))
+            try await ClinicalEventStoreTests.expectRows(events: 1, nodes: receipt.nodeCount, facts: 1, grants: 2, on: app.db)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func mismatchedOfficialIdentityCannotReachObservationOrCustody(enabled: Bool) async throws {
+        let calls = ValidationCalls()
+        let shadow = FHIRValidationShadow { .valid }
+        let validator = FHIRValidationClient(expectedIdentity: "sha256:" + String(repeating: "b", count: 64)) { bytes in
+            _ = await calls.next()
+            return try Self.reply(bytes)
+        }
+        try await TestApp.withApp(validator: validator, syntheticShadowObserver: enabled ? shadow : nil) { app, _ in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            let submission = try Self.submission(LocalPointEventFixture.bytes(source: fixture.source), fixture: fixture)
+            await #expect {
+                try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                    try await app.grove[ClinicalEventService.self].accept(
+                        submission: submission, sourceID: fixture.source.id, installation: fixture.installation
+                    )
+                }
+            } throws: { ($0 as? ServerError)?.status.code == 503 }
+            #expect(await calls.invocations == 1)
+            for category in FHIRValidationShadow.Category.allCases {
+                #expect(shadow.count(category, path: .participant) == 0)
+            }
+            try await ClinicalEventStoreTests.expectRows(events: 0, nodes: 0, facts: 0, grants: 0, on: app.db)
         }
     }
 
@@ -163,17 +224,20 @@ struct ClinicalEventBatchTests {
 
     @Test
     func transportFailureIsSanitizedAndDoesNotDiscardLaterMembers() async throws {
-        try await TestApp.withApp { app, _ in
+        let calls = ValidationCalls()
+        let shadow = FHIRValidationShadow { .invalid }
+        let validator = FHIRValidationClient(expectedIdentity: Self.identity) { bytes in
+            if await calls.next() == 1 { throw ServerError.internalServerError("private-payload-and-token") }
+            return try Self.reply(bytes)
+        }
+        try await TestApp.withApp(validator: validator, syntheticShadowObserver: shadow) { app, _ in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
             let submission = try Self.submission(LocalPointEventFixture.bytes(source: fixture.source), fixture: fixture)
-            let calls = ValidationCalls()
-            let validator = FHIRValidationClient(expectedIdentity: Self.identity) { bytes in
-                if await calls.next() == 1 { throw ServerError.internalServerError("private-payload-and-token") }
-                return try Self.reply(bytes)
-            }
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                let outcomes = try await TestApp.clinicalService(database: app.db, validator: validator)
+                let outcomes = try await app.grove[ClinicalEventService.self]
                     .acceptBatch([submission, submission], sourceID: fixture.source.id, installation: fixture.installation)
+                #expect(await calls.invocations == 2)
+                #expect(shadow.count(.nativeInvalid, path: .participant) == 1)
                 #expect(outcomes[0].problemStatus == 503)
                 guard case .EventReceipt = outcomes[1] else {
                     Issue.record("Later member was not admitted")
