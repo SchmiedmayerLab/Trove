@@ -1128,6 +1128,33 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertNotIn('"tls-certificate"', (ROOT / "terraform/aws/secrets.tf").read_text())
         self.assertIn('CERTIFICATE = "tls-certificate"', (ROOT / "tools/write_aws_secrets.py").read_text())
 
+    def test_aws_staging_certificate_leaves_the_stored_certificate_alone(self):
+        values = {**SITE_VALUES, "infrastructure_components": json.dumps(["../components/staging-certificate"])}
+        without = render_site(SITE_VALUES, deployment_annotations())[2]["infrastructure"]
+        staging = render_site(values, deployment_annotations())[2]["infrastructure"]
+        before = {(item["kind"], item["metadata"]["name"]): item for item in without}
+        after = {(item["kind"], item["metadata"]["name"]): item for item in staging}
+        self.assertEqual(set(after) - set(before), {("ClusterIssuer", "letsencrypt-staging")})
+        self.assertEqual(set(before) - set(after), {("ExternalSecret", "trove-main-tls-restore"),
+                                                     ("PushSecret", "trove-main-tls-save")})
+        self.assertEqual({key for key in after if key in before and before[key] != after[key]},
+                         {("Certificate", "trove-main-tls-cert")})
+        self.assertEqual(named(staging, "Certificate", "trove-main-tls-cert")["spec"]["issuerRef"],
+                         {"name": "letsencrypt-staging", "kind": "ClusterIssuer"})
+        # The restore names the production issuer, so it must not run with the staging issuer.
+        restored = named(without, "ExternalSecret", "trove-main-tls-restore")["spec"]["target"]["template"]["metadata"]
+        self.assertEqual(restored["annotations"]["cert-manager.io/issuer-name"], "letsencrypt-prod")
+        production = named(staging, "ClusterIssuer", "letsencrypt-prod")["spec"]["acme"]
+        issuer = named(staging, "ClusterIssuer", "letsencrypt-staging")
+        self.assertEqual(issuer["spec"]["acme"]["server"], "https://acme-staging-v02.api.letsencrypt.org/directory")
+        self.assertEqual(issuer["spec"]["acme"]["solvers"], production["solvers"])
+        self.assertEqual(production["solvers"][0]["dns01"]["route53"],
+                         {"region": SITE_VALUES["region"], "hostedZoneID": SITE_VALUES["hosted_zone_id"]})
+        self.assertEqual(issuer["metadata"]["annotations"], named(staging, "ClusterIssuer", "letsencrypt-prod")["metadata"]["annotations"])
+        text = yaml.safe_dump_all(staging)
+        for placeholder in PLACEHOLDERS:
+            self.assertNotIn(placeholder, text)
+
     def test_every_extension_database_runs_the_server_the_extension_image_was_built_for(self):
         # The pinned TimescaleDB extension image is built for PostgreSQL 18.7.
         for environment in ("prod", "aws", "aws-dev"):

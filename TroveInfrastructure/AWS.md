@@ -359,6 +359,16 @@ aws secretsmanager get-secret-value --region "$(tofu output -raw region)" --secr
   --query SecretString --output text | jq -r '."tls.crt"' | openssl x509 -noout -subject -ext subjectAltName -dates
 ```
 
+### Certificate Issuer
+
+The site value `staging_certificate` of the [cluster configuration](terraform/aws-cluster) issues the certificate from the Let's Encrypt staging endpoint instead, through the [staging certificate component](infrastructure/components/staging-certificate).
+It is off by default.
+Use it for test rebuilds and quick iterations of the account, network and cluster setup that should not use a production certificate; the staging endpoint has its own, higher limits.
+Browsers and the platform's own clients do not trust staging certificates: the realm import and the server cannot verify Keycloak through the load balancer, so the realm import fails and sign-in does not work.
+With the staging issuer selected, the deployment neither restores nor saves the certificate, so the production certificate in `tls-certificate` stays unchanged.
+A rebuild with the setting back at `false` restores the stored production certificate.
+Setting it back to `false` on a running deployment requests a new production certificate, because the staging certificate's request is still current; the save then stores the new one.
+
 ### Forced Renewal
 
 A forced renewal counts toward the rate limit.
@@ -619,6 +629,7 @@ The committed AWS overlays hold placeholders for every account-specific value.
 The cluster configuration reads the values from the outputs of the infrastructure configuration's state and writes them into the root's `spec.source.kustomize.patches`, rendered from [`site-patches.yaml.tftpl`](terraform/aws-cluster/site-patches.yaml.tftpl): hostname, region, hosted zone, VPC, cluster name, role ARNs, buckets, subnets and Elastic IP allocations, the NetworkPolicy addresses and the overlay paths.
 The variable `overlay` selects `aws-dev`, the development sizing, or `aws`.
 The variable `identity_provider` adds sign-in through an identity provider, as described under [Identity Provider](#identity-provider), the variable `team_invitation_domains` lists the email domains of [team invitations](#team-invitations), and the variable `inference_provider` adds the deployment's [inference provider](#inference-provider).
+The variable `staging_certificate` selects the Let's Encrypt staging issuer for test rebuilds, as described under [Certificate Issuer](#certificate-issuer).
 
 From `TroveInfrastructure/terraform/aws-cluster`, with credentials of the provisioning role, after the [provisioning](#provisioning) steps:
 

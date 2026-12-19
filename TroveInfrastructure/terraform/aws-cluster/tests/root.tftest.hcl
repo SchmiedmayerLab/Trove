@@ -233,6 +233,30 @@ run "local_accounts_without_an_identity_provider" {
   }
 }
 
+run "production_certificate_by_default" {
+  assert {
+    condition = (
+      !strcontains(terraform_data.site_values.input.infrastructure_components, "staging-certificate") &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "components: []")
+    )
+    error_message = "Without staging_certificate the root keeps the production issuer, the restore and the save of the certificate."
+  }
+}
+
+run "staging_certificate_selects_the_staging_issuer" {
+  variables {
+    staging_certificate = true
+  }
+
+  assert {
+    condition = (
+      jsondecode(terraform_data.site_values.input.infrastructure_components) == ["../components/staging-certificate"] &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "components: [\"../components/staging-certificate\"]")
+    )
+    error_message = "staging_certificate adds the staging certificate component to the infrastructure."
+  }
+}
+
 run "directory_reaches_the_server" {
   variables {
     directory = {

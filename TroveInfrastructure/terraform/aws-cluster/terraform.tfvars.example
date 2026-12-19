@@ -38,3 +38,7 @@ initial_revision = "0123456789abcdef0123456789abcdef01234567"
 
 # Email domains that team invitations may name; see AWS.md, Team Invitations.
 # team_invitation_domains = ["example.edu"]
+
+# Test rebuilds only: issue the platform certificate from the Let's Encrypt
+# staging endpoint; see AWS.md, Certificate Issuer.
+# staging_certificate = true

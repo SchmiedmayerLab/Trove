@@ -34,6 +34,13 @@ variable "overlay" {
   }
 }
 
+variable "staging_certificate" {
+  description = "Issue the platform certificate from the Let's Encrypt staging endpoint instead of production, for test rebuilds, as described in AWS.md under Certificate Issuer. Browsers and the platform's own clients do not trust it. The stored production certificate stays unchanged."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "initial_revision" {
   description = "Commit that root-aws starts from. Used only when the root is created; a deployment sets the revision afterwards."
   type        = string

@@ -45,8 +45,12 @@ locals {
     storage_endpoint_peers            = local.peers.storage_endpoint
     secrets_manager_peers             = local.peers.secrets_manager
     keyring_secret                    = local.infrastructure.source_identity_keyring_secret
-    infrastructure_components         = jsonencode(concat(local.configured ? ["../components/identity-provider"] : [], module.directory.configured ? ["../components/directory"] : []))
-    identity_provider_settings        = jsonencode(local.identity_provider_settings)
+    infrastructure_components = jsonencode(concat(
+      local.configured ? ["../components/identity-provider"] : [],
+      module.directory.configured ? ["../components/directory"] : [],
+      var.staging_certificate ? ["../components/staging-certificate"] : [],
+    ))
+    identity_provider_settings = jsonencode(local.identity_provider_settings)
     # Settings of the server's team invitations; an empty value counts as unset.
     identity_claim          = jsonencode(local.configured ? local.server_identity_claim : "")
     team_invitation_domains = jsonencode(join(",", var.team_invitation_domains))

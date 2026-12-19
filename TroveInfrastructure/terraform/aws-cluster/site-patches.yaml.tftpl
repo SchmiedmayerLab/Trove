@@ -75,9 +75,9 @@
                 - op: replace
                   path: /spec/dnsNames
                   value: ["${hostname}"]
+            # letsencrypt-prod, and letsencrypt-staging with the staging certificate component.
             - target:
                 kind: ClusterIssuer
-                name: letsencrypt-prod
               patch: |
                 - op: replace
                   path: /spec/acme/solvers/0/dns01/route53
