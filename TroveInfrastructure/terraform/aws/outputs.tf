@@ -174,3 +174,8 @@ output "inference_platform_namespace" {
   description = "Name prefix of the secrets that hold the platform inference credentials."
   value       = local.inference_platform_namespace
 }
+
+output "secret_recovery_window_days" {
+  description = "Recovery window of deleted secrets in days; 0 deletes them at once. The removal of platform credentials uses it."
+  value       = local.secret_recovery_window_days
+}

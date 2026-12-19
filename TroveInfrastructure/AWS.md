@@ -732,7 +732,7 @@ The next generation gets its own platform credential with the key that `inferenc
 
 The server sends requests to the provider's public HTTPS addresses, which the deployment does not control, and reaches the platform credentials through the Secrets Manager endpoint.
 The operator Job reaches the STS and Secrets Manager endpoints; its NetworkPolicy admits the addresses of the S3 and STS endpoints, which the site values list together, and those of the Secrets Manager endpoint.
-Platform credentials are secrets that the server and the operator create outside the OpenTofu state, one per credential, as described under [Deployment Removal](#deployment-removal).
+Platform credentials are secrets that the server and the operator create outside the OpenTofu state, one per credential; the removal script under [Deployment Removal](#deployment-removal) deletes them.
 
 ## Revision and Image Digests
 
@@ -1148,9 +1148,10 @@ Remove them while the cluster still runs, in this order:
 2. Delete the Certificate, so cert-manager removes the TXT record `_acme-challenge.HOSTNAME` that it created in the hosted zone.
 3. Delete the Traefik Service; the controller deletes the NLB and its security groups within about a minute.
 4. Delete the volume claims and then the retained volumes.
-5. Run `tofu destroy` in `terraform/aws`.
+5. Delete the platform inference credentials, which the server and the database operator created outside the state.
+6. Run `tofu destroy` in `terraform/aws`.
 
-From `terraform/aws`, steps 2 to 4 are:
+From `terraform/aws`, steps 2 to 5 are:
 
 ```bash
 kubectl delete certificate -n trove trove-main-tls-cert   # cert-manager removes the TXT record
@@ -1161,7 +1162,13 @@ aws ec2 describe-volumes --region "$(tofu output -raw region)" \
   --query 'Volumes[].VolumeId' --output text
 aws ec2 delete-volume --region "$(tofu output -raw region)" --volume-id VOLUME_ID   # for each listed volume
 aws s3 rm "s3://$(tofu output -raw artifact_bucket)" --recursive
+python3 ../../tools/remove_aws_platform_credentials.py --region "$(tofu output -raw region)" \
+  --namespace "$(tofu output -raw inference_platform_namespace)" \
+  --recovery-window-days "$(tofu output -raw secret_recovery_window_days)"
 ```
+
+[The removal script](tools/remove_aws_platform_credentials.py) deletes only the secrets named `trove-ENVIRONMENT-inference-platform-` followed by a credential UUID, with the recovery window of the deployment's other secrets: at once in the dev environment, after seven days in the others.
+It then lists every secret with that prefix that remains, in the dev environment also those scheduled for deletion, and exits with 1 when one remains.
 
 The backup bucket is versioned, so `aws s3 rm` leaves its versions.
 Only the provisioning role may delete versions.
@@ -1186,8 +1193,6 @@ rm -f versions.json result.json
 Deleting the volumes and emptying the buckets remove study data, artifacts and their backups; copy what must be kept, and the source identity keyring, first.
 A bucket is not deleted while it holds objects.
 Outside the dev environment, Secrets Manager keeps deleted secrets recoverable for seven days, and a new apply within that time needs them restored with `aws secretsmanager restore-secret` and imported.
-The platform inference credentials are not in the OpenTofu state.
-Before step 5, list them with `aws secretsmanager list-secrets --region "$(tofu output -raw region)" --filters Key=name,Values="$(tofu output -raw inference_platform_namespace)-" --query 'SecretList[].Name'` and delete each with `aws secretsmanager delete-secret`.
 If a spend limit stage has stopped the cluster's controllers, scale the node group up after the account setup's resume step before removing these resources.
 AWS removes the deployment function's network interfaces some minutes after the function, so the destroy in `terraform/aws` can wait on its security group.
 

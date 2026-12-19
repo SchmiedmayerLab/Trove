@@ -479,6 +479,7 @@ run "development" {
       output.database_operator_role_arn != null,
       output.inference_provider_key_secret == "inference-provider-key",
       output.inference_platform_namespace == "trove-dev-inference-platform",
+      output.secret_recovery_window_days == 0,
     ])
     error_message = "The shared and site outputs are set."
   }
@@ -545,7 +546,10 @@ run "other_environment" {
   }
 
   assert {
-    condition     = alltrue([for secret in aws_secretsmanager_secret.deployment : secret.recovery_window_in_days == 7])
+    condition = (
+      alltrue([for secret in aws_secretsmanager_secret.deployment : secret.recovery_window_in_days == 7]) &&
+      aws_secretsmanager_secret.inference_provider_key.recovery_window_in_days == 7 && output.secret_recovery_window_days == 7
+    )
     error_message = "Other environments keep deleted secrets recoverable for a week."
   }
 
