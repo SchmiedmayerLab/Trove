@@ -30,6 +30,19 @@ const properties = [
   "box-shadow",
   "outline-style",
 ] as const;
+// The password visibility button joins the field at its start, without a radius or border there.
+const joinedButton = properties.filter(
+  (name) => name !== "border-top-left-radius",
+);
+// Links in text are compared by their text.
+const link = [
+  "font-family",
+  "font-size",
+  "font-weight",
+  "line-height",
+  "color",
+  "text-decoration-line",
+] as const;
 // The Keycloak page combines the app surface with the sign-in page's padding.
 const surface = properties.filter((name) => !name.startsWith("padding"));
 
@@ -157,6 +170,47 @@ for (const colorScheme of ["light", "dark"] as const) {
       expect
         .soft(await styles(keycloak.locator("label[for=username]")), "label")
         .toEqual(await styles(components.locator("label[for=field]")));
+      expect
+        .soft(
+          await styles(
+            keycloak.locator("button[data-password-toggle]"),
+            joinedButton,
+          ),
+          "outline button",
+        )
+        .toEqual(
+          await styles(
+            components.getByRole("button", { name: "Show password" }),
+            joinedButton,
+          ),
+        );
+      // The researcher realm offers no password reset; the participant realm's sign-in page links to it.
+      const participant = await browser.newPage({ colorScheme });
+      const realm = new URL(keycloak.url());
+      realm.pathname = realm.pathname.replace(
+        /\/realms\/[^/]+\/.*$/,
+        "/realms/trove/protocol/openid-connect/auth",
+      );
+      realm.search = new URLSearchParams({
+        client_id: "trove-app",
+        redirect_uri: "trove://callback",
+        response_type: "code",
+        scope: "openid",
+      }).toString();
+      await participant.goto(realm.href);
+      await withoutTransitions(participant);
+      const forgotPassword = participant.locator("#kc-forgot-password");
+      await expect(forgotPassword).toBeVisible();
+      const linkStyles = await styles(forgotPassword, link);
+      await participant.close();
+      expect
+        .soft(linkStyles, "link")
+        .toEqual(
+          await styles(
+            components.getByRole("link", { name: "Forgot password?" }),
+            link,
+          ),
+        );
       for (const [name, theme, dashboard] of [
         [
           "input focus ring",
@@ -193,3 +247,26 @@ for (const colorScheme of ["light", "dark"] as const) {
     }
   });
 }
+
+test("the Keycloak sign-in page keeps 16px field text on touch screens", async ({
+  browser,
+  baseURL,
+}) => {
+  // iOS zooms into a focused field with smaller text.
+  const page = await browser.newPage({ baseURL, hasTouch: true });
+  try {
+    await page.goto("/");
+    const signIn = page.getByRole("button", {
+      name: "Sign into the dashboard",
+    });
+    await expect(signIn).toBeVisible({ timeout: 30_000 });
+    await signIn.click();
+    await expect(page.locator("#username")).toBeVisible();
+    expect(
+      await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
+    ).toBe(true);
+    await expect(page.locator("#username")).toHaveCSS("font-size", "16px");
+  } finally {
+    await page.close();
+  }
+});

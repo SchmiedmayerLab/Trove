@@ -5,6 +5,7 @@
 // surface with the dashboard's styles.
 import {
   Button,
+  buttonVariants,
   Error as FieldError,
   GroveProvider,
   Input,
@@ -28,6 +29,11 @@ createRoot(document.body).render(
       <Input id="field" />
       <FieldError>Invalid username or password.</FieldError>
       <Button type="submit">Sign in</Button>
+      <Button variant="outline">Show password</Button>
+      {/* The dashboard's link button variant, as the theme uses it for links in text. */}
+      <a href="#reset" className={`${buttonVariants.variant.link} text-sm`}>
+        Forgot password?
+      </a>
     </div>
   </GroveProvider>,
 );
