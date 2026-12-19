@@ -123,6 +123,9 @@ SITE_VALUES = {
     "inference_provider_settings": "{}",
     "database_operator_role_arn": "arn:aws:iam::111122223333:role/trove-test-database-operator",
     "inference_routes_digest": hashlib.sha256(b"").hexdigest(),
+    "inference_provider_peers": json.dumps([{"ipBlock": {"cidr": "0.0.0.0/0", "except": [
+        "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"]}}]),
+    "inference_provider_port": "443",
 }
 # What terraform/modules/identity-provider renders for its test values; its tests compare the two.
 IDENTITY_PROVIDER_SETTINGS = json.loads((ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json").read_text())
@@ -1217,6 +1220,12 @@ class DeploymentContractTests(unittest.TestCase):
                   "inference_routes_digest": hashlib.sha256(routes.encode()).hexdigest()}
         apps = render_site(values, deployment_annotations())[2]["apps"]
         self.assertLessEqual(component, {(item["kind"], item["metadata"]["name"]) for item in apps})
+        provider, = named(apps, "NetworkPolicy", "allow-server-to-inference-provider-egress")["spec"]["egress"]
+        self.assertEqual(provider, {"to": json.loads(values["inference_provider_peers"]), "ports": [{"protocol": "TCP", "port": 443}]})
+        narrowed = render_site({**values, "inference_provider_peers": json.dumps([{"ipBlock": {"cidr": "192.0.2.0/24"}}]),
+                                "inference_provider_port": "8443"}, deployment_annotations())[2]["apps"]
+        self.assertEqual(named(narrowed, "NetworkPolicy", "allow-server-to-inference-provider-egress")["spec"]["egress"],
+                         [{"to": [{"ipBlock": {"cidr": "192.0.2.0/24"}}], "ports": [{"protocol": "TCP", "port": 8443}]}])
         for placeholder in PLACEHOLDERS:
             with self.subTest(placeholder=placeholder):
                 self.assertNotIn(placeholder, json.dumps(apps))

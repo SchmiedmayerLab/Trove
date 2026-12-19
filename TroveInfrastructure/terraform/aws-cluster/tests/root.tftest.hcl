@@ -268,9 +268,32 @@ run "inference_provider_reaches_the_server_and_the_operator" {
       jsondecode(terraform_data.site_values.input.inference_provider_settings).INFERENCE_CREDENTIAL_SOURCE == "aws-secrets-manager/eu-central-1/inference-provider-key" &&
       strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "value: ${terraform_data.site_values.input.inference_provider_settings}") &&
       strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "components: [\"../components/inference-provider\"]") &&
-      terraform_data.site_values.input.inference_routes_digest == sha256(jsondecode(terraform_data.site_values.input.inference_provider_settings)["routes.json"])
+      terraform_data.site_values.input.inference_routes_digest == sha256(jsondecode(terraform_data.site_values.input.inference_provider_settings)["routes.json"]) &&
+      terraform_data.site_values.input.inference_provider_port == "443" &&
+      jsondecode(terraform_data.site_values.input.inference_provider_peers)[0].ipBlock.cidr == "0.0.0.0/0"
     )
     error_message = "The provider's route file, allowance and key source reach the inference provider component, and the server pods follow the route file."
+  }
+}
+
+run "inference_provider_egress_follows_the_site" {
+  variables {
+    initial_teams = [{ name = "Lab", administrators = ["jane@example.edu"] }]
+    inference_provider = {
+      base_url             = "https://gateway.example.edu:8443/v1"
+      model                = "gpt-example"
+      data_handling_policy = "Policy"
+      egress_cidrs         = ["192.0.2.0/24"]
+    }
+  }
+
+  assert {
+    condition = (
+      jsondecode(terraform_data.site_values.input.inference_provider_peers) == [{ ipBlock = { cidr = "192.0.2.0/24" } }] &&
+      terraform_data.site_values.input.inference_provider_port == "8443" &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "value: 8443")
+    )
+    error_message = "The server's egress to the provider admits the site's address ranges on the endpoint's port."
   }
 }
 

@@ -707,7 +707,7 @@ inference_provider = {
 
 `base_url` is the base of the provider's Responses API, to which the server appends `/responses`.
 `data_handling_policy` is the text that team members review before they approve the route.
-`generation`, 1 by default, numbers the route's versions, and `daily_input_tokens` and `daily_output_tokens`, 5,000,000 and 1,000,000 by default, bound the tokens that all teams send to the provider per day.
+`generation`, 1 by default, numbers the route's versions, `egress_cidrs` optionally lists the provider's address ranges, and `daily_input_tokens` and `daily_output_tokens`, 5,000,000 and 1,000,000 by default, bound the tokens that all teams send to the provider per day.
 The provider needs at least one initial team.
 The [inference-provider module](terraform/modules/inference-provider) validates the values and renders the route file: the route `provider` with the endpoint and model, the identifiers of the initial teams, which it derives from their names as the server does, the platform credential vault `trove-ENVIRONMENT-inference-platform` of the deployment's account, and fixed bounds of one request.
 The site values add the component [`apps/components/inference-provider`](apps/components/inference-provider), put the route file, the allowance and the key's secret into the ConfigMap `trove-inference-provider`, set the operator role on the ServiceAccount `trove-database-operator`, and write the route file's SHA-256 digest into the annotation `troveplatform.org/inference-routes-digest` of the server's pod template, so a changed route replaces the server pods.
@@ -730,7 +730,9 @@ A team creates its connection and approves its policy as for any route.
 Changing a value of `inference_provider` or the list of initial teams changes the route, so raise `generation` by one in the same apply; the operator Job stops on a changed route without its next generation.
 The next generation gets its own platform credential with the key that `inference-provider-key` holds then, and a platform default that the Job selected follows it.
 
-The server sends requests to the provider's public HTTPS addresses, which the deployment does not control, and reaches the platform credentials through the Secrets Manager endpoint.
+The server sends requests to the provider's endpoint and reaches the platform credentials through the Secrets Manager endpoint.
+A NetworkPolicy selects addresses, not host names, so by default the server may connect to every public address on the port of `base_url`, 443 unless the URL names another.
+When the provider's addresses are known, `egress_cidrs`, such as `["192.0.2.0/24"]`, admits only those ranges on that port, also private ones; the server connects only to the endpoint of a registered route either way.
 The operator Job reaches the STS and Secrets Manager endpoints; its NetworkPolicy admits the addresses of the S3 and STS endpoints, which the site values list together, and those of the Secrets Manager endpoint.
 Platform credentials are secrets that the server and the operator create outside the OpenTofu state, one per credential; the removal script under [Deployment Removal](#deployment-removal) deletes them.
 

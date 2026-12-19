@@ -63,6 +63,14 @@ locals {
   }, local.aws_vault, local.google_project, local.google_secret) : null
 
   routes = local.configured ? jsonencode({ version = 1, routes = [local.route] }) : ""
+
+  # The server's egress to the provider: its address ranges, or every public address, on the base URL's port.
+  # NetworkPolicy selects addresses, not host names.
+  public = [{ ipBlock = { cidr = "0.0.0.0/0", except = [
+    "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
+  ] } }]
+  egress_peers = try([for range in var.inference_provider.egress_cidrs : { ipBlock = { cidr = range } }], local.public)
+  egress_port  = local.configured ? tonumber(coalesce(regex("^https://[^/:]+(?::([0-9]+))?", var.inference_provider.base_url)[0], "443")) : 443
   allowances = local.configured ? jsonencode([{
     id          = local.allowance
     dailyInput  = var.inference_provider.daily_input_tokens

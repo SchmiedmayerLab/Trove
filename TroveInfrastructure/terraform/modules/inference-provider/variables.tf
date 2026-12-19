@@ -7,7 +7,7 @@
 #
 
 variable "inference_provider" {
-  description = "The deployment's inference provider, as described in TroveServer/README.md under Inference Provider: an OpenAI-compatible Responses endpoint at base_url, the model that hosted authoring uses, and the data handling policy that teams review. Changing any value requires the next generation. Null configures no provider."
+  description = "The deployment's inference provider, as described in TroveServer/README.md under Inference Provider: an OpenAI-compatible Responses endpoint at base_url, the model that hosted authoring uses, and the data handling policy that teams review. Changing the endpoint, model or policy requires the next generation. egress_cidrs lists the provider's address ranges, which the server's NetworkPolicy admits instead of every public address. Null configures no provider."
   type = object({
     base_url             = string
     model                = string
@@ -15,6 +15,7 @@ variable "inference_provider" {
     generation           = optional(number, 1)
     daily_input_tokens   = optional(number, 5000000)
     daily_output_tokens  = optional(number, 1000000)
+    egress_cidrs         = optional(list(string))
   })
   default = null
 
@@ -23,6 +24,23 @@ variable "inference_provider" {
       can(regex("^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~%!$&'()*+,;=:@-]+)*$", var.inference_provider.base_url))
     )
     error_message = "The base URL is an https URL without user information, query, fragment or trailing slash, such as https://gateway.example.edu/v1."
+  }
+
+  validation {
+    condition = var.inference_provider == null || (
+      tonumber(coalesce(regex("^https://[^/:]+(?::([0-9]+))?", var.inference_provider.base_url)[0], "443")) >= 1 &&
+      tonumber(coalesce(regex("^https://[^/:]+(?::([0-9]+))?", var.inference_provider.base_url)[0], "443")) <= 65535
+    )
+    error_message = "The base URL's port is from 1 to 65535."
+  }
+
+  validation {
+    condition = var.inference_provider == null || try(
+      length(var.inference_provider.egress_cidrs) >= 1 && length(var.inference_provider.egress_cidrs) <= 50 &&
+      alltrue([for range in var.inference_provider.egress_cidrs : can(cidrhost(range, 0)) && cidrsubnet(range, 0, 0) == range]),
+      var.inference_provider.egress_cidrs == null
+    )
+    error_message = "The provider's address ranges are 1 to 50 CIDR blocks in canonical form, such as 192.0.2.0/24."
   }
 
   validation {

@@ -64,5 +64,10 @@ module "inference_provider" {
 
 output "inference_provider_settings" {
   description = "Data of the ConfigMap trove-inference-provider for the inference-provider component; empty without an inference provider."
+output "inference_provider_egress" {
+  description = "Peers and port of the server's egress to the provider for the NetworkPolicy allow-server-to-inference-provider-egress of the inference-provider component."
+  value       = { peers = jsondecode(module.inference_provider.egress_peers), port = module.inference_provider.egress_port }
+}
+
   value       = module.inference_provider.settings
 }

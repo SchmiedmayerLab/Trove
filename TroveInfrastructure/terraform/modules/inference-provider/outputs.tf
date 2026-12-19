@@ -29,3 +29,13 @@ output "team_ids" {
   description = "Identifiers of the initial teams, as the server creates them."
   value       = local.team_ids
 }
+
+output "egress_peers" {
+  description = "Peers of the server's NetworkPolicy egress to the provider, as JSON."
+  value       = jsonencode(local.egress_peers)
+}
+
+output "egress_port" {
+  description = "Port of the provider's endpoint."
+  value       = local.egress_port
+}
