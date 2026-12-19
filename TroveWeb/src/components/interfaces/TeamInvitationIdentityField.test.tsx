@@ -3,9 +3,11 @@
 
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/api/client";
 import {
   DirectoryCheckStatus,
   TeamInvitationIdentityField,
+  checkOf,
 } from "./TeamInvitationIdentityField";
 
 const answers = vi.hoisted(() => ({
@@ -13,6 +15,26 @@ const answers = vi.hoisted(() => ({
   enabled: [] as string[],
 }));
 
+// The API client reads the browser environment; the field needs only its error type.
+vi.mock("@/lib/api/client", () => ({
+  ApiError: class extends Error {
+    readonly status: number;
+    readonly detail?: string;
+    constructor({
+      title,
+      status,
+      detail,
+    }: {
+      title: string;
+      status: number;
+      detail?: string;
+    }) {
+      super(title);
+      this.status = status;
+      this.detail = detail;
+    }
+  },
+}));
 vi.mock("@schmiedmayerlab/grove-design-system", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@schmiedmayerlab/grove-design-system")
@@ -99,5 +121,49 @@ describe("the directory's answer next to the identity", () => {
     const markup = status(undefined);
     expect(markup).toContain("sr-only");
     expect(markup).not.toContain("directory");
+  });
+});
+
+describe("the directory's answer for a committed identity", () => {
+  const answer = (error: unknown) =>
+    checkOf(true, { isPending: false, data: undefined, error });
+
+  it("shows the server's reason for a refused check", () => {
+    const refused = answer(
+      new ApiError({
+        title: "Bad Request",
+        status: 400,
+        detail: "The domain of the identity is not allowed",
+      }),
+    );
+    expect(refused).toEqual({
+      state: "refused",
+      reason: "The domain of the identity is not allowed",
+    });
+    expect(
+      renderToStaticMarkup(
+        <DirectoryCheckStatus id="status" check={refused} />,
+      ),
+    ).toContain("text-text-critical");
+  });
+
+  it("says when the allowance is used up, and otherwise that the directory could not be checked", () => {
+    expect(
+      answer(new ApiError({ title: "Directory Rate Limited", status: 429 })),
+    ).toEqual({
+      state: "limited",
+    });
+    expect(
+      answer(new ApiError({ title: "Directory Unavailable", status: 503 })),
+    ).toEqual({
+      state: "unavailable",
+    });
+    expect(answer(new TypeError("Failed to fetch"))).toEqual({
+      state: "unavailable",
+    });
+  });
+
+  it("shows nothing before an identity is committed", () => {
+    expect(checkOf(false, { isPending: true, error: null })).toBeUndefined();
   });
 });

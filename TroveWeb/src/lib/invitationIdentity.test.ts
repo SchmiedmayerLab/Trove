@@ -6,14 +6,15 @@ import {
   candidateLabel,
   candidateQuery,
   directoryCheckMessage,
+  directorySearchNote,
   highlightAfterKey,
   invitationIdentity,
 } from "./invitationIdentity";
 
 describe("the identity of a team invitation", () => {
-  it("searches for two to one hundred ASCII characters", () => {
+  it("searches for three to one hundred ASCII characters", () => {
     expect(candidateQuery(" JDo ")).toBe("jdo");
-    expect(candidateQuery("j")).toBeUndefined();
+    expect(candidateQuery("jd")).toBeUndefined();
     expect(candidateQuery("jö")).toBeUndefined();
     expect(candidateQuery("j".repeat(101))).toBeUndefined();
     expect(candidateQuery("jane doe")).toBe("jane doe");
@@ -44,6 +45,12 @@ describe("the identity of a team invitation", () => {
       "could not be checked",
     );
     expect(directoryCheckMessage({ state: "checking" })).toContain("Checking");
+    expect(
+      directoryCheckMessage({ state: "refused", reason: "Not allowed" }),
+    ).toBe("Not allowed");
+    expect(directoryCheckMessage({ state: "limited" })).toContain(
+      "Too many directory searches",
+    );
   });
 
   it("labels a suggestion with each field once", () => {
@@ -69,5 +76,16 @@ describe("the identity of a team invitation", () => {
     expect(highlightAfterKey("ArrowUp", 0, 3)).toBe(2);
     expect(highlightAfterKey("ArrowDown", undefined, 0)).toBeUndefined();
     expect(highlightAfterKey("a", 1, 3)).toBeUndefined();
+  });
+});
+
+describe("the note on suggestions without the directory", () => {
+  it("names why the directory is missing, and nothing while it answers", () => {
+    expect(directorySearchNote("limited")).toContain(
+      "Too many directory searches",
+    );
+    expect(directorySearchNote("unavailable")).toContain("did not answer");
+    expect(directorySearchNote("available")).toBeUndefined();
+    expect(directorySearchNote(undefined)).toBeUndefined();
   });
 });

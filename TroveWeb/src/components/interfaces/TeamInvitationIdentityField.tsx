@@ -11,6 +11,7 @@ import { useQuery } from "@tanstack/react-query";
 import { CircleCheck, TriangleAlert } from "lucide-react";
 import { type ComponentProps, useId, useState } from "react";
 import { useDebounceValue } from "usehooks-ts";
+import { ApiError } from "@/lib/api/client";
 import type {
   Person,
   TeamInvitationIdentity,
@@ -19,9 +20,11 @@ import {
   type DirectoryCheck,
   candidateLabel,
   candidateQuery,
+  directorySearchNote,
   directoryCheckMessage,
   highlightAfterKey,
   invitationIdentity,
+  searchDelayMilliseconds,
 } from "@/lib/invitationIdentity";
 import {
   teamInvitationCandidatesQueryOptions,
@@ -58,7 +61,10 @@ export const TeamInvitationIdentityField = ({
   const [open, setOpen] = useState(false);
   const [highlighted, setHighlighted] = useState<number>();
   const [committed, setCommitted] = useState<string>();
-  const [query] = useDebounceValue(candidateQuery(value), 250);
+  const [query] = useDebounceValue(
+    candidateQuery(value),
+    searchDelayMilliseconds,
+  );
 
   const policy = useQuery(teamInvitationPolicyQueryOptions());
   const candidates = useQuery({
@@ -186,22 +192,34 @@ export const TeamInvitationIdentityField = ({
           </li>
         ))}
       </ul>
-      {open && candidates.data?.directory !== undefined && (
-        <DirectorySearchNote state={candidates.data.directory} />
-      )}
+      <p
+        aria-live="polite"
+        className="text-text-secondary text-sm empty:hidden"
+      >
+        {open ? directorySearchNote(candidates.data?.directory) : undefined}
+      </p>
       <DirectoryCheckStatus id={statusId} check={directoryCheck} />
     </div>
   );
 };
 
 /** The directory's answer for the committed identity, or undefined when the field shows none. */
-const checkOf = (
+export const checkOf = (
   shown: boolean,
-  check: { isPending: boolean; data?: TeamInvitationIdentity },
+  check: { isPending: boolean; data?: TeamInvitationIdentity; error: unknown },
 ): DirectoryCheck | undefined => {
   if (!shown) return undefined;
   if (check.isPending) return { state: "checking" };
-  if (check.data === undefined) return { state: "unavailable" };
+  if (check.data === undefined) {
+    const error = check.error;
+    if (error instanceof ApiError && error.status === 400) {
+      return { state: "refused", reason: error.detail ?? error.message };
+    }
+    if (error instanceof ApiError && error.status === 429) {
+      return { state: "limited" };
+    }
+    return { state: "unavailable" };
+  }
   return check.data.known ?
       { state: "known", person: check.data.person }
     : { state: "unknown" };
@@ -223,33 +241,18 @@ export const DirectoryCheckStatus = ({
     aria-live="polite"
     className={cn(
       "flex items-start gap-1.5 text-sm",
-      check?.state === "unknown" ? "text-text-critical" : "text-text-secondary",
+      check?.state === "unknown" || check?.state === "refused" ?
+        "text-text-critical"
+      : "text-text-secondary",
       !check && "sr-only",
     )}
   >
     {check?.state === "known" && (
       <CircleCheck aria-hidden className="mt-0.5 size-4 shrink-0" />
     )}
-    {check?.state === "unknown" && (
+    {(check?.state === "unknown" || check?.state === "refused") && (
       <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
     )}
     {check ? directoryCheckMessage(check) : ""}
   </p>
 );
-
-/** Says when the suggestions show only people who signed in before; nothing while the directory answers. */
-const DirectorySearchNote = ({
-  state,
-}: {
-  state: "available" | "unavailable" | "limited";
-}) => {
-  if (state === "available") return null;
-  return (
-    <p className="text-text-secondary text-sm">
-      {state === "limited" ?
-        "Too many directory searches in the last minute. The suggestions show only people who signed in before."
-      : "The directory did not answer. The suggestions show only people who signed in before."
-      }
-    </p>
-  );
-};
