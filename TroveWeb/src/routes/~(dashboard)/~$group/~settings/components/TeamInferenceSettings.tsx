@@ -15,7 +15,6 @@ import {
 } from "react";
 import { ApiError, apiSessionSignal } from "@/lib/api/client";
 import type { GroupInferenceRoute } from "@/lib/api/generated/types.gen";
-import type { GroupRole } from "@/lib/auth/groupMemberships";
 import {
   establishTeamInferenceConnection,
   isAccessDenied,
@@ -28,13 +27,9 @@ import { TeamInferenceSelection } from "./TeamInferenceSelection";
 
 interface TeamSettingsProps {
   groupId: string;
-  memberships: Record<string, GroupRole>;
 }
 
-export const TeamInferenceSettings = ({
-  groupId,
-  memberships,
-}: TeamSettingsProps) => {
+export const TeamInferenceSettings = ({ groupId }: TeamSettingsProps) => {
   const [authority] = useState(() => {
     const deny = new AbortController();
     const apiSession = apiSessionSignal();
@@ -63,11 +58,7 @@ export const TeamInferenceSettings = ({
     queryFn: async ({ signal }) => {
       const scope = AbortSignal.any([signal, authority.signal]);
       try {
-        const result = await readTeamInferenceRoutes(
-          groupId,
-          memberships,
-          scope,
-        );
+        const result = await readTeamInferenceRoutes(groupId, scope);
         if (!result && !scope.aborted) onDenied();
         return result;
       } catch (failure) {
@@ -86,11 +77,7 @@ export const TeamInferenceSettings = ({
   });
   const data = inventory.data;
   const routes = inventory.isError ? null : data?.routes;
-  if (
-    denied ||
-    authority.signal.aborted ||
-    (data && memberships[data.teamName] !== "admin")
-  )
+  if (denied || authority.signal.aborted)
     return (
       <p role="alert">
         You do not have access to this team’s inference settings.

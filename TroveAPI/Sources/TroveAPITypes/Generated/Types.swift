@@ -37,7 +37,9 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /revision`.
     /// - Remark: Generated from `#/paths//revision/get(getSourceRevision)`.
     func getSourceRevision(_ input: Operations.GetSourceRevision.Input) async throws -> Operations.GetSourceRevision.Output
-    /// List all groups (synced from Keycloak)
+    /// List the caller's groups
+    ///
+    /// Lists the groups the caller belongs to, with the caller's role in each.
     ///
     /// - Remark: HTTP `GET /groups`.
     /// - Remark: Generated from `#/paths//groups/get`.
@@ -925,7 +927,9 @@ extension APIProtocol {
     public func getSourceRevision(headers: Operations.GetSourceRevision.Input.Headers = .init()) async throws -> Operations.GetSourceRevision.Output {
         try await getSourceRevision(Operations.GetSourceRevision.Input(headers: headers))
     }
-    /// List all groups (synced from Keycloak)
+    /// List the caller's groups
+    ///
+    /// Lists the groups the caller belongs to, with the caller's role in each.
     ///
     /// - Remark: HTTP `GET /groups`.
     /// - Remark: Generated from `#/paths//groups/get`.

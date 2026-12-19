@@ -4,7 +4,6 @@
 import type Keycloak from "keycloak-js";
 import { apiSessionSignal, setAccessTokenProvider } from "../api/client";
 import { closeStudyExportBrowserDownloadSession } from "../api/generated/sdk.gen";
-import { parseGroupMemberships, type GroupRole } from "./groupMemberships";
 
 const signOutTimeoutMs = 10_000;
 const renewalTimeoutMs = 10_000;
@@ -12,7 +11,6 @@ const renewalTimeoutMs = 10_000;
 export interface AuthUser {
   name: string;
   email: string;
-  groupMemberships: Record<string, GroupRole>;
 }
 
 export type SessionKeycloak = Pick<
@@ -58,6 +56,8 @@ const snapshot = (keycloak: SessionKeycloak) => {
     new TextEncoder().encode(token.sid).length > 255
   )
     return null;
+  // Roles come from the API. The server still authorizes with group paths,
+  // so a change of the claim ends the session; a missing claim is accepted.
   const groups = strings(token.groups);
   const audience = strings(
     typeof token.aud === "string" ? [token.aud] : token.aud,
@@ -85,7 +85,6 @@ const snapshot = (keycloak: SessionKeycloak) => {
   const user: AuthUser = {
     name: fullName || preferredName || "User",
     email: typeof token.email === "string" ? token.email : "",
-    groupMemberships: parseGroupMemberships(groups),
   };
   return {
     accessToken: keycloak.token,

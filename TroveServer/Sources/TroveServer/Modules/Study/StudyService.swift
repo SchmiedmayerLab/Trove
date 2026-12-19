@@ -57,9 +57,11 @@ final class StudyService: Module, @unchecked Sendable {
         }
     }
 
-    func listStudies(groupId: UUID) async throws -> [Study] {
-        try await authorizationService.checkResearcherHasGroupAccess(groupId, role: .researcher)
-        return try await repository.listAll(groupId: groupId)
+    /// The group's studies with the caller's grants on each.
+    func listStudies(groupId: UUID) async throws -> [(study: Study, grants: Set<AuthContext.StudyGrant>)] {
+        let group = try await authorizationService.checkResearcherHasGroupAccess(groupId, role: .researcher)
+        let grants = try AuthContext.requireCurrent().studyGrants(groupName: group.name)
+        return try await repository.listAll(groupId: groupId).map { ($0, grants) }
     }
 
     func patchStudy(id: UUID, expectedRevision: UUID, patch: StudyPatch) async throws -> Study {

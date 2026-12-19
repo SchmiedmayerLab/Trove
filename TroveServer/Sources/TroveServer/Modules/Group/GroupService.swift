@@ -15,14 +15,19 @@ final class GroupService: Module, @unchecked Sendable {
     @Dependency(GroupRepository.self) var repository
     @Dependency(AuthorizationService.self) var authorizationService
 
-    func listGroups() async throws -> [Group] {
+    /// The caller's groups with the caller's role in each.
+    func listGroups() async throws -> [(group: Group, role: AuthContext.GroupRole)] {
         let context = try authorizationService.checkIsResearcher()
         let accessibleNames = Array(context.groupMemberships.keys)
-        return try await repository.findByNames(accessibleNames)
+        return try await repository.findByNames(accessibleNames).compactMap { group in
+            context.groupMemberships[group.name].map { (group, $0) }
+        }
     }
 
-    func getGroup(id: UUID) async throws -> Group {
-        try await authorizationService.checkResearcherHasGroupAccess(id, role: .researcher)
+    func getGroup(id: UUID) async throws -> (group: Group, role: AuthContext.GroupRole) {
+        let group = try await authorizationService.checkResearcherHasGroupAccess(id, role: .researcher)
+        guard let role = try AuthContext.requireCurrent().groupMemberships[group.name] else { throw ServerError.forbidden }
+        return (group, role)
     }
 
     /// Returns upstream team IDs whose requested names are held by another local row.

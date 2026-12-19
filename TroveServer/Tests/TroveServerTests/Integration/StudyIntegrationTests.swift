@@ -274,7 +274,29 @@ struct StudyIntegrationTests { // swiftlint:disable:this type_body_length
 
                 let studies = try response.content.decode([Components.Schemas.StudyListItem].self)
                 #expect(studies.count == 1)
+                #expect(studies.first?.grants.isEmpty == true)
             }
+        }
+    }
+
+    /// The listed grants are the ones the data, audit and export checks honor for the caller.
+    @Test(arguments: [
+        (["/Lab/researcher"], [Components.Schemas.StudyGrant]()),
+        (["/Lab/researcher", "/Lab/data-reader", "/Lab/principal-investigator"], [.dataReader, .principalInvestigator]),
+        // Audit access needs the administrator role in addition to the audit path.
+        (["/Lab/researcher", "/Lab/audit-reader"], []),
+        (["/Lab/admin", "/Lab/audit-reader", "/Lab/data-reader"], [.dataReader, .auditReader]),
+        // Paths of another group grant nothing here.
+        (["/Lab/admin", "/Other/data-reader", "/Other/audit-reader"], [])
+    ])
+    func listedStudyGrantsFollowTheGroupPaths(groups: [String], expected: [Components.Schemas.StudyGrant]) async throws {
+        try await TestApp.withApp(token: .researcher(groups: groups)) { app, token in
+            let group = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            try await StudyFixtures.createStudy(on: app.db, groupId: group, title: "Study A")
+            let response = try await app.sendRequest(.GET, "\(apiBasePath)/groups/\(group)/studies") { $0.bearerAuth(token) }
+            #expect(response.status == .ok)
+            let studies = try response.content.decode([Components.Schemas.StudyListItem].self)
+            #expect(studies.map(\.grants) == [expected])
         }
     }
 

@@ -231,7 +231,9 @@ public struct Client: APIProtocol {
             }
         )
     }
-    /// List all groups (synced from Keycloak)
+    /// List the caller's groups
+    ///
+    /// Lists the groups the caller belongs to, with the caller's role in each.
     ///
     /// - Remark: HTTP `GET /groups`.
     /// - Remark: Generated from `#/paths//groups/get`.

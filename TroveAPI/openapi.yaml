@@ -72,10 +72,11 @@ paths:
     get:
       tags:
         - Groups
-      summary: List all groups (synced from Keycloak)
+      summary: List the caller's groups
+      description: Lists the groups the caller belongs to, with the caller's role in each.
       responses:
         '200':
-          description: List of groups
+          description: The caller's groups
           content:
             application/json:
               schema:
@@ -98,7 +99,7 @@ paths:
         - $ref: '#/components/parameters/GroupId'
       responses:
         '200':
-          description: The group
+          description: The group, with the caller's role
           content:
             application/json:
               schema:
@@ -121,7 +122,7 @@ paths:
         - $ref: '#/components/parameters/GroupId'
       responses:
         '200':
-          description: List of studies with ID and title
+          description: List of studies with ID, title and the caller's study grants
           content:
             application/json:
               schema:
@@ -7679,11 +7680,12 @@ components:
 
     GroupResponse:
       type: object
-      description: Group synced from Keycloak. Name is unique.
+      description: Group synced from Keycloak, with the caller's role. Name is unique.
       required:
         - id
         - name
         - icon
+        - role
       properties:
         id:
           type: string
@@ -7695,6 +7697,28 @@ components:
         icon:
           type: string
           description: Icon identifier (e.g. SF Symbol name, stored as Keycloak group attribute)
+        role:
+          $ref: '#/components/schemas/TeamRole'
+
+    TeamRole:
+      type: string
+      description: >-
+        The caller's role in a group. `admin` administers the group and its studies; `researcher` works on
+        its studies. Neither role grants access to collected data or audit records; see StudyGrant.
+      enum:
+        - admin
+        - researcher
+
+    StudyGrant:
+      type: string
+      description: >-
+        Access to one study in addition to the caller's role in its group. `data-reader` reads the data
+        collected in the study, and `audit-reader` reads the study's audit record. `principal-investigator`
+        names the study's principal investigator; creating an export of the study also requires `data-reader`.
+      enum:
+        - data-reader
+        - audit-reader
+        - principal-investigator
 
     # ── Studies — Building Blocks ─────────────────────────────────────────
 
@@ -7966,6 +7990,7 @@ components:
       required:
         - id
         - title
+        - grants
       properties:
         id:
           type: string
@@ -7973,6 +7998,13 @@ components:
         title:
           type: string
           description: Study title in the details' source language
+        grants:
+          type: array
+          description: The caller's grants on this study.
+          maxItems: 3
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/StudyGrant'
 
     StudyCreateInput:
       type: object

@@ -26,7 +26,6 @@ import {
   zRotateInferenceConnectionCredentialResponse,
   zSelectInferenceConnectionCredentialResponse,
 } from "@/lib/api/generated/zod.gen";
-import type { GroupRole } from "@/lib/auth/groupMemberships";
 
 const request = {
   cache: "no-store",
@@ -48,7 +47,6 @@ export const isAccessDenied = (error: unknown) =>
 
 export const readTeamInferenceRoutes = async (
   groupId: string,
-  memberships: Record<string, GroupRole>,
   signal: AbortSignal,
 ) => {
   signal.throwIfAborted();
@@ -61,7 +59,7 @@ export const readTeamInferenceRoutes = async (
   const team = zGetGroupsByGroupIdResponse.parse(group);
   if (
     team.id.toLowerCase() !== groupId.toLowerCase() ||
-    memberships[team.name] !== "admin"
+    team.role !== "admin"
   ) {
     return null;
   }

@@ -31,7 +31,6 @@ const keycloakFixture = (): SessionKeycloak => {
       family_name: "Researcher",
       email: "jane@example.test",
       realm_access: { roles: ["trove-researcher"] },
-      groups: ["/Lab/admin", "/Lab/researcher"],
     },
     updateToken: vi
       .fn<SessionKeycloak["updateToken"]>()
@@ -86,7 +85,6 @@ describe("Keycloak session lifetime", () => {
     keycloak.tokenParsed = {
       ...keycloak.tokenParsed,
       roles: ["platform-inference-fixture"],
-      groups: [],
     };
     const { binding, cache, onUser, onEnded } = setup(keycloak);
     binding.synchronize();
@@ -104,7 +102,7 @@ describe("Keycloak session lifetime", () => {
 
   it("ends the session when refresh omits a previously empty API role claim", async () => {
     const keycloak = keycloakFixture();
-    keycloak.tokenParsed = { ...keycloak.tokenParsed, roles: [], groups: [] };
+    keycloak.tokenParsed = { ...keycloak.tokenParsed, roles: [] };
     const { binding, cache, onUser, onEnded, requests } = setup(keycloak);
     binding.synchronize();
     cache.setQueryData(["private"], "old-data");
@@ -141,7 +139,6 @@ describe("Keycloak session lifetime", () => {
     expect(onUser).toHaveBeenLastCalledWith({
       name: "Jane Researcher",
       email: "jane@example.test",
-      groupMemberships: { Lab: "admin" },
     });
     expect(onEnded).not.toHaveBeenCalled();
   });
@@ -156,7 +153,6 @@ describe("Keycloak session lifetime", () => {
         ...keycloak.tokenParsed,
         given_name: "Updated",
         exp: 9999999999,
-        groups: ["/Lab/researcher", "/Lab/admin", "/Lab/admin"],
       };
       keycloak.onAuthRefreshSuccess?.();
       return Promise.resolve(true);
