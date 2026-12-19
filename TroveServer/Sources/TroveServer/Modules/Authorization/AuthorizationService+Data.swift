@@ -11,32 +11,47 @@ import Foundation
 
 
 extension AuthorizationService {
+    /// Requires one of `grants` on the study, held through an active membership in its team. No team role implies a
+    /// grant. Returns the study.
+    func checkResearcherHoldsStudyGrant(
+        _ id: UUID, among grants: Set<AuthContext.StudyGrant>, actor: AuthContext, on database: any Database
+    ) async throws -> Study {
+        guard actor.isResearcher else { throw ServerError.forbidden }
+        guard let study = try await Study.find(id, on: database) else {
+            throw ServerError.notFound(resource: "Study", identifier: id.uuidString)
+        }
+        try await checkResearcherHoldsStudyGrant(study, among: grants, actor: actor, on: database)
+        return study
+    }
+
+    /// Recheck the exact locked study snapshot on the transaction of the effect.
+    func checkResearcherHoldsStudyGrant(
+        _ study: Study, among grants: Set<AuthContext.StudyGrant>, actor: AuthContext, on database: any Database
+    ) async throws {
+        guard actor.isResearcher,
+              try await TeamAuthority.holdsStudyGrant(of: actor.auditContext.actor, among: grants, study: study, on: database) else {
+            throw ServerError.forbidden
+        }
+    }
+
+    /// Inspecting collected data requires the study's data-reader, data-exporter or principal-investigator grant;
+    /// downloading a recording passes `AuthContext.StudyGrant.dataExport`.
     func checkResearcherHasStudyDataAccess(
         _ id: UUID,
         actor: AuthContext,
         on database: any Database,
         among grants: Set<AuthContext.StudyGrant> = AuthContext.StudyGrant.dataInspection
     ) async throws -> Study {
-        guard actor.isResearcher else { throw ServerError.forbidden }
-        guard let study = try await Study.find(id, on: database) else {
-            throw ServerError.notFound(resource: "Study", identifier: id.uuidString)
-        }
-        try await checkResearcherHasStudyDataAccess(study, actor: actor, on: database, among: grants)
-        return study
+        try await checkResearcherHoldsStudyGrant(id, among: grants, actor: actor, on: database)
     }
 
-    /// Recheck the exact locked study snapshot on the disclosure transaction. Inspecting collected data requires the
-    /// study's data-reader, data-exporter or principal-investigator grant; downloading a recording passes
-    /// `AuthContext.StudyGrant.dataExport`. No team role implies either.
+    /// Recheck data access on the exact locked study snapshot of the disclosure transaction.
     func checkResearcherHasStudyDataAccess(
         _ study: Study,
         actor: AuthContext,
         on database: any Database,
         among grants: Set<AuthContext.StudyGrant> = AuthContext.StudyGrant.dataInspection
     ) async throws {
-        guard actor.isResearcher,
-              try await TeamAuthority.holdsStudyGrant(of: actor.auditContext.actor, among: grants, study: study, on: database) else {
-            throw ServerError.forbidden
-        }
+        try await checkResearcherHoldsStudyGrant(study, among: grants, actor: actor, on: database)
     }
 }

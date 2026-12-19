@@ -9,6 +9,7 @@
 import { Button, DataTable } from "@schmiedmayerlab/grove-design-system";
 import { createColumnHelper } from "@tanstack/react-table";
 import { Plus } from "lucide-react";
+import { StudyEditOnly } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { Card, CardHeader } from "@/components/ui/Card";
 import { type ComponentSummary, normalizeComponentType } from "@/lib/api/types";
 import { cn } from "@/utils/cn";
@@ -99,12 +100,14 @@ const ComponentsCardHeader = () => {
       title="Components"
       description="The building blocks that define what participants see and do in your study."
     >
-      <NewComponentDialog>
-        <Button size="sm" variant="outline" className="!h-8 text-sm">
-          <Plus className="size-3.5 opacity-80" />
-          Add component
-        </Button>
-      </NewComponentDialog>
+      <StudyEditOnly>
+        <NewComponentDialog>
+          <Button size="sm" variant="outline" className="!h-8 text-sm">
+            <Plus className="size-3.5 opacity-80" />
+            Add component
+          </Button>
+        </NewComponentDialog>
+      </StudyEditOnly>
     </CardHeader>
   );
 };

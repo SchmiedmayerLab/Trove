@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import SQLKit
 import Testing
 import TroveAPIServer
 @testable import TroveServer
@@ -15,9 +16,12 @@ import VaporTesting
 
 @Suite(.serialized)
 struct EnrollmentIntegrationTests {
+    /// The enrollment list names the study's participants and needs a data grant.
+    private static let reader = TestApp.Token.researcher(groups: ["/Test Group/researcher", "/Test Group/data-reader"])
+
     @Test
     func listEnrollmentsEmpty() async throws {
-        try await TestApp.withApp { app, token in
+        try await TestApp.withApp(token: Self.reader) { app, token in
             let group = try await GroupFixtures.createGroup(on: app.db)
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
             let studyId = try study.requireId()
@@ -35,7 +39,7 @@ struct EnrollmentIntegrationTests {
 
     @Test
     func listEnrollmentsReturnsAll() async throws {
-        try await TestApp.withApp { app, token in
+        try await TestApp.withApp(token: Self.reader) { app, token in
             let group = try await GroupFixtures.createGroup(on: app.db)
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
             let studyId = try study.requireId()
@@ -60,6 +64,19 @@ struct EnrollmentIntegrationTests {
                 #expect(enrollments[0].participantId == participantId.uuidString)
                 #expect(enrollments[0].currentRevision == 1)
             }
+            // Each list records its disclosure in the study's scope; a refused list records none.
+            let administrator = try await TeamFixtures.token("administrator", groups: ["/Test Group/admin"])
+            try await app.test(.GET, "\(apiBasePath)/studies/\(studyId)/enrollments", beforeRequest: { req in
+                req.bearerAuth(administrator)
+            }) { response in
+                #expect(response.status == .forbidden)
+            }
+            let sql = try #require(app.db as? any SQLDatabase)
+            let disclosures = try await sql.raw("""
+                SELECT study_id FROM audit_events WHERE action = 'study.enrollments.disclosure'
+                """)
+                .all(decodingColumn: "study_id", as: UUID.self)
+            #expect(disclosures == [studyId])
         }
     }
 }

@@ -10,7 +10,7 @@ import Fluent
 import Foundation
 
 
-/// A study administrator's approval of one exact Questionnaire resource for administration in one language.
+/// The approval, by a researcher with edit access to the study, of one exact Questionnaire resource for administration in one language.
 ///
 /// The approval names the resource by its SHA-256, so any edit leaves it without effect. It records approval;
 /// it does not establish that an institution reviewed the translation.

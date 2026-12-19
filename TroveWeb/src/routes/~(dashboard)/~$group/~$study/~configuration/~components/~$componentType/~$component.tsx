@@ -8,6 +8,7 @@
 
 import { createFileRoute } from "@tanstack/react-router";
 import type { ReactNode } from "react";
+import { StudyEditableView } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { SaveButton } from "@/components/ui/SaveButton";
 import { normalizeComponentType } from "@/lib/api/types";
 import { useLocale } from "@/lib/locale";
@@ -178,5 +179,9 @@ export const Route = createFileRoute(
       { studyId: params.study, componentId: params.component },
       normalizeComponentType(params.componentType),
     ),
-  component: EditComponentRoute,
+  component: () => (
+    <StudyEditableView>
+      <EditComponentRoute />
+    </StudyEditableView>
+  ),
 });

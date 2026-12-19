@@ -206,7 +206,12 @@ session and updates display claims. Logout uses Keycloak's POST flow, while loca
 credentials and UI access are closed even if navigation fails. This does not
 claim that the identity provider completed logout while it was unreachable.
 
-The dashboard takes the caller's group role from the group response. The server
-authorizes every protected operation, including audit access, which needs the
-`audit-reader` or `principal-investigator` grant or the administrator role in the
-study's team.
+The dashboard takes the caller's group role from the group response and the caller's
+study grants from the study list. The server authorizes every protected operation:
+audit access needs the `audit-reader` or `principal-investigator` grant or the
+administrator role in the study's team; editing and publishing the study, its
+invitation codes and its language approvals need the `study-editor` or
+`principal-investigator` grant or the administrator role; the enrollment list needs a
+data grant. For a caller without edit access to the study, the dashboard shows the edit
+pages read-only and hides the edit links, component actions, invitation codes and the
+publish button.

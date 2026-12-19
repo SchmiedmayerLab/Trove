@@ -90,6 +90,28 @@ struct DelegationStageTests {
         }
     }
 
+    /// A delegation acts with the grantor's current grants: a study editor's delegation edits until the grant ends, and
+    /// a member without an editing grant only inspects.
+    @Test
+    func delegatedEditsFollowTheGrantorsEditGrant() async throws {
+        try await Self.withStudy { app, _, study, grant in
+            let authority = app.grove[AuthorizationService.self].delegation
+            let delegated = Self.context(.delegatedDraft, delegationID: grant.id)
+            func recheck(_ operation: DraftPermission) async throws {
+                let access = try await AuthContext.$current.withValue(delegated) { try await authority.prepare(.apply, operation: operation) }
+                _ = try await Self.recheck(app, access, stage: .apply, study: study)
+            }
+            try await TeamFixtures.synchronize(subject: "grantor", paths: ["/Test Group/researcher", "/Test Group/study-editor"], on: app.db)
+            try await recheck(.edit)
+            try await recheck(.validate)
+            try await TeamFixtures.synchronize(subject: "grantor", paths: ["/Test Group/researcher", "/Test Group/data-exporter"], on: app.db)
+            try await recheck(.inspect)
+            for operation in [DraftPermission.edit, .validate] {
+                await #expect(throws: ServerError.self) { try await recheck(operation) }
+            }
+        }
+    }
+
     @Test
     func preparedAccessIsBoundToOneStageAndExpires() async throws {
         try await Self.withStudy { app, _, study, grant in
@@ -407,7 +429,10 @@ extension DelegationStageTests {
         try await Self.withStudy { app, keys, study, grant in
             let studyID = try study.requireId()
             let groupID = study.$group.id
-            let paths = ["/Test Group/admin", "/Test Group/data-reader", "/Test Group/principal-investigator", "/Test Group/audit-reader"]
+            let paths = [
+                "/Test Group/admin", "/Test Group/data-reader", "/Test Group/principal-investigator", "/Test Group/audit-reader",
+                "/Test Group/study-editor"
+            ]
             try await TeamFixtures.grant(paths, on: app.db, to: "grantor")
             let token = try await TestApp.signToken(keys: keys, subject: "grantor", roles: [TestApp.participantRole], clientID: "trove-draft-editor")
             let operations = Self.operations(studyID: studyID, groupID: groupID)

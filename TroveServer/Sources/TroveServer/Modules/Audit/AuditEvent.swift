@@ -98,6 +98,7 @@ struct AuditEvent: Sendable {
         case studyDataDisclosure = "study.data.disclosure"
         case studyRecordingDisclosure = "study.recording.disclosure"
         case studyOmissionsDisclosure = "study.omissions.disclosure"
+        case studyEnrollmentsDisclosure = "study.enrollments.disclosure"
         case collectionOmissionAccepted = "collection.omission.accepted"
         case inferenceConnectionCheckIntent = "inference.connection.check.intent"
         case inferenceConnectionCreated = "inference.connection.created"
@@ -172,7 +173,7 @@ struct AuditEvent: Sendable {
                  .studyPublished, .studyPublicationDisclosure, .studyDraftDeleted, .studyBundleDisclosure, .artifactDiscardScheduled,
                  .exportCreated, .exportPreparationRequested, .exportExecuted, .exportDisclosure,
                  .studyDataGranted, .studyAuditDisclosure, .studyDataDisclosure, .studyRecordingDisclosure, .studyOmissionsDisclosure,
-                 .studyDraftCreated, .studyDraftEdited, .studyDraftValidated,
+                 .studyEnrollmentsDisclosure, .studyDraftCreated, .studyDraftEdited, .studyDraftValidated,
                  .studyDraftDisclosure, .delegationCreated, .delegationRevoked, .delegationDisclosure,
                  .studyLanguageApproved, .studyLanguageApprovalRevoked, .accountAttributeDisclosed,
                  .studyAccessGranted, .studyAccessRevoked: .study
@@ -202,7 +203,7 @@ struct AuditEvent: Sendable {
                  .collectionPlanDisclosure, .studyBundleDisclosure,
                  .exportDisclosure, .clinicalEventReceiptDisclosure, .studyAuditDisclosure, .studyDataDisclosure, .studyRecordingDisclosure,
                  .studyDraftDisclosure,
-                 .studyOmissionsDisclosure, .accountAttributeDisclosed,
+                 .studyOmissionsDisclosure, .studyEnrollmentsDisclosure, .accountAttributeDisclosed,
                  .delegationDisclosure, .studyPublicationDisclosure, .sourceIdentityDisclosure: true
             case .tasksAssigned, .tasksInvalidated, .taskSessionStarted, .taskCompletionAccepted, .taskExcused, .taskFailed,
                  .studyLifecycleChanged, .studyDataRefused,

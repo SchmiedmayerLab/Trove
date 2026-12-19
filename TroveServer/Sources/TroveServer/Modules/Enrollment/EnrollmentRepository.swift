@@ -22,8 +22,8 @@ final class EnrollmentRepository: Module, Sendable {
         try await Enrollment.find(id, on: database)
     }
 
-    func listByStudyId(_ studyId: UUID) async throws -> [Enrollment] {
-        try await Enrollment.query(on: database)
+    func listByStudyId(_ studyId: UUID, on database: (any Database)? = nil) async throws -> [Enrollment] {
+        try await Enrollment.query(on: database ?? self.database)
             .filter(\.$study.$id == studyId)
             .all()
     }

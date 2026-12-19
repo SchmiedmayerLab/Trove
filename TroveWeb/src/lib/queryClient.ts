@@ -13,8 +13,12 @@ import { ApiError } from "./api/client";
 const isUnauthorized = (error: unknown) =>
   error instanceof ApiError && error.status === 401;
 
+// A refusal is final: retrying 401 or 403 cannot succeed and only delays the error state.
+const isRefused = (error: unknown) =>
+  error instanceof ApiError && [401, 403].includes(error.status);
+
 export const retryQuery = (count: number, error: unknown) =>
-  !isUnauthorized(error) && count < 3;
+  !isRefused(error) && count < 3;
 
 export const queryClient = new QueryClient({
   defaultOptions: {

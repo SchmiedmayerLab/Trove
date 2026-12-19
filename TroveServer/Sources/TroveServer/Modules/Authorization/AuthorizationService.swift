@@ -105,6 +105,18 @@ final class AuthorizationService: Module, @unchecked Sendable {
         }
     }
 
+    /// Editing the study definition, publishing it and managing its invitation codes requires its study-editor or
+    /// principal-investigator grant, or the administrator role in the study's team.
+    @discardableResult
+    func checkResearcherHasStudyEditAccess(_ studyId: UUID) async throws -> Study {
+        let actor = try AuthContext.checkIsResearcher().auditContext.actor
+        guard let study = try await studyRepository.find(id: studyId) else {
+            throw ServerError.notFound(resource: "Study", identifier: studyId.uuidString)
+        }
+        try await Self.requireStudyEditAccess(study, of: actor, on: studyRepository.database)
+        return study
+    }
+
     /// Verifies the caller owns the enrollment with the given id. Returns the enrollment.
     func checkParticipantHasEnrollmentAccess(id enrollmentId: UUID) async throws -> Enrollment {
         let participantId = try await currentParticipantId()
@@ -137,5 +149,19 @@ final class AuthorizationService: Module, @unchecked Sendable {
             throw ServerError.notFound(resource: "Participant", identifier: context.subject)
         }
         return try participant.requireId()
+    }
+}
+
+
+extension AuthorizationService {
+    /// Requires the researcher's administrator role in the study's team, or a study-editor or principal-investigator
+    /// grant on the study, read on `database`. An effect passes its own transaction.
+    static func requireStudyEditAccess(_ study: Study, of actor: AuditActor, on database: any Database) async throws {
+        if try await TeamAuthority.role(of: actor, in: study.$group.id, on: database) == .admin {
+            return
+        }
+        guard try await TeamAuthority.holdsStudyGrant(of: actor, among: AuthContext.StudyGrant.studyEditing, study: study, on: database) else {
+            throw ServerError.forbidden
+        }
     }
 }

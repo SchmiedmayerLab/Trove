@@ -49,6 +49,13 @@ enum TaskCompletionFixture {
         )
     }
 
+    /// Holds the study-editor grant, which excusing a task requires.
+    static func editor() async throws -> String {
+        try await token(
+            subject: "researcher-test-user", roles: [], groups: ["/Test Group/researcher", "/Test Group/study-editor"]
+        )
+    }
+
     private static func schedule(
         component: UUID,
         availability: ScheduleAvailability,

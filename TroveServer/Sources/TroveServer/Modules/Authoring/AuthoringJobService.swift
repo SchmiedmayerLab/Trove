@@ -111,13 +111,15 @@ extension StudyService {
         try await job.update(on: transaction)
     }
 
+    /// Reads disclose and writes apply, unless `stage` names the stage.
     func authoringTransaction<Value: Sendable>(
         studyID: UUID,
         permission: DraftPermission,
+        stage: DelegationAuthority.Stage? = nil,
         operation: @escaping @Sendable (Study, String, any Database) async throws -> AuditedJobResult<Value>
     ) async throws -> Value {
         guard !repository.database.inTransaction else { throw AuditError.disclosureInsideTransaction }
-        let stage: DelegationAuthority.Stage = permission == .inspect ? .disclosure : .apply
+        let stage = stage ?? (permission == .inspect ? .disclosure : .apply)
         let access = try await authorizationService.delegation.prepare(stage, operation: permission, requireLiveAuthority: true)
         return try await repository.database.transaction { transaction in
             try await TeamRows.useReadCommitted(on: transaction)
@@ -179,8 +181,9 @@ extension StudyService {
         }
     }
 
+    /// Jobs belong to their owner. The owner cancels a job also after losing edit access, as with an own delegation.
     func readAuthoringJob(studyID: UUID, id: UUID, cancel: Bool) async throws -> Components.Schemas.AuthoringJob {
-        try await authoringTransaction(studyID: studyID, permission: cancel ? .edit : .inspect) { _, owner, transaction in
+        try await authoringTransaction(studyID: studyID, permission: .inspect, stage: cancel ? .apply : .disclosure) { _, owner, transaction in
             let job = try await Self.job(id: id, study: studyID, owner: owner, on: transaction)
             try await Self.expireForDisclosure(job, on: transaction)
             if cancel && job.status != .cancelled && job.status != .expired {

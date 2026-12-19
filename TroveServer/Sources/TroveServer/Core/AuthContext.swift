@@ -34,8 +34,10 @@ struct AuthContext: Sendable {
         case dataExporter = "data-exporter"
         /// Reads the study's audit record.
         case auditReader = "audit-reader"
-        /// The study's principal investigator: inspects, downloads and exports its data, reads its audit record and grants
-        /// the other kinds within the study.
+        /// Edits and publishes the study definition, manages its invitation codes and excuses participants from tasks.
+        case studyEditor = "study-editor"
+        /// The study's principal investigator: inspects, downloads and exports its data, reads its audit record, edits and
+        /// publishes the study like a study editor and grants the other kinds within the study.
         case principalInvestigator = "principal-investigator"
 
         /// Each of these grants lets a researcher inspect the study's collected data.
@@ -45,6 +47,10 @@ struct AuthContext: Sendable {
         /// Each of these grants lets a researcher read the study's audit record. Administrators of the study's team read it
         /// without a grant.
         static let auditRecord: Set<Self> = [.auditReader, .principalInvestigator]
+        /// Each of these grants lets a researcher edit and publish the study definition, manage its invitation codes and
+        /// excuse participants from tasks. Administrators of the study's team edit and publish the study definition and
+        /// manage its invitation codes without a grant.
+        static let studyEditing: Set<Self> = [.studyEditor, .principalInvestigator]
     }
 
     /// What a researcher realm token says about the person, for team invitations and the people they complete.

@@ -20,6 +20,7 @@ import {
 } from "@/lib/queries/component";
 import { draftHeaders } from "@/lib/queries/draft";
 import { onMutationError } from "@/lib/queries/mutationCallbacks";
+import { useStudyReadOnly } from "@/lib/studyReadOnly";
 import { ScheduleDialog } from "./ScheduleDialog";
 
 interface EditComponentLayoutProps {
@@ -37,6 +38,7 @@ export const EditComponentLayout = ({
     from: "/(dashboard)/$group/$study/configuration/components/$componentType/$component",
   });
   const navigate = useNavigate();
+  const readOnly = useStudyReadOnly();
   const deleteDialog = useOpenState();
   const deleteComponent = useDeleteComponentMutation();
   const [deletion, setDeletion] =
@@ -72,26 +74,28 @@ export const EditComponentLayout = ({
           }
           accessoryRight={
             <div className="flex items-center gap-6">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="text-sm"
-                onClick={() => {
-                  void readComponentDeletionSnapshot(
-                    params.study,
-                    params.component,
-                  )
-                    .then((snapshot) => {
-                      setDeletion(snapshot);
-                      deleteDialog.open();
-                    })
-                    .catch(
-                      onMutationError("Error loading component for deletion"),
-                    );
-                }}
-              >
-                Delete
-              </Button>
+              {!readOnly && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-sm"
+                  onClick={() => {
+                    void readComponentDeletionSnapshot(
+                      params.study,
+                      params.component,
+                    )
+                      .then((snapshot) => {
+                        setDeletion(snapshot);
+                        deleteDialog.open();
+                      })
+                      .catch(
+                        onMutationError("Error loading component for deletion"),
+                      );
+                  }}
+                >
+                  Delete
+                </Button>
+              )}
               {showScheduleButton && <ScheduleDialog />}
               {saveButton}
             </div>

@@ -20,6 +20,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { Rocket } from "lucide-react";
 import { useState } from "react";
+import { StudyEditOnly } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { getStudiesByStudyId } from "@/lib/api/generated/sdk.gen";
 import type { StudyDraftValidation } from "@/lib/api/generated/types.gen";
 import { componentListQueryOptions } from "@/lib/queries/component";
@@ -361,7 +362,10 @@ const StudyPublishButton = ({ studyId }: { studyId: string }) => {
 
 export const PublishButton = () => {
   const { study: studyId } = useParams({ strict: false });
+  // Publishing needs edit access to the study.
   return studyId ?
-      <StudyPublishButton key={studyId} studyId={studyId} />
+      <StudyEditOnly>
+        <StudyPublishButton key={studyId} studyId={studyId} />
+      </StudyEditOnly>
     : null;
 };

@@ -122,6 +122,8 @@ public protocol APIProtocol: Sendable {
     func getStudiesStudyId(_ input: Operations.GetStudiesStudyId.Input) async throws -> Operations.GetStudiesStudyId.Output
     /// Partially update a study
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PATCH /studies/{studyId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/patch`.
     func patchStudiesStudyId(_ input: Operations.PatchStudiesStudyId.Input) async throws -> Operations.PatchStudiesStudyId.Output
@@ -140,7 +142,7 @@ public protocol APIProtocol: Sendable {
     func getStudyLifecycle(_ input: Operations.GetStudyLifecycle.Input) async throws -> Operations.GetStudyLifecycle.Output
     /// Pause, resume, close or archive a published study
     ///
-    /// Requires publish permission for the study; delegated editors cannot change its lifecycle. The command applies to the state the If-Match tag names and records the transition, its reason and the actor's audit event together. Pausing stops new enrollment and task work; resuming restarts both, and work that fell due while the study was paused is neither assigned nor kept. Closing recruitment stops new enrollment. Closing data collection is final: it ends recruitment, task work, revision adoption and the admission of collected records, which are refused with 410 afterwards. Only a study whose data collection is closed can be archived; an archived study accepts no draft change, publication or further transition. A retry with the same Idempotency-Key and command returns the original transition with 200.
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team, with interactive authority; delegated clients cannot change its lifecycle. The command applies to the state the If-Match tag names and records the transition, its reason and the actor's audit event together. Pausing stops new enrollment and task work; resuming restarts both, and work that fell due while the study was paused is neither assigned nor kept. Closing recruitment stops new enrollment. Closing data collection is final: it ends recruitment, task work, revision adoption and the admission of collected records, which are refused with 410 afterwards. Only a study whose data collection is closed can be archived; an archived study accepts no draft change, publication or further transition. A retry with the same Idempotency-Key and command returns the original transition with 200.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/lifecycle-transitions`.
@@ -155,14 +157,14 @@ public protocol APIProtocol: Sendable {
     func listStudyAccessGrants(_ input: Operations.ListStudyAccessGrants.Input) async throws -> Operations.ListStudyAccessGrants.Output
     /// Grant study access to a member of the study's team
     ///
-    /// An administrator of the study's team grants `data-reader`, `data-exporter`, `audit-reader` and `principal-investigator`. The study's principal investigator grants `data-reader`, `data-exporter` and `audit-reader`. Both may grant to themselves. The membership must be an active membership of the study's team; a removed membership returns 409. A study has one principal investigator: naming another revokes the current grant in the same transaction. Writes `study.access.granted`, and `study.access.revoked` for a replaced principal investigator, in the study's scope. Returns 200 with the existing grant when the member already holds it.
+    /// An administrator of the study's team grants `data-reader`, `data-exporter`, `audit-reader`, `study-editor` and `principal-investigator`. The study's principal investigator grants `data-reader`, `data-exporter`, `audit-reader` and `study-editor`. Both may grant to themselves. The membership must be an active membership of the study's team; a removed membership returns 409. A study has one principal investigator: naming another revokes the current grant in the same transaction. Writes `study.access.granted`, and `study.access.revoked` for a replaced principal investigator, in the study's scope. Returns 200 with the existing grant when the member already holds it.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/access-grants`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/post(grantStudyAccess)`.
     func grantStudyAccess(_ input: Operations.GrantStudyAccess.Input) async throws -> Operations.GrantStudyAccess.Output
     /// Revoke a study access grant
     ///
-    /// An administrator of the study's team revokes every grant; the study's principal investigator revokes `data-reader`, `data-exporter` and `audit-reader`. The member's next request no longer has the grant. Writes `study.access.revoked` in the study's scope. A retry returns the original revocation.
+    /// An administrator of the study's team revokes every grant; the study's principal investigator revokes `data-reader`, `data-exporter`, `audit-reader` and `study-editor`. The member's next request no longer has the grant. Writes `study.access.revoked` in the study's scope. A retry returns the original revocation.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/access-grants/{accessGrantId}/revoke`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/{accessGrantId}/revoke/post(revokeStudyAccess)`.
@@ -176,7 +178,7 @@ public protocol APIProtocol: Sendable {
     func listStudyDelegations(_ input: Operations.ListStudyDelegations.Input) async throws -> Operations.ListStudyDelegations.Output
     /// Grant a registered client scoped draft access
     ///
-    /// The grantor is the authenticated researcher. This first version binds the delegated OAuth client to that same subject and never grants publication, participant data, credentials or onward delegation. Grant metadata is not a credential. Expiry must be within the next 24 hours.
+    /// The grantor is the authenticated researcher, who needs the study-editor or principal-investigator grant on the study or the administrator role in the study's team. Delegated work rechecks the grantor's current authority. This first version binds the delegated OAuth client to that same subject and never grants publication, participant data, credentials or onward delegation. Grant metadata is not a credential. Expiry must be within the next 24 hours.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/delegations`.
@@ -184,7 +186,7 @@ public protocol APIProtocol: Sendable {
     func createStudyDelegation(_ input: Operations.CreateStudyDelegation.Input) async throws -> Operations.CreateStudyDelegation.Output
     /// Revoke a study grant
     ///
-    /// Revocation and protected draft operations use the same database ordering boundary. Later operations are denied. A retry returns the original revocation time. This does not retract data already delivered.
+    /// Requires the grantor, who revokes it also after losing edit access to the study, or the administrator role in the study's team. Revocation and protected draft operations use the same database ordering boundary. Later operations are denied. A retry returns the original revocation time. This does not retract data already delivered.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/delegations/{delegationId}/revoke`.
@@ -305,7 +307,7 @@ public protocol APIProtocol: Sendable {
     func getStudiesStudyIdAuditEvents(_ input: Operations.GetStudiesStudyIdAuditEvents.Input) async throws -> Operations.GetStudiesStudyIdAuditEvents.Output
     /// Validate an exact study draft for publication
     ///
-    /// Captures the complete draft, validates every multilingual Questionnaire against the pinned Grove FHIR IG and execution capabilities, checks the readiness facts, the administration languages of each Questionnaire and the route of each collection requirement, and stages the exact publication archive. Findings that prevent publication are returned as blockers, other findings as advisories. Each administration language must be the base language or a translation language of the resource, every displayed string must carry a translation into it, and a study administrator must have approved it for the exact resource. A required collection requirement whose route is unavailable blocks publication; an optional one is reported as unavailable and published as unavailable. Only a `valid` result creates a candidate: its ID identifies a single immutable candidate and is also its future publication ID. An `invalid`, `incomplete` or `unavailable` result has no candidate and cannot be published. Candidates expire within one hour, or earlier when Questionnaire eligibility ends. This operation does not publish. Changes during validation reject the result without accepting a candidate. Provider registration and publication preparation failures, such as invalid consent response controls, remain problem responses.
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team. Captures the complete draft, validates every multilingual Questionnaire against the pinned Grove FHIR IG and execution capabilities, checks the readiness facts, the administration languages of each Questionnaire and the route of each collection requirement, and stages the exact publication archive. Findings that prevent publication are returned as blockers, other findings as advisories. Each administration language must be the base language or a translation language of the resource, every displayed string must carry a translation into it, and a language approval must be in force for the exact resource. A required collection requirement whose route is unavailable blocks publication; an optional one is reported as unavailable and published as unavailable. Only a `valid` result creates a candidate: its ID identifies a single immutable candidate and is also its future publication ID. An `invalid`, `incomplete` or `unavailable` result has no candidate and cannot be published. Candidates expire within one hour, or earlier when Questionnaire eligibility ends. This operation does not publish. Changes during validation reject the result without accepting a candidate. Provider registration and publication preparation failures, such as invalid consent response controls, remain problem responses.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/draft/validations`.
@@ -313,7 +315,7 @@ public protocol APIProtocol: Sendable {
     func validateStudyDraft(_ input: Operations.ValidateStudyDraft.Input) async throws -> Operations.ValidateStudyDraft.Output
     /// Publish a study
     ///
-    /// Accepts only the immutable candidate selected by validationId and its original If-Match draft revision. Requires fresh interactive administrator authority; delegated clients cannot publish. First acceptance checks current draft, candidate lifetime, validator identity, capabilities, the language approvals the candidate recorded and next publication revision. It retains the previously validated archive without rebuilding it. An exact authorized retry returns the same publication even if the draft later changes or the candidate expires. A different If-Match never aliases an accepted request. An unavailable validator blocks new validation; an unexpired proof with unchanged pins remains usable without a second validator request. All candidates, including studies without Questionnaires, require a configured pinned validator identity.
+    /// Accepts only the immutable candidate selected by validationId and its original If-Match draft revision. Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team, with fresh interactive authority; delegated clients cannot publish. First acceptance checks current draft, candidate lifetime, validator identity, capabilities, the language approvals the candidate recorded and next publication revision. It retains the previously validated archive without rebuilding it. An exact authorized retry returns the same publication even if the draft later changes or the candidate expires. A different If-Match never aliases an accepted request. An unavailable validator blocks new validation; an unexpired proof with unchanged pins remains usable without a second validator request. All candidates, including studies without Questionnaires, require a configured pinned validator identity.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/publish`.
@@ -326,20 +328,28 @@ public protocol APIProtocol: Sendable {
     func getStudiesStudyIdPublished(_ input: Operations.GetStudiesStudyIdPublished.Input) async throws -> Operations.GetStudiesStudyIdPublished.Output
     /// List invitation codes for a study
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `GET /studies/{studyId}/invitation-codes`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/invitation-codes/get`.
     func getStudiesStudyIdInvitationCodes(_ input: Operations.GetStudiesStudyIdInvitationCodes.Input) async throws -> Operations.GetStudiesStudyIdInvitationCodes.Output
     /// Generate new invitation codes for a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/invitation-codes`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/invitation-codes/post`.
     func postStudiesStudyIdInvitationCodes(_ input: Operations.PostStudiesStudyIdInvitationCodes.Input) async throws -> Operations.PostStudiesStudyIdInvitationCodes.Output
     /// Delete an invitation code
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `DELETE /studies/{studyId}/invitation-codes/{codeId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/invitation-codes/{codeId}/delete`.
     func deleteStudiesStudyIdInvitationCodesCodeId(_ input: Operations.DeleteStudiesStudyIdInvitationCodesCodeId.Input) async throws -> Operations.DeleteStudiesStudyIdInvitationCodesCodeId.Output
     /// List enrollments for a study
+    ///
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. No team role implies it.
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/enrollments`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/enrollments/get`.
@@ -359,12 +369,14 @@ public protocol APIProtocol: Sendable {
     func getStudiesStudyIdComponents(_ input: Operations.GetStudiesStudyIdComponents.Input) async throws -> Operations.GetStudiesStudyIdComponents.Output
     /// Remove a component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `DELETE /studies/{studyId}/components/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/delete`.
     func deleteStudiesStudyIdComponentsComponentId(_ input: Operations.DeleteStudiesStudyIdComponentsComponentId.Input) async throws -> Operations.DeleteStudiesStudyIdComponentsComponentId.Output
     /// Validate a questionnaire component's stored resource
     ///
-    /// Validates the exact stored Questionnaire against the pinned Grove FHIR IG with the official FHIR Validator, the IG's Questionnaire rules, and the execution capabilities of the supported study client. Returns every finding with its severity, rule, element path and, for a translation, its language. Only `valid` means that no finding is an error and no check was reported as skipped. The result is not stored, does not change the draft and is not publication evidence; publication requires draft validation. Other component types return 422.
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team. Validates the exact stored Questionnaire against the pinned Grove FHIR IG with the official FHIR Validator, the IG's Questionnaire rules, and the execution capabilities of the supported study client. Returns every finding with its severity, rule, element path and, for a translation, its language. Only `valid` means that no finding is an error and no check was reported as skipped. The result is not stored, does not change the draft and is not publication evidence; publication requires draft validation. Other component types return 422.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/validations`.
@@ -388,7 +400,7 @@ public protocol APIProtocol: Sendable {
     func previewQuestionnaireObservations(_ input: Operations.PreviewQuestionnaireObservations.Input) async throws -> Operations.PreviewQuestionnaireObservations.Output
     /// Approve one administration language of a questionnaire's exact resource
     ///
-    /// Records that a study administrator approved the stored Questionnaire with the given SHA-256 for administration in one language. Requires interactive administrator authority; delegated clients cannot approve. The digest must be the digest of the stored resource, and the language must be the resource's base language or one of its translation languages. An approval applies only to that exact resource: any edit changes the digest, and publication then requires a new approval for every administration language. Approving does not change the draft revision; validate the draft again before publishing. Repeating an approval that is in force returns it unchanged with status 200.
+    /// Records that the caller approved the stored Questionnaire with the given SHA-256 for administration in one language. Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team, with interactive authority; delegated clients cannot approve. The digest must be the digest of the stored resource, and the language must be the resource's base language or one of its translation languages. An approval applies only to that exact resource: any edit changes the digest, and publication then requires a new approval for every administration language. Approving does not change the draft revision; validate the draft again before publishing. Repeating an approval that is in force returns it unchanged with status 200.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/language-approvals`.
@@ -396,13 +408,15 @@ public protocol APIProtocol: Sendable {
     func approveQuestionnaireLanguage(_ input: Operations.ApproveQuestionnaireLanguage.Input) async throws -> Operations.ApproveQuestionnaireLanguage.Output
     /// Revoke a questionnaire language approval
     ///
-    /// Ends an approval that is in force. Requires interactive administrator authority. A revoked approval no longer permits publication; a candidate validated with it cannot be published. Publications already accepted keep the approval evidence they recorded. Revoking a revoked approval returns it unchanged.
+    /// Ends an approval that is in force. Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team, with interactive authority. A revoked approval no longer permits publication; a candidate validated with it cannot be published. Publications already accepted keep the approval evidence they recorded. Revoking a revoked approval returns it unchanged.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/language-approvals/{approvalId}/revoke`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/language-approvals/{approvalId}/revoke/post(revokeQuestionnaireLanguageApproval)`.
     func revokeQuestionnaireLanguageApproval(_ input: Operations.RevokeQuestionnaireLanguageApproval.Input) async throws -> Operations.RevokeQuestionnaireLanguageApproval.Output
     /// Add an informational component to a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/informational`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/informational/post`.
@@ -414,10 +428,14 @@ public protocol APIProtocol: Sendable {
     func getStudiesStudyIdComponentsInformationalComponentId(_ input: Operations.GetStudiesStudyIdComponentsInformationalComponentId.Input) async throws -> Operations.GetStudiesStudyIdComponentsInformationalComponentId.Output
     /// Replace an informational component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/informational/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/informational/{componentId}/put`.
     func putStudiesStudyIdComponentsInformationalComponentId(_ input: Operations.PutStudiesStudyIdComponentsInformationalComponentId.Input) async throws -> Operations.PutStudiesStudyIdComponentsInformationalComponentId.Output
     /// Add a questionnaire component to a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/questionnaire`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/questionnaire/post`.
@@ -429,10 +447,14 @@ public protocol APIProtocol: Sendable {
     func getStudiesStudyIdComponentsQuestionnaireComponentId(_ input: Operations.GetStudiesStudyIdComponentsQuestionnaireComponentId.Input) async throws -> Operations.GetStudiesStudyIdComponentsQuestionnaireComponentId.Output
     /// Replace a questionnaire component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/questionnaire/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/questionnaire/{componentId}/put`.
     func putStudiesStudyIdComponentsQuestionnaireComponentId(_ input: Operations.PutStudiesStudyIdComponentsQuestionnaireComponentId.Input) async throws -> Operations.PutStudiesStudyIdComponentsQuestionnaireComponentId.Output
     /// Add a health data component to a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/health-data`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/health-data/post`.
@@ -444,6 +466,8 @@ public protocol APIProtocol: Sendable {
     func getStudiesStudyIdComponentsHealthDataComponentId(_ input: Operations.GetStudiesStudyIdComponentsHealthDataComponentId.Input) async throws -> Operations.GetStudiesStudyIdComponentsHealthDataComponentId.Output
     /// Replace a health data component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/health-data/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/health-data/{componentId}/put`.
     func putStudiesStudyIdComponentsHealthDataComponentId(_ input: Operations.PutStudiesStudyIdComponentsHealthDataComponentId.Input) async throws -> Operations.PutStudiesStudyIdComponentsHealthDataComponentId.Output
@@ -453,6 +477,8 @@ public protocol APIProtocol: Sendable {
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/get`.
     func getStudiesStudyIdComponentsComponentIdSchedules(_ input: Operations.GetStudiesStudyIdComponentsComponentIdSchedules.Input) async throws -> Operations.GetStudiesStudyIdComponentsComponentIdSchedules.Output
     /// Add a schedule to a component
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/schedules`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/post`.
@@ -464,10 +490,14 @@ public protocol APIProtocol: Sendable {
     func getStudiesStudyIdComponentsComponentIdSchedulesScheduleId(_ input: Operations.GetStudiesStudyIdComponentsComponentIdSchedulesScheduleId.Input) async throws -> Operations.GetStudiesStudyIdComponentsComponentIdSchedulesScheduleId.Output
     /// Replace a schedule
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/{componentId}/schedules/{scheduleId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/{scheduleId}/put`.
     func putStudiesStudyIdComponentsComponentIdSchedulesScheduleId(_ input: Operations.PutStudiesStudyIdComponentsComponentIdSchedulesScheduleId.Input) async throws -> Operations.PutStudiesStudyIdComponentsComponentIdSchedulesScheduleId.Output
     /// Remove a schedule
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `DELETE /studies/{studyId}/components/{componentId}/schedules/{scheduleId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/{scheduleId}/delete`.
@@ -639,7 +669,7 @@ public protocol APIProtocol: Sendable {
     func getStudyTasks(_ input: Operations.GetStudyTasks.Input) async throws -> Operations.GetStudyTasks.Output
     /// Excuse an open or missed questionnaire assignment
     ///
-    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. Cancels the occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the participant's task stream. A completed, failed or already cancelled occurrence cannot be excused.
+    /// Requires the caller's study-editor or principal-investigator grant on the study. Neither a team role nor a data grant implies it; finding the task and its version needs a data grant. Cancels the occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the participant's task stream. A completed, failed or already cancelled occurrence cannot be excused.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/tasks/{taskId}/excusal`.
@@ -786,6 +816,8 @@ public protocol APIProtocol: Sendable {
     func getStudyAccountAttribute(_ input: Operations.GetStudyAccountAttribute.Input) async throws -> Operations.GetStudyAccountAttribute.Output
     /// Admit a bounded source document at a reviewed study revision
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/post(createAuthoringJob)`.
     func createAuthoringJob(_ input: Operations.CreateAuthoringJob.Input) async throws -> Operations.CreateAuthoringJob.Output
@@ -796,15 +828,21 @@ public protocol APIProtocol: Sendable {
     func getAuthoringJob(_ input: Operations.GetAuthoringJob.Input) async throws -> Operations.GetAuthoringJob.Output
     /// Cancel the job and discard its source and extraction
     ///
+    /// Requires the job's owner, who cancels it also after losing edit access to the study.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/cancel`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/cancel/post(cancelAuthoringJob)`.
     func cancelAuthoringJob(_ input: Operations.CancelAuthoringJob.Input) async throws -> Operations.CancelAuthoringJob.Output
     /// Extract source passages for review
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/extraction`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/extraction/post(extractAuthoringJob)`.
     func extractAuthoringJob(_ input: Operations.ExtractAuthoringJob.Input) async throws -> Operations.ExtractAuthoringJob.Output
     /// Review an immutable proposed questionnaire against extracted passages and synthetic responses
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/candidate`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/candidate/post(createAuthoringCandidate)`.
@@ -982,7 +1020,7 @@ public protocol APIProtocol: Sendable {
     func disableInferenceConnection(_ input: Operations.DisableInferenceConnection.Input) async throws -> Operations.DisableInferenceConnection.Output
     /// Approve the reviewed route policy for questionnaire authoring
     ///
-    /// Requires an interactive researcher who administers the named team. Draft delegation grants no inference connection authority. The connection must belong to the group and be enabled. The server binds the exact principals, start time and expiry to the current registered route revision and evidence. If the reviewed revision or digest has changed, or an unexpired, unrevoked approval already exists, returns 409. Expiry, revocation or changes to the registered route revision or evidence end eligibility under the approval.
+    /// Requires an interactive researcher who administers the named team or holds the study-editor or principal-investigator grant on a study of that team. Draft delegation grants no inference connection authority. The connection must belong to the group and be enabled. The server binds the exact principals, start time and expiry to the current registered route revision and evidence. If the reviewed revision or digest has changed, or an unexpired, unrevoked approval already exists, returns 409. Expiry, revocation or changes to the registered route revision or evidence end eligibility under the approval.
     ///
     ///
     /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/policy-approvals`.
@@ -990,7 +1028,7 @@ public protocol APIProtocol: Sendable {
     func approveInferenceConnectionPolicy(_ input: Operations.ApproveInferenceConnectionPolicy.Input) async throws -> Operations.ApproveInferenceConnectionPolicy.Output
     /// Revoke an inference connection policy approval
     ///
-    /// Requires an interactive researcher who administers the named team. Draft delegation grants no inference connection authority. The approval must belong to the named connection in that group. Revocation blocks new admissions and queued dispatches under the approval.
+    /// Requires an interactive researcher who administers the named team or holds the study-editor or principal-investigator grant on a study of that team. Draft delegation grants no inference connection authority. The approval must belong to the named connection in that group. Revocation blocks new admissions and queued dispatches under the approval.
     ///
     ///
     /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke`.
@@ -1231,6 +1269,8 @@ extension APIProtocol {
     }
     /// Partially update a study
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PATCH /studies/{studyId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/patch`.
     public func patchStudiesStudyId(
@@ -1277,7 +1317,7 @@ extension APIProtocol {
     }
     /// Pause, resume, close or archive a published study
     ///
-    /// Requires publish permission for the study; delegated editors cannot change its lifecycle. The command applies to the state the If-Match tag names and records the transition, its reason and the actor's audit event together. Pausing stops new enrollment and task work; resuming restarts both, and work that fell due while the study was paused is neither assigned nor kept. Closing recruitment stops new enrollment. Closing data collection is final: it ends recruitment, task work, revision adoption and the admission of collected records, which are refused with 410 afterwards. Only a study whose data collection is closed can be archived; an archived study accepts no draft change, publication or further transition. A retry with the same Idempotency-Key and command returns the original transition with 200.
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team, with interactive authority; delegated clients cannot change its lifecycle. The command applies to the state the If-Match tag names and records the transition, its reason and the actor's audit event together. Pausing stops new enrollment and task work; resuming restarts both, and work that fell due while the study was paused is neither assigned nor kept. Closing recruitment stops new enrollment. Closing data collection is final: it ends recruitment, task work, revision adoption and the admission of collected records, which are refused with 410 afterwards. Only a study whose data collection is closed can be archived; an archived study accepts no draft change, publication or further transition. A retry with the same Idempotency-Key and command returns the original transition with 200.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/lifecycle-transitions`.
@@ -1310,7 +1350,7 @@ extension APIProtocol {
     }
     /// Grant study access to a member of the study's team
     ///
-    /// An administrator of the study's team grants `data-reader`, `data-exporter`, `audit-reader` and `principal-investigator`. The study's principal investigator grants `data-reader`, `data-exporter` and `audit-reader`. Both may grant to themselves. The membership must be an active membership of the study's team; a removed membership returns 409. A study has one principal investigator: naming another revokes the current grant in the same transaction. Writes `study.access.granted`, and `study.access.revoked` for a replaced principal investigator, in the study's scope. Returns 200 with the existing grant when the member already holds it.
+    /// An administrator of the study's team grants `data-reader`, `data-exporter`, `audit-reader`, `study-editor` and `principal-investigator`. The study's principal investigator grants `data-reader`, `data-exporter`, `audit-reader` and `study-editor`. Both may grant to themselves. The membership must be an active membership of the study's team; a removed membership returns 409. A study has one principal investigator: naming another revokes the current grant in the same transaction. Writes `study.access.granted`, and `study.access.revoked` for a replaced principal investigator, in the study's scope. Returns 200 with the existing grant when the member already holds it.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/access-grants`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/post(grantStudyAccess)`.
@@ -1327,7 +1367,7 @@ extension APIProtocol {
     }
     /// Revoke a study access grant
     ///
-    /// An administrator of the study's team revokes every grant; the study's principal investigator revokes `data-reader`, `data-exporter` and `audit-reader`. The member's next request no longer has the grant. Writes `study.access.revoked` in the study's scope. A retry returns the original revocation.
+    /// An administrator of the study's team revokes every grant; the study's principal investigator revokes `data-reader`, `data-exporter`, `audit-reader` and `study-editor`. The member's next request no longer has the grant. Writes `study.access.revoked` in the study's scope. A retry returns the original revocation.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/access-grants/{accessGrantId}/revoke`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/{accessGrantId}/revoke/post(revokeStudyAccess)`.
@@ -1359,7 +1399,7 @@ extension APIProtocol {
     }
     /// Grant a registered client scoped draft access
     ///
-    /// The grantor is the authenticated researcher. This first version binds the delegated OAuth client to that same subject and never grants publication, participant data, credentials or onward delegation. Grant metadata is not a credential. Expiry must be within the next 24 hours.
+    /// The grantor is the authenticated researcher, who needs the study-editor or principal-investigator grant on the study or the administrator role in the study's team. Delegated work rechecks the grantor's current authority. This first version binds the delegated OAuth client to that same subject and never grants publication, participant data, credentials or onward delegation. Grant metadata is not a credential. Expiry must be within the next 24 hours.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/delegations`.
@@ -1377,7 +1417,7 @@ extension APIProtocol {
     }
     /// Revoke a study grant
     ///
-    /// Revocation and protected draft operations use the same database ordering boundary. Later operations are denied. A retry returns the original revocation time. This does not retract data already delivered.
+    /// Requires the grantor, who revokes it also after losing edit access to the study, or the administrator role in the study's team. Revocation and protected draft operations use the same database ordering boundary. Later operations are denied. A retry returns the original revocation time. This does not retract data already delivered.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/delegations/{delegationId}/revoke`.
@@ -1640,7 +1680,7 @@ extension APIProtocol {
     }
     /// Validate an exact study draft for publication
     ///
-    /// Captures the complete draft, validates every multilingual Questionnaire against the pinned Grove FHIR IG and execution capabilities, checks the readiness facts, the administration languages of each Questionnaire and the route of each collection requirement, and stages the exact publication archive. Findings that prevent publication are returned as blockers, other findings as advisories. Each administration language must be the base language or a translation language of the resource, every displayed string must carry a translation into it, and a study administrator must have approved it for the exact resource. A required collection requirement whose route is unavailable blocks publication; an optional one is reported as unavailable and published as unavailable. Only a `valid` result creates a candidate: its ID identifies a single immutable candidate and is also its future publication ID. An `invalid`, `incomplete` or `unavailable` result has no candidate and cannot be published. Candidates expire within one hour, or earlier when Questionnaire eligibility ends. This operation does not publish. Changes during validation reject the result without accepting a candidate. Provider registration and publication preparation failures, such as invalid consent response controls, remain problem responses.
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team. Captures the complete draft, validates every multilingual Questionnaire against the pinned Grove FHIR IG and execution capabilities, checks the readiness facts, the administration languages of each Questionnaire and the route of each collection requirement, and stages the exact publication archive. Findings that prevent publication are returned as blockers, other findings as advisories. Each administration language must be the base language or a translation language of the resource, every displayed string must carry a translation into it, and a language approval must be in force for the exact resource. A required collection requirement whose route is unavailable blocks publication; an optional one is reported as unavailable and published as unavailable. Only a `valid` result creates a candidate: its ID identifies a single immutable candidate and is also its future publication ID. An `invalid`, `incomplete` or `unavailable` result has no candidate and cannot be published. Candidates expire within one hour, or earlier when Questionnaire eligibility ends. This operation does not publish. Changes during validation reject the result without accepting a candidate. Provider registration and publication preparation failures, such as invalid consent response controls, remain problem responses.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/draft/validations`.
@@ -1656,7 +1696,7 @@ extension APIProtocol {
     }
     /// Publish a study
     ///
-    /// Accepts only the immutable candidate selected by validationId and its original If-Match draft revision. Requires fresh interactive administrator authority; delegated clients cannot publish. First acceptance checks current draft, candidate lifetime, validator identity, capabilities, the language approvals the candidate recorded and next publication revision. It retains the previously validated archive without rebuilding it. An exact authorized retry returns the same publication even if the draft later changes or the candidate expires. A different If-Match never aliases an accepted request. An unavailable validator blocks new validation; an unexpired proof with unchanged pins remains usable without a second validator request. All candidates, including studies without Questionnaires, require a configured pinned validator identity.
+    /// Accepts only the immutable candidate selected by validationId and its original If-Match draft revision. Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team, with fresh interactive authority; delegated clients cannot publish. First acceptance checks current draft, candidate lifetime, validator identity, capabilities, the language approvals the candidate recorded and next publication revision. It retains the previously validated archive without rebuilding it. An exact authorized retry returns the same publication even if the draft later changes or the candidate expires. A different If-Match never aliases an accepted request. An unavailable validator blocks new validation; an unexpired proof with unchanged pins remains usable without a second validator request. All candidates, including studies without Questionnaires, require a configured pinned validator identity.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/publish`.
@@ -1687,6 +1727,8 @@ extension APIProtocol {
     }
     /// List invitation codes for a study
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `GET /studies/{studyId}/invitation-codes`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/invitation-codes/get`.
     public func getStudiesStudyIdInvitationCodes(
@@ -1699,6 +1741,8 @@ extension APIProtocol {
         ))
     }
     /// Generate new invitation codes for a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/invitation-codes`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/invitation-codes/post`.
@@ -1715,6 +1759,8 @@ extension APIProtocol {
     }
     /// Delete an invitation code
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `DELETE /studies/{studyId}/invitation-codes/{codeId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/invitation-codes/{codeId}/delete`.
     public func deleteStudiesStudyIdInvitationCodesCodeId(
@@ -1727,6 +1773,8 @@ extension APIProtocol {
         ))
     }
     /// List enrollments for a study
+    ///
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. No team role implies it.
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/enrollments`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/enrollments/get`.
@@ -1772,6 +1820,8 @@ extension APIProtocol {
     }
     /// Remove a component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `DELETE /studies/{studyId}/components/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/delete`.
     public func deleteStudiesStudyIdComponentsComponentId(
@@ -1785,7 +1835,7 @@ extension APIProtocol {
     }
     /// Validate a questionnaire component's stored resource
     ///
-    /// Validates the exact stored Questionnaire against the pinned Grove FHIR IG with the official FHIR Validator, the IG's Questionnaire rules, and the execution capabilities of the supported study client. Returns every finding with its severity, rule, element path and, for a translation, its language. Only `valid` means that no finding is an error and no check was reported as skipped. The result is not stored, does not change the draft and is not publication evidence; publication requires draft validation. Other component types return 422.
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team. Validates the exact stored Questionnaire against the pinned Grove FHIR IG with the official FHIR Validator, the IG's Questionnaire rules, and the execution capabilities of the supported study client. Returns every finding with its severity, rule, element path and, for a translation, its language. Only `valid` means that no finding is an error and no check was reported as skipped. The result is not stored, does not change the draft and is not publication evidence; publication requires draft validation. Other component types return 422.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/validations`.
@@ -1837,7 +1887,7 @@ extension APIProtocol {
     }
     /// Approve one administration language of a questionnaire's exact resource
     ///
-    /// Records that a study administrator approved the stored Questionnaire with the given SHA-256 for administration in one language. Requires interactive administrator authority; delegated clients cannot approve. The digest must be the digest of the stored resource, and the language must be the resource's base language or one of its translation languages. An approval applies only to that exact resource: any edit changes the digest, and publication then requires a new approval for every administration language. Approving does not change the draft revision; validate the draft again before publishing. Repeating an approval that is in force returns it unchanged with status 200.
+    /// Records that the caller approved the stored Questionnaire with the given SHA-256 for administration in one language. Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team, with interactive authority; delegated clients cannot approve. The digest must be the digest of the stored resource, and the language must be the resource's base language or one of its translation languages. An approval applies only to that exact resource: any edit changes the digest, and publication then requires a new approval for every administration language. Approving does not change the draft revision; validate the draft again before publishing. Repeating an approval that is in force returns it unchanged with status 200.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/language-approvals`.
@@ -1855,7 +1905,7 @@ extension APIProtocol {
     }
     /// Revoke a questionnaire language approval
     ///
-    /// Ends an approval that is in force. Requires interactive administrator authority. A revoked approval no longer permits publication; a candidate validated with it cannot be published. Publications already accepted keep the approval evidence they recorded. Revoking a revoked approval returns it unchanged.
+    /// Ends an approval that is in force. Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team, with interactive authority. A revoked approval no longer permits publication; a candidate validated with it cannot be published. Publications already accepted keep the approval evidence they recorded. Revoking a revoked approval returns it unchanged.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/language-approvals/{approvalId}/revoke`.
@@ -1870,6 +1920,8 @@ extension APIProtocol {
         ))
     }
     /// Add an informational component to a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/informational`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/informational/post`.
@@ -1899,6 +1951,8 @@ extension APIProtocol {
     }
     /// Replace an informational component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/informational/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/informational/{componentId}/put`.
     public func putStudiesStudyIdComponentsInformationalComponentId(
@@ -1913,6 +1967,8 @@ extension APIProtocol {
         ))
     }
     /// Add a questionnaire component to a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/questionnaire`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/questionnaire/post`.
@@ -1942,6 +1998,8 @@ extension APIProtocol {
     }
     /// Replace a questionnaire component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/questionnaire/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/questionnaire/{componentId}/put`.
     public func putStudiesStudyIdComponentsQuestionnaireComponentId(
@@ -1956,6 +2014,8 @@ extension APIProtocol {
         ))
     }
     /// Add a health data component to a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/health-data`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/health-data/post`.
@@ -1985,6 +2045,8 @@ extension APIProtocol {
     }
     /// Replace a health data component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/health-data/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/health-data/{componentId}/put`.
     public func putStudiesStudyIdComponentsHealthDataComponentId(
@@ -2012,6 +2074,8 @@ extension APIProtocol {
         ))
     }
     /// Add a schedule to a component
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/schedules`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/post`.
@@ -2041,6 +2105,8 @@ extension APIProtocol {
     }
     /// Replace a schedule
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/{componentId}/schedules/{scheduleId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/{scheduleId}/put`.
     public func putStudiesStudyIdComponentsComponentIdSchedulesScheduleId(
@@ -2055,6 +2121,8 @@ extension APIProtocol {
         ))
     }
     /// Remove a schedule
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `DELETE /studies/{studyId}/components/{componentId}/schedules/{scheduleId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/{scheduleId}/delete`.
@@ -2436,7 +2504,7 @@ extension APIProtocol {
     }
     /// Excuse an open or missed questionnaire assignment
     ///
-    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. Cancels the occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the participant's task stream. A completed, failed or already cancelled occurrence cannot be excused.
+    /// Requires the caller's study-editor or principal-investigator grant on the study. Neither a team role nor a data grant implies it; finding the task and its version needs a data grant. Cancels the occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the participant's task stream. A completed, failed or already cancelled occurrence cannot be excused.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/tasks/{taskId}/excusal`.
@@ -2777,6 +2845,8 @@ extension APIProtocol {
     }
     /// Admit a bounded source document at a reviewed study revision
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/post(createAuthoringJob)`.
     public func createAuthoringJob(
@@ -2805,6 +2875,8 @@ extension APIProtocol {
     }
     /// Cancel the job and discard its source and extraction
     ///
+    /// Requires the job's owner, who cancels it also after losing edit access to the study.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/cancel`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/cancel/post(cancelAuthoringJob)`.
     public func cancelAuthoringJob(
@@ -2818,6 +2890,8 @@ extension APIProtocol {
     }
     /// Extract source passages for review
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/extraction`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/extraction/post(extractAuthoringJob)`.
     public func extractAuthoringJob(
@@ -2830,6 +2904,8 @@ extension APIProtocol {
         ))
     }
     /// Review an immutable proposed questionnaire against extracted passages and synthetic responses
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/candidate`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/candidate/post(createAuthoringCandidate)`.
@@ -3207,7 +3283,7 @@ extension APIProtocol {
     }
     /// Approve the reviewed route policy for questionnaire authoring
     ///
-    /// Requires an interactive researcher who administers the named team. Draft delegation grants no inference connection authority. The connection must belong to the group and be enabled. The server binds the exact principals, start time and expiry to the current registered route revision and evidence. If the reviewed revision or digest has changed, or an unexpired, unrevoked approval already exists, returns 409. Expiry, revocation or changes to the registered route revision or evidence end eligibility under the approval.
+    /// Requires an interactive researcher who administers the named team or holds the study-editor or principal-investigator grant on a study of that team. Draft delegation grants no inference connection authority. The connection must belong to the group and be enabled. The server binds the exact principals, start time and expiry to the current registered route revision and evidence. If the reviewed revision or digest has changed, or an unexpired, unrevoked approval already exists, returns 409. Expiry, revocation or changes to the registered route revision or evidence end eligibility under the approval.
     ///
     ///
     /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/policy-approvals`.
@@ -3225,7 +3301,7 @@ extension APIProtocol {
     }
     /// Revoke an inference connection policy approval
     ///
-    /// Requires an interactive researcher who administers the named team. Draft delegation grants no inference connection authority. The approval must belong to the named connection in that group. Revocation blocks new admissions and queued dispatches under the approval.
+    /// Requires an interactive researcher who administers the named team or holds the study-editor or principal-investigator grant on a study of that team. Draft delegation grants no inference connection authority. The approval must belong to the named connection in that group. Revocation blocks new admissions and queued dispatches under the approval.
     ///
     ///
     /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke`.

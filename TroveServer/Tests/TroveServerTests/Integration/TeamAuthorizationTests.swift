@@ -226,3 +226,62 @@ struct TeamAuthorizationTests {
         }
     }
 }
+
+
+extension TeamAuthorizationTests {
+    private struct Identified: Decodable {
+        let id: String
+    }
+
+    /// Creates a delegation of the study at `base` and revokes it, each answering success.
+    private static func createAndRevokeDelegation(at base: String, token: String?, on app: Application) async throws {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let input = try encoder.encode(Components.Schemas.StudyDelegationInput(
+            clientId: "trove-draft-editor", preset: .editStudyDraft, expiresAt: Date().addingTimeInterval(3600)
+        ))
+        let delegation = try await app.sendRequest(.POST, "\(base)/delegations") { request in
+            request.bearerAuth(token)
+            request.headers.contentType = .json
+            request.body = .init(data: input)
+        }
+        try #require(delegation.status == .created, "Delegation answered \(delegation.status.code)")
+        let grant = try delegation.content.decode(Identified.self)
+        let revoked = try await app.sendRequest(.POST, "\(base)/delegations/\(grant.id)/revoke") { $0.bearerAuth(token) }
+        #expect(revoked.status == .ok)
+    }
+
+    /// The edit, delegation and enrollment rechecks read grants at read committed under a repeatable read default.
+    @Test
+    func editAndEnrollmentRechecksReadCommittedUnderARepeatableReadDefault() async throws {
+        let token = TestApp.Token.researcher(groups: ["/Test Group/researcher", "/Test Group/study-editor", "/Test Group/data-reader"])
+        try await TestApp.withApp(token: token, repeatableReadDefault: true) { app, token in
+            guard let sql = app.db as? any SQLDatabase, sql.dialect.name == "postgresql" else {
+                return
+            }
+            let group = try await GroupFixtures.createGroup(on: app.db).requireId()
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: group)
+            let studyID = try study.requireId()
+            let base = "\(apiBasePath)/studies/\(studyID)"
+            let created = try await app.sendRequest(.POST, "\(base)/invitation-codes") { request in
+                request.bearerAuth(token)
+                try request.encodeJSONBody(["count": 1])
+            }
+            try #require(created.status == .created)
+            let code = try #require(try created.content.decode([Identified].self).first)
+            #expect(try await Self.get("/studies/\(studyID)/invitation-codes", token, on: app).status == .ok)
+            let deleted = try await app.sendRequest(.DELETE, "\(base)/invitation-codes/\(code.id)") { $0.bearerAuth(token) }
+            #expect(deleted.status == .noContent)
+            #expect(try await Self.get("/studies/\(studyID)/enrollments", token, on: app).status == .ok)
+            // A draft write and a delegation recheck the editing grant on their study-locked transactions.
+            let edited = try await app.sendRequest(.PATCH, base) { request in
+                request.bearerAuth(token)
+                request.headers.replaceOrAdd(name: "If-Match", value: "\"\(study.draftRevision)\"")
+                request.headers.contentType = .json
+                request.body = .init(string: #"{"details":{"sourceLanguage":"en","content":{"en":{"title":"Updated"}}}}"#)
+            }
+            #expect(edited.status == .ok)
+            try await Self.createAndRevokeDelegation(at: base, token: token, on: app)
+        }
+    }
+}

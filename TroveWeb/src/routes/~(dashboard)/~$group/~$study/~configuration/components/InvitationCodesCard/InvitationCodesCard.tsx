@@ -29,9 +29,11 @@ interface InvitationCodesCardProps {
 }
 
 export const InvitationCodesCard = ({ studyId }: InvitationCodesCardProps) => {
-  const { data: codes, isLoading } = useQuery(
-    invitationCodeListQueryOptions({ studyId }),
-  );
+  const {
+    data: codes,
+    isLoading,
+    isError,
+  } = useQuery(invitationCodeListQueryOptions({ studyId }));
 
   const columnHelper = createColumnHelper<InvitationCodeResponse>();
   const columns = [
@@ -81,25 +83,33 @@ export const InvitationCodesCard = ({ studyId }: InvitationCodesCardProps) => {
         title="Invitation codes"
         description="Generate codes to share with participants who should have access."
       >
-        <NewInvitationCodeDialog studyId={studyId}>
-          <Button size="sm" variant="outline" className="!h-8 text-sm">
-            <Plus className="size-3.5 opacity-80" />
-            Generate codes
-          </Button>
-        </NewInvitationCodeDialog>
-      </CardHeader>
-      <DataTable
-        loading={isLoading}
-        entityName="invitation codes"
-        columns={columns}
-        data={codes ?? []}
-        bordered={false}
-        className={cn(
-          "!bg-layer",
-          "[&_th]:bg-fill-secondary",
-          "[&_th:last-of-type_button]:!hidden",
+        {!isError && (
+          <NewInvitationCodeDialog studyId={studyId}>
+            <Button size="sm" variant="outline" className="!h-8 text-sm">
+              <Plus className="size-3.5 opacity-80" />
+              Generate codes
+            </Button>
+          </NewInvitationCodeDialog>
         )}
-      />
+      </CardHeader>
+      {/* Codes require edit access to the study. */}
+      {isError ?
+        <p role="alert" className="px-6 py-4">
+          Invitation codes could not be loaded.
+        </p>
+      : <DataTable
+          loading={isLoading}
+          entityName="invitation codes"
+          columns={columns}
+          data={codes ?? []}
+          bordered={false}
+          className={cn(
+            "!bg-layer",
+            "[&_th]:bg-fill-secondary",
+            "[&_th:last-of-type_button]:!hidden",
+          )}
+        />
+      }
     </Card>
   );
 };

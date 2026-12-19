@@ -155,9 +155,40 @@ struct DelegationStorageTests {
         )
     }
 
-    /// A researcher of the test team, stored with the given role.
+    /// The grantor revokes their own delegation after losing edit access; a member without edit access revokes nobody
+    /// else's.
+    @Test
+    func theGrantorRevokesAfterLosingEditAccess() async throws {
+        try await TestApp.withApp { app, _ in
+            let group = try await GroupFixtures.createGroup(on: app.db)
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
+            let studyID = try study.requireId()
+            let service = app.grove[DelegationService.self]
+            let owner = try await context(subject: "owner", admin: false, on: app.db)
+            let other = try await context(subject: "other", admin: false, on: app.db)
+            let grant = try await AuthContext.$current.withValue(owner) { try await create(service: service, studyID: studyID) }
+            for subject in ["owner", "other"] {
+                try await TeamFixtures.synchronize(subject: subject, paths: ["/Test Group/researcher"], on: app.db)
+            }
+            await #expect(throws: ServerError.self) {
+                try await AuthContext.$current.withValue(owner) { try await create(service: service, studyID: studyID) }
+            }
+            await #expect(throws: ServerError.self) {
+                try await AuthContext.$current.withValue(other) { try await service.revoke(studyID: studyID, delegationID: grant.id) }
+            }
+            let revoked = try await AuthContext.$current.withValue(owner) { try await service.revoke(studyID: studyID, delegationID: grant.id) }
+            #expect(revoked.revokedAt != nil)
+            let sql = try #require(app.db as? any SQLDatabase)
+            let actions = try await sql.raw("SELECT action FROM audit_events WHERE action LIKE 'delegation.%' ORDER BY occurred_at, id")
+                .all(decodingColumn: "action", as: String.self)
+            #expect(actions == ["delegation.created", "delegation.revoked"])
+        }
+    }
+
+    /// An administrator of the test team, or a researcher of it with the study-editor grant on its studies.
     private func context(subject: String, admin: Bool, on database: any Database) async throws -> AuthContext {
-        try await TeamFixtures.grant([admin ? "/Test Group/admin" : "/Test Group/researcher"], on: database, to: subject)
+        let paths = admin ? ["/Test Group/admin"] : ["/Test Group/researcher", "/Test Group/study-editor"]
+        try await TeamFixtures.grant(paths, on: database, to: subject)
         return .init(
             issuer: TestApp.researcherIssuer,
             subject: subject,

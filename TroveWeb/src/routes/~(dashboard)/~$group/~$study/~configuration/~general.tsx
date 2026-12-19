@@ -15,6 +15,7 @@ import { useEffect, useState } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { NavigationBlocker } from "@/components/interfaces/NavigationBlocker";
 import { PhonePreview } from "@/components/interfaces/PhonePreview";
+import { StudyEditableView } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { Card } from "@/components/ui/Card";
 import { SaveButton } from "@/components/ui/SaveButton";
 import type {
@@ -24,6 +25,7 @@ import type {
 import { isLanguageTag } from "@/lib/languageTags";
 import { draftHeaders } from "@/lib/queries/draft";
 import { useUpdateStudyMutation } from "@/lib/queries/study";
+import { useStudyReadOnly } from "@/lib/studyReadOnly";
 import { DetailLanguageBar } from "./components/DetailLanguageBar";
 import { GeneralForm } from "./components/GeneralForm";
 import { GeneralLayout } from "./components/GeneralLayout";
@@ -122,11 +124,16 @@ const GeneralRouteComponent = () => {
     );
   });
 
+  const readOnly = useStudyReadOnly();
   useHotkeys(
     ["meta+enter", "ctrl+enter"],
     () => void handleSubmit(),
-    { preventDefault: true, enableOnFormTags: ["input", "textarea"] },
-    [handleSubmit],
+    {
+      preventDefault: true,
+      enableOnFormTags: ["input", "textarea"],
+      enabled: !readOnly,
+    },
+    [handleSubmit, readOnly],
   );
 
   return (
@@ -209,5 +216,9 @@ export const Route = createFileRoute(
     typeof search.language === "string" && isLanguageTag(search.language) ?
       { language: search.language }
     : {},
-  component: GeneralRouteComponent,
+  component: () => (
+    <StudyEditableView>
+      <GeneralRouteComponent />
+    </StudyEditableView>
+  ),
 });

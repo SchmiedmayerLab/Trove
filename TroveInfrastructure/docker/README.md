@@ -140,7 +140,7 @@ All passwords: `password123`
 | alice@example.com  | `trove`             | participant            |
 
 The service `server-seed` adds leland@example.com and jane@example.com to the team "Schmiedmayer Lab" with the server's development-only command `seed-team-membership`.
-As team administrator, leland@example.com reads the audit record of every study of the team. Neither account reads or exports study data without a grant. Grant study access with the same command (`data-reader`, `data-exporter`, `audit-reader` or `principal-investigator`):
+As team administrator, leland@example.com reads the audit record of every study of the team and edits and publishes its studies. Neither account reads or exports study data without a grant, and jane@example.com edits a study only with a grant. Grant study access with the same command (`data-reader`, `data-exporter`, `audit-reader`, `study-editor` or `principal-investigator`):
 
 ```sh
 docker compose run --rm --no-deps server-seed "./TroveServer seed-team-membership --team 'Schmiedmayer Lab' --account jane@example.com --role researcher --study <study-id> --grants data-reader,audit-reader"

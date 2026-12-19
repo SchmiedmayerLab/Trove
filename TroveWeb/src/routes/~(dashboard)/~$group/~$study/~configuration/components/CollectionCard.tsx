@@ -4,6 +4,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import { KeyValueCard } from "@/components/interfaces/KeyValueCard";
+import { StudyEditOnly } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { EditButtonLink } from "@/components/ui/EditButton";
 import {
   getCollectionCapabilitiesOptions,
@@ -49,14 +50,16 @@ export const CollectionCard = ({
         (isLoading ?? false) || capabilities.isPending || providers.isPending
       }
       actions={
-        <EditButtonLink
-          aria-label="Edit health collection"
-          data-testid="edit-collection"
-          from="/"
-          to="/$group/$study/configuration/collection"
-          params={params}
-          className="h-8 text-sm"
-        />
+        <StudyEditOnly>
+          <EditButtonLink
+            aria-label="Edit health collection"
+            data-testid="edit-collection"
+            from="/"
+            to="/$group/$study/configuration/collection"
+            params={params}
+            className="h-8 text-sm"
+          />
+        </StudyEditOnly>
       }
       items={[
         {

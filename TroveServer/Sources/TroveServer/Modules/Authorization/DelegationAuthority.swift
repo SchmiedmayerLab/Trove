@@ -15,7 +15,7 @@ import Foundation
 /// that performs the effect, so revocation and removed permissions fence every later stage.
 ///
 /// The account state is read from the identity service in `prepare`, before the study lock, and cannot be
-/// atomic with the application database. The team role and the delegation grant are read in `recheck`
+/// atomic with the application database. The team role, study grants and delegation grant are read in `recheck`
 /// on the locked transaction, so a removal that committed before the lock fences the effect.
 struct DelegationAuthority: Sendable {
     enum Stage: String, Sendable, CaseIterable {
@@ -69,7 +69,7 @@ struct DelegationAuthority: Sendable {
         let authority: GrantorAuthority?
         switch principal.access {
         case .interactive:
-            // Publication is consequential and requires the administrator's account to be enabled now.
+            // Publication is consequential and requires the publisher's account to be enabled now.
             authority = operation == .publish || requireLiveAuthority ? try await grantorAuthority.fetch(principal.actor) : nil
         case .delegatedDraft:
             guard operation != .publish else { throw ServerError.forbidden }
@@ -114,12 +114,11 @@ struct DelegationAuthority: Sendable {
         let age = now.timeIntervalSince(access.preparedAt)
         let principal = access.principal
         guard access.stage == stage, age >= 0, age <= Self.freshness else { throw ServerError.forbidden }
-        let required: AuthContext.GroupRole = access.operation == .publish ? .admin : .researcher
-        // Delegated and queued work act with the grantor's membership; it is read on this transaction.
-        guard let membership = try await TeamAuthority.membership(of: principal.actor, in: study.$group.id, on: transaction),
-              membership.role >= required else {
+        // Delegated and queued work act with the grantor's membership and grants; they are read on this transaction.
+        guard let membership = try await TeamAuthority.membership(of: principal.actor, in: study.$group.id, on: transaction) else {
             throw ServerError.forbidden
         }
+        try await Self.requireAccess(to: access.operation, study: study, of: principal.actor, on: transaction)
         var audit: AuditEvent.Context
         if let context = access.request {
             guard context.tokenExpiresAt.map({ $0 > now }) ?? true else { throw ServerError.forbidden }
@@ -148,6 +147,18 @@ struct DelegationAuthority: Sendable {
             guard let authority = access.authority, authority.isEnabledAccount(of: principal.actor) else { throw ServerError.forbidden }
         }
         return audit
+    }
+}
+
+
+extension DelegationAuthority {
+    /// Every member of the study's team inspects the draft; changing, validating and publishing it require edit access.
+    private static func requireAccess(
+        to operation: DraftPermission, study: Study, of actor: AuditActor, on transaction: any Database
+    ) async throws {
+        if operation != .inspect {
+            try await AuthorizationService.requireStudyEditAccess(study, of: actor, on: transaction)
+        }
     }
 }
 

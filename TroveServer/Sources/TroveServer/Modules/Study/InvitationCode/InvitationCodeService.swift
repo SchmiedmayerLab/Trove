@@ -21,12 +21,12 @@ final class InvitationCodeService: Module, @unchecked Sendable {
     }
 
     func listCodes(studyId: UUID) async throws -> [InvitationCode] {
-        try await authorizationService.checkResearcherHasStudyAccess(studyId, role: .researcher)
+        try await authorizationService.checkResearcherHasStudyEditAccess(studyId)
         return try await repository.listByStudyId(studyId)
     }
 
     func createCodes(studyId: UUID, count: Int, expiresAt: Date?) async throws -> [InvitationCode] {
-        let study = try await authorizationService.checkResearcherHasStudyAccess(studyId, role: .researcher)
+        let study = try await authorizationService.checkResearcherHasStudyEditAccess(studyId)
         let actor = try AuthContext.requireCurrent().auditContext.actor
 
         guard (1...50).contains(count) else {
@@ -52,13 +52,13 @@ final class InvitationCodeService: Module, @unchecked Sendable {
         let generated = codes
         return try await repository.database.transaction { transaction in
             try await TeamRows.useReadCommitted(on: transaction)
-            try await self.authorizationService.requireTeamRole(.researcher, in: study.$group.id, of: actor, on: transaction)
+            try await AuthorizationService.requireStudyEditAccess(study, of: actor, on: transaction)
             return try await self.repository.create(generated, on: transaction)
         }
     }
 
     func deleteCode(studyId: UUID, codeId: UUID) async throws {
-        let study = try await authorizationService.checkResearcherHasStudyAccess(studyId, role: .researcher)
+        let study = try await authorizationService.checkResearcherHasStudyEditAccess(studyId)
         let actor = try AuthContext.requireCurrent().auditContext.actor
 
         guard let code = try await repository.find(id: codeId, studyId: studyId) else {
@@ -71,7 +71,7 @@ final class InvitationCodeService: Module, @unchecked Sendable {
 
         try await repository.database.transaction { transaction in
             try await TeamRows.useReadCommitted(on: transaction)
-            try await self.authorizationService.requireTeamRole(.researcher, in: study.$group.id, of: actor, on: transaction)
+            try await AuthorizationService.requireStudyEditAccess(study, of: actor, on: transaction)
             try await self.repository.delete(code, on: transaction)
         }
     }

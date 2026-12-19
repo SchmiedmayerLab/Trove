@@ -334,3 +334,30 @@ extension DocumentExtraction {
         .extracted(passages, identity: syntheticIdentity)
     }
 }
+
+
+extension AuthoringJobTests {
+    /// A study editor's job keeps its owner: after the grant ends, the owner no longer extracts it but still cancels it.
+    @Test
+    func theOwnerCancelsAJobAfterLosingEditAccess() async throws {
+        try await TestApp.withApp(grantorAuthority: Self.liveAuthority) { app, _ in
+            let group = try await GroupFixtures.createGroup(on: app.db)
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
+            let studyID = try study.requireId()
+            try await TeamFixtures.grant(["/Test Group/researcher", "/Test Group/study-editor"], on: app.db, to: "editor")
+            let service = app.grove[StudyService.self]
+            try await AuthContext.$current.withValue(Self.researcher("editor")) {
+                let job = try await service.createAuthoringJob(studyID: studyID, revision: study.draftRevision, input: Self.source("Question"))
+                let id = try job.id.requireId()
+                try await TeamFixtures.synchronize(subject: "editor", paths: ["/Test Group/researcher"], on: app.db)
+                await #expect(throws: ServerError.self) { try await service.extractAuthoringJob(studyID: studyID, id: id) }
+                let cancelled = try await service.readAuthoringJob(studyID: studyID, id: id, cancel: true)
+                #expect(cancelled.status == .cancelled)
+            }
+            let sql = try #require(app.db as? any SQLDatabase)
+            let actions = try await sql.raw("SELECT action FROM audit_events WHERE action LIKE 'authoring.job.%' ORDER BY occurred_at, id")
+                .all(decodingColumn: "action", as: String.self)
+            #expect(actions.last == "authoring.job.cancelled")
+        }
+    }
+}

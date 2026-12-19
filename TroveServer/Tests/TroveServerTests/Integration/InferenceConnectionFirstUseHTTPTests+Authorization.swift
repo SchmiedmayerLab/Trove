@@ -57,7 +57,8 @@ extension InferenceConnectionFirstUseHTTPTests {
         ]
     }
 
-    /// Team members read metadata; every other route, policy approval included, needs a team administrator.
+    /// Team members read metadata; every other route needs a team administrator. A policy approval also accepts an
+    /// editing grant on a study of the team, which `InferenceConnectionAuthorityTests` covers.
     static func verifyTeamRouteAuthorization(on app: Application, connectionID: UUID, input: Input) async throws {
         let outsider = try await token(subject: "outsider", groups: ["/Other/admin"])
         let researcher = try await token(subject: "reader", groups: ["/Inference/researcher"])

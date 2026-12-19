@@ -14,11 +14,13 @@ import Vapor
 /// Registered only in the development environment; it runs with the database credentials of the server.
 struct SeedTeamMembershipCommand: AsyncCommand {
     struct Signature: CommandSignature {
+        private static let grantKinds = AuthContext.StudyGrant.allCases.map(\.rawValue).joined(separator: ", ")
+
         @Option(name: "team", help: "Team name. A team with this name is created when none exists.") var team: String?
         @Option(name: "account", help: "User name of the account in the researcher realm.") var account: String?
         @Option(name: "role", help: "Team role: admin or researcher.") var role: String?
         @Option(name: "study", help: "ID of a study of the team to grant access to.") var study: String?
-        @Option(name: "grants", help: "Comma-separated grants: data-reader, data-exporter, audit-reader, principal-investigator.") var grants: String?
+        @Option(name: "grants", help: "Comma-separated grants: \(Self.grantKinds).") var grants: String?
     }
 
     static let name = "seed-team-membership"

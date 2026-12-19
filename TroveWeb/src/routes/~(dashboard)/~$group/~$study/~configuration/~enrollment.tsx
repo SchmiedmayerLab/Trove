@@ -9,8 +9,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useHotkeys } from "react-hotkeys-hook";
 import { NavigationBlocker } from "@/components/interfaces/NavigationBlocker";
+import {
+  StudyEditableView,
+  StudyEditOnly,
+} from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { SaveButton } from "@/components/ui/SaveButton";
 import { useUpdateStudyMutation } from "@/lib/queries/study";
+import { useStudyReadOnly } from "@/lib/studyReadOnly";
 import { EnrollmentForm } from "./components/EnrollmentForm";
 import { EnrollmentLayout } from "./components/EnrollmentLayout";
 import { InvitationCodesCard } from "./components/InvitationCodesCard/InvitationCodesCard";
@@ -49,11 +54,12 @@ const EnrollmentRouteComponent = () => {
     );
   });
 
+  const readOnly = useStudyReadOnly();
   useHotkeys(
     "meta+enter",
     () => void handleSubmit(),
-    { enableOnFormTags: ["input", "textarea"] },
-    [form],
+    { enableOnFormTags: ["input", "textarea"], enabled: !readOnly },
+    [form, readOnly],
   );
 
   const requiresCodes =
@@ -74,7 +80,11 @@ const EnrollmentRouteComponent = () => {
     >
       <div className="flex max-w-7xl flex-col gap-8 p-6">
         <EnrollmentForm form={form} onSubmit={handleSubmit} />
-        {requiresCodes && <InvitationCodesCard studyId={params.study} />}
+        {requiresCodes && (
+          <StudyEditOnly>
+            <InvitationCodesCard studyId={params.study} />
+          </StudyEditOnly>
+        )}
       </div>
       <NavigationBlocker shouldBlock={form.formState.isDirty} />
     </EnrollmentLayout>
@@ -84,5 +94,9 @@ const EnrollmentRouteComponent = () => {
 export const Route = createFileRoute(
   "/(dashboard)/$group/$study/configuration/enrollment",
 )({
-  component: EnrollmentRouteComponent,
+  component: () => (
+    <StudyEditableView>
+      <EnrollmentRouteComponent />
+    </StudyEditableView>
+  ),
 });

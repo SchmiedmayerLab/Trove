@@ -29,6 +29,7 @@ import { useParams } from "@tanstack/react-router";
 import { Languages, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
+import { StudyEditOnly } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { FeaturedIconContainer } from "@/components/ui/FeaturedIconContainer";
 import { FieldLabel } from "@/components/ui/FieldLabel";
 import type { StudyResponse } from "@/lib/api/generated/types.gen";
@@ -220,38 +221,43 @@ const LocaleSelectorContent = ({ studyId }: { studyId: string }) => {
               >
                 {locale}
               </DropdownMenuRadioItem>
-              {locales.length > 1 && (
-                <DropdownMenuItem
-                  aria-label={`Remove ${locale}`}
-                  className="text-text-tertiary p-2!"
-                  onSelect={() => {
-                    if (!study) return;
-                    dialogAfterMenuRef.current = () => {
-                      setPendingDeleteLocale({ locale, study });
-                      deleteDialog.open();
-                    };
-                  }}
-                >
-                  <X />
-                </DropdownMenuItem>
-              )}
+              {/* Adding and removing a locale edits the study. */}
+              <StudyEditOnly>
+                {locales.length > 1 && (
+                  <DropdownMenuItem
+                    aria-label={`Remove ${locale}`}
+                    className="text-text-tertiary p-2!"
+                    onSelect={() => {
+                      if (!study) return;
+                      dialogAfterMenuRef.current = () => {
+                        setPendingDeleteLocale({ locale, study });
+                        deleteDialog.open();
+                      };
+                    }}
+                  >
+                    <X />
+                  </DropdownMenuItem>
+                )}
+              </StudyEditOnly>
             </div>
           ))}
         </DropdownMenuRadioGroup>
-        <DropdownMenuSeparator />
-        <HeaderSelectorMenuItem
-          icon="plus"
-          className="text-text-tertiary"
-          onSelect={() => {
-            if (!study) return;
-            dialogAfterMenuRef.current = () => {
-              setPendingAddStudy(study);
-              addLocaleDialog.open();
-            };
-          }}
-        >
-          Add locale
-        </HeaderSelectorMenuItem>
+        <StudyEditOnly>
+          <DropdownMenuSeparator />
+          <HeaderSelectorMenuItem
+            icon="plus"
+            className="text-text-tertiary"
+            onSelect={() => {
+              if (!study) return;
+              dialogAfterMenuRef.current = () => {
+                setPendingAddStudy(study);
+                addLocaleDialog.open();
+              };
+            }}
+          >
+            Add locale
+          </HeaderSelectorMenuItem>
+        </StudyEditOnly>
       </HeaderSelector>
       <Dialog
         open={addLocaleDialog.isOpen}

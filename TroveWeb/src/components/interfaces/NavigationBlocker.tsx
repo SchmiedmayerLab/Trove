@@ -17,13 +17,19 @@ import {
 } from "@schmiedmayerlab/grove-design-system";
 import { useBlocker } from "@tanstack/react-router";
 import { CircleAlert } from "lucide-react";
+import { useStudyReadOnly } from "@/lib/studyReadOnly";
 import { FeaturedIconContainer } from "../ui/FeaturedIconContainer";
 
 interface NavigationBlockerProps {
   shouldBlock: boolean;
 }
 
-export const NavigationBlocker = ({ shouldBlock }: NavigationBlockerProps) => {
+export const NavigationBlocker = ({
+  shouldBlock: changed,
+}: NavigationBlockerProps) => {
+  // A read-only page has no changes to keep.
+  const readOnly = useStudyReadOnly();
+  const shouldBlock = changed && !readOnly;
   const { proceed, reset, status } = useBlocker({
     shouldBlockFn: () => shouldBlock,
     withResolver: true,

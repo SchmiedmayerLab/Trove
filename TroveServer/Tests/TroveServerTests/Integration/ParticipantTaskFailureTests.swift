@@ -26,9 +26,9 @@ struct ParticipantTaskFailureTests {
     }
 
     private static func excuse(_ task: String, study: UUID, version: Int64, on app: Application) async throws -> TestingHTTPResponse {
-        let reader = try await Fixture.reader()
+        let editor = try await Fixture.editor()
         return try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(study)/tasks/\(task)/excusal") { request in
-            request.bearerAuth(reader)
+            request.bearerAuth(editor)
             request.headers.replaceOrAdd(name: "If-Match", value: "\"\(version)\"")
         }
     }

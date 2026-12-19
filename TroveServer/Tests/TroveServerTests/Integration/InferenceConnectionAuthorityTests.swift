@@ -21,7 +21,7 @@ struct InferenceConnectionAuthorityTests {
         (.manageCredentials, .admin, true),
         (.checkConnection, .researcher, false),
         (.checkConnection, .admin, true),
-        // A connection's policy is a team setting: a team administrator approves it.
+        // A team administrator approves a connection's policy; a researcher approves it only with an editing grant.
         (.approvePolicy, .researcher, false),
         (.approvePolicy, .admin, true)
     ])
@@ -41,6 +41,36 @@ struct InferenceConnectionAuthorityTests {
                 await #expect {
                     try await Self.authorize(service, access: access, permission: permission, teamID: team, database: app.db)
                 } throws: { ($0 as? ServerError)?.status == .forbidden }
+            }
+        }
+    }
+
+    /// The study-editor or principal-investigator grant on a study of the team also approves a connection's policy. It
+    /// grants no other connection permission, and a grant on a study of another team grants nothing here.
+    @Test(arguments: [
+        (["/Inference/researcher", "/Inference/data-reader"], false),
+        (["/Inference/researcher", "/Inference/data-exporter", "/Inference/audit-reader"], false),
+        (["/Inference/researcher", "/Inference/study-editor"], true),
+        (["/Inference/researcher", "/Inference/principal-investigator"], true),
+        (["/Inference/researcher", "/Other/researcher", "/Other/study-editor"], false)
+    ])
+    func editingGrantsApproveConnectionPolicies(paths: [String], approves: Bool) async throws {
+        try await TestApp.withApp { app, _ in
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Inference").requireId()
+            let other = try await GroupFixtures.createGroup(on: app.db, name: "Other").requireId()
+            try await StudyFixtures.createStudy(on: app.db, groupId: team)
+            try await StudyFixtures.createStudy(on: app.db, groupId: other)
+            try await TeamFixtures.grant(paths, on: app.db, to: Self.subject)
+            let service = Self.service()
+            for permission in [InferenceConnectionAccess.Permission.approvePolicy, .manageCredentials, .checkConnection] {
+                let access = try await Self.prepare(service, actor: Self.actor(), permission: permission, teamID: team)
+                if approves && permission == .approvePolicy {
+                    _ = try await Self.authorize(service, access: access, permission: permission, teamID: team, database: app.db)
+                } else {
+                    await #expect {
+                        try await Self.authorize(service, access: access, permission: permission, teamID: team, database: app.db)
+                    } throws: { ($0 as? ServerError)?.status == .forbidden }
+                }
             }
         }
     }

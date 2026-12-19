@@ -18,6 +18,7 @@ import {
 import { Link, useParams } from "@tanstack/react-router";
 import { Edit, Ellipsis, Trash } from "lucide-react";
 import { useState } from "react";
+import { StudyEditOnly } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { FeaturedIconContainer } from "@/components/ui/FeaturedIconContainer";
 import type { ComponentType } from "@/lib/api/types";
 import {
@@ -78,7 +79,15 @@ interface ComponentsCardRowActionsProps {
   componentType: ComponentType;
 }
 
-export const ComponentsCardRowActions = ({
+export const ComponentsCardRowActions = (
+  props: ComponentsCardRowActionsProps,
+) => (
+  <StudyEditOnly>
+    <EditableComponentsCardRowActions {...props} />
+  </StudyEditOnly>
+);
+
+const EditableComponentsCardRowActions = ({
   componentId,
   componentType,
 }: ComponentsCardRowActionsProps) => {

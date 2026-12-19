@@ -28,7 +28,7 @@ struct StudyAccessAdministration: Sendable {
 
 extension AuthorizationService {
     /// Whether the researcher administers the study's team, or holds the study's principal investigator grant and
-    /// `kind` is `data-reader`, `data-exporter`, `audit-reader` or nil.
+    /// `kind` is `data-reader`, `data-exporter`, `audit-reader`, `study-editor` or nil.
     private static func managesStudyAccess(
         _ actor: AuditActor, study: UUID, group: UUID, kind: AuthContext.StudyGrant?, on database: any Database
     ) async throws -> Bool {
@@ -43,7 +43,7 @@ extension AuthorizationService {
     }
 
     /// Prepares the management of a study's grants. An administrator of the study's team manages every grant; the
-    /// study's principal investigator manages `data-reader`, `data-exporter` and `audit-reader`. Requires an
+    /// study's principal investigator manages `data-reader`, `data-exporter`, `audit-reader` and `study-editor`. Requires an
     /// interactive, undelegated and unexpired token of the researcher realm and an enabled account in a live read. The
     /// platform administrator role grants nothing here. An unknown study is 404.
     func prepareStudyAccess(studyID: UUID) async throws -> StudyAccessAdministration {

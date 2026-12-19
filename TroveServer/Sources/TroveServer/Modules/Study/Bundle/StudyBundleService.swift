@@ -37,26 +37,8 @@ final class StudyBundleService: Module, @unchecked Sendable {
 
     /// The deployment's stable HTTP(S) namespace for published study definitions.
     let canonicalBase: String?
-    @Dependency(AuthorizationService.self) var authorizationService
-    @Dependency(StudyRepository.self) var studyRepository
 
     init(canonicalBase: String? = nil) throws { self.canonicalBase = try Self.definitionNamespace(canonicalBase) }
-
-    func buildBundle(studyId: UUID, revision: Int) async throws -> Data {
-        try await preparePublication(studyId: studyId, revision: revision).bundle
-    }
-
-    /// One captured draft supplies both database metadata and the immutable archive.
-    func preparePublication(studyId: UUID, revision: Int) async throws -> Publication {
-        guard revision > 0 else {
-            throw ServerError.badRequest("Study revision must be positive")
-        }
-        try await authorizationService.checkResearcherHasStudyAccess(studyId, role: .researcher)
-        guard let study = try await studyRepository.findWithComponentsAndSchedules(id: studyId) else {
-            throw ServerError.notFound(resource: "Study", identifier: studyId.uuidString)
-        }
-        return try preparePublication(from: study, revision: revision)
-    }
 
     /// The caller captures and authorizes the entire draft before invoking this builder.
     /// No database, authorization or external resource lookup occurs while building.

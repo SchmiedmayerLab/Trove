@@ -1283,6 +1283,7 @@ extension Components {
             case study_data_disclosure = "study.data.disclosure"
             case study_recording_disclosure = "study.recording.disclosure"
             case study_omissions_disclosure = "study.omissions.disclosure"
+            case study_enrollments_disclosure = "study.enrollments.disclosure"
             case authoring_job_created = "authoring.job.created"
             case authoring_job_extraction = "authoring.job.extraction"
             case authoring_job_candidate = "authoring.job.candidate"
@@ -6701,7 +6702,7 @@ extension Components {
                 case role
             }
         }
-        /// The caller's role in a team, from the caller's active Trove membership. `admin` administers the team and its studies and reads their audit records; `researcher` works on its studies. Neither role grants access to collected data; see StudyGrant.
+        /// The caller's role in a team, from the caller's active Trove membership. `admin` administers the team and its studies and reads their audit records; `researcher` reads the team's studies and needs a study grant for anything else. Neither role grants access to collected data; see StudyGrant.
         ///
         /// - Remark: Generated from `#/components/schemas/TeamRole`.
         @frozen public enum TeamRole: String, Codable, Hashable, Sendable, CaseIterable {
@@ -7363,13 +7364,14 @@ extension Components {
                 case grants
             }
         }
-        /// Access to one study, granted to a member of the study's team and ended when that membership ends. `data-reader` inspects the data collected in the study: it receives every data page, each audited as a disclosure, but no original recording files or frozen export archives. `data-exporter` inspects, downloads and exports it. `audit-reader` reads the study's audit record. `principal-investigator` names the study's principal investigator, who inspects, downloads and exports the study's data, reads its audit record and grants `data-reader`, `data-exporter` and `audit-reader` within the study. Administrators of the study's team read its audit record without a grant.
+        /// Access to one study, granted to a member of the study's team and ended when that membership ends. `data-reader` inspects the data collected in the study, including its enrollment list: it receives every data page, each audited as a disclosure, but no original recording files or frozen export archives. `data-exporter` inspects, downloads and exports it. `audit-reader` reads the study's audit record. `study-editor` edits, validates and publishes the study definition, approves the administration languages of its questionnaires, changes its lifecycle, manages its invitation codes and excuses participants from tasks. It also approves and revokes the policy of the inference connections of the study's team. `principal-investigator` names the study's principal investigator, who holds every permission of the other kinds and grants `data-reader`, `data-exporter`, `audit-reader` and `study-editor` within the study. Administrators of the study's team read its audit record and, without a grant, do everything a study-editor does except excuse participants from tasks; they inspect data and excuse participants only with a grant.
         ///
         /// - Remark: Generated from `#/components/schemas/StudyGrant`.
         @frozen public enum StudyGrant: String, Codable, Hashable, Sendable, CaseIterable {
             case dataReader = "data-reader"
             case dataExporter = "data-exporter"
             case auditReader = "audit-reader"
+            case studyEditor = "study-editor"
             case principalInvestigator = "principal-investigator"
         }
         /// Study detail fields in one language. Request bodies that add members are rejected; stored and response data may carry members a later version adds.

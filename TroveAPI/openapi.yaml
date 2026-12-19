@@ -416,6 +416,8 @@ paths:
       tags:
         - Studies
       summary: Partially update a study
+      description: >-
+        Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - $ref: '#/components/parameters/DraftIfMatch'
@@ -502,7 +504,8 @@ paths:
       tags: [Studies]
       summary: Pause, resume, close or archive a published study
       description: >
-        Requires publish permission for the study; delegated editors cannot change its lifecycle. The command
+        Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role
+        in the study's team, with interactive authority; delegated clients cannot change its lifecycle. The command
         applies to the state the If-Match tag names and records the transition, its reason and the actor's audit
         event together. Pausing stops new enrollment and task work; resuming restarts both, and work that fell
         due while the study was paused is neither assigned nor kept. Closing recruitment stops new enrollment.
@@ -563,9 +566,9 @@ paths:
       tags: [Studies]
       summary: Grant study access to a member of the study's team
       description: >-
-        An administrator of the study's team grants `data-reader`, `data-exporter`, `audit-reader` and
-        `principal-investigator`. The study's principal investigator grants `data-reader`,
-        `data-exporter` and `audit-reader`. Both may grant to themselves. The membership must be an active membership of the
+        An administrator of the study's team grants `data-reader`, `data-exporter`, `audit-reader`,
+        `study-editor` and `principal-investigator`. The study's principal investigator grants `data-reader`,
+        `data-exporter`, `audit-reader` and `study-editor`. Both may grant to themselves. The membership must be an active membership of the
         study's team; a removed membership returns 409. A study has one principal investigator: naming
         another revokes the current grant in the same transaction. Writes `study.access.granted`, and
         `study.access.revoked` for a replaced principal investigator, in the study's scope. Returns 200 with
@@ -598,7 +601,7 @@ paths:
       summary: Revoke a study access grant
       description: >-
         An administrator of the study's team revokes every grant; the study's principal investigator
-        revokes `data-reader`, `data-exporter` and `audit-reader`. The member's next request no longer has the grant. Writes
+        revokes `data-reader`, `data-exporter`, `audit-reader` and `study-editor`. The member's next request no longer has the grant. Writes
         `study.access.revoked` in the study's scope. A retry returns the original revocation.
       parameters:
         - $ref: '#/components/parameters/StudyId'
@@ -621,7 +624,9 @@ paths:
       tags: [Studies]
       summary: Grant a registered client scoped draft access
       description: >
-        The grantor is the authenticated researcher. This first version binds the
+        The grantor is the authenticated researcher, who needs the study-editor or principal-investigator grant
+        on the study or the administrator role in the study's team. Delegated work rechecks the grantor's
+        current authority. This first version binds the
         delegated OAuth client to that same subject and never grants publication,
         participant data, credentials or onward delegation. Grant metadata is not
         a credential. Expiry must be within the next 24 hours.
@@ -677,6 +682,8 @@ paths:
       tags: [Studies]
       summary: Revoke a study grant
       description: >
+        Requires the grantor, who revokes it also after losing edit access to the study, or the
+        administrator role in the study's team.
         Revocation and protected draft operations use the same database ordering
         boundary. Later operations are denied. A retry returns the original
         revocation time. This does not retract data already delivered.
@@ -1250,6 +1257,8 @@ paths:
       tags: [Studies]
       summary: Validate an exact study draft for publication
       description: >
+        Requires the caller's study-editor or principal-investigator grant on the study, or the
+        administrator role in the study's team.
         Captures the complete draft, validates every multilingual Questionnaire against
         the pinned Grove FHIR IG and execution capabilities, checks the readiness facts,
         the administration languages of each Questionnaire and the route of each
@@ -1257,7 +1266,7 @@ paths:
         prevent publication are returned as blockers, other findings as advisories.
         Each administration language must be the base language or a translation language
         of the resource, every displayed string must carry a translation into it, and a
-        study administrator must have approved it for the exact resource. A required
+        language approval must be in force for the exact resource. A required
         collection requirement whose route is unavailable blocks publication; an optional
         one is reported as unavailable and published as unavailable. Only a `valid` result creates a
         candidate: its ID identifies a single immutable candidate and is also its future
@@ -1296,8 +1305,9 @@ paths:
       summary: Publish a study
       description: >
         Accepts only the immutable candidate selected by validationId and its original
-        If-Match draft revision. Requires fresh interactive administrator authority;
-        delegated clients cannot publish. First acceptance checks current draft,
+        If-Match draft revision. Requires the caller's study-editor or principal-investigator grant on the
+        study, or the administrator role in the study's team, with fresh interactive authority; delegated clients
+        cannot publish. First acceptance checks current draft,
         candidate lifetime, validator identity, capabilities, the language approvals the
         candidate recorded and next publication revision.
         It retains the previously validated archive without rebuilding it. An exact
@@ -1363,6 +1373,8 @@ paths:
       tags:
         - Invitation Codes
       summary: List invitation codes for a study
+      description: >-
+        Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
       parameters:
         - $ref: '#/components/parameters/StudyId'
       responses:
@@ -1385,6 +1397,8 @@ paths:
       tags:
         - Invitation Codes
       summary: Generate new invitation codes for a study
+      description: >-
+        Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
       parameters:
         - $ref: '#/components/parameters/StudyId'
       requestBody:
@@ -1416,6 +1430,8 @@ paths:
       tags:
         - Invitation Codes
       summary: Delete an invitation code
+      description: >-
+        Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - $ref: '#/components/parameters/CodeId'
@@ -1436,6 +1452,9 @@ paths:
       tags:
         - Studies
       summary: List enrollments for a study
+      description: >-
+        Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. No team
+        role implies it.
       parameters:
         - $ref: '#/components/parameters/StudyId'
       responses:
@@ -1516,6 +1535,9 @@ paths:
       tags:
         - Components
       summary: Remove a component
+      description: >-
+        Requires the caller's study-editor or principal-investigator grant on the study, or the
+        administrator role in the study's team.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - $ref: '#/components/parameters/DraftIfMatch'
@@ -1543,6 +1565,8 @@ paths:
         - Components
       summary: Validate a questionnaire component's stored resource
       description: >
+        Requires the caller's study-editor or principal-investigator grant on the study, or the
+        administrator role in the study's team.
         Validates the exact stored Questionnaire against the pinned Grove FHIR IG with the
         official FHIR Validator, the IG's Questionnaire rules, and the execution
         capabilities of the supported study client. Returns every finding with its
@@ -1640,9 +1664,10 @@ paths:
         - Components
       summary: Approve one administration language of a questionnaire's exact resource
       description: >
-        Records that a study administrator approved the stored Questionnaire with the
-        given SHA-256 for administration in one language. Requires interactive
-        administrator authority; delegated clients cannot approve. The digest must be
+        Records that the caller approved the stored Questionnaire with the given SHA-256
+        for administration in one language. Requires the caller's study-editor or
+        principal-investigator grant on the study, or the administrator role in the
+        study's team, with interactive authority; delegated clients cannot approve. The digest must be
         the digest of the stored resource, and the language must be the resource's base
         language or one of its translation languages. An approval applies only to that
         exact resource: any edit changes the digest, and publication then requires a new
@@ -1681,7 +1706,8 @@ paths:
         - Components
       summary: Revoke a questionnaire language approval
       description: >
-        Ends an approval that is in force. Requires interactive administrator authority.
+        Ends an approval that is in force. Requires the caller's study-editor or principal-investigator grant
+        on the study, or the administrator role in the study's team, with interactive authority.
         A revoked approval no longer permits publication; a candidate validated with it
         cannot be published. Publications already accepted keep the approval evidence
         they recorded. Revoking a revoked approval returns it unchanged.
@@ -1713,6 +1739,9 @@ paths:
       tags:
         - Components
       summary: Add an informational component to a study
+      description: >-
+        Requires the caller's study-editor or principal-investigator grant on the study, or the
+        administrator role in the study's team.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - $ref: '#/components/parameters/DraftIfMatch'
@@ -1770,6 +1799,9 @@ paths:
       tags:
         - Components
       summary: Replace an informational component
+      description: >-
+        Requires the caller's study-editor or principal-investigator grant on the study, or the
+        administrator role in the study's team.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - $ref: '#/components/parameters/DraftIfMatch'
@@ -1809,6 +1841,9 @@ paths:
       tags:
         - Components
       summary: Add a questionnaire component to a study
+      description: >-
+        Requires the caller's study-editor or principal-investigator grant on the study, or the
+        administrator role in the study's team.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - $ref: '#/components/parameters/DraftIfMatch'
@@ -1866,6 +1901,9 @@ paths:
       tags:
         - Components
       summary: Replace a questionnaire component
+      description: >-
+        Requires the caller's study-editor or principal-investigator grant on the study, or the
+        administrator role in the study's team.
       parameters:
         - name: Trove-Authoring-Job-ID
           in: header
@@ -1913,6 +1951,9 @@ paths:
       tags:
         - Components
       summary: Add a health data component to a study
+      description: >-
+        Requires the caller's study-editor or principal-investigator grant on the study, or the
+        administrator role in the study's team.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - $ref: '#/components/parameters/DraftIfMatch'
@@ -1970,6 +2011,9 @@ paths:
       tags:
         - Components
       summary: Replace a health data component
+      description: >-
+        Requires the caller's study-editor or principal-investigator grant on the study, or the
+        administrator role in the study's team.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - $ref: '#/components/parameters/DraftIfMatch'
@@ -2032,6 +2076,9 @@ paths:
       tags:
         - Schedules
       summary: Add a schedule to a component
+      description: >-
+        Requires the caller's study-editor or principal-investigator grant on the study, or the
+        administrator role in the study's team.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - $ref: '#/components/parameters/DraftIfMatch'
@@ -2093,6 +2140,9 @@ paths:
       tags:
         - Schedules
       summary: Replace a schedule
+      description: >-
+        Requires the caller's study-editor or principal-investigator grant on the study, or the
+        administrator role in the study's team.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - $ref: '#/components/parameters/DraftIfMatch'
@@ -2130,6 +2180,9 @@ paths:
       tags:
         - Schedules
       summary: Remove a schedule
+      description: >-
+        Requires the caller's study-editor or principal-investigator grant on the study, or the
+        administrator role in the study's team.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - $ref: '#/components/parameters/DraftIfMatch'
@@ -3197,8 +3250,8 @@ paths:
       tags: [Studies]
       summary: Excuse an open or missed questionnaire assignment
       description: >
-        Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. Cancels the
-        occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the
+        Requires the caller's study-editor or principal-investigator grant on the study. Neither a team role nor
+        a data grant implies it; finding the task and its version needs a data grant. Cancels the occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the
         participant's task stream. A completed, failed or already cancelled occurrence cannot be excused.
       parameters:
         - $ref: '#/components/parameters/StudyId'
@@ -4107,6 +4160,9 @@ paths:
       operationId: createAuthoringJob
       tags: [Studies]
       summary: Admit a bounded source document at a reviewed study revision
+      description: >-
+        Requires the caller's study-editor or principal-investigator grant on the study, or the
+        administrator role in the study's team.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - $ref: '#/components/parameters/DelegationId'
@@ -4156,6 +4212,8 @@ paths:
       operationId: cancelAuthoringJob
       tags: [Studies]
       summary: Cancel the job and discard its source and extraction
+      description: >-
+        Requires the job's owner, who cancels it also after losing edit access to the study.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - $ref: '#/components/parameters/DelegationId'
@@ -4180,6 +4238,9 @@ paths:
       operationId: extractAuthoringJob
       tags: [Studies]
       summary: Extract source passages for review
+      description: >-
+        Requires the caller's study-editor or principal-investigator grant on the study, or the
+        administrator role in the study's team.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - $ref: '#/components/parameters/DelegationId'
@@ -4204,6 +4265,9 @@ paths:
       operationId: createAuthoringCandidate
       tags: [Studies]
       summary: Review an immutable proposed questionnaire against extracted passages and synthetic responses
+      description: >-
+        Requires the caller's study-editor or principal-investigator grant on the study, or the
+        administrator role in the study's team.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - $ref: '#/components/parameters/DelegationId'
@@ -4861,7 +4925,8 @@ paths:
       tags: [Groups]
       summary: Approve the reviewed route policy for questionnaire authoring
       description: >
-        Requires an interactive researcher who administers the named team. Draft delegation
+        Requires an interactive researcher who administers the named team or holds the
+        study-editor or principal-investigator grant on a study of that team. Draft delegation
         grants no inference connection authority.
         The connection must belong to the group and be enabled. The server binds the exact
         principals, start time and expiry to the current registered route revision and
@@ -4894,7 +4959,8 @@ paths:
       tags: [Groups]
       summary: Revoke an inference connection policy approval
       description: >
-        Requires an interactive researcher who administers the named team. Draft delegation
+        Requires an interactive researcher who administers the named team or holds the
+        study-editor or principal-investigator grant on a study of that team. Draft delegation
         grants no inference connection authority.
         The approval must belong to the named connection in that group. Revocation
         blocks new admissions and queued dispatches under the approval.
@@ -5734,6 +5800,7 @@ components:
         - study.data.disclosure
         - study.recording.disclosure
         - study.omissions.disclosure
+        - study.enrollments.disclosure
         - authoring.job.created
         - authoring.job.extraction
         - authoring.job.candidate
@@ -8106,8 +8173,8 @@ components:
       type: string
       description: >-
         The caller's role in a team, from the caller's active Trove membership. `admin` administers the team and
-        its studies and reads their audit records; `researcher` works on its studies. Neither role grants access
-        to collected data; see StudyGrant.
+        its studies and reads their audit records; `researcher` reads the team's studies and needs a study grant for
+        anything else. Neither role grants access to collected data; see StudyGrant.
       enum:
         - admin
         - researcher
@@ -8337,16 +8404,22 @@ components:
       type: string
       description: >-
         Access to one study, granted to a member of the study's team and ended when that membership ends.
-        `data-reader` inspects the data collected in the study: it receives every data page, each audited
-        as a disclosure, but no original recording files or frozen export archives. `data-exporter` inspects, downloads and
-        exports it. `audit-reader` reads the study's audit record. `principal-investigator` names the
-        study's principal investigator, who inspects, downloads and exports the study's data, reads its audit
-        record and grants `data-reader`, `data-exporter` and `audit-reader` within the study.
-        Administrators of the study's team read its audit record without a grant.
+        `data-reader` inspects the data collected in the study, including its enrollment list: it receives
+        every data page, each audited as a disclosure, but no original recording files or frozen export
+        archives. `data-exporter` inspects, downloads and exports it. `audit-reader` reads the study's audit
+        record. `study-editor` edits, validates and publishes the study definition, approves the
+        administration languages of its questionnaires, changes its lifecycle, manages its invitation codes
+        and excuses participants from tasks. It also approves and revokes the policy of the inference
+        connections of the study's team. `principal-investigator` names the study's principal investigator,
+        who holds every permission of the other kinds and grants `data-reader`, `data-exporter`,
+        `audit-reader` and `study-editor` within the study. Administrators of the study's team read its audit
+        record and, without a grant, do everything a study-editor does except excuse participants from tasks;
+        they inspect data and excuse participants only with a grant.
       enum:
         - data-reader
         - data-exporter
         - audit-reader
+        - study-editor
         - principal-investigator
 
     # ── Studies — Building Blocks ─────────────────────────────────────────

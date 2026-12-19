@@ -9,6 +9,7 @@
 import { useParams } from "@tanstack/react-router";
 import { DynamicIcon, type IconName } from "lucide-react/dynamic";
 import { KeyValueCard } from "@/components/interfaces/KeyValueCard";
+import { StudyEditOnly } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { EditButtonLink } from "@/components/ui/EditButton";
 import type { StudyResponse } from "@/lib/api/generated/types.gen";
 import { detailLanguages } from "../lib/studyDetails";
@@ -29,14 +30,16 @@ export const GeneralCard = ({ study, isLoading }: GeneralCardProps) => {
       title="General"
       description="Set your study's title, description, and how it appears to participants."
       actions={
-        <EditButtonLink
-          aria-label="Edit general settings"
-          data-testid="edit-general"
-          from="/"
-          to="/$group/$study/configuration/general"
-          params={params}
-          className="h-8 text-sm"
-        />
+        <StudyEditOnly>
+          <EditButtonLink
+            aria-label="Edit general settings"
+            data-testid="edit-general"
+            from="/"
+            to="/$group/$study/configuration/general"
+            params={params}
+            className="h-8 text-sm"
+          />
+        </StudyEditOnly>
       }
       isLoading={isLoading}
       items={[

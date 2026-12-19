@@ -9,6 +9,7 @@
 import { Button } from "@schmiedmayerlab/grove-design-system";
 import { Check, CircleAlert } from "lucide-react";
 import { type ComponentProps, type ReactNode } from "react";
+import { useStudyReadOnly } from "@/lib/studyReadOnly";
 import { cn } from "@/utils/cn";
 import { useTimedFlag } from "@/utils/useTimedFlag";
 
@@ -34,6 +35,7 @@ export const SaveButton = ({
 }: SaveButtonProps) => {
   const localIsSuccess = useTimedFlag(isSuccess, successTimeout);
   const localIsError = useTimedFlag(isError, errorTimeout);
+  const readOnly = useStudyReadOnly();
 
   let label: ReactNode = "Save";
   if (localIsSuccess) {
@@ -51,6 +53,8 @@ export const SaveButton = ({
       </div>
     );
   }
+
+  if (readOnly) return null;
 
   return (
     <Button
