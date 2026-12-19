@@ -7,7 +7,6 @@ SPDX-License-Identifier: MIT
 
 */
 
-/*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */
 @layer properties {
   @supports (((-webkit-hyphens: none)) and (not (margin-trim: block))) or ((-moz-orient: inline) and (not (color: rgb(from red r g b)))) {
     *, :before, :after, ::backdrop {
@@ -405,6 +404,61 @@ SPDX-License-Identifier: MIT
       text-decoration-line: underline;
     }
   }
+
+  .btn.btn-primary {
+    height: calc(var(--spacing) * 10);
+    justify-content: center;
+    align-items: center;
+    gap: calc(var(--spacing) * 2);
+    border-radius: var(--radius-md);
+    background-color: var(--color-fill-brand);
+    padding-inline: calc(var(--spacing) * 4);
+    padding-block: calc(var(--spacing) * 2);
+    white-space: nowrap;
+    color: var(--color-text-brand-on-fill);
+    --tw-ring-offset-color: var(--color-bg);
+    display: inline-flex;
+  }
+
+  .btn.btn-primary:focus-visible {
+    --tw-ring-shadow: var(--tw-ring-inset, ) 0 0 0 calc(2px + var(--tw-ring-offset-width)) var(--tw-ring-color, currentcolor);
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+    --tw-ring-color: var(--color-border-focus);
+    --tw-ring-offset-width: 2px;
+    --tw-ring-offset-shadow: var(--tw-ring-inset, ) 0 0 0 var(--tw-ring-offset-width) var(--tw-ring-offset-color);
+    --tw-outline-style: none;
+    outline-style: none;
+  }
+
+  @media (forced-colors: active) {
+    .btn.btn-primary:focus-visible {
+      outline-offset: 2px;
+      outline: 2px solid #0000;
+    }
+  }
+
+  .btn.btn-primary {
+    transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, --tw-gradient-from, --tw-gradient-via, --tw-gradient-to, opacity, box-shadow, transform, translate, scale, rotate, filter, -webkit-backdrop-filter, backdrop-filter, display, content-visibility, overlay, pointer-events;
+    transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
+    transition-duration: var(--tw-duration, var(--default-transition-duration));
+  }
+
+  @media (hover: hover) {
+    .btn.btn-primary:hover {
+      background-color: #28a669cc;
+    }
+
+    @supports (color: color-mix(in lab, red, red)) {
+      .btn.btn-primary:hover {
+        background-color: color-mix(in oklab, var(--color-fill-brand) 80%, transparent);
+      }
+    }
+  }
+
+  .btn.btn-primary:disabled {
+    pointer-events: none;
+    opacity: .5;
+  }
 }
 
 @layer utilities {
@@ -428,12 +482,12 @@ SPDX-License-Identifier: MIT
     top: calc(var(--spacing) * 4);
   }
 
-  .ms-auto {
-    margin-inline-start: auto;
-  }
-
   .mt-1\.5 {
     margin-top: calc(var(--spacing) * 1.5);
+  }
+
+  .mt-2 {
+    margin-top: calc(var(--spacing) * 2);
   }
 
   .mb-1 {
@@ -531,10 +585,6 @@ SPDX-License-Identifier: MIT
 
   .flex-wrap {
     flex-wrap: wrap;
-  }
-
-  .items-baseline {
-    align-items: baseline;
   }
 
   .items-center {
@@ -724,6 +774,10 @@ SPDX-License-Identifier: MIT
 
   .text-center {
     text-align: center;
+  }
+
+  .text-end {
+    text-align: end;
   }
 
   .text-start {

@@ -145,6 +145,10 @@ const buildStylesheet = async () => {
   .pf-c-button.pf-m-link {
     @apply ${grove.link};
   }
+  /* The front-channel logout page of the base theme. */
+  .btn.btn-primary {
+    @apply ${grove.primary};
+  }
 }
 :root {
 ${groveTheme(lightTheme, "light")}
@@ -162,7 +166,10 @@ ${groveTheme(darkTheme, "dark")}
   });
   // Only the sources that the entry names, never the automatic scan of the dashboard.
   const scanner = new Scanner({ sources: compiler.sources });
-  const css = optimize(compiler.build(scanner.scan()), { minify: false }).code;
+  // Tailwind's banner names its version; without it, a release that changes no rule changes no file.
+  const css = optimize(compiler.build(scanner.scan()), {
+    minify: false,
+  }).code.replace(/^\/\*! tailwindcss v[^*]*\*\/\n/m, "");
   // The dashboard's provider sets the dark appearance by an attribute; the theme follows the system
   // appearance on screens only, so pages print in the light palette.
   const dark =
@@ -212,8 +219,12 @@ const buildProperties = (css: string) => {
 
 const main = async () => {
   // The properties come first: Tailwind scans them for the class names of the base templates.
-  const placeholder = buildProperties("");
   const current = await readFile(properties, "utf8").catch(() => "");
+  // An interrupted build keeps the committed stylesVersion.
+  const placeholder = buildProperties("").replace(
+    /^stylesVersion=.*$/m,
+    /^stylesVersion=.*$/m.exec(current)?.[0] ?? "stylesVersion=",
+  );
   const check = process.argv.includes("--check");
   if (!check) await writeFile(properties, placeholder);
   const css = await buildStylesheet();
