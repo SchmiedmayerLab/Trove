@@ -270,3 +270,34 @@ test("the Keycloak sign-in page keeps 16px field text on touch screens", async (
     await page.close();
   }
 });
+
+test("the Keycloak sign-in fields stay above a phone's keyboard and take a tap", async ({
+  browser,
+  baseURL,
+}) => {
+  // An iPhone with its software keyboard open shows only the upper half of the page; a field below it
+  // cannot be tapped, as in the participant app's sign-in sheet.
+  const viewport = { width: 393, height: 852 };
+  const page = await browser.newPage({ baseURL, viewport, hasTouch: true });
+  try {
+    await page.goto("/");
+    const signIn = page.getByRole("button", {
+      name: "Sign into the dashboard",
+    });
+    await expect(signIn).toBeVisible({ timeout: 30_000 });
+    await signIn.click();
+    for (const field of [
+      page.locator("#username"),
+      page.locator("#password"),
+    ]) {
+      const bottom = await field.evaluate(
+        (element) => element.getBoundingClientRect().bottom,
+      );
+      expect(bottom).toBeLessThanOrEqual(viewport.height / 2);
+      await field.tap();
+      await expect(field).toBeFocused();
+    }
+  } finally {
+    await page.close();
+  }
+});
