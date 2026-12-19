@@ -24,21 +24,28 @@ enum FHIRPointProjection {
     }
 
     static func project(
-        validatedBytes bytes: Data, validatorIdentity: String, recordings: [ClinicalRecordingAttachment] = []
+        validatedBytes bytes: Data,
+        validatorIdentity: String,
+        recordings: [ClinicalRecordingAttachment] = [],
+        live: FHIRValidationShadow.Admission? = nil
     ) throws -> ValidatedExchangeEvent {
         do {
-            return try extract(bytes, validatorIdentity: validatorIdentity, recordings: recordings)
+            return try extract(bytes, validatorIdentity: validatorIdentity, recordings: recordings, live: recordings.isEmpty ? live : nil)
         } catch {
             // Model-decoder errors can contain participant values and coding paths.
             throw FHIRValidationClient.invalid
         }
     }
+}
 
+
+extension FHIRPointProjection {
     private static func extract(
         _ bytes: Data,
         validatorIdentity: String,
         recordings: [ClinicalRecordingAttachment],
-        receiptBacked: Bool = false
+        receiptBacked: Bool = false,
+        live: FHIRValidationShadow.Admission? = nil
     ) throws -> ValidatedExchangeEvent {
         guard !bytes.isEmpty, bytes.count <= FHIRValidationClient.maximumBytes else { throw FHIRValidationClient.invalid }
         // Enforce the receiver's tighter nesting bound and retain number tokens before
@@ -52,7 +59,9 @@ enum FHIRPointProjection {
         }
         // Shared graph/identity rules consume the original bytes; receiver capability and
         // authorization checks remain separate from both this contract and full IG validation.
-        let graph = try ExchangeGraph(validating: bytes, kind: .active)
+        let graph = try live.flatMap { admission in
+            try admission.observer?.activeGraph(validating: bytes, path: admission.path)
+        } ?? ExchangeGraph(validating: bytes, kind: .active)
         try FHIRPointSupportBoundary.validateExtensionLocations(in: bytes, receiptBacked: receiptBacked)
         guard let entries = graph.bundle.entry, (1...512).contains(entries.count) else { throw FHIRValidationClient.invalid }
         let records = try graph.records()

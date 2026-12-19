@@ -203,6 +203,7 @@ func configureServices(
     recordingDownloadByteLimit: String? = nil,
     collectionCapacity: CollectionCapacityConfiguration = .standard,
     providerConfiguration: ProviderRuntimeConfiguration? = nil,
+    syntheticShadowObserver: FHIRValidationShadow? = nil,
     studyCanonicalBase: String? = Environment.get("TROVE_STUDY_CANONICAL_BASE"),
     authoringExtractor: AuthoringExtractor? = nil,
     nativeReconciliationSettings: NativeReconciliationSettings? = nil,
@@ -224,6 +225,10 @@ func configureServices(
     let studyService = try configuredStudyService(
         for: app, extractor: authoringExtractor, validator: validator, studies: studies, collectionCapacity: collectionCapacity
     )
+    let shadow = app.environment == .testing ? syntheticShadowObserver : nil
+    let clinicalEvents = ClinicalEventService(
+        database: app.db(.psql), validator: validator, recordings: recordings, limits: collectionCapacity.admission, shadowObserver: shadow
+    )
     // Tests supply a runtime with fixed registrations; deployments configure it from the provider configuration.
     let providers = if let providerRuntime { providerRuntime(authorization, studies) } else { try await ProviderRuntime.configured(
         application: app,
@@ -232,7 +237,8 @@ func configureServices(
         authorization: authorization,
         studies: studies,
         limits: collectionCapacity.admission,
-        validator: validator
+        validator: validator,
+        shadowObserver: shadow
     ) }
     await app.grove.configure {
         reconciliation
@@ -253,13 +259,7 @@ func configureServices(
         StudyValidationService(validator: validator)
         InvitationCodeService()
         ProfileService()
-        SourceBindingService(database: app.db(.psql))
-        SourceInstallationService(database: app.db(.psql), keyring: sourceKeyring)
-        ClinicalEventService(database: app.db(.psql), validator: validator, recordings: recordings, limits: collectionCapacity.admission)
-        PublishedStudyService()
-        EnrollmentService()
-        ParticipantEnrollmentService()
-        ConsentService()
+        participantServices(on: app.db(.psql), events: clinicalEvents, keyring: sourceKeyring)
         RefreshNotificationService(database: app.db(.psql), transport: refreshNotifications, logger: app.logger, schedule: scheduleRefresh)
 
         repositories(for: app, studies: studies)
@@ -279,6 +279,17 @@ private func configuredStudyService(
         exportLeaseHeartbeat: DatabaseConfiguration.exportLeaseHeartbeat(for: app, studyDatabase: studies.database),
         exportLimits: collectionCapacity.export
     )
+}
+
+@ModuleBuilder
+private func participantServices(on database: any Database, events: ClinicalEventService, keyring: SourceIdentityKeyring) -> ModuleCollection {
+    SourceBindingService(database: database)
+    SourceInstallationService(database: database, keyring: keyring)
+    events
+    PublishedStudyService()
+    EnrollmentService()
+    ParticipantEnrollmentService()
+    ConsentService()
 }
 
 @ModuleBuilder
