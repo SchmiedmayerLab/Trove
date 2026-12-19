@@ -8,15 +8,17 @@
 
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { getKeycloak } from "@/lib/auth/keycloak";
+import { acceptPendingTeamInvitations } from "@/lib/teamInvitationAcceptance";
 
-// This layout route is used to ensure that the user is authenticated
-// before accessing the dashboard.
+// This layout route ensures that the user is authenticated before accessing the dashboard,
+// and accepts the user's pending team invitations before any route reads the team list.
 export const Route = createFileRoute("/(dashboard)")({
-  beforeLoad: ({ location }) => {
+  beforeLoad: async ({ location, context: { queryClient } }) => {
     const keycloak = getKeycloak();
     if (!keycloak.authenticated) {
       // User is not authenticated, redirect to the sign-in page.
       throw redirect({ to: "/sign-in", search: { redirect: location.href } });
     }
+    await acceptPendingTeamInvitations(queryClient);
   },
 });

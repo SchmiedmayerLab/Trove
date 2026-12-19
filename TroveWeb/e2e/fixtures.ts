@@ -59,7 +59,10 @@ export const isPKCECodeExchange = (request: Request) => {
   );
 };
 
-export const signInResearcher = async (page: Page) => {
+export const signInResearcher = async (
+  page: Page,
+  username = process.env.KEYCLOAK_DEV_USER ?? "leland@example.com",
+) => {
   const password = process.env.KEYCLOAK_DEV_PASSWORD;
   if (!password) {
     throw new Error(
@@ -72,9 +75,7 @@ export const signInResearcher = async (page: Page) => {
   const signIn = page.getByRole("button", { name: "Sign into the dashboard" });
   await waitForAuthTransition(page, signIn);
   await signIn.click();
-  await page
-    .locator("#username")
-    .fill(process.env.KEYCLOAK_DEV_USER ?? "leland@example.com");
+  await page.locator("#username").fill(username);
   await page.locator("#password").fill(password);
 
   const info = test.info();

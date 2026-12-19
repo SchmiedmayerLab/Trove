@@ -9,6 +9,7 @@ import {
   directorySearchNote,
   highlightAfterKey,
   invitationIdentity,
+  suggestionLines,
 } from "./invitationIdentity";
 
 describe("the identity of a team invitation", () => {
@@ -87,5 +88,30 @@ describe("the note on suggestions without the directory", () => {
     expect(directorySearchNote("unavailable")).toContain("did not answer");
     expect(directorySearchNote("available")).toBeUndefined();
     expect(directorySearchNote(undefined)).toBeUndefined();
+  });
+});
+
+describe("the lines of a suggested person", () => {
+  it("shows the name with the identity and the email address", () => {
+    expect(
+      suggestionLines({
+        displayName: "Jane Doe",
+        identity: "jdoe",
+        email: "jane@example.com",
+      }),
+    ).toEqual({ primary: "Jane Doe", detail: "jdoe, jane@example.com" });
+  });
+
+  it("shows an address once when it is both the identity and the email address", () => {
+    expect(
+      suggestionLines({
+        identity: "jane@example.com",
+        email: "jane@example.com",
+      }),
+    ).toEqual({ primary: "jane@example.com", detail: "" });
+    expect(suggestionLines({ displayName: "jdoe", identity: "jdoe" })).toEqual({
+      primary: "jdoe",
+      detail: "",
+    });
   });
 });

@@ -137,9 +137,12 @@ All passwords: `password123`
 | admin@example.com  | `trove-researchers` | platform administrator |
 | leland@example.com | `trove-researchers` | team administrator     |
 | jane@example.com   | `trove-researchers` | team researcher        |
+| kim@example.com    | `trove-researchers` | no team                |
+| lee@example.com    | `trove-researchers` | no team                |
+| max@example.com    | `trove-researchers` | no team                |
 | alice@example.com  | `trove`             | participant            |
 
-The service `server-seed` adds leland@example.com and jane@example.com to the team "Schmiedmayer Lab" with the server's development-only command `seed-team-membership`.
+The service `server-seed` adds leland@example.com and jane@example.com to the team "Schmiedmayer Lab" with the server's development-only command `seed-team-membership`. kim@example.com, lee@example.com and max@example.com belong to no team; the dashboard's end-to-end test of accepting an invitation at sign-in uses one per browser.
 As team administrator, leland@example.com reads the audit record of every study of the team and edits and publishes its studies. Neither account reads or exports study data without a grant, and jane@example.com edits a study only with a grant. Grant study access with the same command (`data-reader`, `data-exporter`, `audit-reader`, `study-editor` or `principal-investigator`):
 
 ```sh

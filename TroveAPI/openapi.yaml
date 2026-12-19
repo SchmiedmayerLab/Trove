@@ -8759,7 +8759,7 @@ components:
         grants:
           type: array
           description: The caller's grants on this study.
-          maxItems: 4
+          maxItems: 5
           uniqueItems: true
           items:
             $ref: '#/components/schemas/StudyGrant'
