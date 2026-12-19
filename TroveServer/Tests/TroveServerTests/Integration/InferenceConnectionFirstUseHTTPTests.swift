@@ -83,7 +83,7 @@ struct InferenceConnectionFirstUseHTTPTests {
             return .init(service: service, authentication: authentication)
         }
 
-        func setDefault(on app: Application) async throws -> (UUID, PlatformInferenceAccess) {
+        func setDefault(on app: Application) async throws -> (UUID, PlatformAdministrationAccess) {
             let service = try #require(self.service.withLock { $0 })
             let context = AuthContext(
                 issuer: "https://identity.example",
@@ -96,7 +96,7 @@ struct InferenceConnectionFirstUseHTTPTests {
                 clientAccess: .interactive,
                 tokenExpiresAt: .distantFuture
             )
-            let access = try await service.authorization.preparePlatformInference(role: role, context: context)
+            let access = try await service.authorization.preparePlatformAdministration(role: role, context: context)
             let sql = try #require(app.db as? any SQLDatabase)
             let previous = try await InferencePlatformDefault.read(on: sql)
             let selected = try await service.setPlatformDefault(.init(
@@ -106,7 +106,7 @@ struct InferenceConnectionFirstUseHTTPTests {
             return (selected.revision, access)
         }
 
-        func setEligibility(_ revision: UUID, sequence: Int64, eligible: Bool, access: PlatformInferenceAccess) async throws {
+        func setEligibility(_ revision: UUID, sequence: Int64, eligible: Bool, access: PlatformAdministrationAccess) async throws {
             let service = try #require(self.service.withLock { $0 })
             _ = try await service.setPlatformDefaultEligibility(.init(
                 groupID: group, defaultRevision: revision, expectedSequence: sequence, eligible: eligible

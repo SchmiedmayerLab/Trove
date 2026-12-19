@@ -273,6 +273,26 @@ platform administrator role; its groups and other realm roles grant nothing in T
 - `GET /api/v0/groups` lists the teams of the caller's active memberships with the
   caller's role, and answers an empty list to a researcher without one. The study
   list carries the caller's grants on each study.
+- Platform administrators hold the researcher realm role that
+  `KEYCLOAK_PLATFORM_ADMIN_ROLE` names. The server reads it with the other Keycloak
+  settings and does not start without it, or when it is empty, longer than 255 bytes,
+  has surrounding white space or control characters, equals the participant role, or is
+  one of the roles that Keycloak gives every account of the realm (`offline_access`,
+  `uma_authorization`, `default-roles-<realm>`).
+  A platform administrator's request needs an interactive, undelegated and unexpired
+  researcher realm token with the role, and a live read that shows the account
+  enabled and holding the role. The role also authorizes the platform administration
+  of inference routes.
+- Platform administrators list all teams with `GET /api/v0/platform/teams`, create
+  teams with `POST /api/v0/platform/teams`, and rename teams. They administer every
+  team without a membership. The role grants no access to a team's studies, collected
+  data or audit records.
+- `PATCH /api/v0/groups/{groupId}` changes a team's icon for an administrator of
+  that team or a platform administrator, and its name for a platform administrator
+  only. Team names are unique in Unicode NFC. The change locks the team row, reads the
+  caller's membership again on its transaction and writes `team.settings.changed` in
+  that transaction, whose target version records each changed field with its previous
+  and new value; creating a team writes `team.created` the same way.
 - Work that runs without a token, such as a queued export or a browser download,
   and consequential work, such as publication, hosted authoring and inference
   connections, also read the account from Keycloak and are refused when it is

@@ -21,6 +21,8 @@ public struct KeycloakConfiguration: Sendable {
     public var clientSecret: String
     public var participantRole: String
     var clientPolicy: KeycloakClientPolicy
+    /// The value of `KEYCLOAK_PLATFORM_ADMIN_ROLE`, which `platformAdminRole` validates.
+    var configuredPlatformAdminRole: String?
 
     /// Refuses a configuration in which the two realms cannot be told apart, or in which an issuer does not name
     /// its realm.
@@ -33,6 +35,23 @@ public struct KeycloakConfiguration: Sendable {
                 throw ServerError.internalServerError("Invalid token verification configuration")
             }
             return try KeycloakTokenPolicy(researcherIssuer: researcherIssuer, participantIssuer: participantIssuer, apiAudience: apiAudience)
+        }
+    }
+
+    /// The realm role of the researcher realm whose holders administer the teams and inference routes of the
+    /// deployment. The server does not start without it, or when it is empty, longer than 255 bytes, has surrounding
+    /// white space or control characters, equals the participant role, or is one of the roles that Keycloak gives every
+    /// account of a realm by default.
+    var platformAdminRole: String {
+        get throws {
+            let defaultRoles: Set<String> = ["offline_access", "uma_authorization", "default-roles-\(researcherRealm)"]
+            guard let role = configuredPlatformAdminRole, !role.isEmpty, role.utf8.count <= 255,
+                  role == role.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !role.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+                  role != participantRole, !defaultRoles.contains(role) else {
+                throw ServerError.internalServerError("Invalid platform administrator role configuration")
+            }
+            return role
         }
     }
 
@@ -50,6 +69,7 @@ public struct KeycloakConfiguration: Sendable {
             dashboardClientID: Environment.get("VITE_KEYCLOAK_CLIENT_ID") ?? KeycloakClientPolicy.defaultDashboardClientID,
             development: Environment.appEnvironment == .development
         )
+        self.configuredPlatformAdminRole = Environment.get("KEYCLOAK_PLATFORM_ADMIN_ROLE")
     }
 
     /// Explicit configuration supports isolated deployments and tests without changing process state.
@@ -63,7 +83,8 @@ public struct KeycloakConfiguration: Sendable {
         clientId: String,
         clientSecret: String,
         participantRole: String,
-        clientPolicy: KeycloakClientPolicy = .production
+        clientPolicy: KeycloakClientPolicy = .production,
+        platformAdminRole: String? = nil
     ) {
         self.researcherRealm = researcherRealm
         self.researcherIssuer = researcherIssuer
@@ -75,6 +96,7 @@ public struct KeycloakConfiguration: Sendable {
         self.clientSecret = clientSecret
         self.participantRole = participantRole
         self.clientPolicy = clientPolicy
+        self.configuredPlatformAdminRole = platformAdminRole
     }
 
     /// Whether a Keycloak issuer ends in `/realms/<realm>`, compared by bytes.

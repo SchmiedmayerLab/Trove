@@ -49,6 +49,13 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /groups/{groupId}`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/get`.
     func getGroupsGroupId(_ input: Operations.GetGroupsGroupId.Input) async throws -> Operations.GetGroupsGroupId.Output
+    /// Change a team's name or icon
+    ///
+    /// Administrators of the team and platform administrators change the icon. Only platform administrators rename a team; a request with a name from anyone else returns 403. A name that another team has, also in another Unicode normalization form, returns 409. A field equal to the stored value changes nothing. Each change writes the audit event `team.settings.changed`.
+    ///
+    /// - Remark: HTTP `PATCH /groups/{groupId}`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/patch(updateTeam)`.
+    func updateTeam(_ input: Operations.UpdateTeam.Input) async throws -> Operations.UpdateTeam.Output
     /// List all studies in a group
     ///
     /// - Remark: HTTP `GET /groups/{groupId}/studies`.
@@ -730,6 +737,20 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/candidate`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/candidate/post(createAuthoringCandidate)`.
     func createAuthoringCandidate(_ input: Operations.CreateAuthoringCandidate.Input) async throws -> Operations.CreateAuthoringCandidate.Output
+    /// List all teams
+    ///
+    /// Requires a platform administrator. Lists all teams in ascending team ID order, including teams the caller does not belong to. Platform administration grants no access to a team's studies or data.
+    ///
+    /// - Remark: HTTP `GET /platform/teams`.
+    /// - Remark: Generated from `#/paths//platform/teams/get(listPlatformTeams)`.
+    func listPlatformTeams(_ input: Operations.ListPlatformTeams.Input) async throws -> Operations.ListPlatformTeams.Output
+    /// Create a team
+    ///
+    /// Requires a platform administrator. Creates a team without members. A name that another team has, also in another Unicode normalization form, returns 409. Writes the audit event `team.created`.
+    ///
+    /// - Remark: HTTP `POST /platform/teams`.
+    /// - Remark: Generated from `#/paths//platform/teams/post(createTeam)`.
+    func createTeam(_ input: Operations.CreateTeam.Input) async throws -> Operations.CreateTeam.Output
     /// List deployment-configured inference routes
     ///
     /// Requires an interactive platform administrator with current realm authority. Each route indicates whether its exact configured generation still matches the active registration. The response contains policy metadata only.
@@ -947,6 +968,23 @@ extension APIProtocol {
         try await getGroupsGroupId(Operations.GetGroupsGroupId.Input(
             path: path,
             headers: headers
+        ))
+    }
+    /// Change a team's name or icon
+    ///
+    /// Administrators of the team and platform administrators change the icon. Only platform administrators rename a team; a request with a name from anyone else returns 403. A name that another team has, also in another Unicode normalization form, returns 409. A field equal to the stored value changes nothing. Each change writes the audit event `team.settings.changed`.
+    ///
+    /// - Remark: HTTP `PATCH /groups/{groupId}`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/patch(updateTeam)`.
+    public func updateTeam(
+        path: Operations.UpdateTeam.Input.Path,
+        headers: Operations.UpdateTeam.Input.Headers = .init(),
+        body: Operations.UpdateTeam.Input.Body
+    ) async throws -> Operations.UpdateTeam.Output {
+        try await updateTeam(Operations.UpdateTeam.Input(
+            path: path,
+            headers: headers,
+            body: body
         ))
     }
     /// List all studies in a group
@@ -2552,6 +2590,36 @@ extension APIProtocol {
     ) async throws -> Operations.CreateAuthoringCandidate.Output {
         try await createAuthoringCandidate(Operations.CreateAuthoringCandidate.Input(
             path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// List all teams
+    ///
+    /// Requires a platform administrator. Lists all teams in ascending team ID order, including teams the caller does not belong to. Platform administration grants no access to a team's studies or data.
+    ///
+    /// - Remark: HTTP `GET /platform/teams`.
+    /// - Remark: Generated from `#/paths//platform/teams/get(listPlatformTeams)`.
+    public func listPlatformTeams(
+        query: Operations.ListPlatformTeams.Input.Query = .init(),
+        headers: Operations.ListPlatformTeams.Input.Headers = .init()
+    ) async throws -> Operations.ListPlatformTeams.Output {
+        try await listPlatformTeams(Operations.ListPlatformTeams.Input(
+            query: query,
+            headers: headers
+        ))
+    }
+    /// Create a team
+    ///
+    /// Requires a platform administrator. Creates a team without members. A name that another team has, also in another Unicode normalization form, returns 409. Writes the audit event `team.created`.
+    ///
+    /// - Remark: HTTP `POST /platform/teams`.
+    /// - Remark: Generated from `#/paths//platform/teams/post(createTeam)`.
+    public func createTeam(
+        headers: Operations.CreateTeam.Input.Headers = .init(),
+        body: Operations.CreateTeam.Input.Body
+    ) async throws -> Operations.CreateTeam.Output {
+        try await createTeam(Operations.CreateTeam.Input(
             headers: headers,
             body: body
         ))

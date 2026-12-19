@@ -579,7 +579,7 @@ With the variable, the root adds the [identity provider component](infrastructur
 - At each sign-in through the identity provider, a mapper sets `trove-platform-admin` when the identity claim is one of `administrators`, and removes it when the claim no longer is, also when it was granted in the Keycloak console. The provider grants no other role. The server holds team memberships and study access.
 
 The participant realm and the server's settings are the same with and without the provider.
-On AWS, the server receives `INFERENCE_PLATFORM_ADMIN_ROLE=trove-platform-admin`, which grants the platform administration of inference routes to accounts of the researcher realm with that role.
+In both cases the server receives `KEYCLOAK_PLATFORM_ADMIN_ROLE=trove-platform-admin`: accounts of the researcher realm with that role administer all teams and the inference routes of the deployment. The role grants no access to studies or collected data. Without the provider, an operator assigns the role in the Keycloak console.
 
 Authority that a provider removes upstream lasts until Keycloak next evaluates the mapper. An existing session keeps its roles in new tokens until it ends, at the latest after `ssoSessionMaxLifespan` of the realm, 24 hours. A user who does not sign in again keeps the role stored in Keycloak, which the server reads live for platform administration. An operator ends such access by removing the role in the Keycloak console and signing out the user's sessions. Disabling the account in the console also stops the queued work of that account, such as exports. Access tokens that are already issued stay valid until `accessTokenLifespan` of the realm ends, five minutes.
 

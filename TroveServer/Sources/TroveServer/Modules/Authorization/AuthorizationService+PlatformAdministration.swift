@@ -9,7 +9,7 @@
 import Foundation
 
 
-struct PlatformInferenceAccess: Sendable {
+struct PlatformAdministrationAccess: Sendable {
     fileprivate let context: AuthContext
     fileprivate let expiry: Date
     fileprivate let startedAt: Date
@@ -25,24 +25,26 @@ struct PlatformInferenceAccess: Sendable {
 }
 
 
+/// Platform administration of teams and inference: the configured realm role in an interactive, undelegated and
+/// unexpired token of the researcher realm, confirmed by a live read of the account and its realm roles.
 extension AuthorizationService {
-    /// Authorizes a read of platform inference settings using the deployment's configured realm role.
-    func authorizePlatformInference(role: String?) async throws -> AuditEvent.Context {
-        try await preparePlatformInference(role: role).currentActor()
+    /// Authorizes a read of platform settings using the deployment's configured realm role.
+    func authorizePlatformAdministration(role: String?) async throws -> AuditEvent.Context {
+        try await preparePlatformAdministration(role: role).currentActor()
     }
 
-    func preparePlatformInference(role: String?) async throws -> PlatformInferenceAccess {
-        try await preparePlatformInference(role: role, context: AuthContext.requireCurrent())
+    func preparePlatformAdministration(role: String?) async throws -> PlatformAdministrationAccess {
+        try await preparePlatformAdministration(role: role, context: AuthContext.requireCurrent())
     }
 
     /// Refreshes the live role from the verified identity captured before entering Fluent.
-    func refreshPlatformInference(_ access: PlatformInferenceAccess, role: String?) async throws -> PlatformInferenceAccess {
-        try await preparePlatformInference(role: role, context: access.context)
+    func refreshPlatformAdministration(_ access: PlatformAdministrationAccess, role: String?) async throws -> PlatformAdministrationAccess {
+        try await preparePlatformAdministration(role: role, context: access.context)
     }
 
-    func preparePlatformInference(role: String?, context: AuthContext) async throws -> PlatformInferenceAccess {
+    func preparePlatformAdministration(role: String?, context: AuthContext) async throws -> PlatformAdministrationAccess {
         let startedAt = Date()
-        guard context.clientAccess == .interactive, context.delegationID == nil,
+        guard context.isResearcher, context.delegationID == nil,
               let expiry = context.tokenExpiresAt, expiry > startedAt,
               let role, !role.isEmpty,
               context.roles.contains(where: { $0.utf8.elementsEqual(role.utf8) }) else {
@@ -59,7 +61,7 @@ extension AuthorizationService {
               authority.roles.contains(where: { $0.utf8.elementsEqual(role.utf8) }) else {
             throw ServerError.forbidden
         }
-        let access = PlatformInferenceAccess(context: context, expiry: expiry, startedAt: startedAt)
+        let access = PlatformAdministrationAccess(context: context, expiry: expiry, startedAt: startedAt)
         _ = try access.currentActor()
         return access
     }

@@ -159,6 +159,7 @@ public func configure(_ app: Application) async throws {
     let keycloakConfig: KeycloakConfiguration? = app.environment.isServing ? .init() : nil
     // Validate the trusted token boundary before connecting services or accepting traffic.
     let tokenPolicy = try keycloakConfig?.tokenPolicy
+    _ = try keycloakConfig?.platformAdminRole
     let keycloak = try keycloakConfig.map { try KeycloakClient(application: app, config: $0) }
     logger.info("Starting server configuration (\(Environment.appEnvironment))...")
 
@@ -200,6 +201,12 @@ public func configure(_ app: Application) async throws {
     logger.info("Server configuration complete.")
 }
 
+/// The live role read and the role of platform administrators that tests supply in place of Keycloak.
+struct PlatformAdministrationStandIn: Sendable {
+    let authority: GrantorAuthorityProvider
+    let role: String
+}
+
 /// Configures services and repositories.
 func configureServices(
     for app: Application,
@@ -207,6 +214,7 @@ func configureServices(
     validator: FHIRValidationClient,
     sourceKeyring: SourceIdentityKeyring,
     grantorAuthority: GrantorAuthorityProvider = .unavailable,
+    platformAdministration: PlatformAdministrationStandIn? = nil,
     keycloak: KeycloakClient? = nil,
     clientPolicy: KeycloakClientPolicy = .production,
     recordingLimits: RecordingTransferService.Limits = .standard,
@@ -228,8 +236,7 @@ func configureServices(
     let storage = ObjectStorageService(provider: storageProvider)
     let recordings = RecordingTransferService(database: app.db(.psql), storage: storage, limits: recordingLimits)
     let downloads = try RecordingDownloadService(storage: storage, maximumByteCount: recordingDownloadByteLimit)
-    let authorization = keycloak.map { AuthorizationService(grantorAuthority: $0.authorityProvider, platformAuthority: $0.platformAuthorityProvider) }
-        ?? AuthorizationService(grantorAuthority: grantorAuthority)
+    let authorization = try configuredAuthorization(keycloak, grantorAuthority, platformAdministration)
     let studies = StudyRepository(database: app.db(.psql))
     let studyService = try configuredStudyService(
         for: app, extractor: authoringExtractor, validator: validator, studies: studies, collectionCapacity: collectionCapacity
@@ -274,6 +281,24 @@ func configureServices(
 
         repositories(for: app, studies: studies)
     }
+}
+
+/// Live authority comes from Keycloak. Without it, tests supply the account read and the platform administration.
+private func configuredAuthorization(
+    _ keycloak: KeycloakClient?, _ grantorAuthority: GrantorAuthorityProvider, _ platformAdministration: PlatformAdministrationStandIn?
+) throws -> AuthorizationService {
+    guard let keycloak else {
+        return AuthorizationService(
+            grantorAuthority: grantorAuthority,
+            platformAuthority: platformAdministration?.authority ?? .unavailable,
+            platformAdminRole: platformAdministration?.role
+        )
+    }
+    return AuthorizationService(
+        grantorAuthority: keycloak.authorityProvider,
+        platformAuthority: keycloak.platformAuthorityProvider,
+        platformAdminRole: try keycloak.config.platformAdminRole
+    )
 }
 
 private func configuredStudyService(

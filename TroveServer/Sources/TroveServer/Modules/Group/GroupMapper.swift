@@ -22,6 +22,13 @@ extension Components.Schemas.GroupResponse {
 }
 
 
+extension Components.Schemas.Team {
+    init(_ model: Group) throws {
+        self.init(id: try model.requireId().uuidString, name: model.name, icon: model.icon)
+    }
+}
+
+
 extension Components.Schemas.TeamRole {
     init(_ role: AuthContext.GroupRole) {
         switch role {

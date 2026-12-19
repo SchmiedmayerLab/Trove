@@ -129,13 +129,11 @@ struct InferenceConnectionService: Sendable {
     let database: any Database
     let authorization: AuthorizationService
     let routes: [Data: Route]
-    let platformCredentialRole: String?
 
-    init(database: any Database, authorization: AuthorizationService, routes: [Data: Route], platformCredentialRole: String? = nil) {
+    init(database: any Database, authorization: AuthorizationService, routes: [Data: Route]) {
         self.database = database
         self.authorization = authorization
         self.routes = routes
-        self.platformCredentialRole = platformCredentialRole
     }
 
     func configuredRoute(_ routeID: String) -> Route? {

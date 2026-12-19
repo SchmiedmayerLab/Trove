@@ -1,0 +1,120 @@
+//
+// This source file is part of the Trove open-source project
+//
+// SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+//
+// SPDX-License-Identifier: MIT
+//
+
+import Fluent
+import Foundation
+import SQLKit
+import Testing
+@testable import TroveServer
+import Vapor
+
+
+/// Team administration on PostgreSQL with repeatable read as the database default: the team lock serializes writers,
+/// and each writer reads the rows committed while it waited.
+@Suite(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil, "Requires PostgreSQL lock waits"))
+struct TeamAdministrationConcurrencyTests {
+    private static let platform = TeamFixtures.context(TeamFixtures.platformAdministrator, roles: [TeamFixtures.platformAdminRole])
+
+    private static func prepare(_ subject: String, team: UUID, app: Application) async throws -> TeamAdministrationAccess {
+        try await AuthContext.$current.withValue(TeamFixtures.context(subject)) {
+            try await app.grove[AuthorizationService.self].prepareTeamAdministration(groupID: team)
+        }
+    }
+
+    private static func authorize(_ access: TeamAdministrationAccess, app: Application) async throws -> TeamAdministration {
+        try await app.db.transaction { transaction in
+            try await app.grove[AuthorizationService.self].authorizeTeamAdministration(access, on: transaction)
+        }
+    }
+
+    /// Whether another transaction waits for a lock that this connection's transaction holds, within five seconds.
+    private static func blocksAnotherTransaction(on sql: any SQLDatabase) async throws -> Bool {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            let blocked = try await sql.raw("""
+                SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+                """)
+                .first()
+            if blocked != nil {
+                return true
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return false
+    }
+
+    private static func status(_ create: @Sendable () async throws -> Group) async -> Int {
+        do {
+            _ = try await create()
+            return 201
+        } catch let error as ServerError {
+            return error.status.code
+        } catch {
+            return 500
+        }
+    }
+
+    /// Creates one team per name at the same time and returns the status of each creation.
+    private static func createConcurrently(_ names: [String], groups: GroupService) async -> [Int] {
+        await withTaskGroup(of: Int.self) { tasks in
+            for name in names {
+                tasks.addTask {
+                    await Self.status {
+                        try await AuthContext.$current.withValue(Self.platform) { try await groups.createTeam(name: name, icon: nil) }
+                    }
+                }
+            }
+            return await tasks.reduce(into: []) { $0.append($1) }
+        }
+    }
+
+    @Test
+    func aDemotionCommittedWhileWaitingForTheTeamLockEndsTheAdministration() async throws {
+        try await TeamFixtures.withApp(repeatableReadDefault: true) { app in
+            try await TeamFixtures.assign(["/Lab/admin"], to: "administrator")
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            let access = try await Self.prepare("administrator", team: team, app: app)
+            let (waiting, blocked) = try await app.db.transaction { held -> (Task<TeamAdministration, any Error>, Bool) in
+                // This connection stays pinned to the transaction that holds the team lock.
+                guard let sql = held as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+                try await sql.raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").run()
+                guard try await TeamRows.lock(team, on: held) != nil else { throw ServerError.unexpectedError }
+                try await TeamFixtures.changeRole(in: team, to: .researcher, on: held, of: "administrator")
+                let waiting = Task { try await Self.authorize(access, app: app) }
+                return (waiting, try await Self.blocksAnotherTransaction(on: sql))
+            }
+            #expect(blocked, "The administration waits for the team lock")
+            await #expect { _ = try await waiting.value } throws: { ($0 as? ServerError)?.status == .forbidden }
+        }
+    }
+
+    @Test
+    func concurrentCreationsOfOneNameInTwoNormalizationFormsCreateOneTeam() async throws {
+        try await TeamFixtures.withApp(repeatableReadDefault: true) { app in
+            let statuses = await Self.createConcurrently(["Caf\u{00E9}", "Cafe\u{0301}"], groups: app.grove[GroupService.self])
+            #expect(statuses.sorted() == [201, 409])
+            let teams = try await Group.query(on: app.db).count()
+            #expect(teams == 1)
+            #expect(try await TeamFixtures.auditRows(on: app.db).map(\.action) == ["team.created"])
+        }
+    }
+
+    @Test
+    func administrationSucceedsUnderTheRepeatableReadDefault() async throws {
+        try await TeamFixtures.withApp(repeatableReadDefault: true) { app in
+            try await TeamFixtures.assign(["/Lab/admin"], to: "administrator")
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            let administration = try await Self.authorize(Self.prepare("administrator", team: team, app: app), app: app)
+            #expect(administration.actor.actor.subject == "administrator")
+            let platform = try await AuthContext.$current.withValue(Self.platform) {
+                try await app.grove[AuthorizationService.self].prepareTeamAdministration(groupID: team, platformOnly: true)
+            }
+            #expect(try await Self.authorize(platform, app: app).isPlatformAdministrator)
+        }
+    }
+}

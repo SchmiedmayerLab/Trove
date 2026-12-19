@@ -114,6 +114,30 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updateTeam
+      tags: [Groups]
+      summary: Change a team's name or icon
+      description: >-
+        Administrators of the team and platform administrators change the icon. Only platform
+        administrators rename a team; a request with a name from anyone else returns 403. A name that
+        another team has, also in another Unicode normalization form, returns 409. A field equal to the
+        stored value changes nothing. Each change writes the audit event `team.settings.changed`.
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TeamUpdate'}
+      responses:
+        '200':
+          description: The team after the change
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Team'}
+        default:
+          $ref: '#/components/responses/OperationFailure'
 
   /groups/{groupId}/studies:
     get:
@@ -3923,6 +3947,53 @@ paths:
         default:
           $ref: '#/components/responses/OperationFailure'
 
+  /platform/teams:
+    get:
+      operationId: listPlatformTeams
+      tags: [Platform]
+      summary: List all teams
+      description: >-
+        Requires a platform administrator. Lists all teams in ascending team ID order, including teams
+        the caller does not belong to. Platform administration grants no access to a team's studies or
+        data.
+      parameters:
+        - name: afterGroupId
+          in: query
+          description: Exclusive cursor returned by the preceding page.
+          schema: {type: string, format: uuid}
+        - name: limit
+          in: query
+          description: Maximum number of teams to return. Defaults to 50.
+          schema: {type: integer, minimum: 1, maximum: 100}
+      responses:
+        '200':
+          description: A page of teams
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PlatformTeamPage'}
+        default:
+          $ref: '#/components/responses/OperationFailure'
+    post:
+      operationId: createTeam
+      tags: [Platform]
+      summary: Create a team
+      description: >-
+        Requires a platform administrator. Creates a team without members. A name that another team
+        has, also in another Unicode normalization form, returns 409. Writes the audit event
+        `team.created`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TeamInput'}
+      responses:
+        '201':
+          description: The created team
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Team'}
+        default:
+          $ref: '#/components/responses/OperationFailure'
 
   /platform/inference/routes:
     get:
@@ -7710,6 +7781,64 @@ components:
       enum:
         - admin
         - researcher
+
+    Team:
+      type: object
+      description: A team, independent of the caller's membership.
+      required: [id, name, icon]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string, description: Unique team name.}
+        icon: {type: string, description: Icon identifier stored by Trove.}
+
+    TeamName:
+      type: string
+      description: >-
+        A team name. The server removes surrounding white space and stores the name in Unicode NFC,
+        where it has 1 to 100 Unicode scalars. The name contains no slash, no control or format
+        characters, no default ignorable code points, no spaces other than U+0020 and no two spaces
+        in a row.
+      minLength: 1
+      maxLength: 100
+      pattern: '^[^/]+$'
+
+    TeamIcon:
+      type: string
+      description: The name of an icon of the dashboard's icon set.
+      minLength: 1
+      maxLength: 64
+      pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'
+
+    TeamInput:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: {$ref: '#/components/schemas/TeamName'}
+        icon:
+          $ref: '#/components/schemas/TeamIcon'
+          description: The team's icon; `tree-pine` when omitted.
+
+    TeamUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: {$ref: '#/components/schemas/TeamName'}
+        icon: {$ref: '#/components/schemas/TeamIcon'}
+
+    PlatformTeamPage:
+      type: object
+      required: [teams]
+      properties:
+        teams:
+          type: array
+          maxItems: 100
+          items: {$ref: '#/components/schemas/Team'}
+        nextAfterGroupId:
+          type: string
+          format: uuid
+          description: Exclusive cursor for the next page. Omitted on the last page.
 
     StudyGrant:
       type: string

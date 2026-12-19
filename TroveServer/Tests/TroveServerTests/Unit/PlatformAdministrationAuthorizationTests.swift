@@ -11,7 +11,7 @@ import Testing
 @testable import TroveServer
 
 
-struct PlatformInferenceAuthorizationTests {
+struct PlatformAdministrationAuthorizationTests {
     private static let role = "platform-inf\u{00e9}rence"
     private static let equivalentRole = "platform-infe\u{0301}rence"
     private static let issuer = "https://identity.example/realms/caf\u{00e9}"
@@ -26,14 +26,15 @@ struct PlatformInferenceAuthorizationTests {
         roles: [String] = [role],
         access: KeycloakClientPolicy.Access = .interactive,
         delegationID: UUID? = nil,
-        expiry: Date? = .distantFuture
+        expiry: Date? = .distantFuture,
+        realm: KeycloakRealm = .researcher
     ) -> AuthContext {
         .init(
             issuer: issuer,
             subject: subject,
             email: "",
             roles: roles,
-            realm: .researcher,
+            realm: realm,
             participantRole: "participant",
             executingClientID: "trove-cli",
             clientAccess: access,
@@ -62,7 +63,7 @@ struct PlatformInferenceAuthorizationTests {
             }
         )
         let audit = try await AuthContext.$current.withValue(context) {
-            try await service.authorizePlatformInference(role: Self.role)
+            try await service.authorizePlatformAdministration(role: Self.role)
         }
         #expect(audit.actor == context.auditContext.actor)
         #expect(audit.correlationID == context.auditContext.correlationID)
@@ -75,7 +76,7 @@ struct PlatformInferenceAuthorizationTests {
         let service = AuthorizationService(platformAuthority: Self.unexpectedLookup)
         await #expect {
             try await AuthContext.$current.withValue(nil) {
-                try await service.authorizePlatformInference(role: Self.role)
+                try await service.authorizePlatformAdministration(role: Self.role)
             }
         } throws: { ($0 as? ServerError)?.status == .unauthorized }
     }
@@ -85,7 +86,7 @@ struct PlatformInferenceAuthorizationTests {
         let service = AuthorizationService(platformAuthority: Self.unexpectedLookup)
         await #expect {
             try await AuthContext.$current.withValue(Self.token(roles: [Self.role, ""])) {
-                try await service.authorizePlatformInference(role: role)
+                try await service.authorizePlatformAdministration(role: role)
             }
         } throws: { ($0 as? ServerError)?.status == .forbidden }
     }
@@ -97,13 +98,15 @@ struct PlatformInferenceAuthorizationTests {
         token(access: .delegatedDraft),
         token(delegationID: UUID()),
         token(expiry: nil),
-        token(expiry: .distantPast)
+        token(expiry: .distantPast),
+        // Only accounts of the researcher realm administer the platform.
+        token(realm: .participant)
     ])
     private func ineligibleTokenDeniesBeforeLookup(_ context: AuthContext) async {
         let service = AuthorizationService(platformAuthority: Self.unexpectedLookup)
         await #expect {
             try await AuthContext.$current.withValue(context) {
-                try await service.authorizePlatformInference(role: Self.role)
+                try await service.authorizePlatformAdministration(role: Self.role)
             }
         } throws: { ($0 as? ServerError)?.status == .forbidden }
     }
@@ -119,7 +122,7 @@ struct PlatformInferenceAuthorizationTests {
         let service = AuthorizationService(platformAuthority: .init { _ in identity })
         await #expect {
             try await AuthContext.$current.withValue(Self.token()) {
-                try await service.authorizePlatformInference(role: Self.role)
+                try await service.authorizePlatformAdministration(role: Self.role)
             }
         } throws: { ($0 as? ServerError)?.status == .forbidden }
     }
@@ -129,7 +132,7 @@ struct PlatformInferenceAuthorizationTests {
         let service = AuthorizationService(grantorAuthority: Self.unexpectedLookup)
         await #expect {
             try await AuthContext.$current.withValue(Self.token()) {
-                try await service.authorizePlatformInference(role: Self.role)
+                try await service.authorizePlatformAdministration(role: Self.role)
             }
         } throws: { ($0 as? ServerError)?.status == .serviceUnavailable }
     }
@@ -145,7 +148,7 @@ struct PlatformInferenceAuthorizationTests {
             })
             await #expect {
                 try await AuthContext.$current.withValue(context) {
-                    try await service.authorizePlatformInference(role: Self.role)
+                    try await service.authorizePlatformAdministration(role: Self.role)
                 }
             } throws: { ($0 as? ServerError)?.status == .forbidden }
         }

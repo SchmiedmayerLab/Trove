@@ -69,7 +69,7 @@ extension InferenceConnectionService {
     private static func recordDefaultEligibility(
         _ request: PlatformDefaultEligibilityRequest,
         actor: AuditEvent.Context,
-        access: PlatformInferenceAccess,
+        access: PlatformAdministrationAccess,
         on transaction: any Database,
         sql: any SQLDatabase
     ) async throws -> InferencePlatformDefaultEligibility {
@@ -109,7 +109,7 @@ extension InferenceConnectionService {
     }
 
     func setPlatformDefaultEligibility(
-        _ request: PlatformDefaultEligibilityRequest, access: PlatformInferenceAccess
+        _ request: PlatformDefaultEligibilityRequest, access: PlatformAdministrationAccess
     ) async throws -> InferencePlatformDefaultEligibility {
         try await database.transaction { transaction in
             try await TeamRows.useReadCommitted(on: transaction)
