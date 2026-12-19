@@ -199,6 +199,7 @@ case "${1:-}" in
         shellcheck TroveInfrastructure/database-operator/grant-runtime.sh TroveInfrastructure/authoring/verify-stack.sh
         shellcheck scripts/prepare-hosted-disk.sh scripts/check-xcode.sh
         shellcheck TroveWeb/docker-entrypoint.sh
+        shellcheck TroveInfrastructure/aws/account/*.sh
         python3 -B -m unittest discover -s scripts/tests -v
         python3 -B -m unittest discover -s TroveServer/Benchmarks -v
         python3 -B -m unittest discover -s TroveInfrastructure/tools/tests -v

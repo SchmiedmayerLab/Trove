@@ -6,9 +6,149 @@ SPDX-License-Identifier: MIT
 
 # AWS Deployment
 
-Trove runs on an existing Amazon EKS cluster.
+Trove runs on an Amazon EKS cluster in a dedicated AWS account.
 The AWS overlays reuse the production Traefik routes, database and schema provisioning, Keycloak, and application TLS.
 The deployment uses a public TCP Network Load Balancer (NLB), Amazon EBS for the two databases, AWS Secrets Manager for bootstrap secrets, and Amazon S3 for artifacts.
+
+## Account Setup
+
+Each environment uses a dedicated AWS account.
+An account administrator prepares it with the scripts in [`aws/account`](aws/account).
+[`setup-account.sh`](aws/account/setup-account.sh) deploys the CloudFormation stack `trove-ENVIRONMENT-account-setup` from [`account-setup.yaml`](aws/account/account-setup.yaml) and inserts [`spend_limit.py`](aws/account/spend_limit.py) as the source of the spend limit function.
+It refuses to run in an account other than the one named with `--account`, shows what it found and what it will change, and asks before it changes anything.
+A second run updates the stack, and options that are not given keep the values of the previous run.
+An account holds one environment.
+Each script describes its options at the top of the file, and the template explains each guardrail next to its statement.
+
+### Roles
+
+Every name starts with `trove-ENVIRONMENT-`.
+
+| Identity | Access |
+| --- | --- |
+| `-operator` IAM user | Can only assume the provisioning role. The setup script creates its access key outside the stack and encrypts it for the operator. |
+| `-deployer` provisioning role | Provisions and operates the deployment in one-hour sessions, limited to the chosen region and the services the deployment uses. IAM, STS, Route 53, Budgets and Cost Explorer are exempt from the region limit. Roles it creates must carry the boundary. It cannot change its own permissions, the resources of the stack or the budget controls. `--source-cidr` limits the addresses it can be assumed from. |
+| `-boundary` policy | Permission boundary of every role the provisioning role creates. |
+| `-github-deploy` GitHub deployment role | Assumed through OpenID Connect by GitHub Actions jobs of `--github-repository` that run in the GitHub environment named like the environment. It can only invoke the function `-deploy`. |
+
+Store the ARN of the GitHub deployment role as a secret of that GitHub environment, which keeps the account number out of public logs.
+Protect the GitHub environment with a branch rule or required reviewers: any workflow in the repository that names an unprotected environment obtains the role.
+OpenTofu creates the deploy function with the provisioning role.
+Its resource must not set a reserved concurrency, because the spend limit uses it to block the function.
+
+With `--dns-zone`, the stack creates a public Route 53 hosted zone of that name or uses the existing one, and the script prints its name servers for the delegation by the parent zone's administrators.
+The zone is kept when the stack is deleted, so its name servers stay the same across rebuilds.
+The provisioning role can change only records in it.
+The stack also creates the OpenTofu state bucket `trove-ENVIRONMENT-tofu-state-ACCOUNT` for the S3 backend with lock files.
+It is versioned and encrypted, blocks public access, keeps earlier states for 90 days, and is kept when the stack is deleted; a later setup uses it again.
+Its bucket policy refuses connections without TLS and leaves deleting the bucket or earlier states and changing the bucket's configuration to the account administrators.
+The provisioning role reads, writes and deletes state objects, also during a spend stop.
+
+### Budget Controls
+
+The stack creates a monthly budget for the whole account, 500 USD unless `--budget` sets another amount.
+It sends email alerts at 25, 50, 80 and 100 percent of actual spend, at a forecast of 100 percent and on daily cost above `--daily-alert`, and subscribes the alert address to Cost Anomaly Detection.
+The alert address is set with `--alert-email` when the script runs.
+
+AWS has no hard spending cap.
+Budgets evaluate cost data that arrives 8 to 24 hours after the usage, so each stage acts after its threshold has passed, and the month can end above the budget.
+Two stages on actual spend run the function `trove-ENVIRONMENT-spend-limit` in the chosen region:
+
+| Stage | Threshold | Action | Keeps billing |
+| --- | --- | --- | --- |
+| 1 | 80 percent | EKS managed node groups and Auto Scaling groups scale to zero and other running instances stop. The stop policy limits the provisioning role to reading and removing, and the deploy function's reserved concurrency is set to zero. | EKS control plane, NAT gateways, load balancers, interface endpoints, Elastic IPs, EBS volumes, buckets, secrets and the hosted zone. |
+| 2 | 90 percent | Stage 1, then NAT gateways, load balancers and interface endpoints are deleted and unassociated Elastic IPs are released. | EKS control plane, EBS volumes, buckets, secrets and the hosted zone. |
+
+Neither stage deletes clusters, volumes, snapshots, buckets, secrets or hosted zones; data on the nodes themselves is lost.
+After stage 2, OpenTofu recreates the NAT gateways, endpoints and Elastic IPs with new addresses, and the AWS Load Balancer Controller recreates the load balancer once nodes run again.
+Update the DNS record and site values to the new addresses.
+When a stage is reached early in a month, the remaining resources keep billing until the month ends; remove the deployment in that case.
+
+Each run sends a report to the alert address once the address has confirmed its subscription.
+A report marked incomplete names what is still running.
+The provisioning role cannot change the budgets, the alerts or the function.
+
+To recover, an account administrator runs `setup-account.sh` again with `--resume` or a higher `--budget`.
+This detaches the stop policy and unblocks the deploy function; the operator then scales the node groups up.
+Until then both stay blocked, also in the following month.
+A budget notifies once per threshold: after `--resume` with an unchanged budget, stage 1 does not repeat in that month, and stage 2 still applies at 90 percent.
+
+An administrator can start either stage by hand.
+With `"dry_run": true` the function only logs what it would do:
+
+```sh
+aws lambda invoke --region REGION --function-name trove-ENVIRONMENT-spend-limit \
+  --cli-binary-format raw-in-base64-out --payload '{"stage": 2, "dry_run": true}' /dev/stdout
+```
+
+A real run uses `{"stage": 1}` or `{"stage": 2}` with `--invocation-type Event`, so the AWS CLI does not wait for the run and retry it.
+
+### First Use
+
+1. On the operator Mac, run `./create-transfer-key.sh FILE` from `TroveInfrastructure/aws/account`.
+   It creates the transfer key in the login Keychain as `trove-aws-transfer-key`, writes its certificate to `FILE` and prints the key's fingerprint.
+   Choose a `FILE` outside the repository and hand it to the administrator; it holds no secret.
+2. The administrator runs the setup with bash, AWS CLI version 2, openssl and python3, either from `TroveInfrastructure/aws/account` after `aws login`, or in AWS CloudShell after uploading `setup-account.sh`, `account-setup.yaml`, `spend_limit.py` and the certificate file into one directory:
+
+   ```sh
+   bash setup-account.sh --account ACCOUNT --environment ENVIRONMENT \
+     --alert-email ADDRESS --dns-zone ZONE --transfer-certificate FILE
+   ```
+
+   Compare the fingerprint in the summary with the operator's before answering `y`.
+   Calls or resources that the account's organization refuses are printed, and nothing usable is created in that case.
+   The run writes `trove-ENVIRONMENT-aws-credentials.pem`, which only the transfer key can decrypt; send it to the operator.
+   Request the delegation to the printed name servers and confirm the subscription email at the alert address.
+3. On the operator Mac, `./import-credentials.sh trove-ENVIRONMENT-aws-credentials.pem` stores the access key in the Keychain as `trove-ENVIRONMENT-aws-operator-key`.
+   `TROVE_ENVIRONMENT=ENVIRONMENT ./verify-credentials.sh` assumes the provisioning role, reads the account and confirms that two calls are refused.
+4. The administrator rehearses the spend limit with the dry run.
+   A real stage 1 while nothing is deployed, lifted with `--resume`, confirms the function's permissions and the report email.
+
+`--new-key` replaces the operator's access key and needs the transfer certificate again.
+
+### Operator Access
+
+[`aws-operator.sh`](aws/account/aws-operator.sh) runs one command with one-hour credentials of the provisioning role in its environment.
+It ignores the caller's AWS configuration, credentials files and `AWS_` variables except `AWS_CA_BUNDLE`.
+[`tofu-operator.sh`](aws/account/tofu-operator.sh) and [`kubectl-operator.sh`](aws/account/kubectl-operator.sh) run OpenTofu, kubectl or Helm through it, for example `./tofu-operator.sh DIRECTORY plan` or `./kubectl-operator.sh KUBECONFIG kubectl get nodes`.
+The operator scripts use the environment `dev` unless `TROVE_ENVIRONMENT` names another one.
+
+### Limits
+
+- IAM cannot restrict the instance types of an EKS managed node group, or spot capacity that a node group or Auto Scaling group launches. The account's service quotas and the spend limit bound them.
+- IAM cannot restrict the trust policy of a role. The provisioning role can create a role that another principal may assume; the boundary limits what that role can do.
+- The stop binds the provisioning role. Roles it created carry the boundary and are not stopped.
+- The provisioning role can start Session Manager port forwarding to instances in the region. Such a session can reach instance metadata and the credentials of instance roles.
+- A cluster autoscaler that still runs can scale a node group up again within its maximum.
+- After a stage, controllers in the cluster no longer run. Finalizers of load balancer Services and volume claims cannot complete, so `tofu destroy` may need the node groups scaled up first, which needs `--resume`.
+
+### Removal
+
+1. Destroy the deployment with OpenTofu. Resources and roles it created are not part of the stack.
+2. The administrator detaches the stop policy if the spend limit acted, deletes the operator's access keys and deletes the stack:
+
+   ```sh
+   aws iam detach-role-policy --role-name trove-ENVIRONMENT-deployer \
+     --policy-arn arn:aws:iam::ACCOUNT:policy/trove-ENVIRONMENT-spend-stop
+   aws iam list-access-keys --user-name trove-ENVIRONMENT-operator
+   aws iam delete-access-key --user-name trove-ENVIRONMENT-operator --access-key-id KEY_ID
+   aws cloudformation delete-stack --region REGION --stack-name trove-ENVIRONMENT-account-setup
+   ```
+
+   The hosted zone and the state bucket stay, and a later setup in the account uses them again.
+   The bucket policy is deleted with the stack, so the kept bucket has none until the next setup run.
+   To remove the bucket, the administrator deletes every object version and delete marker, for example in the S3 console with Empty, and then deletes the bucket:
+
+   ```sh
+   aws s3api delete-bucket --region REGION --bucket trove-ENVIRONMENT-tofu-state-ACCOUNT
+   ```
+
+3. On the operator Mac, delete the operator's access key, and the transfer key once no environment needs it:
+
+   ```sh
+   security delete-generic-password -a trove-aws -s trove-ENVIRONMENT-aws-operator-key
+   security delete-generic-password -a trove-aws -s trove-aws-transfer-key
+   ```
 
 ## Cluster and Network
 
@@ -123,6 +263,7 @@ controller=(
 On the target cluster, verify NetworkPolicy enforcement and the NLB return path, both database claims, the Timescale extension, the realm import, and the three TLS routes.
 Use a synthetic artifact to verify native S3 startup, upload, download and deletion, including after credential refresh.
 Verify certificate renewal and restoration of the databases, retained artifacts and matching encryption keys before using study data.
+Use an AWS account that is approved for the data it will hold.
 Cluster creation, backups, high availability and egress for additional integrations require site configuration.
 Local renders establish configuration shape.
 EKS reconciliation, TLS, workload identity and data operations require verification on the target cluster.
