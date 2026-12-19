@@ -39,7 +39,6 @@ SPDX-License-Identifier: MIT
   --color-fill-warning: oklch(79.5% 0.184 86.047);
   --color-border: oklch(0% 0 0 / 10%);
   --color-border-secondary: oklch(0% 0 0 / 8%);
-  --color-border-focus: oklch(64.33% 0.141 156.81);
   --color-text: oklch(27.39% 0.01 286.1);
   --color-text-secondary: oklch(37.03% 0.01 285.84);
   --color-text-tertiary: oklch(55.17% 0.01 285.99);

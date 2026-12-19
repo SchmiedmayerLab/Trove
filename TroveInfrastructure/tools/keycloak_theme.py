@@ -64,9 +64,9 @@ TAILWIND_SCALE = {
     "text-shadow-xs": "0 1px 1px rgb(0 0 0 / 0.2)",
 }
 # The semantic tokens that the theme uses. The dashboard's Grove aliases map primary to fill-brand,
-# ring to border-focus and input to border.
+# accent to bg-secondary-hover and input to border.
 SEMANTIC = ("bg", "bg-secondary", "bg-secondary-hover", "layer", "fill-brand", "fill-critical", "fill-info", "fill-success", "fill-warning",
-            "border", "border-secondary", "border-focus", "text", "text-secondary", "text-tertiary", "text-critical",
+            "border", "border-secondary", "text", "text-secondary", "text-tertiary", "text-critical",
             "text-brand-on-fill", "brand-50", "brand-500")
 # Tokens of the theme in the light and the dark appearance, from the brand ramp. Text on the
 # dashboard's primary fill, brand-500, and brand-500 text on the background stay below the WCAG AA
