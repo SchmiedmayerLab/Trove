@@ -9,8 +9,10 @@ import io
 import json
 from pathlib import Path
 import tarfile
+import os
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 import yaml
@@ -22,7 +24,9 @@ assert SPEC is not None and SPEC.loader is not None
 RELEASE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(RELEASE)
 REVISION = "a" * 40
+WORKFLOW_REVISION = "e" * 40
 IDENTITY = "sha256:" + "b" * 64
+VALIDATOR = "sha256:" + "f" * 64
 
 
 class ReleaseArtifactTests(unittest.TestCase):
@@ -43,53 +47,144 @@ class ReleaseArtifactTests(unittest.TestCase):
                 member.size = len(data)
                 archive.addfile(member, io.BytesIO(data))
 
-    def candidate(self, architecture: str = "amd64", component: str = "server") -> Path:
-        directory = self.root / architecture / component
-        scan = directory / "scan"
+    def scans(self, scan: Path, identity: str = IDENTITY) -> None:
         scan.mkdir(parents=True)
-        self.write(scan / "vulnerabilities.json", {"Metadata": {"ImageID": IDENTITY}})
+        self.write(scan / "vulnerabilities.json", {"Metadata": {"ImageID": identity}})
         self.write(scan / "sbom.cdx.json", {"bomFormat": "CycloneDX"})
         self.write(scan / "database.json", {"NextUpdate": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()})
         self.write(scan / "result.json", {
-            "result": "passed", "vulnerabilities": 0, "negativeControlPassed": True, "image": IDENTITY,
+            "result": "passed", "vulnerabilities": 0, "negativeControlPassed": True, "image": identity,
             "reportSHA256": RELEASE.digest(scan / "vulnerabilities.json"),
             "sbomSHA256": RELEASE.digest(scan / "sbom.cdx.json"),
         })
+
+    def candidate(self, architecture: str = "amd64", component: str = "server") -> Path:
+        directory = self.root / architecture / component
+        scan = directory / "scan"
+        self.scans(scan)
         self.archive(directory / "image.tar")
-        self.write(directory / "artifact.json", {
+        artifact = {
             "schemaVersion": 1, "component": component, "architecture": architecture,
             "source": {"revision": REVISION, "clean": True, "treeSHA256": "c" * 64},
             "run": "123", "attempt": "1", "image": IDENTITY,
             "archiveSHA256": RELEASE.digest(directory / "image.tar"),
             "evidence": {name: RELEASE.digest(scan / name) for name in RELEASE.EVIDENCE},
-        })
+        }
+        if component == "validator":
+            artifact["validatorIdentity"] = VALIDATOR
+        self.write(directory / "artifact.json", artifact)
         return directory
+
+    def candidates(self) -> None:
+        for architecture in RELEASE.ARCHITECTURES:
+            for component in RELEASE.COMPONENTS:
+                self.candidate(architecture, component)
 
     def verify(self, directory: Path) -> dict[str, object]:
         return RELEASE.verify(directory, "server", "amd64", REVISION, "123", "1")
 
-    def test_all_components_and_architectures_are_required(self) -> None:
-        self.candidate()
+    def test_all_four_images_and_both_architectures_are_required(self) -> None:
+        self.assertEqual(RELEASE.REPOSITORIES, {
+            "server": "ghcr.io/schmiedmayerlab/trove-server", "web": "ghcr.io/schmiedmayerlab/trove-web",
+            "validator": "ghcr.io/schmiedmayerlab/trove-fhir-validator",
+            "authoring": "ghcr.io/schmiedmayerlab/trove-authoring-worker",
+        })
+        self.candidates()
+        result = RELEASE.verify_set(self.root, REVISION, "123", "1")
+        self.assertEqual(result, {
+            "sourceRevision": REVISION, "run": "123", "attempt": "1", "tag": "sha-" + REVISION + "-123-1",
+            "validatorIdentity": VALIDATOR, "repositories": RELEASE.REPOSITORIES,
+            "images": {component: {"amd64": IDENTITY, "arm64": IDENTITY} for component in RELEASE.COMPONENTS},
+        })
+        for architecture in RELEASE.ARCHITECTURES:
+            for component in RELEASE.COMPONENTS:
+                directory = self.root / architecture / component
+                moved = directory.with_name(component + ".missing")
+                directory.rename(moved)
+                with self.subTest(missing=(architecture, component)), self.assertRaises(ValueError):
+                    RELEASE.verify_set(self.root, REVISION, "123", "1")
+                moved.rename(directory)
+        path = self.root / "arm64/web/artifact.json"
+        original = RELEASE.object_file(path)
+        self.write(path, {**original, "source": {**original["source"], "treeSHA256": "d" * 64}})
         with self.assertRaises(ValueError):
             RELEASE.verify_set(self.root, REVISION, "123", "1")
-        for architecture, component in (("amd64", "web"), ("arm64", "server"), ("arm64", "web")):
-            self.candidate(architecture, component)
-        result = RELEASE.verify_set(self.root, REVISION, "123", "1")
-        self.assertEqual(set(result["images"]), {"server", "web"})
-        self.assertEqual(result["tag"], "sha-" + REVISION + "-123-1")
-        path = self.root / "arm64/web/artifact.json"
-        altered = RELEASE.object_file(path)
-        altered["source"]["treeSHA256"] = "d" * 64
-        self.write(path, altered)
+        self.write(path, original)
+        path = self.root / "arm64/validator/artifact.json"
+        original = RELEASE.object_file(path)
+        for change in ({"validatorIdentity": "sha256:" + "d" * 64}, {"validatorIdentity": "f" * 64}):
+            self.write(path, {**original, **change})
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                RELEASE.verify_set(self.root, REVISION, "123", "1")
+        del original["validatorIdentity"]
+        self.write(path, original)
         with self.assertRaises(ValueError):
             RELEASE.verify_set(self.root, REVISION, "123", "1")
 
+    def test_candidate_is_verified_against_the_requested_revision(self) -> None:
+        # A manual run builds a requested commit while the workflow runs from another revision.
+        self.candidates()
+        result = RELEASE.verify_set(self.root, REVISION, "123", "1")
+        self.assertEqual(result["sourceRevision"], REVISION)
+        self.assertEqual(result["tag"], f"sha-{REVISION}-123-1")
+        for revision in (WORKFLOW_REVISION, REVISION[:12], REVISION.upper()):
+            with self.subTest(revision=revision), self.assertRaises(ValueError):
+                RELEASE.verify_set(self.root, revision, "123", "1")
+
+    def package(self, revision: str, *, head: str = REVISION, clean: bool = True, label: str = REVISION,
+                component: str = "validator") -> dict[str, object]:
+        source = self.root / "source"
+        manifest = source / RELEASE.VALIDATOR_MANIFEST
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text('{"contractRevision": "fixture"}\n')
+        scans = self.root / "scans"
+        if not scans.exists():
+            self.scans(scans)
+        output = self.root / "output"
+        context = {"revision": head, "clean": clean, "treeSHA256": "c" * 64}
+
+        def docker(*arguments: str, **_: object) -> str:
+            if arguments[:3] == ("docker", "image", "inspect"):
+                return json.dumps([{"Id": IDENTITY, "Architecture": "amd64", "Os": "linux",
+                                    "Config": {"Labels": {"org.opencontainers.image.revision": label}}}])
+            if arguments[:3] == ("docker", "image", "save"):
+                self.archive(Path(arguments[arguments.index("--output") + 1]))
+                return ""
+            raise AssertionError(arguments)
+
+        environment = {"GITHUB_ACTIONS": "true", "GITHUB_SHA": WORKFLOW_REVISION, "GITHUB_REPOSITORY": "SchmiedmayerLab/Trove",
+                       "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"}
+        with mock.patch.dict(os.environ, environment), mock.patch.object(RELEASE, "source_context", return_value=context), \
+                mock.patch.object(RELEASE, "command", side_effect=docker):
+            RELEASE.package(source, revision, component, "amd64", "trove-fhir-validator:ci", scans, output)
+        artifact = RELEASE.object_file(output / "artifact.json")
+        for path in output.rglob("*"):
+            if path.is_file():
+                path.unlink()
+        for path in sorted(output.rglob("*"), reverse=True):
+            path.rmdir()
+        output.rmdir()
+        return artifact
+
+    def test_package_records_the_requested_revision_and_validator_identity(self) -> None:
+        artifact = self.package(REVISION)
+        self.assertEqual(artifact["source"]["revision"], REVISION)
+        self.assertEqual(artifact["run"], "123")
+        manifest = self.root / "source" / RELEASE.VALIDATOR_MANIFEST
+        self.assertEqual(artifact["validatorIdentity"], "sha256:" + RELEASE.digest(manifest))
+        self.assertNotIn("validatorIdentity", self.package(REVISION, component="server"))
+        for arguments in ({"revision": WORKFLOW_REVISION}, {"revision": REVISION, "head": WORKFLOW_REVISION},
+                          {"revision": REVISION, "clean": False}, {"revision": REVISION, "label": WORKFLOW_REVISION}):
+            with self.subTest(arguments=arguments), self.assertRaises(ValueError):
+                self.package(**arguments)
+
     def test_registry_preserves_runtime_and_attestation_descriptors(self) -> None:
         plan = self.root / "plan.json"
-        self.write(plan, {"sourceRevision": REVISION, "images": {
-            component: {architecture: IDENTITY for architecture in RELEASE.ARCHITECTURES}
-            for component in RELEASE.COMPONENTS
-        }})
+        verified = {"sourceRevision": REVISION, "run": "123", "attempt": "1", "tag": f"sha-{REVISION}-123-1",
+                    "validatorIdentity": VALIDATOR, "images": {
+                        component: {architecture: IDENTITY for architecture in RELEASE.ARCHITECTURES}
+                        for component in RELEASE.COMPONENTS}}
+        self.write(plan, verified)
         for component in RELEASE.COMPONENTS:
             combined = []
             for architecture in RELEASE.ARCHITECTURES:
@@ -105,7 +200,20 @@ class ReleaseArtifactTests(unittest.TestCase):
                            {"digest": IDENTITY, "manifests": descriptors})
                 combined.extend(descriptors)
             self.write(self.root / f"{component}.json", {"digest": IDENTITY, "manifests": combined})
-        self.assertEqual(RELEASE.registry_result(plan, self.root)["sourceRevision"], REVISION)
+        evidence = RELEASE.registry_result(plan, self.root)
+        self.assertEqual(evidence, {
+            "schemaVersion": 1, "sourceRevision": REVISION, "run": "123", "attempt": "1",
+            "tag": f"sha-{REVISION}-123-1", "validatorIdentity": VALIDATOR,
+            "images": {component: {"repository": RELEASE.REPOSITORIES[component], "digest": IDENTITY,
+                                   "platforms": {"amd64": IDENTITY, "arm64": IDENTITY}}
+                       for component in RELEASE.COMPONENTS},
+        })
+        for change in ({"tag": f"sha-{REVISION}-123-2"}, {"run": 123}, {"attempt": "x"}, {"validatorIdentity": None},
+                       {"images": {key: value for key, value in verified["images"].items() if key != "authoring"}}):
+            self.write(plan, {**verified, **change})
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                RELEASE.registry_result(plan, self.root)
+        self.write(plan, verified)
         path = self.root / "web.json"
         original = RELEASE.object_file(path)
         for descriptors in ([], original["manifests"][:-1], [*original["manifests"], {}]):
@@ -178,7 +286,7 @@ class ReleaseArtifactTests(unittest.TestCase):
 
     def test_review_and_protected_branches_are_required(self) -> None:
         path = self.root / "environment.json"
-        environment = {"name": "candidate-publication", "deployment_branch_policy": {"protected_branches": True},
+        environment = {"name": "image-publication", "deployment_branch_policy": {"protected_branches": True},
                        "protection_rules": [{"type": "required_reviewers", "prevent_self_review": True,
                                              "reviewers": [{"type": "User", "reviewer": {"login": "reviewer"}}]}]}
         self.write(path, environment)
@@ -186,6 +294,25 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.write(path, {**environment, "protection_rules": [{"type": "required_reviewers", "prevent_self_review": False,
                                                                "reviewers": [{"type": "Team", "reviewer": {"slug": "maintainers"}}]}]})
         RELEASE.approval_environment(path)
+        # The environment may admit selected branches instead of protected branches, if it names them.
+        self.write(path, {**environment, "deployment_branch_policy": {"protected_branches": False,
+                                                                      "custom_branch_policies": True}})
+        policies = self.root / "policies.json"
+        for patterns in ([{"name": "main", "type": "branch"}],
+                         [{"name": "main", "type": "branch"}, {"name": "deployment/*", "type": "branch"}]):
+            self.write(policies, patterns)
+            RELEASE.approval_environment(path, policies)
+        with self.assertRaises(ValueError):
+            RELEASE.approval_environment(path)
+        for patterns in ([], [{"name": "*", "type": "branch"}], [{"name": "main", "type": "branch"}, {"name": "**"}],
+                         [{"name": "*/*", "type": "branch"}], [{"name": "", "type": "branch"}],
+                         [{"name": "main", "type": "other"}], [{"name": None, "type": "branch"}], [None], {}):
+            self.write(policies, patterns)
+            with self.subTest(patterns=patterns), self.assertRaises(ValueError):
+                RELEASE.approval_environment(path, policies)
+        self.write(path, environment)
+        self.write(policies, [{"name": "*", "type": "branch"}])
+        RELEASE.approval_environment(path, policies)
         for reviewer in ({"type": "User", "reviewer": {"id": 1}}, {"type": "Team", "reviewer": {"id": 2, "slug": ""}}):
             self.write(path, {**environment, "protection_rules": [{"type": "required_reviewers", "reviewers": [reviewer]}]})
             RELEASE.approval_environment(path)
@@ -207,7 +334,9 @@ class ReleaseArtifactTests(unittest.TestCase):
                        {"protection_rules": [{"type": "required_reviewers", "reviewers": [None]}]},
                        {"protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User"}]}]},
                        {"protection_rules": [{"type": "branch_policy", "reviewers": [{"type": "User"}]}]},
-                       {"deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True}}):
+                       {"deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": False}},
+                       {"deployment_branch_policy": {}}, {"deployment_branch_policy": []},
+                       {"deployment_branch_policy": {"protected_branches": "true", "custom_branch_policies": 1}}):
             self.write(path, {**environment, **change})
             with self.assertRaises(ValueError):
                 RELEASE.approval_environment(path)
@@ -215,11 +344,19 @@ class ReleaseArtifactTests(unittest.TestCase):
     def test_publication_consumes_both_tested_architectures_without_build_or_deployment(self) -> None:
         workflow = yaml.safe_load((ROOT / ".github/workflows/publish-images.yml").read_text())
         job = workflow["jobs"]["publish"]
-        self.assertEqual(job["if"],
-                         "github.event_name == 'push' && github.ref == 'refs/heads/main' && "
-                         "vars.TROVE_CANDIDATE_PUBLICATION_ENABLED == 'true'")
-        self.assertEqual(job["environment"], "candidate-publication")
+        self.assertIn("vars.TROVE_CANDIDATE_PUBLICATION_ENABLED == 'true'", job["if"])
+        self.assertEqual(job["environment"], "image-publication")
         commands = "\n".join(step.get("run", "") for step in job["steps"])
+        self.assertIn("environments/image-publication", commands)
+        self.assertIn("environments/image-publication/deployment-branch-policies", commands)
+        # A later deployment downloads the evidence by artifact ID.
+        evidence = next(step for step in job["steps"] if step.get("id") == "evidence")
+        self.assertEqual(evidence["with"]["name"], "Trove-Published-Candidate")
+        self.assertEqual(job["outputs"], {"evidence-artifact-id": "${{ steps.evidence.outputs.artifact-id }}"})
+        self.assertEqual(workflow[True]["workflow_call"]["outputs"]["evidence-artifact-id"]["value"],
+                         "${{ jobs.publish.outputs.evidence-artifact-id }}")
+        self.assertIn('--environment "$environment" "${policies[@]}"', commands)
+        self.assertIn(".repositories[$c]", commands)
         self.assertNotIn("docker build ", commands)
         self.assertNotIn("buildx build", commands)
         self.assertNotIn("kubectl", commands)
@@ -231,8 +368,19 @@ class ReleaseArtifactTests(unittest.TestCase):
         stack = yaml.safe_load((ROOT / ".github/workflows/dev-stack.yml").read_text())["jobs"]["smoke-test"]
         self.assertEqual({entry["architecture"] for entry in stack["strategy"]["matrix"]["include"]}, {"amd64", "arm64"})
         commands = "\n".join(step.get("run", "") for step in stack["steps"])
-        self.assertLess(commands.index("npm run test:e2e"), commands.index("release-artifact.py package"))
+        self.assertLess(commands.index("npm run test:e2e"), commands.index('"$WORKFLOW_SCRIPTS/release-artifact.py" package'))
         self.assertIn("--provenance=mode=max --sbom=true", commands)
+        package = next(step["run"] for step in stack["steps"] if '"$WORKFLOW_SCRIPTS/release-artifact.py" package' in step.get("run", ""))
+        self.assertIn("for component in server web validator authoring; do", package)
+        self.assertIn('--revision "$SOURCE_REVISION"', package)
+        # Every published image carries its source commit, which packaging compares with the checkout.
+        validator = next(step["run"] for step in stack["steps"] if "-t trove-fhir-validator:ci" in step.get("run", ""))
+        self.assertIn('--label "org.opencontainers.image.revision=$SOURCE_REVISION"', validator)
+        check = (ROOT / "scripts/check").read_text()
+        self.assertIn('--label "org.opencontainers.image.revision=$SOURCE_REVISION"', check)
+        authoring = next(step for step in stack["steps"] if "scripts/check authoring-worker" in step.get("run", ""))
+        self.assertNotIn("env", authoring)
+        self.assertIn("SOURCE_REVISION", stack["env"])
 
 
 if __name__ == "__main__":

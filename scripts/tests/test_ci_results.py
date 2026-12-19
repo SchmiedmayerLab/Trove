@@ -45,7 +45,18 @@ def fixture(selected: tuple[str, ...] = ()) -> dict[str, dict[str, object]]:
     jobs: dict[str, dict[str, object]] = {
         name: {"result": "success" if name in required else "skipped"} for name in JOBS
     }
-    jobs["changes"]["outputs"] = {name: "true" if name in selected else "false" for name in SELECTORS}
+    jobs["changes"]["outputs"] = {**{name: "true" if name in selected else "false" for name in SELECTORS},
+                                  "candidate": "false"}
+    return jobs
+
+
+def candidate_fixture() -> dict[str, dict[str, object]]:
+    # The workflow selects every hosted component for a requested commit and none of the Apple jobs.
+    hosted = ("api", "server", "web", "infrastructure", "devstack")
+    jobs = fixture(hosted)
+    for name in ("api-macos", "coverage"):
+        jobs[name]["result"] = "skipped"
+    jobs["changes"]["outputs"].update(candidate="true", revision="a" * 40)
     return jobs
 
 
@@ -99,23 +110,59 @@ class CIResultTests(unittest.TestCase):
                 GATE.verify(value)
 
     def test_missing_or_noncanonical_selectors_fail_closed(self) -> None:
-        for name in SELECTORS:
+        names = (*SELECTORS, "candidate")
+        for name in names:
             for value in (None, True, False, 0, 1, [], {}, "", "True", "FALSE", "true "):
                 jobs = fixture()
                 jobs["changes"]["outputs"] = {
-                    selector: value if selector == name else "false" for selector in SELECTORS
+                    selector: value if selector == name else "false" for selector in names
                 }
                 with self.subTest(selector=name, value=value), self.assertRaises(ValueError):
                     GATE.verify(jobs)
             jobs = fixture()
-            jobs["changes"]["outputs"] = {selector: "false" for selector in SELECTORS if selector != name}
+            jobs["changes"]["outputs"] = {selector: "false" for selector in names if selector != name}
             with self.subTest(missing=name), self.assertRaises(ValueError):
                 GATE.verify(jobs)
-        for outputs in (None, [], {}, {**dict.fromkeys(SELECTORS, "false"), "unexpected": "false"}):
+        for outputs in (None, [], {}, {**dict.fromkeys(names, "false"), "unexpected": "false"}):
             jobs = fixture()
             jobs["changes"]["outputs"] = outputs
             with self.subTest(outputs=outputs), self.assertRaises(ValueError):
                 GATE.verify(jobs)
+
+    def test_requested_revision_requires_hosted_jobs_and_skips_self_hosted_jobs(self) -> None:
+        self.assertEqual(GATE.verify(candidate_fixture()), [
+            "api", "changes", "dev-stack", "infrastructure", "secret-scan", "server", "vulnerability-scan", "web"])
+        for name in ("api", "server", "web", "infrastructure", "dev-stack", "secret-scan", "vulnerability-scan"):
+            jobs = candidate_fixture()
+            jobs[name]["result"] = "skipped"
+            with self.subTest(skipped=name), self.assertRaises(ValueError):
+                GATE.verify(jobs)
+        for name in GATE.SELF_HOSTED:
+            jobs = candidate_fixture()
+            jobs[name]["result"] = "success"
+            with self.subTest(ran=name), self.assertRaises(ValueError):
+                GATE.verify(jobs)
+        for selector in ("participant", "ios", "ios_ui"):
+            jobs = candidate_fixture()
+            jobs["changes"]["outputs"][selector] = "true"
+            with self.subTest(selected=selector), self.assertRaises(ValueError):
+                GATE.verify(jobs)
+        for revision in (None, "", "a" * 39, "A" * 40, "main", 1):
+            jobs = candidate_fixture()
+            jobs["changes"]["outputs"]["revision"] = revision
+            with self.subTest(revision=revision), self.assertRaises(ValueError):
+                GATE.verify(jobs)
+        jobs = candidate_fixture()
+        del jobs["changes"]["outputs"]["revision"]
+        with self.assertRaises(ValueError):
+            GATE.verify(jobs)
+        # Without a requested commit an empty revision output is accepted, but a commit is not.
+        jobs = fixture()
+        jobs["changes"]["outputs"]["revision"] = ""
+        GATE.verify(jobs)
+        jobs["changes"]["outputs"]["revision"] = "a" * 40
+        with self.assertRaises(ValueError):
+            GATE.verify(jobs)
 
     def test_cli_preserves_failure_status_and_does_not_echo_untrusted_payload(self) -> None:
         for payload, expected in ((json.dumps(fixture(SELECTORS)), 0), ("private-malformed-input", 1),
@@ -133,7 +180,7 @@ class CIResultTests(unittest.TestCase):
         self.assertEqual(set(gate["needs"]), set(JOBS))
         self.assertEqual(gate["if"], "always()")
         self.assertEqual(gate["runs-on"], "ubuntu-24.04")
-        self.assertEqual(set(jobs["changes"]["outputs"]), set(SELECTORS))
+        self.assertEqual(set(jobs["changes"]["outputs"]), {*SELECTORS, "candidate", "revision"})
         step = gate["steps"][-1]
         self.assertEqual(step["env"]["TROVE_CI_NEEDS"], "${{ toJSON(needs) }}")
         self.assertIn("set -euo pipefail", step["run"])
@@ -144,7 +191,8 @@ class CIResultTests(unittest.TestCase):
             self.assertEqual(jobs[job]["needs"], "changes")
             self.assertEqual(jobs[job]["if"], f"needs.changes.outputs.{selector} == 'true'")
         native = jobs["api-macos"]
-        self.assertEqual(native["if"], "needs.changes.outputs.api == 'true' || needs.changes.outputs.participant == 'true'")
+        self.assertEqual(" ".join(native["if"].split()), "!inputs.revision && "
+                         "(needs.changes.outputs.api == 'true' || needs.changes.outputs.participant == 'true')")
         participant = next(step for step in native["steps"] if step.get("working-directory") == "TroveParticipant")
         self.assertEqual(participant["if"], "needs.changes.outputs.participant == 'true'")
         self.assertEqual(participant["run"], "swift test --force-resolved-versions")
@@ -152,7 +200,8 @@ class CIResultTests(unittest.TestCase):
         self.assertEqual(" ".join(jobs["dev-stack"]["if"].split()), " || ".join(
             f"needs.changes.outputs.{name} == 'true'" for name in ("server", "web", "infrastructure", "devstack")
         ))
-        self.assertEqual(set(jobs["publish-images"]["needs"]), {"verification", "dev-stack"})
+        self.assertEqual(set(jobs["publish-images"]["needs"]), {"changes", "verification", "dev-stack"})
+        self.assertIn("always() && !inputs.revision &&", " ".join(jobs["coverage"]["if"].split()))
 
     def test_linux_workflow_installs_the_execution_verifier_runtime(self) -> None:
         workflow = yaml.safe_load((ROOT / ".github/workflows/swift-package.yml").read_text())

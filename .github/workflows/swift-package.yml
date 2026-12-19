@@ -11,6 +11,11 @@ name: Swift Package
 on:
   workflow_call:
     inputs:
+      revision:
+        description: Commit to check out instead of the workflow's own revision.
+        required: false
+        type: string
+        default: ''
       path:
         description: Path to the Swift package.
         required: true
@@ -31,6 +36,9 @@ jobs:
       image: swift:6.4.2-noble@sha256:23d9b28ad97fb1cf1999edc3a0cb265ee915ed42299a9344e7173d5a6d2b05f4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
       - name: Install verification and client journal build dependencies
         run: |
           apt-get update
@@ -89,6 +97,9 @@ jobs:
       STORAGE_IMAGE: chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
       - name: Prepare hosted runner disk capacity
         run: bash scripts/prepare-hosted-disk.sh
       - name: Restore pinned public validator artifacts
