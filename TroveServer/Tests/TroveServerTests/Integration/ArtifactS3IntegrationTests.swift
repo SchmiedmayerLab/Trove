@@ -124,8 +124,8 @@ struct ArtifactS3IntegrationTests {
                 #expect(report.failed == 0)
                 await #expect(throws: (any Error).self) { try await provider.download(key: reference.key, maximumBytes: bytes.count) }
                 #expect(try await StoredArtifact.find(reference.id, on: app.db)?.state == .discarding)
-                // Deleting a missing object must remain safe on the next sweep.
-                #expect(try await store.cleanup(now: Date().addingTimeInterval(14400)).deleted == 1)
+                // The final deletion of an object that is already missing must remain safe.
+                #expect(try await store.cleanup(now: Date().addingTimeInterval(7200 + ArtifactStore.finalCleanupDelay)).deleted == 1)
             }
         }
     }

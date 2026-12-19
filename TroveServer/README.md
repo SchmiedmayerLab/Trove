@@ -80,7 +80,9 @@ unreachable derived artifacts, described under [Artifact storage](#artifact-stor
 artifacts and 100 export attempts; `--limit` lowers both. It uses the server's database and object storage settings
 with a separate cleanup login, which the [database operator](../TroveInfrastructure/database-operator/README.md#artifact-cleanup)
 provisions with only the privileges the command needs. A deletion that fails stays claimed, the command exits with an
-error, and a later run retries it. The serving process deletes objects only when an export attempt fails, so
+error, and a later run retries it after an hour. An artifact is deleted once more 24 hours after its first
+deletion, because an interrupted upload can complete after a deletion, and then leaves the cleanup queue. Each
+claim up to the first successful deletion records an audit event; the final deletion records none. The serving process deletes objects only when an export attempt fails, so
 deployments run this command on a schedule. The Kubernetes overlays run it every hour from the
 [`trove-artifact-cleanup` CronJob](../TroveInfrastructure/apps/base/server/artifact-cleanup.yaml), and Docker Compose
 runs it from its `artifact-cleanup` service.

@@ -8,7 +8,8 @@
 # (../../../database-operator/README.md). Each run claims up to 100 expired
 # unaccepted artifacts and up to 100 abandoned export attempts and deletes their objects,
 # and sweeps unreachable derived artifacts; a failed deletion stays claimed and
-# a later run retries it. The service account has no Kubernetes API token.
+# a later run retries it. A deleted artifact is deleted once more after 24 hours
+# and then leaves the queue. The service account has no Kubernetes API token.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
