@@ -41,9 +41,17 @@ class KeycloakThemeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no dark appearance"):
             keycloak_theme.appearances("@theme { --color-text: oklch(50% 0 0); }")
 
+    def test_buttons_links_and_focus_use_the_dashboard_colors(self):
+        # By the owner's decision, the primary button, links and the focus ring follow the dashboard's Grove components
+        # exactly, although white on brand-500 stays below 4.5:1 and the light focus ring below 3:1.
+        for appearance in keycloak_theme.appearances():
+            self.assertEqual(appearance["color-button"], appearance["color-fill-brand"])
+            self.assertEqual(appearance["color-link"], appearance["color-fill-brand"])
+            self.assertEqual(appearance["color-focus"], appearance["color-border-focus"])
+            self.assertEqual(appearance["color-button-hover"], appearance["color-fill-brand"][:-1] + " / 80%)")
+
     def test_text_keeps_wcag_aa_contrast_in_both_appearances(self):
-        pairs = (("text", "bg"), ("text-secondary", "bg"), ("text-tertiary", "bg"), ("text-critical", "bg"), ("link", "bg"),
-                 ("text-brand-on-fill", "button"), ("text-brand-on-fill", "button-hover"))
+        pairs = (("text", "bg"), ("text-secondary", "bg"), ("text-tertiary", "bg"), ("text-critical", "bg"))
         for name, appearance in zip(("light", "dark"), keycloak_theme.appearances()):
             for foreground, background in pairs:
                 with self.subTest(appearance=name, foreground=foreground, background=background):
@@ -51,10 +59,10 @@ class KeycloakThemeTests(unittest.TestCase):
                         keycloak_theme.composite(appearance[f"color-{foreground}"], appearance["color-bg"]),
                         keycloak_theme.composite(appearance[f"color-{background}"], appearance["color-bg"]))
                     self.assertGreaterEqual(ratio, 4.5)
-            # A focus indicator needs 3:1 against the background.
-            with self.subTest(appearance=name, focus=True):
+            # Field borders in an error state need 3:1 against the background.
+            with self.subTest(appearance=name, invalid=True):
                 self.assertGreaterEqual(keycloak_theme.contrast(
-                    keycloak_theme.composite(appearance["color-focus"], appearance["color-bg"]),
+                    keycloak_theme.composite(appearance["color-text-critical"], appearance["color-bg"]),
                     keycloak_theme.composite(appearance["color-bg"], appearance["color-bg"])), 3)
 
     def test_email_colors_are_hexadecimal_and_keep_contrast(self):
@@ -66,7 +74,7 @@ class KeycloakThemeTests(unittest.TestCase):
                 return keycloak_theme.contrast(*(tuple(keycloak_theme.decode(int(palette[name][index:index + 2], 16) / 255)
                                                        for index in (1, 3, 5)) for name in (first, second)))
             for foreground, background in (("text", "background"), ("textSecondary", "background"),
-                                           ("textTertiary", "background"), ("link", "background"), ("buttonText", "button")):
+                                           ("textTertiary", "background")):
                 with self.subTest(foreground=foreground):
                     self.assertGreaterEqual(ratio(foreground, background), 4.5)
 

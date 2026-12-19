@@ -184,7 +184,7 @@ a:hover,
   cursor: pointer;
 }
 
-/* Grove focus-ring: ring-2 ring-ring ring-offset-2 ring-offset-surface, in a brand step with 3:1 contrast. */
+/* Grove focus-ring: ring-2 ring-ring ring-offset-2 ring-offset-surface. */
 :focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
@@ -414,7 +414,7 @@ input[type="radio"] {
   width: 100%;
 }
 
-/* Variant default: bg-primary text-primary-foreground, in the brand step that keeps AA contrast. */
+/* Variant default: bg-primary text-primary-foreground hover:bg-primary/80. */
 .button-primary {
   background: var(--color-button);
   color: var(--color-text-brand-on-fill);

@@ -68,15 +68,14 @@ TAILWIND_SCALE = {
 SEMANTIC = ("bg", "bg-secondary", "bg-secondary-hover", "layer", "fill-brand", "fill-critical", "fill-info", "fill-success", "fill-warning",
             "border", "border-secondary", "text", "text-secondary", "text-tertiary", "text-critical",
             "text-brand-on-fill", "brand-50", "brand-500")
-# Tokens of the theme in the light and the dark appearance, from the brand ramp. Text on the
-# dashboard's primary fill, brand-500, and brand-500 text on the background stay below the WCAG AA
-# contrast of 4.5:1, and its brand-500 focus ring below 3:1 in light, so buttons, links and the
-# focus ring use darker or lighter steps of the same ramp.
+# Tokens of the theme for the dashboard's Grove components, as a semantic token and an opacity:
+# the link button variant (text-primary), the default button (bg-primary, hover:bg-primary/80) and
+# the focus ring (ring-ring).
 DERIVED = {
-    "link": ("brand-800", "brand-400"),
-    "button": ("brand-700", "brand-700"),
-    "button-hover": ("brand-800", "brand-800"),
-    "focus": ("brand-700", "brand-400"),
+    "link": ("fill-brand", None),
+    "button": ("fill-brand", None),
+    "button-hover": ("fill-brand", 80),
+    "focus": ("border-focus", None),
 }
 HEADER = "This file is written by TroveInfrastructure/tools/keycloak_theme.py from TroveWeb/src/styles/color.css. Do not edit it."
 LICENSE = ("SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)",
@@ -113,8 +112,10 @@ def appearances(text=None):
 
     combined = {**light, **dark}
     light, dark = ({name: resolve(light, name) for name in light}, {name: resolve(combined, name) for name in combined})
-    for name, (light_step, dark_step) in DERIVED.items():
-        light[f"color-{name}"], dark[f"color-{name}"] = light[f"color-{light_step}"], dark[f"color-{dark_step}"]
+    for name, (token, opacity) in DERIVED.items():
+        for appearance in (light, dark):
+            value = appearance[f"color-{token}"]
+            appearance[f"color-{name}"] = value if opacity is None else f"{value[:-1]} / {opacity}%)"
     return light, dark
 
 

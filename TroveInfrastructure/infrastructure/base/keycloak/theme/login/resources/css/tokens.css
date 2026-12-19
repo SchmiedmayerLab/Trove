@@ -46,10 +46,10 @@ SPDX-License-Identifier: MIT
   --color-text-brand-on-fill: oklch(99.64% 0 155.22);
   --color-brand-50: oklch(97.13% 0.019 167.94);
   --color-brand-500: oklch(64.33% 0.141 156.81);
-  --color-link: oklch(46.94% 0.1 157.56);
-  --color-button: oklch(54.46% 0.118 156.84);
-  --color-button-hover: oklch(46.94% 0.1 157.56);
-  --color-focus: oklch(54.46% 0.118 156.84);
+  --color-link: oklch(64.33% 0.141 156.81);
+  --color-button: oklch(64.33% 0.141 156.81);
+  --color-button-hover: oklch(64.33% 0.141 156.81 / 80%);
+  --color-focus: oklch(64.33% 0.141 156.81);
 }
 
 /* The dark appearance applies on screens only, so pages print in the light palette. */
@@ -65,8 +65,6 @@ SPDX-License-Identifier: MIT
     --color-text-secondary: oklch(89.54% 0 286.55);
     --color-text-tertiary: oklch(71.18% 0.01 286.14);
     --color-text-critical: oklch(70.4% 0.191 22.216);
-    --color-link: oklch(73.28% 0.163 156.54);
-    --color-focus: oklch(73.28% 0.163 156.54);
   }
 }
 
