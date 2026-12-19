@@ -181,8 +181,10 @@ jobs:
       # Building them here and loading them into the cluster is what lets the apps start at all.
       - name: Build and load the application images
         working-directory: .
+        env:
+          SOURCE_REVISION: ${{ inputs.revision || github.sha }}
         run: |
-          docker build -f TroveServer/Dockerfile -t ghcr.io/schmiedmayerlab/trove-server:main .
+          docker build --build-arg SOURCE_REVISION="$SOURCE_REVISION" -f TroveServer/Dockerfile -t ghcr.io/schmiedmayerlab/trove-server:main .
           # KIND already occupies disk space; free Swift build cache before npm starts.
           if [ "${{ runner.environment }}" = "github-hosted" ]; then
             docker builder prune --all --force

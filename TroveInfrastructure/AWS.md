@@ -659,7 +659,8 @@ Run the Deploy workflow again afterwards; it finds the new commit deployed and r
 
 ## Development Sizing
 
-The `aws-dev` overlays, [`apps/aws-dev`](apps/aws-dev/kustomization.yaml) and [`infrastructure/aws-dev`](infrastructure/aws-dev/kustomization.yaml), change only sizing: one server and one web replica without disruption budgets, 10 GiB database volumes, and requests of 100m CPU and 256 MiB for the server and each database, 250m CPU and 768 MiB for Keycloak and 100m CPU and 2 GiB for the FHIR validator.
+The `aws-dev` overlays, [`apps/aws-dev`](apps/aws-dev/kustomization.yaml) and [`infrastructure/aws-dev`](infrastructure/aws-dev/kustomization.yaml), change sizing: one server and one web replica without disruption budgets, 10 GiB database volumes, and requests of 100m CPU and 256 MiB for the server and each database, 250m CPU and 768 MiB for Keycloak and 100m CPU and 2 GiB for the FHIR validator.
+`apps/aws-dev` also sets `VITE_DEVELOPMENT_PREVIEW` to `true`, so the dashboard marks every page as a development preview whose data may be reset; the `aws` overlay leaves it off.
 `apps/dev` and `infrastructure/dev` are the local kind overlays.
 
 The two `t3.large` nodes provide about 3.8 CPUs and 14 GiB of allocatable memory.
@@ -680,6 +681,8 @@ A drain does not fit on one node: a `t3.large` node holds at most 35 pods with t
 With one node in each of the two zones, a node drain or replacement stops the pods that do not fit and the databases on that node until it returns.
 
 ## Deployment Verification
+
+`GET https://HOSTNAME/api/v0/revision` answers without authentication with the commit the running server image was built from, as `{"revision": "<commit>"}`, or with `503` when the image was built without one.
 
 With access to impersonate service accounts on the intended EKS context, check the controller's effective TokenRequest permission.
 Expect `yes` for the first check and `no` for the other two.

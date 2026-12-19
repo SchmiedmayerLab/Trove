@@ -74,6 +74,18 @@ class VerificationInputTests(unittest.TestCase):
         self.assertEqual(len(build_images), 1)
         self.assertEqual(re.findall(image_pattern, workflow), build_images * 2)
 
+    def test_server_image_records_its_source_revision(self):
+        runtime = (ROOT / "TroveServer/Dockerfile").read_text().split("# Run image", 1)[1]
+        self.assertIn('ARG SOURCE_REVISION=""', runtime)
+        self.assertIn('LABEL org.opencontainers.image.revision="$SOURCE_REVISION"', runtime)
+        self.assertIn('case "$SOURCE_REVISION" in *[!0-9a-f]*) exit 1 ;; esac', runtime)
+        self.assertIn('[ "${#SOURCE_REVISION}" -eq 40 ]', runtime)
+        self.assertIn('> /app/source-revision', runtime)
+        # Image candidates pass the commit they build, and the running stack must report it.
+        stack = (ROOT / ".github/workflows/dev-stack.yml").read_text()
+        self.assertIn('--build-arg SOURCE_REVISION="$SOURCE_REVISION" \\\n            -f TroveServer/Dockerfile', stack)
+        self.assertIn('/api/v0/revision | jq -r .revision)" = "$SOURCE_REVISION"', stack)
+
     def test_runtime_updates_installed_base_packages_before_adding_libraries(self):
         dockerfile = (ROOT / "TroveServer/Dockerfile").read_text()
         runtime = dockerfile.split("# Run image", 1)[1]

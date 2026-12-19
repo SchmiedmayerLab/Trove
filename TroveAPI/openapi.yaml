@@ -43,6 +43,31 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /revision:
+    get:
+      operationId: getSourceRevision
+      tags: [Platform]
+      summary: Get the source revision of the running server
+      description: >-
+        Returns the commit the running server image was built from, the same value as the image's
+        `org.opencontainers.image.revision` label. The image build records it; deployment
+        configuration cannot change it. The operation requires no authentication, and a successful
+        response is not cached.
+      security: []
+      responses:
+        '200':
+          description: The source revision of the running server
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SourceRevision'
+        '503':
+          description: The server was built without a source revision, such as a local development build.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /groups:
     get:
       tags:
@@ -4984,6 +5009,17 @@ components:
       description: A delivery refusal. A closure proof requires exactly one closure binding and no receipt fields.
       allOf:
         - $ref: '#/components/schemas/ProblemDetails'
+    SourceRevision:
+      type: object
+      additionalProperties: false
+      description: The source revision of the running server.
+      required:
+        - revision
+      properties:
+        revision:
+          type: string
+          pattern: '^[0-9a-f]{40}$'
+          description: The full commit hash the server image was built from, in lowercase hexadecimal.
     ProblemDetails:
       type: object
       additionalProperties: true

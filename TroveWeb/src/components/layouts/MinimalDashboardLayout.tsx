@@ -18,7 +18,7 @@ export const MinimalDashboardLayout = ({
   children,
 }: MinimalDashboardLayoutProps) => {
   return (
-    <SidebarProvider className="flex flex-col">
+    <SidebarProvider className="flex min-h-[calc(100svh-var(--development-preview-height,0px))] flex-col">
       <Header />
       <div className="flex flex-1 pt-(--header-height)">{children}</div>
     </SidebarProvider>

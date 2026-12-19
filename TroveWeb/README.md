@@ -162,6 +162,14 @@ Run these commands from the repository root. The verifier owns and removes its
 containers, network and synthetic certificates; its evidence directory contains
 only logs and a result summary. This is not live-cluster or release acceptance.
 
+## Development preview
+
+`VITE_DEVELOPMENT_PREVIEW=true` in the runtime configuration shows a notice at the
+bottom of every routed page, including routed error pages, that the instance is a
+development preview whose data may be reset. Screen readers reach it before the page
+content. The root error screen, shown when the application itself fails, has no notice. It defaults to `false`, and other values prevent the container from starting.
+Only the [`aws-dev` overlay](../TroveInfrastructure/apps/aws-dev/kustomization.yaml) sets it.
+
 ## API client
 
 The TypeScript client is generated from the shared contract at [`TroveAPI/openapi.yaml`](../TroveAPI/openapi.yaml). Regenerate it after the contract changes:

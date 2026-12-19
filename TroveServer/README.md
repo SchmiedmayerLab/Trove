@@ -35,6 +35,12 @@ data. The server runs as UID/GID 999, matching the Kubernetes security context. 
 architectures must pass the exact-image vulnerability scan and real-store checks;
 changing the runtime does not waive findings or change the compiler toolchain.
 
+Container builds take the full lowercase commit hash as the `SOURCE_REVISION` build argument.
+It sets the image's `org.opencontainers.image.revision` label and the revision that
+`GET /api/v0/revision` returns without authentication as `{"revision": "<commit>"}`.
+Deployment configuration cannot change it. A build without it, such as a local build,
+answers `503` with the problem title `Source Revision Unavailable`. A malformed value fails the build.
+
 ## Commands
 
 Serving, artifact cleanup and `reverse-retraction` use restricted credentials. Schema creation uses a

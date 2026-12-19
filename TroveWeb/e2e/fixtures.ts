@@ -163,4 +163,19 @@ export const test = base.extend<Fixtures>({
   },
 });
 
+/** Reads the lightness out of an `oklch(...)` or `rgb(...)` colour, normalised to 0–1. */
+export const parseLightness = (color: string): number => {
+  const oklch = /oklch\(\s*([\d.]+)(%?)/.exec(color);
+  if (oklch) {
+    const value = Number(oklch[1]);
+    return oklch[2] === "%" ? value / 100 : value;
+  }
+  const rgb = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(color);
+  if (rgb) {
+    const [red, green, blue] = rgb.slice(1, 4).map(Number);
+    return (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255;
+  }
+  throw new Error(`could not read a lightness out of ${color}`);
+};
+
 export { expect } from "@playwright/test";

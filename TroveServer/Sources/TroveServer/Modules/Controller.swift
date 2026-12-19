@@ -17,11 +17,18 @@ struct Controller: APIProtocol {
     private var grove: GroveVapor
     let browserDownloads: StudyExportBrowserDownloads
     let inferenceConnections: InferenceConnectionHTTPRuntime?
+    let sourceRevision: SourceRevision?
 
-    init(grove: GroveVapor, browserDownloads: StudyExportBrowserDownloads, inferenceConnections: InferenceConnectionHTTPRuntime? = nil) {
+    init(
+        grove: GroveVapor,
+        browserDownloads: StudyExportBrowserDownloads,
+        inferenceConnections: InferenceConnectionHTTPRuntime? = nil,
+        sourceRevision: SourceRevision? = nil
+    ) {
         self.grove = grove
         self.browserDownloads = browserDownloads
         self.inferenceConnections = inferenceConnections
+        self.sourceRevision = sourceRevision
     }
 }
 

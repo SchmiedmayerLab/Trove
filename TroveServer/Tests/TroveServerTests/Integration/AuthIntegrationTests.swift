@@ -197,6 +197,7 @@ struct AuthIntegrationTests {
             let testedRoutes = Self.normalizedTestedRoutes()
                 .union(StudyExportBrowserDownloadTests.bearerAuthRoutes)
                 .union(StudyExportBrowserDownloadTests.formCapabilityRoutes)
+                .union(SourceRevisionTests.publicRoutes)
 
             let missing = registeredRoutes.subtracting(testedRoutes)
             let extra = testedRoutes.subtracting(registeredRoutes)
