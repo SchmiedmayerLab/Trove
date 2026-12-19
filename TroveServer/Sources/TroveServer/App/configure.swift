@@ -80,6 +80,7 @@ private func configureObjectStorage(
     let refreshNotifications = try RefreshNotificationConfiguration.load(environment: ProcessInfo.processInfo.environment).map {
         try APNsRefreshTransport(application: app, configuration: $0)
     }
+    let shadowConfiguration = try FHIRShadowConfiguration(value: Environment.get("FHIR_VALIDATION_NATIVE_SHADOW_ENABLED"))
     let collectionCapacity = try CollectionCapacityConfiguration(environment: ProcessInfo.processInfo.environment)
     let providerConfiguration = try ProviderRuntimeConfiguration.load(environment: ProcessInfo.processInfo.environment)
     let recordingLimits = try RecordingTransferService.Limits(
@@ -98,6 +99,7 @@ private func configureObjectStorage(
             recordingDownloadByteLimit: Environment.get("RECORDING_MAX_DOWNLOAD_BYTES"),
             collectionCapacity: collectionCapacity,
             providerConfiguration: providerConfiguration,
+            shadowConfiguration: shadowConfiguration,
             nativeReconciliationSettings: try .init(seconds: Environment.get("NATIVE_RECONCILIATION_LEASE_SECONDS")),
             refreshNotifications: refreshNotifications
         )
@@ -203,6 +205,7 @@ func configureServices(
     recordingDownloadByteLimit: String? = nil,
     collectionCapacity: CollectionCapacityConfiguration = .standard,
     providerConfiguration: ProviderRuntimeConfiguration? = nil,
+    shadowConfiguration: FHIRShadowConfiguration = .disabled,
     syntheticShadowObserver: FHIRValidationShadow? = nil,
     studyCanonicalBase: String? = Environment.get("TROVE_STUDY_CANONICAL_BASE"),
     authoringExtractor: AuthoringExtractor? = nil,
@@ -225,7 +228,7 @@ func configureServices(
     let studyService = try configuredStudyService(
         for: app, extractor: authoringExtractor, validator: validator, studies: studies, collectionCapacity: collectionCapacity
     )
-    let shadow = app.environment == .testing ? syntheticShadowObserver : nil
+    let shadow = shadowConfiguration.configure(for: app, synthetic: syntheticShadowObserver)
     let clinicalEvents = ClinicalEventService(
         database: app.db(.psql), validator: validator, recordings: recordings, limits: collectionCapacity.admission, shadowObserver: shadow
     )

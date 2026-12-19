@@ -5,12 +5,57 @@ import Foundation
 import GroveFHIRContract
 import Testing
 @testable import TroveServer
+import Vapor
 
 
 struct FHIRValidationShadowTests {
     private func bytes(_ name: String = "ImmutablePointEvent") throws -> Data {
         let url = try #require(Bundle.module.url(forResource: name, withExtension: "json"))
         return try Data(contentsOf: url)
+    }
+
+    @Test
+    func runtimeSettingAcceptsOnlyExplicitBooleanText() throws {
+        #expect(try FHIRShadowConfiguration(value: nil) == .disabled)
+        #expect(try FHIRShadowConfiguration(value: "false") == .disabled)
+        #expect(try FHIRShadowConfiguration(value: "true") == .enabled)
+        for value in ["", "TRUE", "True", "1", "yes", "false ", " true"] {
+            #expect(throws: ServerError.self) { try FHIRShadowConfiguration(value: value) }
+        }
+    }
+
+    @Test
+    func servingObserverUsesTheActualEvaluatorAndPreservesProjection() async throws {
+        let app = try await Application.make(.production)
+        do {
+            let synthetic = FHIRValidationShadow { .invalid }
+            let disabled = try FHIRShadowConfiguration(value: nil).configure(for: app, synthetic: synthetic)
+            #expect(disabled == nil)
+            let enabled = try #require(try FHIRShadowConfiguration(value: "true").configure(for: app, synthetic: synthetic))
+            #expect(enabled !== synthetic)
+            let raw = try bytes()
+            let identity = "official"
+            let baseline = try FHIRPointProjection.project(validatedBytes: raw, validatorIdentity: identity)
+            let observed = try FHIRPointProjection.project(
+                validatedBytes: raw, validatorIdentity: identity, live: .init(path: .participant, observer: enabled)
+            )
+            #expect(observed.rawBytes == baseline.rawBytes && observed.validatorIdentity == baseline.validatorIdentity)
+            #expect(observed.eventIdentifierValue == baseline.eventIdentifierValue)
+            #expect(observed.outputs.first?.value.quantityValue == baseline.outputs.first?.value.quantityValue)
+            let categories: [FHIRValidationShadow.Category] = [.nativeValid, .nativeInvalid, .nativeIndeterminate]
+            #expect(categories.reduce(UInt64.zero) { $0 + enabled.count($1, path: .participant) } == 1)
+            #expect(synthetic.count(.nativeInvalid, path: .participant) == 0)
+            let fields = enabled.totals().split(separator: " ")
+            #expect(fields.count == 21)
+            #expect(fields.contains("providerStage.saturated=0"))
+            let prefix = "participant.evaluationNs="
+            let timing = try #require(fields.first { $0.hasPrefix(prefix) })
+            #expect(try #require(UInt64(timing.dropFirst(prefix.count))) > 0)
+        } catch {
+            try? await app.asyncShutdown()
+            throw error
+        }
+        try await app.asyncShutdown()
     }
 
     @Test
@@ -106,6 +151,9 @@ struct FHIRValidationShadowTests {
             #expect(shadow.count(.nativeIndeterminate, path: path) == 0)
         }
         #expect(shadow.count(.nativeIndeterminate, path: .participant) == 1)
+        let fields = shadow.totals().split(separator: " ")
+        #expect(fields.contains("providerDrain.saturated=1"))
+        #expect(fields.contains("providerStage.evaluationNs=0"))
         release.signal()
         _ = try shadow.activeGraph(validating: raw, path: .providerDrain)
         #expect(shadow.count(.nativeIndeterminate, path: .providerDrain) == 1)
