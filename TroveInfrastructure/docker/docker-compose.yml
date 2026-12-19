@@ -261,6 +261,8 @@ services:
   # Runs cleanup-artifacts every hour, like the CronJob of the Kubernetes deployments.
   artifact-cleanup:
     image: ghcr.io/schmiedmayerlab/trove-server:main
+    # Forwards a stop signal to the loop's shell.
+    init: true
     entrypoint: ["/bin/sh", "-c"]
     command: ["while :; do ./TroveServer cleanup-artifacts; sleep 3600; done"]
     environment:

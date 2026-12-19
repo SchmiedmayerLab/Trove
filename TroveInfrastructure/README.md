@@ -63,6 +63,7 @@ The configuration keeps local state in `terraform/gke`; move an existing `terraf
 New clusters use GKE Regular channel version `1.36.4-gke.1469000` or later and create the managed node pool directly.
 Supply the production TLS Secret and the seven values named in [the Secret Manager inventory](terraform/gke/secrets.tf).
 The External Secrets Operator's Google service account reads those seven secrets through Workload Identity.
+The database operator Job needs `server-cleanup-db-credentials` for the artifact cleanup login; without it the Job fails and the server is not updated.
 For an existing deployment, follow [the IAM adoption procedure](#gke-secret-access-adoption) before removing the legacy project grant.
 
 The GKE site supplies S3-compatible artifact storage through the [GKE-only serving overlay](apps/gke/kustomization.yaml).

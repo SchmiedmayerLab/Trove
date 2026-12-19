@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 # SPDX-License-Identifier: MIT
 
-# The cleanup verifies the database certificate against the database CA alone;
-# object storage uses the system trust.
+# The cleanup trusts the database CA in addition to the system trust; it needs
+# neither the internal CA nor the serving certificate.
 apiVersion: batch/v1
 kind: CronJob
 metadata:

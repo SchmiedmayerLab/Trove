@@ -68,6 +68,19 @@ class OpenTofuContractTests(unittest.TestCase):
         self.assertEqual(len(names("gke")), 10)
         self.assertEqual(names("aws"), names("gke"))
 
+    def test_aws_cleanup_role_names_the_prefixes_of_the_server_keys(self):
+        identities = (TERRAFORM / "aws/identities.tf").read_text()
+        self.assertIn('artifact_cleanup_list_prefixes   = ["study-export-archives/*", "derived/*"]', identities)
+        self.assertIn('artifact_cleanup_delete_prefixes = ["artifacts/", "study-export-archives/", "derived/"]', identities)
+        sources = ROOT.parent / "TroveServer/Sources/TroveServer"
+        for path, literal in (
+            ("Core/ObjectStorage/StoredArtifact.swift", 'var key: String { "artifacts/'),
+            ("Modules/FHIR/Exports/StudyExportArchiveStorage.swift", '"study-export-archives/v1/'),
+            ("Core/ObjectStorage/DerivedArtifactCache.swift", 'static let root = "derived/"'),
+        ):
+            with self.subTest(path=path):
+                self.assertIn(literal, (sources / path).read_text())
+
     def test_aws_configuration_avoids_what_the_account_denies_or_cannot_bound(self):
         source = "\n".join(path.read_text() for path in sorted((TERRAFORM / "aws").glob("*.tf")))
         for forbidden in (

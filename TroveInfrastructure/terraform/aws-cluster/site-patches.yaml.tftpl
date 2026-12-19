@@ -299,14 +299,14 @@
                   namespace: trove
                   annotations:
                     eks.amazonaws.com/role-arn: "${server_role_arn}"
-            - patch: |
-                apiVersion: v1
+            # No match at a revision without the artifact cleanup CronJob.
+            - target:
                 kind: ServiceAccount
-                metadata:
-                  name: trove-artifact-cleanup
-                  namespace: trove
-                  annotations:
-                    eks.amazonaws.com/role-arn: "${artifact_cleanup_role_arn}"
+                name: trove-artifact-cleanup
+              patch: |
+                - op: replace
+                  path: /metadata/annotations/eks.amazonaws.com~1role-arn
+                  value: "${artifact_cleanup_role_arn}"
             - patch: |
                 apiVersion: v1
                 kind: ConfigMap

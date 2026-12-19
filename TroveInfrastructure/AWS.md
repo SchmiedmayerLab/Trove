@@ -392,15 +392,18 @@ The Compose restrictions that Kubernetes cannot express as written:
 
 The serving process deletes stored objects only when an export attempt fails.
 The CronJob `trove-artifact-cleanup` of the [application base](apps/base/server/artifact-cleanup.yaml) runs `TroveServer cleanup-artifacts` from the server image every hour at minute 30 UTC.
-Each run deletes up to 100 expired unaccepted artifacts under `artifacts/` and the objects of up to 100 abandoned export attempts under `study-export-archives/`, and sweeps unreachable derived artifacts under `derived/`.
-A deletion that fails stays claimed in the database, the job fails, and the next run retries it.
+Each run claims up to 100 expired unaccepted artifacts under `artifacts/`, which can include artifacts that an earlier run already deleted, and the objects of up to 100 abandoned export attempts under `study-export-archives/`, and sweeps unreachable derived artifacts under `derived/`.
+A deletion that fails stays claimed in the database for an hour, the job fails, and a later run retries it.
 See [Artifact Storage](../TroveServer/README.md#artifact-storage) for what the command deletes.
 
 The job uses the server's ConfigMap and the database CA, and the login from `server-cleanup-db-credentials`, which the `grant-cleanup` container of the [database operator Job](database-operator/README.md#artifact-cleanup) provisions with only the cleanup privileges.
 Its service account carries the cleanup role from the `artifact_cleanup_role_arn` output, described under [Identity and Storage](#identity-and-storage).
-The NetworkPolicies `allow-server-to-db-egress` and `allow-server-to-aws-storage` admit it to the database and to the S3 and STS interface endpoints; every pod in `trove` may query DNS, and no other egress rule selects it.
+The NetworkPolicies `allow-server-to-db-egress` and `allow-server-to-aws-storage` admit it to the database and to the S3 and STS interface endpoints, `allow-dns-egress` admits its name lookups, and no other egress rule selects it.
 
-On an existing deployment, apply `terraform/aws` and run the secret script, which writes only the new secret and keeps the others, before applying `terraform/aws-cluster` and deploying.
+On an existing deployment, apply `terraform/aws` and run the secret script, which writes only the new secret and keeps the others, before deploying a commit with the CronJob.
+The operator Job needs `server-cleanup-db-credentials`; without it the Job fails and the `apps` Application does not update the server.
+The change touches `database-operator/`, so the Deploy workflow stops at the schema check; the grant is additive, so deploy it with the operator command under [Revision and Image Digests](#revision-and-image-digests) instead of a reset.
+Apply `terraform/aws-cluster` afterwards to set the cleanup role; until then the job fails on the placeholder role.
 Check the last runs and run the job outside the schedule:
 
 ```bash
@@ -408,6 +411,7 @@ kubectl get cronjob -n trove trove-artifact-cleanup
 kubectl get pods -n trove -l app=trove-artifact-cleanup
 kubectl create job -n trove --from=cronjob/trove-artifact-cleanup artifact-cleanup-manual
 kubectl logs -n trove job/artifact-cleanup-manual
+kubectl delete job -n trove artifact-cleanup-manual
 ```
 
 A successful run logs one line each for artifacts, export attempts and derived artifacts, with no failed deletions.

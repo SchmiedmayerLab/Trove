@@ -37,7 +37,7 @@ for successful Job completion before applying serving resources.
 | `trove-postgres-runtime-credentials` | Grant step and serving process | `server-runtime-db-credentials` |
 | `trove-postgres-cleanup-credentials` | Cleanup grant step and artifact cleanup CronJob | `server-cleanup-db-credentials` |
 
-Each contains `username` and `password`. Usernames and passwords must be distinct;
+Each contains `username` and `password`. Each login's username and password must differ from the operator's, and the cleanup username from the runtime one;
 runtime passwords must have 16–1024 characters without line breaks. Missing values
 block setup. Development Vault values are synthetic and must never be used in a
 production secret store. OpenTofu creates secret containers only; it does not create

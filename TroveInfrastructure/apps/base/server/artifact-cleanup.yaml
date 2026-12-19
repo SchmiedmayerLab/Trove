@@ -5,8 +5,8 @@
 # Runs `TroveServer cleanup-artifacts` every hour from the server image, with
 # the server's database and object storage settings and the restricted cleanup
 # login that the database operator Job provisions
-# (../../../database-operator/README.md). Each run deletes up to 100 expired
-# unaccepted artifacts and the objects of up to 100 abandoned export attempts,
+# (../../../database-operator/README.md). Each run claims up to 100 expired
+# unaccepted artifacts and up to 100 abandoned export attempts and deletes their objects,
 # and sweeps unreachable derived artifacts; a failed deletion stays claimed and
 # a later run retries it. The service account has no Kubernetes API token.
 apiVersion: v1
