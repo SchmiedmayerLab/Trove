@@ -175,8 +175,7 @@ struct ClientParityTests {
                     issuer: actor.issuer,
                     subject: actor.subject,
                     enabled: true,
-                    roles: [TestApp.researcherRole],
-                    groups: actor.subject == "researcher" ? Self.groups : ["/Other Group/admin"]
+                    roles: []
                 )
             }
             let validator = FHIRValidationClient(expectedIdentity: "sha256:" + String(repeating: "a", count: 64)) { _, _ in
@@ -192,7 +191,7 @@ struct ClientParityTests {
                 let token = try await TestApp.signToken(
                     keys: keys,
                     subject: "researcher",
-                    roles: [TestApp.researcherRole],
+                    roles: [],
                     groups: Self.groups,
                     clientID: client.id,
                     sessionID: client.sessionID
@@ -200,7 +199,7 @@ struct ClientParityTests {
                 let outsider = try await TestApp.signToken(
                     keys: keys,
                     subject: "outsider",
-                    roles: [TestApp.researcherRole],
+                    roles: [],
                     groups: ["/Other Group/admin"],
                     clientID: client.id,
                     sessionID: client.sessionID

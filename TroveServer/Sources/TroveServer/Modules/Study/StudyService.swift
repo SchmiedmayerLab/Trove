@@ -46,6 +46,8 @@ final class StudyService: Module, @unchecked Sendable {
         try await authorizationService.checkResearcherHasGroupAccess(groupId, role: .admin)
         let context = try AuthContext.checkIsResearcher().auditContext
         return try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
+            try await self.authorizationService.requireTeamRole(.admin, in: groupId, of: context.actor, on: transaction)
             try await study.save(on: transaction)
             try await AuditRepository.recordMutation(AuditEvent(
                 context: context,
@@ -59,9 +61,10 @@ final class StudyService: Module, @unchecked Sendable {
 
     /// The group's studies with the caller's grants on each.
     func listStudies(groupId: UUID) async throws -> [(study: Study, grants: Set<AuthContext.StudyGrant>)] {
-        let group = try await authorizationService.checkResearcherHasGroupAccess(groupId, role: .researcher)
-        let grants = try AuthContext.requireCurrent().studyGrants(groupName: group.name)
-        return try await repository.listAll(groupId: groupId).map { ($0, grants) }
+        try await authorizationService.checkResearcherHasGroupAccess(groupId, role: .researcher)
+        let actor = try AuthContext.requireCurrent().auditContext.actor
+        let grants = try await TeamAuthority.studyGrants(of: actor, group: groupId, study: nil, on: repository.database)
+        return try await repository.listAll(groupId: groupId).map { study in try (study, grants[study.requireId()] ?? []) }
     }
 
     func patchStudy(id: UUID, expectedRevision: UUID, patch: StudyPatch) async throws -> Study {
@@ -75,7 +78,9 @@ final class StudyService: Module, @unchecked Sendable {
         let authorized = try await authorizationService.checkResearcherHasStudyAccess(id, role: .admin)
         let actor = try AuthContext.checkIsResearcher()
         try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             _ = try await self.repository.lockDraft(id: id, expectedRevision: expectedRevision, on: transaction)
+            try await self.authorizationService.requireTeamRole(.admin, in: authorized.$group.id, of: actor.auditContext.actor, on: transaction)
             guard let study = try await self.repository.deleteUnusedDraft(
                 id: id, expectedGroupID: authorized.$group.id, on: transaction
             ) else {

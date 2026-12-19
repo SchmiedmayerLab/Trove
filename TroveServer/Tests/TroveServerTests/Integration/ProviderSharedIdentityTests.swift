@@ -26,8 +26,7 @@ struct ProviderSharedIdentityTests {
             subject: "other-participant",
             email: "other@example.test",
             roles: [TestApp.participantRole],
-            groups: [],
-            researcherRole: TestApp.researcherRole,
+            realm: .participant,
             participantRole: TestApp.participantRole
         )
         let status = try await AuthContext.$current.withValue(actor) {

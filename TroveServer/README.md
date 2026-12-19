@@ -231,10 +231,9 @@ realm that its issuer names. A participant realm token is accepted only from the
 participant app and holds only the participant role; a researcher realm token is
 accepted only from the dashboard and the researcher tools and never holds the
 participant role. The server's own client and its admin API reads belong to the
-researcher realm. The server does not start when the two realms, issuers or roles
-are equal, or when an issuer does not end in `/realms/` and the name of its realm.
-Queued work, such as exports, reads the roles of the requesting researcher account
-with the same rule as its tokens.
+researcher realm. The server does not start when the two realms are equal, when
+the participant role is empty, or when an issuer does not end in `/realms/` and the
+name of its realm.
 
 Successful JWKS refresh replaces the trusted set of a realm; an unknown `kid` never
 falls back to another key. Trust expires after five minutes, and refresh attempts
@@ -252,6 +251,39 @@ recycle serving instances. Per-user/session revocation is a separate mechanism.
 The [disposable rotation check](../TroveInfrastructure/validator/README.md#signing-key-rotation-check)
 exercises real provider rollover, key retirement and outage expiry with the normal
 cache settings. It does not replace deployment-wide rotation or recovery acceptance.
+
+## Teams and Study Grants
+
+Trove stores who may do what. Keycloak authenticates researchers and supplies the
+platform administrator role; its groups and other realm roles grant nothing in Trove.
+
+- A team is a Trove row with a random ID. A researcher realm account belongs to a
+  team through an active membership with the role `admin` or `researcher`. Checks
+  compare team IDs, so a renamed team keeps its members.
+- A study belongs to one team. A study grant gives one membership `data-reader`
+  (collected data, recordings, omissions, tasks, participant status and account
+  attributes), `audit-reader` (the study's audit record) or `principal-investigator`
+  access to that study. No team role grants data or audit access by itself. An
+  export needs both `data-reader` and `principal-investigator`.
+- Removing a membership ends its grants; a member added again starts without them.
+- Every access check reads the stored membership and grant. Checks that guard an
+  effect read them on the transaction of that effect, so a removal that committed
+  first is seen. A request with a study authoring, export or team inference body
+  from an account without an active membership is refused before the body is read.
+- `GET /api/v0/groups` lists the teams of the caller's active memberships with the
+  caller's role, and answers an empty list to a researcher without one. The study
+  list carries the caller's grants on each study.
+- Work that runs without a token, such as a queued export or a browser download,
+  and consequential work, such as publication, hosted authoring and inference
+  connections, also read the account from Keycloak and are refused when it is
+  missing or disabled. Apart from the platform administrator role, the account
+  status is the only authorization fact read live.
+
+The membership and grant tables, their runtime privileges and the triggers that make
+removal, revocation and acceptance final are described in
+[the schema](Sources/TroveServer/Migrations/Postgres/CreateTeamMemberships.swift).
+Local stacks give their seeded accounts memberships with the `seed-team-membership`
+command (see [Commands](#commands)).
 
 ## Delegated Draft Access
 
@@ -285,16 +317,17 @@ candidates apply; validation reads the draft in the execution stage and releases
 its findings only after a disclosure recheck once the validator returns. Queued
 work executes as the principal recorded at admission (identity, client and grant,
 never taken from a request body). Without a token to vouch for it, execution
-always reads the principal's current Keycloak authority, and a queued principal
-cannot admit, apply, disclose or publish.
+always reads the principal's Keycloak account, and a queued principal
+cannot admit, apply, disclose or publish. Every stage reads the principal's team
+role on the study-locked transaction.
 
 Application-grant checks, protected effects, and mandatory audit persistence use
 the same study-locked transaction as revocation. An operation ordered before
 revocation may complete; subsequent operations cannot use the grant. Result
 disclosure requires a committed authorization and audit decision. Already sent
-bytes or dispatched external requests cannot be retracted. Identity-provider
-permission changes are observed on the next live check, not atomically committed
-with the application database.
+bytes or dispatched external requests cannot be retracted. A disabled Keycloak
+account is observed on the next live check, not atomically committed with the
+application database.
 
 Grant lists are cursor-paginated (default 50, maximum 100). Researchers see their
 own grants; study administrators can inspect and revoke all grants for that study.
@@ -304,13 +337,10 @@ includes OAuth credentials.
 ## Study Data Access
 
 `GET /api/v0/studies/{studyId}/data?limit=20&versions=current&before={cursor}`
-requires an interactive researcher token, `/Group Name/researcher` or
-`/Group Name/admin`, and the separately assigned `/Group Name/data-reader`
-membership. Neither administration nor audit access implies clinical-data access.
-The development realm templates include an empty `data-reader` subgroup; existing
-realms need the same explicit identity-administrator setup. No users are assigned
-automatically. Renew tokens after changing memberships; their lifetime bounds
-outstanding identity-provider claims. Delegated draft clients cannot use this route.
+requires an interactive researcher with the `data-reader` grant on the study (see
+[Teams and Study Grants](#teams-and-study-grants)). Neither administration nor audit
+access implies clinical-data access. A grant change applies at the next request.
+Delegated draft clients cannot use this route.
 
 The response contains derived FHIR R4 collection Bundles encoded as Base64 so
 ordinary JSON clients cannot round clinical numeric values. Decode the bytes with
@@ -344,12 +374,10 @@ audit intent; request fewer outputs to reduce page size.
 occurrences for participants whose enrollment has not been withdrawn. It includes
 occurrences whose performance windows open at or before `capturedAt`, with the state
 each had at capture. Creation, execution, every manifest and index read,
-and every download require a researcher in the study group's `data-reader` and
-`principal-investigator` subgroups, recheck every member under the participant and
-enrollment locks, and record audit intent before returning anything. The development
-realm templates include an empty `principal-investigator` subgroup; existing realms
-need the same explicit identity-administrator setup, and no user is assigned to it
-automatically. A withdrawn enrollment, a retracted record or a changed accepted
+and every download require a researcher with the `data-reader` and
+`principal-investigator` grants on the study, recheck every member under the
+participant and enrollment locks, and record audit intent before returning anything.
+A withdrawn enrollment, a retracted record or a changed accepted
 result denies the whole export. Execution writes one NDJSON file once; later
 downloads return the same bytes. The executed file, at most the configured page byte
 limit, stays stored with its export job.
@@ -504,17 +532,8 @@ does not receive device unit identifiers; the response states its declared media
 ## Study Audit Access
 
 `GET /api/v0/studies/{studyId}/audit-events?limit=50&before={auditEventId}`
-requires the researcher realm role plus both `/Group Name/admin` and
-`/Group Name/audit-reader` memberships. An identity administrator must explicitly
-assign the reader subgroup; existing admins do not gain it automatically. The
-fresh development realms include the empty subgroup without assigning users.
-Existing realms require the same explicit subgroup setup. Obtain a renewed token
-after membership changes; token lifetime bounds outstanding claims.
-
-Membership paths must use exactly `/Group Name/role`; empty or additional path
-segments grant no access. Multiple valid roles in one group retain the strongest
-explicit role, independent of token order. Audit-reader membership remains a
-separate requirement and cannot be inferred from either researcher or admin.
+requires the `audit-reader` grant on the study. Team administration grants no audit
+access by itself, and `audit-reader` grants no data access.
 
 Only the selected study's matching group-scoped records are visible. Participant
 source history, other studies and historical rows without group scope are excluded.

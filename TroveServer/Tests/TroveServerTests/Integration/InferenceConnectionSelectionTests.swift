@@ -265,7 +265,7 @@ extension InferenceConnectionSelectionTests {
         request: InferenceConnectionService.CredentialSelectionRequest,
         actor: AuthContext,
         credential: UUID?,
-        revoke: @escaping @Sendable () -> Void
+        revoke: @escaping @Sendable (any Database) async throws -> Void
     ) async throws {
         let selecting = try await service.database.transaction { held in
             let sql = try #require(held as? any SQLDatabase)
@@ -282,7 +282,8 @@ extension InferenceConnectionSelectionTests {
             }
             do {
                 try await Self.waitForSelectionLock(on: sql)
-                revoke()
+                // The change commits with the held transaction, before the selection reads the role.
+                try await revoke(held)
             } catch {
                 selecting.cancel()
                 throw error
@@ -401,17 +402,9 @@ extension InferenceConnectionSelectionTests {
             let vault = InferenceConnectionServiceTests.Fixture(revokeOnSecondSend: false)
             let fixture = try await Self.selectionFixture(vault, database: app.db)
             let actor = InferenceConnectionServiceTests.actor()
-            let admin = Mutex(true)
             let authority = GrantorAuthorityProvider { identity in
                 #expect(identity == actor.auditContext.actor)
-                let role = admin.withLock { $0 } ? "/Inference/admin" : "/Inference/researcher"
-                return .init(
-                    issuer: identity.issuer,
-                    subject: identity.subject,
-                    enabled: true,
-                    roles: [TestApp.researcherRole],
-                    groupMemberships: [.init(path: role, parentID: fixture.group)]
-                )
+                return .init(issuer: identity.issuer, subject: identity.subject, enabled: true)
             }
             let service = InferenceConnectionService(
                 database: app.db, authorization: .init(grantorAuthority: authority), routes: fixture.service.routes
@@ -431,7 +424,11 @@ extension InferenceConnectionSelectionTests {
                 groupID: fixture.group, connectionID: connection, expectedSelectionID: prior, selection: assigning ? assigned : .teamOwned
             )
             let lockedCredential = assigning ? fixture.shared.credential : nil
-            try await Self.expectRevoked(service, request: request, actor: actor, credential: lockedCredential) { admin.withLock { $0 = false } }
+            // The actor becomes a researcher of the team while the selection waits.
+            let member = actor.auditContext.actor
+            try await Self.expectRevoked(service, request: request, actor: actor, credential: lockedCredential) { held in
+                try await TeamFixtures.changeRole(in: fixture.group, to: .researcher, on: held, of: member.subject, issuer: member.issuer)
+            }
             try await Self.verifySelectionUnchanged(fixture, request: request, assigning: assigning)
         }
     }

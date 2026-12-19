@@ -74,9 +74,8 @@ They exercise draft authoring, not publication or native data acquisition.
 ## Study results
 
 Results loads one authorized page on request, with current measurement versions
-selected by default. Researchers need membership in the study's group and its
-explicit `data-reader` capability; administrator or audit access alone is
-insufficient. The server independently authorizes and audits each disclosure.
+selected by default. Researchers need the `data-reader` grant on the study;
+administrator or audit access alone is insufficient. The server independently authorizes and audits each disclosure.
 
 Choose history to include superseded versions without treating them as additional
 measurements. Next page follows the server's opaque cursor. Start from the first
@@ -197,16 +196,15 @@ Cancellation cannot undo a mutation already accepted by the server; it is not
 permission to replay that mutation automatically after signing in again.
 
 `AuthProvider` owns session closure and cache clearing. Logout, refresh failure,
-malformed identity claims, or a changed issuer, subject, audience, realm role or
-group closes the dashboard before continuing. Late Keycloak refresh callbacks
+malformed identity claims, or a changed issuer, subject, audience or realm role
+closes the dashboard before continuing. Late Keycloak refresh callbacks
 cannot reopen that lifetime. Continuing uses a fresh page so router state is
 not reused across authority changes; ordinary token renewal keeps the current
 session and updates display claims. Logout uses Keycloak's POST flow, while local
 credentials and UI access are closed even if navigation fails. This does not
 claim that the identity provider completed logout while it was unreachable.
 
-Dashboard group roles require an exact `/group/admin` or `/group/researcher`
-claim. Extra path segments do not grant a role, and an explicit administrator
-role takes precedence regardless of claim order. These roles support the UI;
-the server independently authorizes every protected operation. Audit access is
-not inferred from a dashboard role.
+The dashboard takes the caller's group role from the group response and the
+caller's study grants from the study list. These values support the UI; the
+server independently authorizes every protected operation. Audit access is not
+inferred from a dashboard role.

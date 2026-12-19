@@ -87,8 +87,7 @@ struct InstrumentMetadataScopeTests {
                     issuer: actor.issuer,
                     subject: actor.subject,
                     enabled: true,
-                    roles: [TestApp.researcherRole],
-                    groups: actor.subject == "owner" ? ["/Test Group/admin"] : ["/Other Group/admin"]
+                    roles: []
                 )
             }
             let keys = try await TestApp.configureTesting(
@@ -104,9 +103,9 @@ struct InstrumentMetadataScopeTests {
                 studyId: studyID, data: .questionnaire(.init(questionnaire: Self.questionnaire(id: componentID))), name: "Licensed", id: componentID
             )
             .create(on: app.db)
-            let owner = try await TestApp.signToken(keys: keys, subject: "owner", roles: [TestApp.researcherRole], groups: ["/Test Group/admin"])
+            let owner = try await TestApp.signToken(keys: keys, subject: "owner", roles: [], groups: ["/Test Group/admin"])
             let outsider = try await TestApp.signToken(
-                keys: keys, subject: "outsider", roles: [TestApp.researcherRole], groups: ["/Other Group/admin"]
+                keys: keys, subject: "outsider", roles: [], groups: ["/Other Group/admin"]
             )
 
             let created = try await Self.createSourceJob(in: app, studyID: studyID, revision: study.draftRevision, owner: owner)

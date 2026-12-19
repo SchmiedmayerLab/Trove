@@ -11,16 +11,17 @@ import Vapor
 
 
 extension DatabaseRuntimePrivilegesTests {
-    /// Authoring jobs capture a request-bound principal, which names the verified token's client.
+    /// Authoring jobs capture a request-bound principal, which names the verified token's client. The account is a team
+    /// member, as the request middleware records for its token.
     private static var hostedActor: AuthContext {
         AuthContext(
             issuer: TestApp.researcherIssuer,
             subject: "researcher-test-user",
             email: "",
-            roles: [TestApp.researcherRole],
-            groups: HostedAuthoringFlowTests.memberships,
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole,
+            isTeamMember: true,
             executingClientID: KeycloakClientPolicy.defaultDashboardClientID,
             tokenExpiresAt: .distantFuture
         )
@@ -97,7 +98,7 @@ extension DatabaseRuntimePrivilegesTests {
                 storageProvider: InMemoryObjectStorageProvider(),
                 validator: QuestionnaireWorkerReply.validator(),
                 sourceKeyring: TestApp.sourceKeyring(),
-                grantorAuthority: HostedAuthoringFlowTests.authority(teamID: group),
+                grantorAuthority: HostedAuthoringFlowTests.authority,
                 authoringExtractor: .init { _, _ in .synthetic(try AuthoringJobTests.passages()) }
             )
             try await AuthContext.$current.withValue(Self.hostedActor) {

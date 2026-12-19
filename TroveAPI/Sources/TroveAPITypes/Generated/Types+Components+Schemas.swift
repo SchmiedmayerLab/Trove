@@ -6658,19 +6658,19 @@ extension Components {
         ///
         /// - Remark: Generated from `#/components/schemas/SampleTypesCollection`.
         public typealias SampleTypesCollection = [GroveHealthKit.SampleTypeProxy]
-        /// Group synced from Keycloak, with the caller's role. Name is unique.
+        /// A team the caller belongs to, with the caller's role. Team names are unique.
         ///
         /// - Remark: Generated from `#/components/schemas/GroupResponse`.
         public struct GroupResponse: Codable, Hashable, Sendable {
-            /// Keycloak group ID
+            /// Team ID
             ///
             /// - Remark: Generated from `#/components/schemas/GroupResponse/id`.
             public var id: Swift.String
-            /// Unique group name (matches Keycloak group name)
+            /// Unique team name
             ///
             /// - Remark: Generated from `#/components/schemas/GroupResponse/name`.
             public var name: Swift.String
-            /// Icon identifier (e.g. SF Symbol name, stored as Keycloak group attribute)
+            /// Icon identifier (e.g. SF Symbol name)
             ///
             /// - Remark: Generated from `#/components/schemas/GroupResponse/icon`.
             public var icon: Swift.String
@@ -6679,9 +6679,9 @@ extension Components {
             /// Creates a new `GroupResponse`.
             ///
             /// - Parameters:
-            ///   - id: Keycloak group ID
-            ///   - name: Unique group name (matches Keycloak group name)
-            ///   - icon: Icon identifier (e.g. SF Symbol name, stored as Keycloak group attribute)
+            ///   - id: Team ID
+            ///   - name: Unique team name
+            ///   - icon: Icon identifier (e.g. SF Symbol name)
             ///   - role:
             public init(
                 id: Swift.String,
@@ -6701,14 +6701,14 @@ extension Components {
                 case role
             }
         }
-        /// The caller's role in a group. `admin` administers the group and its studies; `researcher` works on its studies. Neither role grants access to collected data or audit records; see StudyGrant.
+        /// The caller's role in a team, from the caller's active Trove membership. `admin` administers the team and its studies; `researcher` works on its studies. Neither role grants access to collected data or audit records; see StudyGrant.
         ///
         /// - Remark: Generated from `#/components/schemas/TeamRole`.
         @frozen public enum TeamRole: String, Codable, Hashable, Sendable, CaseIterable {
             case admin = "admin"
             case researcher = "researcher"
         }
-        /// Access to one study in addition to the caller's role in its group. `data-reader` reads the data collected in the study, and `audit-reader` reads the study's audit record. `principal-investigator` names the study's principal investigator; creating an export of the study also requires `data-reader`.
+        /// Access to one study, granted to a member of the study's team and ended when that membership ends. `data-reader` reads the data collected in the study, and `audit-reader` reads the study's audit record. `principal-investigator` names the study's principal investigator; an export of the study needs both `data-reader` and `principal-investigator`.
         ///
         /// - Remark: Generated from `#/components/schemas/StudyGrant`.
         @frozen public enum StudyGrant: String, Codable, Hashable, Sendable, CaseIterable {

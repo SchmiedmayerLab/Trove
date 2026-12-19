@@ -510,7 +510,7 @@ class Check:
             claims = self.provider_sign_in(ADMINISTRATOR)
             roles = claims.get("roles", [])
             detail = json.dumps({"roles": roles, "issuer": claims.get("iss")})
-            return (PLATFORM_ADMIN_ROLE in roles and "trove-researcher" not in roles and "trove-participant" not in roles
+            return (PLATFORM_ADMIN_ROLE in roles and "trove-participant" not in roles
                     and claims["iss"] == f"{self.trove}/realms/{RESEARCHER_REALM}" and api_claims(claims, "trove-web")), detail
         self.attempt(f"a listed identity, also with a participant account of the same email address, receives "
                      f"{PLATFORM_ADMIN_ROLE} from the researcher realm", administrator)
@@ -541,8 +541,8 @@ class Check:
         def outsider():
             claims = self.provider_sign_in(OUTSIDER)
             roles = claims.get("roles", [])
-            return PLATFORM_ADMIN_ROLE not in roles and "trove-researcher" not in roles, str(roles)
-        self.attempt(f"an unlisted identity receives neither {PLATFORM_ADMIN_ROLE} nor trove-researcher", outsider)
+            return PLATFORM_ADMIN_ROLE not in roles, str(roles)
+        self.attempt(f"an unlisted identity does not receive {PLATFORM_ADMIN_ROLE}", outsider)
 
         def granted_role_removed():
             # An operator grants the role in the console; the mapper removes it at the next sign-in through the provider.

@@ -494,6 +494,6 @@ extension FrozenStudyExportTests {
 
 extension FrozenStudyExportTests {
     static let live = GrantorAuthorityProvider { actor in
-        .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: groups)
+        .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [])
     }
 }

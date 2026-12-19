@@ -49,18 +49,19 @@ extension FrozenStudyExportTests {
 
     private static func seedInferenceCredential(_ marker: String, groupID: UUID, on app: Application) async throws {
         let vault = CredentialVaultFixture()
-        let inference = InferenceConnectionServiceTests.Fixture(revokeOnSecondSend: false, ownerID: groupID, teamPath: "/Test Group")
+        let inference = InferenceConnectionServiceTests.Fixture(revokeOnSecondSend: false, teamPath: "/Test Group")
         let service = try await InferenceConnectionServiceTests.service(
             inference, database: app.db, ownerGroupID: groupID, credentialTransport: .init(prepare: vault.prepare)
         )
+        try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "test-researcher")
         let administrator = AuthContext(
             issuer: TestApp.researcherIssuer,
             subject: "test-researcher",
             email: "",
-            roles: [TestApp.researcherRole],
-            groups: ["/Test Group/admin"],
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole,
+            isTeamMember: true,
             tokenExpiresAt: Date().addingTimeInterval(300)
         )
         try await AuthContext.$current.withValue(administrator) {

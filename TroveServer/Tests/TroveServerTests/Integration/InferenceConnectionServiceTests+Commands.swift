@@ -99,7 +99,7 @@ extension InferenceConnectionServiceTests {
             if canManage() {
                 return fixture.fetch(actor)
             }
-            return .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: [])
+            return .init(issuer: actor.issuer, subject: actor.subject, enabled: false)
         })
     }
 

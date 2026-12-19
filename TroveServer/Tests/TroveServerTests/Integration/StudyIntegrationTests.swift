@@ -279,17 +279,17 @@ struct StudyIntegrationTests { // swiftlint:disable:this type_body_length
         }
     }
 
-    /// The listed grants are the ones the data, audit and export checks honor for the caller.
+    /// The listed grants are the caller's stored grants on the study; the team role grants none.
     @Test(arguments: [
         (["/Lab/researcher"], [Components.Schemas.StudyGrant]()),
+        (["/Lab/admin"], []),
         (["/Lab/researcher", "/Lab/data-reader", "/Lab/principal-investigator"], [.dataReader, .principalInvestigator]),
-        // Audit access needs the administrator role in addition to the audit path.
-        (["/Lab/researcher", "/Lab/audit-reader"], []),
+        (["/Lab/researcher", "/Lab/audit-reader"], [.auditReader]),
         (["/Lab/admin", "/Lab/audit-reader", "/Lab/data-reader"], [.dataReader, .auditReader]),
-        // Paths of another group grant nothing here.
+        // Grants of another team grant nothing here.
         (["/Lab/admin", "/Other/data-reader", "/Other/audit-reader"], [])
     ])
-    func listedStudyGrantsFollowTheGroupPaths(groups: [String], expected: [Components.Schemas.StudyGrant]) async throws {
+    func listedStudyGrantsAreTheStoredGrants(groups: [String], expected: [Components.Schemas.StudyGrant]) async throws {
         try await TestApp.withApp(token: .researcher(groups: groups)) { app, token in
             let group = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
             try await StudyFixtures.createStudy(on: app.db, groupId: group, title: "Study A")

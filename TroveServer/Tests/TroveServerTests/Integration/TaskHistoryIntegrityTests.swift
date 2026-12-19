@@ -15,9 +15,8 @@ struct TaskHistoryIntegrityTests {
         issuer: TestApp.researcherIssuer,
         subject: "researcher-test-user",
         email: "test@example.test",
-        roles: [TestApp.researcherRole],
-        groups: ["/Test Group/researcher", "/Test Group/data-reader"],
-        researcherRole: TestApp.researcherRole,
+        roles: [],
+        realm: .researcher,
         participantRole: TestApp.participantRole
     )
 
@@ -218,6 +217,7 @@ struct TaskHistoryIntegrityTests {
                     try await app.grove[ConsentService.self].taskPage(enrollmentID: fixture.enrollment, cursor: nil, limit: 1)
                 } throws: { ($0 as? TroveServer.ServerError)?.detail == TaskOutcomeProjection.conflictingEvidence.detail }
             }
+            try await TeamFixtures.grant(["/Test Group/researcher", "/Test Group/data-reader"], on: app.db)
             try await AuthContext.$current.withValue(Self.researcher) {
                 await #expect {
                     try await app.grove[StudyService.self].taskPage(studyID: fixture.study, after: nil, limit: 1)

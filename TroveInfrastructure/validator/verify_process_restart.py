@@ -356,13 +356,12 @@ class Checkpoint:
         existing = {user["username"] for realm in (researchers, participants) for user in realm["users"]}
         require(len(set(participant_usernames)) == len(participant_usernames)
                 and not (existing | {"audit-reader@example.com"}).intersection(participant_usernames), "Duplicate synthetic participant")
-        # Only this owned verification realm receives a dedicated reader. The
-        # repository's ordinary administrator fixture remains without audit access.
+        # Only this owned verification realm receives a dedicated reader; `prepare_studies` grants it audit access.
+        # The repository's ordinary administrator fixture remains without audit access.
         require("audit-reader@example.com" not in existing, "Duplicate synthetic audit reader")
         reader = copy.deepcopy(next(user for user in researchers["users"] if user["username"] == "leland@example.com"))
         reader.pop("id", None)
-        reader.update(username="audit-reader@example.com", email="audit-reader@example.com",
-                      groups=["/Schmiedmayer Lab/admin", "/Schmiedmayer Lab/researcher", "/Schmiedmayer Lab/audit-reader"])
+        reader.update(username="audit-reader@example.com", email="audit-reader@example.com")
         researchers["users"].append(reader)
         template = next(user for user in participants["users"] if user["username"] == "alice@example.com")
         for username in participant_usernames:
@@ -398,7 +397,7 @@ class Checkpoint:
                         KEYCLOAK_PARTICIPANT_REALM="trove", KEYCLOAK_PARTICIPANT_ISSUER=self.kc_url + "/realms/trove",
                         KEYCLOAK_API_AUDIENCE="trove-api", KEYCLOAK_CLIENT_ID="trove-server",
                         KEYCLOAK_CLIENT_SECRET="synthetic-process-restart-server-secret",
-                        KEYCLOAK_RESEARCHER_ROLE="trove-researcher", KEYCLOAK_PARTICIPANT_ROLE="trove-participant")
+                        KEYCLOAK_PARTICIPANT_ROLE="trove-participant")
 
     def prepare_validator(self):
         worker, relay = self.validator_container, self.name + "-relay"
@@ -489,8 +488,14 @@ class Checkpoint:
         require(receipt["presentation"] == reviewed["presentation"], "Receipt does not match reviewed presentation")
         return receipt
 
+    def seed(self, *arguments):
+        """Give a researcher of the realm a team membership, and optionally study access, through the server command."""
+        self.run([str(self.evidence / "TroveServer"), "seed-team-membership", "--team", "Schmiedmayer Lab", *arguments],
+                 env=self.env, log="seed.log")
+
     def prepare_studies(self):
         """Create the same synthetic participant and two consented studies through REST."""
+        self.seed("--account", "leland@example.com", "--role", "admin")
         researcher, participant = self.token("leland@example.com"), self.token("alice@example.com")
         self.api_json("/participant/profile", participant, "POST", {
             "firstName": "Alice", "lastName": "Participant", "gender": "preferNotToState", "dateOfBirth": "1990-01-01",
@@ -511,6 +516,7 @@ class Checkpoint:
             studies.append(study)
             enrollments.append(enrollment)
             consents.append(self.consent(enrollment, participant))
+        self.seed("--account", "audit-reader@example.com", "--role", "researcher", "--study", studies[0], "--grants", "audit-reader")
         return researcher, participant, studies, enrollments, consents
 
     def exercise(self):

@@ -19,9 +19,8 @@ struct StudyParticipantStatusTests {
         issuer: TestApp.researcherIssuer,
         subject: "researcher-test-user",
         email: "coordinator@example.test",
-        roles: [TestApp.researcherRole],
-        groups: ["/Test Group/researcher", "/Test Group/data-reader"],
-        researcherRole: TestApp.researcherRole,
+        roles: [],
+        realm: .researcher,
         participantRole: TestApp.participantRole
     )
 
@@ -72,7 +71,7 @@ struct StudyParticipantStatusTests {
         try await TestApp.withApp(token: StudyDataFixture.reader) { app, reader in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app, consentCount: 1)
             let researcher = try await TaskCompletionFixture.token(
-                subject: "researcher-test-user", roles: [TestApp.researcherRole], groups: ["/Test Group/researcher"]
+                subject: "member-without-data-access", roles: [], groups: ["/Test Group/researcher"]
             )
             let base = "\(apiBasePath)/studies/\(fixture.studyIDs[0])/participants"
             let restricted = try await app.sendRequest(.GET, base) { $0.bearerAuth(researcher) }
@@ -164,6 +163,7 @@ struct StudyParticipantStatusTests {
     func statusWaitsForEnrollmentWithoutHoldingTheStudyLock() async throws {
         try await TestApp.withApp { app, _ in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            try await TeamFixtures.grant(["/Test Group/researcher", "/Test Group/data-reader"], on: app.db)
             let study = fixture.studyIDs[0]
             let status = try await app.db.transaction { transaction in
                 _ = try await ConsentRepository(database: transaction).lockEnrollment(id: fixture.enrollmentIDs[0], on: transaction)

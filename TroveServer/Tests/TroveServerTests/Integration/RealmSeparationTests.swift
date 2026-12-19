@@ -41,13 +41,15 @@ struct RealmSeparationTests {
         var sub = "realm-test-user"
         var exp = Date().addingTimeInterval(3600).timeIntervalSince1970
         var email = "test@example.com"
-        var roles = [TestApp.researcherRole, TestApp.participantRole, "trove-platform-admin"]
-        var groups = ["/Test Group/admin"]
+        var roles = [RealmSeparationTests.realmRole, TestApp.participantRole, "trove-platform-admin"]
         var azp: String
         var sid = UUID().uuidString
 
         func verify(using algorithm: some JWTAlgorithm) async throws {}
     }
+
+    /// A realm role of the researcher realm other than the platform administrator role.
+    static let realmRole = "example-realm-role"
 
     private static let researcherSecret = String(repeating: "researcher-realm-key-", count: 4)
     private static let participantSecret = String(repeating: "participant-realm-key-", count: 4)
@@ -76,8 +78,12 @@ struct RealmSeparationTests {
             researcherKeys: FixedTokenKeys(collection: await Self.keys(.researcherRealm), identifiers: [Signer.researcherRealm.kid]),
             participantKeys: FixedTokenKeys(collection: await Self.keys(.participantRealm), identifiers: [Signer.participantRealm.kid]),
             tokenPolicy: try TestApp.tokenPolicy(algorithm: "HS256"),
-            researcherRole: TestApp.researcherRole,
             participantRole: TestApp.participantRole,
+            isTeamMember: { actor in
+                // Only accounts of the researcher realm have their memberships read.
+                #expect(actor.issuer == TestApp.researcherIssuer)
+                return true
+            },
             logger: .init(label: "RealmSeparationTests"),
             auditConfiguration: try .init(applicationRevision: nil),
             clientPolicy: policy
@@ -98,8 +104,8 @@ struct RealmSeparationTests {
     @Test(arguments: ["trove-web", "trove-cli"])
     func researcherRealmTokensHoldResearcherAuthorityWithoutTheParticipantRole(client: String) async throws {
         let context = try await context(issuer: TestApp.researcherIssuer, client: client, signer: .researcherRealm)
-        #expect(Set(context.roles) == [TestApp.researcherRole, "trove-platform-admin"])
-        #expect(context.groupMemberships == ["Test Group": .admin])
+        #expect(Set(context.roles) == [Self.realmRole, "trove-platform-admin"])
+        #expect(context.isTeamMember)
         #expect(context.issuer == TestApp.researcherIssuer)
         #expect {
             try AuthContext.$current.withValue(context) { try AuthContext.checkIsParticipant() }
@@ -110,7 +116,7 @@ struct RealmSeparationTests {
     func participantRealmTokensHoldOnlyTheParticipantRole() async throws {
         let context = try await context(issuer: TestApp.participantIssuer, client: "trove-app", signer: .participantRealm)
         #expect(context.roles == [TestApp.participantRole])
-        #expect(context.groupMemberships.isEmpty)
+        #expect(!context.isTeamMember)
         #expect(context.issuer == TestApp.participantIssuer)
         #expect {
             try AuthContext.$current.withValue(context) { try AuthContext.checkIsResearcher() }
@@ -151,8 +157,8 @@ struct RealmSeparationTests {
             researcherKeys: FixedTokenKeys(collection: researcherKeys, identifiers: ["shared-key"]),
             participantKeys: FixedTokenKeys(collection: participantKeys, identifiers: ["shared-key"]),
             tokenPolicy: try TestApp.tokenPolicy(algorithm: "HS256"),
-            researcherRole: TestApp.researcherRole,
             participantRole: TestApp.participantRole,
+            isTeamMember: { _ in false },
             logger: .init(label: "RealmSeparationTests"),
             auditConfiguration: try .init(applicationRevision: nil)
         )
@@ -175,17 +181,13 @@ struct RealmSeparationTests {
     }
 
     @Test(arguments: [
-        ("trove-researchers", "trove", TestApp.researcherRole, TestApp.researcherRole),
-        ("trove", "trove", TestApp.researcherRole, TestApp.participantRole),
-        // Canonically equivalent spellings: a composed and a decomposed é.
-        ("trove-researchers", "trove", "r\u{E9}le", "re\u{301}le"),
+        ("trove", "trove", TestApp.participantRole),
+        ("trove-researchers", "trove", ""),
         // The issuers name the realms trove-researchers and trove.
-        ("trove-researchers", "participants", TestApp.researcherRole, TestApp.participantRole),
-        ("researchers", "trove", TestApp.researcherRole, TestApp.participantRole)
+        ("trove-researchers", "participants", TestApp.participantRole),
+        ("researchers", "trove", TestApp.participantRole)
     ])
-    func indistinguishableRealmsOrRolesAreRefusedAtConfiguration(
-        researcherRealm: String, participantRealm: String, researcherRole: String, participantRole: String
-    ) {
+    func indistinguishableRealmsAreRefusedAtConfiguration(researcherRealm: String, participantRealm: String, participantRole: String) {
         let configuration = KeycloakConfiguration(
             researcherRealm: researcherRealm,
             researcherIssuer: TestApp.researcherIssuer,
@@ -195,42 +197,36 @@ struct RealmSeparationTests {
             url: "https://identity.example.test",
             clientId: "trove-server",
             clientSecret: "synthetic-secret",
-            researcherRole: researcherRole,
             participantRole: participantRole
         )
         #expect(throws: (any Error).self) { try configuration.tokenPolicy }
         var distinct = configuration
         (distinct.researcherRealm, distinct.participantRealm) = ("trove-researchers", "trove")
-        (distinct.researcherRole, distinct.participantRole) = (TestApp.researcherRole, TestApp.participantRole)
+        distinct.participantRole = TestApp.participantRole
         #expect(throws: Never.self) { try distinct.tokenPolicy }
     }
 
     @Test
-    func queuedWorkHonorsTheRolesOfTheResearcherRealmLikeItsTokens() async throws {
+    func queuedWorkActsOnlyForEnabledResearcherRealmAccounts() async throws {
         let identity = StudyExportWorkerLoop.Identity(
-            researcherRole: TestApp.researcherRole,
             participantRole: TestApp.participantRole,
             clientPolicy: .production,
             auditConfiguration: try .init(applicationRevision: nil)
         )
         let authority = GrantorAuthorityProvider { actor in
-            .init(
-                issuer: actor.issuer,
-                subject: actor.subject,
-                enabled: true,
-                roles: [TestApp.researcherRole, TestApp.participantRole],
-                groups: ["/Test Group/admin"]
-            )
+            .init(issuer: actor.issuer, subject: actor.subject, enabled: actor.subject != "disabled")
         }
         let context = try await identity.resolve(
             requester: .init(issuer: TestApp.researcherIssuer, subject: "requester"), clientID: "trove-web", using: authority
         )
-        #expect(context.roles == [TestApp.researcherRole])
-        await #expect {
-            try await identity.resolve(
-                requester: .init(issuer: TestApp.participantIssuer, subject: "requester"), clientID: "trove-app", using: authority
-            )
-        } throws: { ($0 as? ServerError)?.status == .forbidden }
+        #expect(context.realm == .researcher && context.roles.isEmpty)
+        for (issuer, subject, client) in [
+            (TestApp.participantIssuer, "requester", "trove-app"), (TestApp.researcherIssuer, "disabled", "trove-web")
+        ] {
+            await #expect {
+                try await identity.resolve(requester: .init(issuer: issuer, subject: subject), clientID: client, using: authority)
+            } throws: { ($0 as? ServerError)?.status == .forbidden }
+        }
     }
 
     @Test
@@ -245,7 +241,7 @@ struct RealmSeparationTests {
         )
         #expect(context.clientAccess == .delegatedDraft)
         #expect(context.delegationID == delegation)
-        #expect(context.roles.contains(TestApp.researcherRole))
+        #expect(context.roles.contains(Self.realmRole))
     }
 
     @Test
@@ -254,7 +250,7 @@ struct RealmSeparationTests {
         let researcher = try await context(
             issuer: TestApp.researcherIssuer, client: "trove-dev-cli", signer: .researcherRealm, policy: development
         )
-        #expect(researcher.roles.contains(TestApp.researcherRole))
+        #expect(researcher.roles.contains(Self.realmRole))
         let participant = try await context(
             issuer: TestApp.participantIssuer, client: "trove-dev-cli", signer: .participantRealm, policy: development
         )

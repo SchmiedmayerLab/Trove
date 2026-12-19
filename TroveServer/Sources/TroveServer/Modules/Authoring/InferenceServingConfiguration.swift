@@ -247,11 +247,10 @@ extension InferenceServingConfiguration {
         let configuration = try load(environment: environment)
         let role = environment["INFERENCE_PLATFORM_ADMIN_ROLE"]
         if let role {
-            guard let researcherRole = environment["KEYCLOAK_RESEARCHER_ROLE"],
-                  let participantRole = environment["KEYCLOAK_PARTICIPANT_ROLE"],
+            guard let participantRole = environment["KEYCLOAK_PARTICIPANT_ROLE"],
                   !role.isEmpty, role.utf8.count <= 255, role == role.trimmingCharacters(in: .whitespacesAndNewlines),
                   !role.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-                  role != researcherRole, role != participantRole else { throw Failure.invalidConfiguration }
+                  role != participantRole else { throw Failure.invalidConfiguration }
         }
         guard configuration != nil || role != nil else {
             return nil

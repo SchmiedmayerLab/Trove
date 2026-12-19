@@ -12,22 +12,11 @@ import JWTKit
 import Vapor
 
 
-struct KeycloakGroup: Decodable, Sendable {
-    let id: UUID
-    let name: String
-}
-
 enum KeycloakError: Error, CustomStringConvertible {
-    case failedToAuthenticate(statusCode: Int)
-    case failedToFetchGroups(statusCode: Int)
     case failedToFetchAuthority(statusCode: Int)
 
     var description: String {
         switch self {
-        case let .failedToAuthenticate(statusCode):
-            "Failed to authenticate with Keycloak (HTTP \(statusCode))"
-        case let .failedToFetchGroups(statusCode):
-            "Failed to fetch groups from Keycloak (HTTP \(statusCode))"
         case let .failedToFetchAuthority(statusCode):
             "Failed to verify current Keycloak authority (HTTP \(statusCode))"
         }
@@ -43,17 +32,18 @@ struct KeycloakClient: Sendable {
         let access_token: String // swiftlint:disable:this identifier_name
     }
 
-    let client: any Client
     let config: KeycloakConfiguration
     private let jwksBody: @Sendable (KeycloakRealm) async throws -> ByteBuffer
     private let authorityDocument: @Sendable (String, String?, Data?) async throws -> Data
 
+    /// Whether the account exists and is enabled.
     var authorityProvider: GrantorAuthorityProvider {
-        makeAuthorityProvider(includeGroups: true)
+        makeAuthorityProvider(includeRoles: false)
     }
 
+    /// The account and its realm roles, for platform administration.
     var platformAuthorityProvider: GrantorAuthorityProvider {
-        makeAuthorityProvider(includeGroups: false)
+        makeAuthorityProvider(includeRoles: true)
     }
 
     init(application: Application, config: KeycloakConfiguration) throws {
@@ -62,7 +52,6 @@ struct KeycloakClient: Sendable {
         try transport.validateEndpoint(config.researcherIssuer)
         try transport.validateEndpoint(config.participantIssuer)
         let httpClient = application.http.client.shared
-        self.client = application.client
         self.config = config
         self.jwksBody = { realm in
             let response = try await httpClient.execute(.init(url: config.jwksURL(of: realm)), timeout: .seconds(5))
@@ -95,27 +84,13 @@ struct KeycloakClient: Sendable {
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
     }
 
-    func fetchGroups() async throws -> [KeycloakGroup] {
-        let token = try await fetchAccessToken()
-
-        let response = try await client.get(URI(string: "\(config.url)/admin/realms/\(config.researcherRealm)/groups?populateHierarchy=false&subGroupsCount=false")) { req in
-            req.headers.bearerAuthorization = .init(token: token)
-        }
-
-        guard response.status == .ok else {
-            throw KeycloakError.failedToFetchGroups(statusCode: Int(response.status.code))
-        }
-
-        return try response.content.decode([KeycloakGroup].self)
-    }
-
     func fetchJWKS(of realm: KeycloakRealm) async throws -> JWKS {
         let body = try await jwksBody(realm)
         return try JSONDecoder().decode(JWKS.self, from: Data(body.readableBytesView))
     }
 
-    /// Read-through authority for this operation, never claims cached from token issuance.
-    func fetchAuthority(for actor: AuditActor, includeGroups: Bool = true) async throws -> GrantorAuthority {
+    /// Read-through account state for this operation, never claims cached from token issuance.
+    func fetchAuthority(for actor: AuditActor, includeRoles: Bool = false) async throws -> GrantorAuthority {
         struct User: Decodable {
             let id: String
             let enabled: Bool
@@ -135,31 +110,15 @@ struct KeycloakClient: Sendable {
             user = try JSONDecoder().decode(User.self, from: await authorityDocument(base, token, nil))
         } catch KeycloakError.failedToFetchAuthority(statusCode: 404) {
             // Only a 404 from the direct user lookup establishes that this subject is missing.
-            return .init(issuer: actor.issuer, subject: actor.subject, enabled: false, roles: [], groups: [])
+            return .init(issuer: actor.issuer, subject: actor.subject, enabled: false)
         }
         guard user.id.utf8.elementsEqual(actor.subject.utf8) else { throw ServerError.forbidden }
-        guard user.enabled else {
-            return .init(issuer: config.researcherIssuer, subject: user.id, enabled: false, roles: [], groups: [])
+        guard user.enabled, includeRoles else {
+            return .init(issuer: config.researcherIssuer, subject: user.id, enabled: user.enabled)
         }
         let roles = try JSONDecoder().decode([Role].self, from: await authorityDocument("\(base)/role-mappings/realm/composite", token, nil))
             .map(\.name)
-        guard includeGroups else {
-            return .init(issuer: config.researcherIssuer, subject: user.id, enabled: true, roles: roles, groups: [])
-        }
-        var groups: [GrantorAuthority.GroupMembership] = []
-        // An explicit bound prevents a malformed upstream from extending authorization indefinitely.
-        // Exceeding it fails closed rather than using a truncated set of memberships.
-        for page in 0..<10 {
-            try Task.checkCancellation()
-            let url = "\(base)/groups?first=\(page * 100)&max=100&briefRepresentation=true"
-            let memberships = try JSONDecoder().decode([GrantorAuthority.GroupMembership].self, from: await authorityDocument(url, token, nil))
-            guard memberships.count <= 100 else { throw ServerError.forbidden }
-            groups.append(contentsOf: memberships)
-            if memberships.count < 100 {
-                return .init(issuer: config.researcherIssuer, subject: user.id, enabled: true, roles: roles, groupMemberships: groups)
-            }
-        }
-        throw ServerError(status: .serviceUnavailable, title: "Authorization Unavailable", detail: "Group membership response exceeded its limit")
+        return .init(issuer: config.researcherIssuer, subject: user.id, enabled: true, roles: roles)
     }
 
     /// The identity of the enabled researcher realm account with exactly this user name.
@@ -182,15 +141,15 @@ struct KeycloakClient: Sendable {
         return .init(issuer: config.researcherIssuer, subject: user.id)
     }
 
-    private func makeAuthorityProvider(includeGroups: Bool) -> GrantorAuthorityProvider {
+    private func makeAuthorityProvider(includeRoles: Bool) -> GrantorAuthorityProvider {
         .init { actor in
             do {
-                return try await fetchAuthority(for: actor, includeGroups: includeGroups)
+                return try await fetchAuthority(for: actor, includeRoles: includeRoles)
             } catch AuthorityFailure.invalidLocalIdentity {
                 throw ServerError.forbidden
             } catch is CancellationError {
                 throw CancellationError()
-            } catch let denial as ServerError where !includeGroups && denial.status == .forbidden {
+            } catch let denial as ServerError where denial.status == .forbidden {
                 throw ServerError.forbidden
             } catch {
                 // No response body, identity details or credentials escape this boundary.
@@ -241,23 +200,5 @@ struct KeycloakClient: Sendable {
             "\(config.url)/realms/\(Self.encodeSegment(config.researcherRealm))/protocol/openid-connect/token", nil, Data(form.utf8)
         )
         return try JSONDecoder().decode(TokenResponse.self, from: tokenBody).access_token
-    }
-
-    private func fetchAccessToken() async throws -> String {
-        let response = try await client.post(URI(string: "\(config.url)/realms/\(config.researcherRealm)/protocol/openid-connect/token")) { req in
-            req.headers.contentType = .urlEncodedForm
-            try req.content.encode([
-                "grant_type": "client_credentials",
-                "client_id": config.clientId,
-                "client_secret": config.clientSecret
-            ], as: .urlEncodedForm)
-        }
-
-        guard response.status == .ok else {
-            throw KeycloakError.failedToAuthenticate(statusCode: Int(response.status.code))
-        }
-
-        let tokenResponse = try response.content.decode(TokenResponse.self)
-        return tokenResponse.access_token
     }
 }

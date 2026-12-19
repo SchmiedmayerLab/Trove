@@ -29,7 +29,6 @@ extension InferenceConnectionLiveRoleTests {
         typealias Checks = InferenceConnectionCheckDispatchTests
 
         let group = UUID()
-        let granted = Mutex(true)
         let store = Checks.Store()
         let assignedReads = Mutex(0)
         let sends = Mutex(0)
@@ -46,6 +45,7 @@ extension InferenceConnectionLiveRoleTests {
 
         func runtime(on app: Application) async throws -> InferenceConnectionHTTPRuntime {
             try await GroupFixtures.createGroup(on: app.db, id: group, name: "Inference")
+            try await InferenceConnectionServiceTests.grantActors(on: app.db)
             let vault = try Checks.checkVault(shared: shared, beforeRead: {}, startRead: { self.assignedReads.withLock { $0 += 1 } })
             let original = try await Checks.service(
                 database: app.db,
@@ -72,13 +72,11 @@ extension InferenceConnectionLiveRoleTests {
                 }
             }
             let authorization = AuthorizationService(grantorAuthority: .init { actor in
-                let membership = GrantorAuthority.GroupMembership(path: "/Inference/admin", parentID: self.group)
-                return .init(
+                .init(
                     issuer: actor.issuer,
                     subject: actor.subject,
                     enabled: true,
-                    roles: [TestApp.researcherRole],
-                    groupMemberships: self.granted.withLock { $0 } ? [membership] : []
+                    roles: []
                 )
             })
             let key = try CredentialEncryption(currentKeyID: "fixture", keys: ["fixture": SymmetricKey(size: .bits256)])
@@ -125,7 +123,8 @@ extension InferenceConnectionLiveRoleTests {
                         """)
                     let waiter = try #require(try await selectWaiter.first())
                     try #require(try waiter.decode(column: "query", as: String.self).contains(wait.blockedQuery))
-                    fixture.granted.withLock { $0 = false }
+                    // The removal commits with the held transaction, before the request reads the membership.
+                    try await TeamFixtures.removeMembership(from: fixture.group, on: held)
                 } catch {
                     pending.cancel()
                     throw error
@@ -134,7 +133,7 @@ extension InferenceConnectionLiveRoleTests {
             }
             #expect(try await pending.value == .forbidden)
             if wait == .ineligibleSettings || wait == .revokedAssignment {
-                fixture.granted.withLock { $0 = true }
+                try await TeamFixtures.grant(["/Inference/admin"], on: app.db)
                 try await request.expectStatus(.serviceUnavailable, on: app, token: token)
             }
             #expect(try await sql.raw("SELECT id FROM audit_events").all().count == auditCount)

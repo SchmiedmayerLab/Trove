@@ -57,8 +57,7 @@ extension AuthIntegrationTests {
                 issuer: actor.issuer,
                 subject: actor.subject,
                 enabled: true,
-                roles: [TestApp.researcherRole],
-                groups: ["/Test Group/admin", "/Test Group/data-reader", "/Test Group/principal-investigator"]
+                roles: []
             )
         }
     }

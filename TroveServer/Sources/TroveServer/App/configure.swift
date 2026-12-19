@@ -176,10 +176,9 @@ public func configure(_ app: Application) async throws {
     try await AccountAttributeRetentionLifecycle.configure(for: app)
     configureDevelopmentCORS(for: app)
     try await configureObjectStorage(for: app, ephemeral: usesEphemeralServices, keycloak: keycloak, sourceKeyring: sourceKeyring)
-
-    logger.info("Fetching groups from Keycloak")
-    let groups = try await keycloak.fetchGroups()
-    try await app.grove[GroupService.self].syncGroups(from: groups)
+    if usesEphemeralServices {
+        try await seedUITestTeam(app, keycloak: keycloak, audit: auditConfiguration)
+    }
 
     // Each realm signs with its own keys; a key of one realm never verifies a token of the other.
     let researcherKeys = try await KeycloakSigningKeys(initialJWKS: keycloak.fetchJWKS(of: .researcher)) {
@@ -311,7 +310,6 @@ private func configureStudyExportWorker(
     let loop = StudyExportWorkerLoop(
         studies: app.grove[StudyService.self],
         identity: .init(
-            researcherRole: keycloak.researcherRole,
             participantRole: keycloak.participantRole,
             clientPolicy: keycloak.clientPolicy,
             auditConfiguration: auditConfiguration
@@ -339,8 +337,8 @@ private func configureAuthenticatedRoutes(
         researcherKeys: signingKeys.researcher,
         participantKeys: signingKeys.participant,
         tokenPolicy: tokenPolicy,
-        researcherRole: keycloak.config.researcherRole,
         participantRole: keycloak.config.participantRole,
+        isTeamMember: { [database = app.db(.psql)] actor in try await TeamAuthority.isMember(actor, on: database) },
         logger: app.logger,
         auditConfiguration: audit,
         clientPolicy: keycloak.config.clientPolicy
@@ -350,7 +348,6 @@ private func configureAuthenticatedRoutes(
         middlewares: [ErrorMiddleware(logger: app.logger), auth],
         browserDownloads: .init(
             identity: .init(
-                researcherRole: keycloak.config.researcherRole,
                 participantRole: keycloak.config.participantRole,
                 clientPolicy: keycloak.config.clientPolicy,
                 auditConfiguration: audit
@@ -417,6 +414,19 @@ struct ObjectStorageLifecycle: Vapor.LifecycleHandler {
     }
 }
 
+
+/// The ephemeral UI-test database starts empty in this process, so the server gives the account named by
+/// `TROVE_UI_TEST_TEAM_ADMIN` the administrator role of the team `TROVE_UI_TEST_TEAM` itself. Like the seed command, it
+/// runs only in the development environment.
+private func seedUITestTeam(_ app: Application, keycloak: KeycloakClient, audit: AuditConfiguration) async throws {
+    guard Environment.appEnvironment == .development,
+          let team = Environment.get("TROVE_UI_TEST_TEAM"), let account = Environment.get("TROVE_UI_TEST_TEAM_ADMIN") else {
+        return
+    }
+    let member = try await keycloak.researcherAccount(named: account)
+    _ = try await TeamMembershipSeed(database: app.db, auditContext: .developmentSeed(configuration: audit))
+        .seed(team: team, member: member, role: .admin)
+}
 
 private func configuredSourceIdentityKeyring(_ app: Application, ephemeral: Bool) throws -> SourceIdentityKeyring? {
     guard app.environment.isServing else {

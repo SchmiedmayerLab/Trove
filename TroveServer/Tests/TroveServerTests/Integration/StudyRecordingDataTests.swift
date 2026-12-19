@@ -92,13 +92,13 @@ extension StudyRecordingDataTests {
     }
 
     private static func page(_ studyID: UUID, app: Application) async throws -> Components.Schemas.StudyDataPage {
+        try await TeamFixtures.grant(["/Test Group/researcher", "/Test Group/data-reader"], on: app.db)
         let reader = AuthContext(
             issuer: TestApp.researcherIssuer,
             subject: "researcher-test-user",
             email: "test@example.com",
-            roles: [TestApp.researcherRole],
-            groups: ["/Test Group/researcher", "/Test Group/data-reader"],
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole
         )
         return try await AuthContext.$current.withValue(reader) {

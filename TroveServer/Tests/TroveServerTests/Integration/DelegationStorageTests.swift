@@ -21,7 +21,7 @@ struct DelegationStorageTests {
             let group = try await GroupFixtures.createGroup(on: app.db)
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
             let studyID = try study.requireId()
-            let owner = context(subject: "owner", admin: true)
+            let owner = try await context(subject: "owner", admin: true, on: app.db)
             let service = app.grove[DelegationService.self]
             let grant = try await AuthContext.$current.withValue(owner) { try await create(service: service, studyID: studyID) }
             // This database belongs solely to this test. Break the mandatory sink, not its checks.
@@ -53,8 +53,8 @@ struct DelegationStorageTests {
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
             let studyID = try study.requireId()
             let service = app.grove[DelegationService.self]
-            let owner = context(subject: "owner", admin: false)
-            let other = context(subject: "other", admin: false)
+            let owner = try await context(subject: "owner", admin: false, on: app.db)
+            let other = try await context(subject: "other", admin: false, on: app.db)
             let first = try await AuthContext.$current.withValue(owner) { try await create(service: service, studyID: studyID) }
             let second = try await AuthContext.$current.withValue(owner) { try await create(service: service, studyID: studyID) }
             let hidden = try await AuthContext.$current.withValue(other) { try await create(service: service, studyID: studyID) }
@@ -70,7 +70,7 @@ struct DelegationStorageTests {
             await #expect(throws: ServerError.self) {
                 try await AuthContext.$current.withValue(owner) { try await service.list(studyID: studyID, before: hidden.id) }
             }
-            let all = try await AuthContext.$current.withValue(context(subject: "administrator", admin: true)) {
+            let all = try await AuthContext.$current.withValue(try await context(subject: "administrator", admin: true, on: app.db)) {
                 try await service.list(studyID: studyID)
             }
             #expect(Set(all.grants.map(\.id)) == [first.id, second.id, hidden.id])
@@ -86,14 +86,13 @@ struct DelegationStorageTests {
                     issuer: actor.issuer,
                     subject: actor.subject,
                     enabled: true,
-                    roles: [TestApp.researcherRole],
-                    groups: ["/Test Group/admin"]
+                    roles: []
                 )
             })
             let group = try await GroupFixtures.createGroup(on: app.db)
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
             let studyID = try study.requireId()
-            let owner = context(subject: "owner", admin: true)
+            let owner = try await context(subject: "owner", admin: true, on: app.db)
             let service = app.grove[DelegationService.self]
             let grant = try await AuthContext.$current.withValue(owner) { try await create(service: service, studyID: studyID) }
             async let applied = applyDelegatedChange(app: app, grant: grant, revision: study.draftRevision)
@@ -126,9 +125,8 @@ struct DelegationStorageTests {
             issuer: TestApp.researcherIssuer,
             subject: grant.grantor.subject,
             email: "researcher@example.test",
-            roles: [TestApp.researcherRole],
-            groups: ["/Test Group/admin"],
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole,
             executingClientID: "trove-draft-editor",
             clientAccess: .delegatedDraft,
@@ -157,14 +155,15 @@ struct DelegationStorageTests {
         )
     }
 
-    private func context(subject: String, admin: Bool) -> AuthContext {
-        .init(
+    /// A researcher of the test team, stored with the given role.
+    private func context(subject: String, admin: Bool, on database: any Database) async throws -> AuthContext {
+        try await TeamFixtures.grant([admin ? "/Test Group/admin" : "/Test Group/researcher"], on: database, to: subject)
+        return .init(
             issuer: TestApp.researcherIssuer,
             subject: subject,
             email: "researcher@example.test",
-            roles: [TestApp.researcherRole],
-            groups: [admin ? "/Test Group/admin" : "/Test Group/researcher"],
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole,
             executingClientID: "trove-cli"
         )

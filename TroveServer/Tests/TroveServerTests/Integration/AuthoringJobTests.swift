@@ -34,11 +34,17 @@ struct AuthoringJobTests {
     }
 
     static let liveAuthority = GrantorAuthorityProvider { actor in
-        .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: ["/Test Group/admin"])
+        .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [])
     }
+
+    /// The researchers of these tests administer the study's team.
+    static let researchers = ["owner", "grantor", "another", "other", TeamFixtures.researcherSubject]
 
     static func study(in app: Application) async throws -> Study {
         let group = try await GroupFixtures.createGroup(on: app.db)
+        for subject in researchers {
+            try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: subject)
+        }
         return try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
     }
 
@@ -47,9 +53,8 @@ struct AuthoringJobTests {
             issuer: TestApp.researcherIssuer,
             subject: subject,
             email: "researcher@example.test",
-            roles: [TestApp.researcherRole],
-            groups: ["/Test Group/admin"],
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole,
             executingClientID: "trove-cli",
             clientAccess: .interactive
@@ -71,9 +76,8 @@ struct AuthoringJobTests {
             issuer: owner.issuer,
             subject: owner.subject,
             email: "",
-            roles: [TestApp.researcherRole],
-            groups: [],
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole,
             executingClientID: "trove-draft-editor",
             clientAccess: .delegatedDraft,
@@ -176,7 +180,7 @@ struct AuthoringJobTests {
             return .synthetic([.init(location: "line:1", text: "Synthetic result")])
         }
         let authority = GrantorAuthorityProvider { actor in
-            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: ["/Test Group/admin"])
+            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [])
         }
         try await TestApp.withApp(grantorAuthority: authority, authoringExtractor: extractor) { app, _ in
             let study = try await Self.study(in: app)

@@ -19,17 +19,16 @@ public struct KeycloakConfiguration: Sendable {
     public var url: String
     public var clientId: String
     public var clientSecret: String
-    public var researcherRole: String
     public var participantRole: String
     var clientPolicy: KeycloakClientPolicy
 
-    /// Refuses a configuration in which the two realms or their roles cannot be told apart, or in which an
-    /// issuer does not name its realm.
+    /// Refuses a configuration in which the two realms cannot be told apart, or in which an issuer does not name
+    /// its realm.
     var tokenPolicy: KeycloakTokenPolicy {
         get throws {
-            guard !researcherRealm.isEmpty, !participantRealm.isEmpty, !researcherRole.isEmpty, !participantRole.isEmpty,
+            guard !researcherRealm.isEmpty, !participantRealm.isEmpty, !participantRole.isEmpty,
                   // String comparison treats canonically equivalent names as equal, like the role checks that read them.
-                  researcherRealm != participantRealm, researcherRole != participantRole,
+                  researcherRealm != participantRealm,
                   Self.issuer(researcherIssuer, names: researcherRealm), Self.issuer(participantIssuer, names: participantRealm) else {
                 throw ServerError.internalServerError("Invalid token verification configuration")
             }
@@ -46,7 +45,6 @@ public struct KeycloakConfiguration: Sendable {
         self.url = Environment.Keycloak.url
         self.clientId = Environment.Keycloak.clientId
         self.clientSecret = Environment.Keycloak.clientSecret
-        self.researcherRole = Environment.Keycloak.researcherRole
         self.participantRole = Environment.Keycloak.participantRole
         self.clientPolicy = .configured(
             dashboardClientID: Environment.get("VITE_KEYCLOAK_CLIENT_ID") ?? KeycloakClientPolicy.defaultDashboardClientID,
@@ -64,7 +62,6 @@ public struct KeycloakConfiguration: Sendable {
         url: String,
         clientId: String,
         clientSecret: String,
-        researcherRole: String,
         participantRole: String,
         clientPolicy: KeycloakClientPolicy = .production
     ) {
@@ -76,7 +73,6 @@ public struct KeycloakConfiguration: Sendable {
         self.url = url
         self.clientId = clientId
         self.clientSecret = clientSecret
-        self.researcherRole = researcherRole
         self.participantRole = participantRole
         self.clientPolicy = clientPolicy
     }

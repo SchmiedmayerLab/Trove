@@ -146,9 +146,10 @@ extension StudyService {
         guard !database.inTransaction else { throw AuditError.disclosureInsideTransaction }
         let access = try await prepareHostedDraftAccess(.admission)
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let study = try await self.repository.lockStudy(id: target.studyID, on: transaction)
             let actor = try await self.authorizationService.delegation.recheck(
-                access, stage: .admission, study: study, on: transaction, requireStableTeamIdentity: true
+                access, stage: .admission, study: study, on: transaction
             )
             let owner = try Self.authoringOwner(actor)
             try await Self.lockHostedAuthoringJob(target, owner: owner, on: transaction)
@@ -176,12 +177,13 @@ extension StudyService {
             throw ServerError.forbidden
         }
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let study = try await self.repository.lockStudy(id: target.studyID, on: transaction)
             let authorize: @Sendable (any Database, Bool) async throws -> AuditEvent.Context = { transaction, refresh in
                 try Task.checkCancellation()
                 let current = refresh ? try await self.refreshHostedDraftAccess(access, stage: .admission) : access
                 let actor = try await self.authorizationService.delegation.recheck(
-                    current, stage: .admission, study: study, on: transaction, requireStableTeamIdentity: true
+                    current, stage: .admission, study: study, on: transaction
                 )
                 guard try Self.authoringOwner(actor) == binding.ownerKey else { throw ServerError.forbidden }
                 return actor
@@ -192,9 +194,8 @@ extension StudyService {
             guard input.measurement.binding == binding, input.measurement.format == measurement.format else {
                 throw ServerError.conflict("Hosted authoring inputs changed")
             }
-            let groupID = study.$group.id
             let credential = try await connections.approvedCredential(
-                groupID: groupID, connectionID: connectionID, on: transaction, authorize: authorize
+                groupID: study.$group.id, connectionID: connectionID, on: transaction, authorize: authorize
             )
             let route = try connections.hostedAuthoringRoute(for: credential)
             try Task.checkCancellation()
@@ -205,7 +206,7 @@ extension StudyService {
             ) { try await authorize(transaction, true) }
             // Reservation and audit can wait. Recheck timed authority and the exact approved version before commit.
             let current = try await connections.approvedCredential(
-                groupID: groupID, connectionID: connectionID, on: transaction, authorize: authorize
+                groupID: study.$group.id, connectionID: connectionID, on: transaction, authorize: authorize
             )
             guard Self.sameHostedCredential(credential, current), binding.workUntil > Date() else {
                 throw ServerError.conflict("Hosted authoring authority expired or changed")

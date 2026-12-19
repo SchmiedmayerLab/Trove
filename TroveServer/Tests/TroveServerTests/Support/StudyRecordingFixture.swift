@@ -52,7 +52,7 @@ struct StudyRecordingFixture: Sendable {
         let keys = JWTKeyCollection()
         await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256, kid: "test-key")
         return try await TestApp.signToken(
-            keys: keys, subject: "researcher-test-user", roles: [TestApp.researcherRole], groups: groups, expiration: expiration
+            keys: keys, subject: "researcher-test-user", roles: [], groups: groups, expiration: expiration
         )
     }
 

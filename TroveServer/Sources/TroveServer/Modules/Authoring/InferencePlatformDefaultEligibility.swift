@@ -112,6 +112,7 @@ extension InferenceConnectionService {
         _ request: PlatformDefaultEligibilityRequest, access: PlatformInferenceAccess
     ) async throws -> InferencePlatformDefaultEligibility {
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
             let groupLock: SQLQueryString = sql.dialect.name == "postgresql" ? " FOR KEY SHARE" : ""
             let team = try await sql.raw("SELECT id FROM groups WHERE id = \(bind: request.groupID)\(groupLock)").first()

@@ -17,7 +17,8 @@ import VaporTesting
 
 
 struct StudyAuditTests {
-    private static let reader = TestApp.Token.researcher(groups: ["/Test Group/admin", "/Test Group/audit-reader"])
+    // A researcher of the team with the audit-reader grant; no administrator role is needed.
+    private static let reader = TestApp.Token.researcher(groups: ["/Test Group/researcher", "/Test Group/audit-reader"])
 
     private static func fixture(on app: Application) async throws -> (study: UUID, group: UUID) {
         let group = try await GroupFixtures.createGroup(on: app.db)
@@ -48,14 +49,12 @@ struct StudyAuditTests {
 
     @Test(arguments: [
         TestApp.Token.none, .participant(subject: "participant"),
-        .researcher(), .researcher(groups: ["/Test Group/researcher", "/Test Group/audit-reader"]),
+        .researcher(), .researcher(groups: ["/Test Group/admin", "/Test Group/data-reader"]),
         .researcher(groups: ["/Test Group/admin", "/Other Group/audit-reader"]),
         .researcher(groups: ["/Other Group/admin", "/Other Group/audit-reader"]),
-        .researcher(groups: ["/Test Group/audit-reader"]),
-        .researcher(groups: ["//Test Group/admin", "/Test Group/audit-reader"]),
-        .researcher(groups: ["/Test Group/admin", "//Test Group/audit-reader"])
+        .researcher(groups: ["/Test Group/audit-reader"])
     ])
-    func readerCapabilityAndAdministrationAreBothRequired(token: TestApp.Token) async throws {
+    func theAuditReaderGrantOfAMemberIsRequired(token: TestApp.Token) async throws {
         try await TestApp.withApp(token: token) { app, bearer in
             let fixture = try await Self.fixture(on: app)
             try await Self.append(study: fixture.study, group: fixture.group, on: app.db)

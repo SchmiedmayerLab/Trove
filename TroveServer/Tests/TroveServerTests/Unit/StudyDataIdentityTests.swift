@@ -26,36 +26,4 @@ struct StudyDataIdentityTests {
         #expect(original.protocolURL == revised.protocolURL && original.protocolVersion != revised.protocolVersion)
         #expect(throws: ServerError.self) { try StudyDataIdentifiers(studyID: study).enrollment(id: enrollment, revision: 0) }
     }
-
-    @Test(arguments: [
-        ["/Study/researcher", "/Study/data-reader"],
-        ["/Study/data-reader", "/Study/researcher"],
-        ["/Study/data-reader", "/Study/admin", "/Study/audit-reader"]
-    ])
-    func clinicalCapabilityIsExplicitAndOrderIndependent(groups: [String]) throws {
-        let context = AuthContext(
-            issuer: TestApp.researcherIssuer,
-            subject: "reader",
-            email: "reader@example.com",
-            roles: [TestApp.researcherRole],
-            groups: groups,
-            researcherRole: TestApp.researcherRole,
-            participantRole: TestApp.participantRole
-        )
-        #expect(context.dataReaderGroups == ["Study"])
-        try AuthContext.$current.withValue(context) { try AuthContext.checkHasDataAccess(groupName: "Study") }
-        let automation = AuthContext(
-            issuer: TestApp.researcherIssuer,
-            subject: "reader",
-            email: "reader@example.com",
-            roles: [TestApp.researcherRole],
-            groups: groups,
-            researcherRole: TestApp.researcherRole,
-            participantRole: TestApp.participantRole,
-            clientAccess: .delegatedDraft
-        )
-        AuthContext.$current.withValue(automation) {
-            #expect(throws: ServerError.self) { try AuthContext.checkHasDataAccess(groupName: "Study") }
-        }
-    }
 }

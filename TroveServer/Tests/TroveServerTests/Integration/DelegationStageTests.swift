@@ -18,7 +18,7 @@ import VaporTesting
 /// Admission, execution, apply and disclosure share one authority check.
 struct DelegationStageTests {
     enum Denial: String, CaseIterable, Sendable {
-        case revoked, expired, disabled, removedRole, removedGroup, unavailable
+        case revoked, expired, disabled, removedMembership, unavailable
     }
 
     private static func authority(denial: Denial? = nil) -> GrantorAuthorityProvider {
@@ -29,9 +29,7 @@ struct DelegationStageTests {
             return .init(
                 issuer: actor.issuer,
                 subject: actor.subject,
-                enabled: denial != .disabled,
-                roles: denial == .removedRole ? [] : [TestApp.researcherRole],
-                groups: denial == .removedGroup ? [] : ["/Test Group/admin"]
+                enabled: denial != .disabled
             )
         }
     }
@@ -39,16 +37,14 @@ struct DelegationStageTests {
     private static func context(
         _ access: KeycloakClientPolicy.Access,
         delegationID: UUID? = nil,
-        groups: [String] = ["/Test Group/admin"],
         tokenExpiresAt: Date? = nil
     ) -> AuthContext {
         .init(
             issuer: TestApp.researcherIssuer,
             subject: "grantor",
             email: "grantor@example.test",
-            roles: [TestApp.researcherRole],
-            groups: groups,
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole,
             executingClientID: access == .interactive ? "trove-cli" : "trove-draft-editor",
             clientAccess: access,
@@ -200,7 +196,7 @@ struct DelegationStageTests {
         }
     }
 
-    @Test(arguments: [Denial.disabled, .removedRole, .removedGroup, .unavailable])
+    @Test(arguments: [Denial.disabled, .removedMembership, .unavailable])
     func queuedInteractiveWorkRequiresCurrentAuthority(denial: Denial) async throws {
         try await Self.withStudy(denial: denial) { app, _, study, _ in
             let authority = app.grove[AuthorizationService.self].delegation
@@ -225,9 +221,8 @@ struct DelegationStageTests {
             issuer: TestApp.researcherIssuer,
             subject: "grantor",
             email: "",
-            roles: [TestApp.researcherRole],
-            groups: [],
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole
         )
         #expect(throws: ServerError.self) {
@@ -244,13 +239,9 @@ struct DelegationStageTests {
             let groupID = study.$group.id
             let component = try await ComponentFixtures.createQuestionnaireComponent(on: app.db, studyId: studyID)
             let componentID = try component.requireId()
-            let token = try await TestApp.signToken(
-                keys: keys,
-                subject: "grantor",
-                roles: [TestApp.researcherRole, TestApp.participantRole],
-                groups: ["/Test Group/admin", "/Test Group/data-reader", "/Test Group/audit-reader"],
-                clientID: "trove-draft-editor"
-            )
+            // The grantor reads data and audit records directly; a delegated token reaches neither.
+            try await TeamFixtures.grant(["/Test Group/admin", "/Test Group/data-reader", "/Test Group/audit-reader"], on: app.db, to: "grantor")
+            let token = try await TestApp.signToken(keys: keys, subject: "grantor", roles: [TestApp.participantRole], clientID: "trove-draft-editor")
             let outside: [(HTTPMethod, String)] = [
                 (.GET, "/groups"), (.GET, "/groups/\(groupID)"), (.GET, "/groups/\(groupID)/studies"),
                 (.GET, "/studies/\(studyID)/enrollments"), (.GET, "/studies/\(studyID)/delegations"),
@@ -302,6 +293,9 @@ extension DelegationStageTests {
             let group = try await GroupFixtures.createGroup(on: app.db)
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
             let studyID = try study.requireId()
+            if denial != .removedMembership {
+                try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "grantor")
+            }
             let expired = denial == .expired
             let grant = DelegationGrant(
                 id: UUID(),
@@ -309,16 +303,18 @@ extension DelegationStageTests {
                 grantor: .init(issuer: TestApp.researcherIssuer, subject: "grantor"),
                 clientID: "trove-draft-editor",
                 preset: .editStudyDraft,
-                createdAt: Date().addingTimeInterval(-120),
-                expiresAt: Date().addingTimeInterval(expired ? -60 : 600)
+                // Created after the grantor's membership began; an expired grant ends shortly after.
+                createdAt: Date(),
+                expiresAt: Date().addingTimeInterval(expired ? 0.05 : 600)
             )
             try await app.db.transaction { transaction in
                 _ = try await app.grove[StudyRepository.self].lockStudy(id: studyID, on: transaction)
                 try await DelegationRepository.create(grant, on: transaction)
                 if denial == .revoked {
-                    _ = try await DelegationRepository.revoke(grant, at: Date().addingTimeInterval(-30), on: transaction)
+                    _ = try await DelegationRepository.revoke(grant, at: Date(), on: transaction)
                 }
             }
+            try await Task.sleep(for: .milliseconds(expired ? 100 : 0))
             try await body(app, keys, study, grant)
             try await TestDatabase.shutdown(app)
         } catch {
@@ -411,13 +407,9 @@ extension DelegationStageTests {
         try await Self.withStudy { app, keys, study, grant in
             let studyID = try study.requireId()
             let groupID = study.$group.id
-            let token = try await TestApp.signToken(
-                keys: keys,
-                subject: "grantor",
-                roles: [TestApp.researcherRole, TestApp.participantRole],
-                groups: ["/Test Group/admin", "/Test Group/data-reader", "/Test Group/principal-investigator", "/Test Group/audit-reader"],
-                clientID: "trove-draft-editor"
-            )
+            let paths = ["/Test Group/admin", "/Test Group/data-reader", "/Test Group/principal-investigator", "/Test Group/audit-reader"]
+            try await TeamFixtures.grant(paths, on: app.db, to: "grantor")
+            let token = try await TestApp.signToken(keys: keys, subject: "grantor", roles: [TestApp.participantRole], clientID: "trove-draft-editor")
             let operations = Self.operations(studyID: studyID, groupID: groupID)
             let before = try await Self.auditCount(app)
             for operation in operations {

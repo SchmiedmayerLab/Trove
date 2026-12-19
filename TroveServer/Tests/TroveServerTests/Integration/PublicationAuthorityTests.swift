@@ -14,7 +14,7 @@ import VaporTesting
 
 struct PublicationAuthorityTests {
     enum Authority: CaseIterable, Sendable {
-        case allowed, disabled, roleRemoved, adminRemoved, wrongSubject, unavailable
+        case allowed, disabled, membershipRemoved, adminRemoved, wrongSubject, unavailable
     }
 
     @Test(arguments: Authority.allCases)
@@ -25,14 +25,18 @@ struct PublicationAuthorityTests {
                 .init(
                     issuer: actor.issuer,
                     subject: authority == .wrongSubject ? "other-researcher" : actor.subject,
-                    enabled: authority != .disabled,
-                    roles: authority == .roleRemoved ? [] : [TestApp.researcherRole],
-                    groups: [authority == .adminRemoved ? "/Test Group/researcher" : "/Test Group/admin"]
+                    enabled: authority != .disabled
                 )
             }
             _ = try await TestApp.configureTesting(app, grantorAuthority: provider)
             let group = try await GroupFixtures.createGroup(on: app.db)
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
+            // Publication needs the administrator role that Trove stores for the publishing researcher.
+            switch authority {
+            case .membershipRemoved: break
+            case .adminRemoved: try await TeamFixtures.grant(["/Test Group/researcher"], on: app.db, to: "publishing-researcher")
+            default: try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "publishing-researcher")
+            }
             if authority == .allowed {
                 try await authorizePublication(app: app, studyID: study.requireId())
             } else {
@@ -59,9 +63,8 @@ struct PublicationAuthorityTests {
             issuer: TestApp.researcherIssuer,
             subject: "publishing-researcher",
             email: "researcher@example.test",
-            roles: [TestApp.researcherRole],
-            groups: ["/Test Group/admin"],
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole,
             executingClientID: "trove-cli"
         )

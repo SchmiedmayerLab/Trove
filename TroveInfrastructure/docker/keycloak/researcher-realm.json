@@ -13,33 +13,6 @@
   "resetPasswordAllowed": false,
   "editUsernameAllowed": false,
   "bruteForceProtected": true,
-  "groups": [
-    {
-      "name": "Schmiedmayer Lab",
-      "subGroups": [
-        {
-          "name": "admin",
-          "subGroups": []
-        },
-        {
-          "name": "researcher",
-          "subGroups": []
-        },
-        {
-          "name": "audit-reader",
-          "subGroups": []
-        },
-        {
-          "name": "data-reader",
-          "subGroups": []
-        },
-        {
-          "name": "principal-investigator",
-          "subGroups": []
-        }
-      ]
-    }
-  ],
   "roles": {
     "realm": [
       {
@@ -47,11 +20,6 @@
         "description": "Composite role for default realm roles",
         "composite": true,
         "composites": { "client": { "account": ["view-profile", "manage-account"] } },
-        "clientRole": false
-      },
-      {
-        "name": "trove-researcher",
-        "description": "Researchers authorized to manage studies",
         "clientRole": false
       }
     ]
@@ -86,6 +54,55 @@
             "userinfo.token.claim": "true"
           }
         },
+        {
+          "name": "realm roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "multivalued": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "roles",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "subject",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "consentRequired": false,
+          "config": {
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "email",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "email",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "email",
+            "jsonType.label": "String",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "name": "trove-identity",
+      "description": "Subject, email address and realm roles in Trove tokens",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
         {
           "name": "realm roles",
           "protocol": "openid-connect",
@@ -175,7 +192,7 @@
       "defaultClientScopes": [
         "profile",
         "email",
-        "groups",
+        "trove-identity",
         "trove-api"
       ],
       "optionalClientScopes": []
@@ -200,7 +217,7 @@
       "defaultClientScopes": [
         "profile",
         "email",
-        "groups",
+        "trove-identity",
         "trove-api"
       ],
       "optionalClientScopes": []
@@ -253,7 +270,7 @@
         "acr",
         "profile",
         "email",
-        "groups",
+        "trove-identity",
         "trove-api"
       ],
       "optionalClientScopes": [
@@ -293,7 +310,7 @@
         "acr",
         "profile",
         "email",
-        "groups",
+        "trove-identity",
         "kc-admin-api"
       ],
       "optionalClientScopes": [
@@ -320,7 +337,7 @@
         "acr",
         "profile",
         "email",
-        "groups",
+        "trove-identity",
         "trove-api"
       ],
       "optionalClientScopes": [
@@ -365,7 +382,6 @@
       "serviceAccountClientId": "trove-server",
       "clientRoles": {
         "realm-management": [
-          "query-groups",
           "view-users"
         ]
       }
@@ -381,12 +397,6 @@
           "value": "password123",
           "temporary": false
         }
-      ],
-      "realmRoles": [
-        "trove-researcher"
-      ],
-      "groups": [
-        "/Schmiedmayer Lab/admin"
       ]
     },
     {
@@ -400,12 +410,6 @@
           "value": "password123",
           "temporary": false
         }
-      ],
-      "realmRoles": [
-        "trove-researcher"
-      ],
-      "groups": [
-        "/Schmiedmayer Lab/researcher"
       ]
     }
   ]

@@ -162,6 +162,7 @@ extension InferenceConnectionService {
             try await refreshPlatformCredentialAuthority(access)
         }
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             switch change {
             case let .register(id, label):
                 guard try credentialRoute(matching: reviewed).platformCredentialVault != nil else { throw Failure.policyChanged }

@@ -37,7 +37,7 @@ struct PublicationApprovalRaceTests {
             return (200, try QuestionnaireWorkerReply.body(for: bytes, purpose: purpose))
         })
         let authority = GrantorAuthorityProvider { actor in
-            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: ["/Test Group/admin"])
+            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [])
         }
         try await TestApp.withApp(validator: validator, grantorAuthority: authority) { app, token in
             let (study, component) = try await PublicationReadinessTests.bilingualStudy(app: app, token: token)
@@ -58,7 +58,7 @@ struct PublicationApprovalRaceTests {
     @Test(arguments: [String(repeating: "A", count: 64), "abc", String(repeating: "0", count: 64)])
     func malformedApprovalInputIsABadRequest(digest: String) async throws {
         let authority = GrantorAuthorityProvider { actor in
-            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: ["/Test Group/admin"])
+            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [])
         }
         try await TestApp.withApp(validator: QuestionnaireWorkerReply.validator(), grantorAuthority: authority) { app, token in
             let (study, component) = try await PublicationReadinessTests.bilingualStudy(app: app, token: token)

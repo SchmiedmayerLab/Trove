@@ -157,7 +157,7 @@ extension HostedAuthoringFlowTests {
             try await TestApp.withApp(
                 token: .researcher(groups: Self.memberships),
                 validator: QuestionnaireWorkerReply.validator(),
-                grantorAuthority: Self.authority(teamID: group),
+                grantorAuthority: Self.authority,
                 authoringExtractor: .init { _, _ in .synthetic(try AuthoringJobTests.passages()) },
                 inferenceConnections: { app in
                     try await assigned.runtime(Self.hostedRuntime(fixture.vault, app: app, route: route, policy: policy))

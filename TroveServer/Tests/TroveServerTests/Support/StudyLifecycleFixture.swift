@@ -71,8 +71,7 @@ enum StudyLifecycleFixture {
             subject: subject,
             email: "\(subject)@example.test",
             roles: [TestApp.participantRole],
-            groups: [],
-            researcherRole: TestApp.researcherRole,
+            realm: .participant,
             participantRole: TestApp.participantRole
         )
     }

@@ -78,11 +78,12 @@ extension InferenceConnectionService {
         let routeID = request.route.id
         let access = try await authorizedGroupAccess(.manageCredentials, groupID: groupID)
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
             try await IntegrationCredentialRepository.lockSQLiteCredentialWriter(on: sql)
             try await InferenceRouteRegistration.lock(routeID, on: transaction)
             let settings = try await InferencePlatformDefault.readIfPresent(on: sql, lockForEligibility: true)
-            // The locks may have waited while the token or live group membership changed.
+            // The locks may have waited while the token or the team membership changed.
             let actor = try await authorizeCurrentFirstUse(access, groupID: groupID, on: transaction)
             let route = try await validateFirstUseRoute(request, settings: settings, on: sql)
             let registration = ConnectionRegistration(groupID: groupID, routeID: routeID, label: label, defaultGrant: request.defaultGrant)

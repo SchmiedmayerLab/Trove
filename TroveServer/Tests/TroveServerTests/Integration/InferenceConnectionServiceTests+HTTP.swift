@@ -34,6 +34,7 @@ extension InferenceConnectionServiceTests {
         try await TestApp.withApp(
             token: .researcher(groups: ["/Inference/admin"]), grantorAuthority: authority, inferenceConnections: { app in
                 try await GroupFixtures.createGroup(on: app.db, id: group, name: "Inference")
+                try await InferenceConnectionServiceTests.grantActors(on: app.db)
                 let registered = try await Self.service(fixture, database: app.db, ownerGroupID: group)
                 let service = if pending {
                     try Self.configuredService(fixture, database: app.db, generation: 1, ownerGroupID: group, beforePrepare: {

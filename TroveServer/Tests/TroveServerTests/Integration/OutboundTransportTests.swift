@@ -95,12 +95,12 @@ struct OutboundTransportTests {
             do {
                 if certificate == "trusted" {
                     #expect(try await keycloak.fetchJWKS(of: .researcher).keys.isEmpty)
-                    #expect(try await keycloak.fetchGroups().isEmpty)
+                    #expect(try await keycloak.fetchAuthority(for: Self.account(of: keycloak)).enabled)
                     #expect(try await storage.download(key: "object", maximumBytes: 32) == Data("synthetic object".utf8))
                     await #expect(throws: (any Error).self) { try await storage.download(key: "redirect", maximumBytes: 32) }
                 } else {
                     await #expect(throws: (any Error).self) { try await keycloak.fetchJWKS(of: .researcher) }
-                    await #expect(throws: (any Error).self) { try await keycloak.fetchGroups() }
+                    await #expect(throws: (any Error).self) { try await keycloak.fetchAuthority(for: Self.account(of: keycloak)) }
                     await #expect(throws: (any Error).self) { try await storage.download(key: "object", maximumBytes: 32) }
                 }
                 // A trusted transport reaches validation, but cannot follow its redirect.
@@ -131,7 +131,6 @@ extension OutboundTransportTests {
             url: endpoint,
             clientId: "fixture",
             clientSecret: "synthetic-secret",
-            researcherRole: TestApp.researcherRole,
             participantRole: TestApp.participantRole
         )
     }
@@ -171,6 +170,10 @@ extension OutboundTransportTests {
         }
     }
 
+    private static func account(of keycloak: KeycloakClient) -> AuditActor {
+        .init(issuer: keycloak.config.researcherIssuer, subject: "account")
+    }
+
     private static func registerRoutes(_ app: Application, requests: NIOLockedValueBox<Int>) {
         app.get("realms", "fixture", "protocol", "openid-connect", "certs") { _ in
             requests.withLockedValue { $0 += 1 }
@@ -180,9 +183,9 @@ extension OutboundTransportTests {
             requests.withLockedValue { $0 += 1 }
             return Response(headers: ["Content-Type": "application/json"], body: .init(string: "{\"access_token\":\"synthetic-token\"}"))
         }
-        app.get("admin", "realms", "fixture", "groups") { _ in
+        app.get("admin", "realms", "fixture", "users", "account") { _ in
             requests.withLockedValue { $0 += 1 }
-            return Response(headers: ["Content-Type": "application/json"], body: .init(string: "[]"))
+            return Response(headers: ["Content-Type": "application/json"], body: .init(string: "{\"id\":\"account\",\"enabled\":true}"))
         }
         app.get("fixture", "object") { _ in
             requests.withLockedValue { $0 += 1 }

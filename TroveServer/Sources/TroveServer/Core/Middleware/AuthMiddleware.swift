@@ -19,8 +19,9 @@ struct AuthMiddleware: ServerMiddleware {
     let researcherKeys: any TokenKeyProvider
     let participantKeys: any TokenKeyProvider
     let tokenPolicy: KeycloakTokenPolicy
-    let researcherRole: String
     let participantRole: String
+    /// Whether a researcher realm account has an active Trove membership.
+    let isTeamMember: @Sendable (AuditActor) async throws -> Bool
     let logger: Logger
     let auditConfiguration: AuditConfiguration
     var clientPolicy: KeycloakClientPolicy = .production
@@ -56,7 +57,7 @@ struct AuthMiddleware: ServerMiddleware {
         let token = String(authHeader.dropFirst(7))
 
         let (payload, realm) = try await verify(token)
-        let authContext = try makeContext(payload: payload, realm: realm, request: request, operationID: operationID)
+        let authContext = try await makeContext(payload: payload, realm: realm, request: request, operationID: operationID)
         var response = try await AuthContext.$current.withValue(authContext) {
             try await next(request, body, metadata)
         }
@@ -102,7 +103,7 @@ struct AuthMiddleware: ServerMiddleware {
 
     private func makeContext(
         payload: KeycloakJWTPayload, realm: KeycloakRealm, request: HTTPRequest, operationID: String
-    ) throws -> AuthContext {
+    ) async throws -> AuthContext {
         guard let clientID = payload.azp else { throw ServerError.invalidToken }
         let access = try clientPolicy.access(for: clientID, in: realm)
         let delegationID: UUID?
@@ -123,16 +124,27 @@ struct AuthMiddleware: ServerMiddleware {
             delegationID = identifier
         }
 
-        // Each realm holds one population; groups count only from the researcher realm.
+        // Each realm holds one population; only researcher realm accounts hold Trove memberships.
         let roles = realm.honoredRoles(payload.roles, participantRole: participantRole)
+        var member = false
+        if realm == .researcher {
+            do {
+                member = try await isTeamMember(.init(issuer: payload.iss.value, subject: payload.sub.value))
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                logger.error("Team memberships could not be read")
+                throw ServerError(status: .serviceUnavailable, title: "Authorization Unavailable", detail: "Try again later")
+            }
+        }
         return AuthContext(
             issuer: payload.iss.value,
             subject: payload.sub.value,
             email: payload.email,
             roles: roles,
-            groups: realm == .researcher ? (payload.groups ?? []) : [],
-            researcherRole: researcherRole,
+            realm: realm,
             participantRole: participantRole,
+            isTeamMember: member,
             auditConfiguration: auditConfiguration,
             executingClientID: clientID,
             clientAccess: access,

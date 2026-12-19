@@ -21,9 +21,8 @@ struct ProviderRegistrationTests {
         issuer: TestApp.researcherIssuer,
         subject: "test-researcher",
         email: "test@example.test",
-        roles: [TestApp.researcherRole],
-        groups: ["/Test Group/admin"],
-        researcherRole: TestApp.researcherRole,
+        roles: [],
+        realm: .researcher,
         participantRole: TestApp.participantRole,
         executingClientID: "trove-cli"
     )
@@ -43,6 +42,7 @@ struct ProviderRegistrationTests {
         try await TestApp.withApp { app, _ in
             try await ParticipantFixtures.createParticipant(on: app.db)
             let group = try await GroupFixtures.createGroup(on: app.db)
+            try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "test-researcher")
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
             let enabled = try ProviderFixture.registration(), unconfigured = try ProviderFixture.registration()
             for registration in [enabled, unconfigured] {

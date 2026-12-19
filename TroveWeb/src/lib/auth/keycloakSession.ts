@@ -56,9 +56,6 @@ const snapshot = (keycloak: SessionKeycloak) => {
     new TextEncoder().encode(token.sid).length > 255
   )
     return null;
-  // Roles come from the API. The server still authorizes with group paths,
-  // so a change of the claim ends the session; a missing claim is accepted.
-  const groups = strings(token.groups);
   const audience = strings(
     typeof token.aud === "string" ? [token.aud] : token.aud,
   );
@@ -71,7 +68,7 @@ const snapshot = (keycloak: SessionKeycloak) => {
   const roles = strings(realmRoles);
   // The API authorizes with the top-level roles claim. Older sessions can omit it.
   const apiRoles = token.roles === undefined ? undefined : strings(token.roles);
-  if (!groups || !audience?.length || !roles || apiRoles === null) return null;
+  if (!audience?.length || !roles || apiRoles === null) return null;
   const fullName = [token.given_name, token.family_name]
     .filter(
       (part: unknown): part is string =>
@@ -97,7 +94,6 @@ const snapshot = (keycloak: SessionKeycloak) => {
       audience,
       roles,
       apiRoles,
-      groups,
     ]),
     user,
   };

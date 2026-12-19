@@ -74,7 +74,7 @@ extension StudyService {
             try Task.checkCancellation()
             let current = refresh ? try await self.refreshHostedDraftAccess(access.draft, stage: .apply) : access.draft
             let actor = try await self.authorizationService.delegation.recheck(
-                current, stage: .apply, study: study, on: database, requireStableTeamIdentity: true
+                current, stage: .apply, study: study, on: database
             )
             guard try Self.authoringOwner(actor) == claim.binding.ownerKey else { throw ServerError.forbidden }
             return actor
@@ -98,12 +98,13 @@ extension StudyService {
         guard !database.inTransaction else { throw AuditError.disclosureInsideTransaction }
         let access = try await prepareHostedDraftAccess(.execution)
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let study = try await self.repository.lockStudy(id: target.studyID, on: transaction)
             let authorize: @Sendable (any Database, Bool) async throws -> AuditEvent.Context = { database, refresh in
                 try Task.checkCancellation()
                 let current = refresh ? try await self.refreshHostedDraftAccess(access, stage: .execution) : access
                 let actor = try await self.authorizationService.delegation.recheck(
-                    current, stage: .execution, study: study, on: database, requireStableTeamIdentity: true
+                    current, stage: .execution, study: study, on: database
                 )
                 guard try Self.authoringOwner(actor) == claim.binding.ownerKey else { throw ServerError.forbidden }
                 return actor

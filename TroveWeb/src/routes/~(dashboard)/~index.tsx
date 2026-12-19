@@ -43,6 +43,22 @@ const waitForDashboardRead = <T,>(
   });
 };
 
+// Platform access is decided by the server. A 403 means the account has none.
+const hasPlatformAccess = async (signal: AbortSignal) => {
+  try {
+    const { data } = await readCredentialMetadata(
+      listPlatformInferenceRoutes(credentialRequest(signal)),
+    );
+    platformMetadata(zPlatformInferenceRoutes, data);
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof ApiError && error.status === 403) return false;
+    throw error;
+  }
+  signal.throwIfAborted();
+  return true;
+};
+
 export const Route = createFileRoute("/(dashboard)/")({
   beforeLoad: async ({ context: { queryClient }, abortController }) => {
     const signal = AbortSignal.any([
@@ -58,27 +74,18 @@ export const Route = createFileRoute("/(dashboard)/")({
     ).catch(async (error: unknown) => {
       signal.throwIfAborted();
       if (!(error instanceof ApiError) || error.status !== 403) throw error;
-
-      // Platform-only accounts can be denied access to the researcher group list.
-      try {
-        const { data } = await readCredentialMetadata(
-          listPlatformInferenceRoutes(credentialRequest(signal)),
-        );
-        platformMetadata(zPlatformInferenceRoutes, data);
-      } catch (platformError) {
-        signal.throwIfAborted();
-        if (platformError instanceof ApiError && platformError.status === 403)
-          throw error;
-        throw platformError;
-      }
-      signal.throwIfAborted();
-      throw redirect({ to: "/platform/inference" });
+      if (await hasPlatformAccess(signal))
+        throw redirect({ to: "/platform/inference" });
+      throw error;
     });
     signal.throwIfAborted();
 
     const firstGroup = groups.at(0);
 
     if (!firstGroup) {
+      // A platform administrator who belongs to no team manages inference.
+      if (await hasPlatformAccess(signal))
+        throw redirect({ to: "/platform/inference" });
       throw redirect({ to: "/onboarding" });
     }
 

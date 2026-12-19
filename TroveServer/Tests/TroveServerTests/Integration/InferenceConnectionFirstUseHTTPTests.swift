@@ -37,6 +37,7 @@ struct InferenceConnectionFirstUseHTTPTests {
 
         func configure(_ app: Application) async throws -> InferenceConnectionHTTPRuntime {
             try await GroupFixtures.createGroup(on: app.db, id: group, name: "Inference")
+            try await InferenceConnectionServiceTests.grantActors(on: app.db)
             let configured = try await InferenceConnectionServiceTests.service(provider, database: app.db)
             let original = try #require(configured.configuredRoute("registered", for: group))
             let route = InferenceConnectionService.Route(
@@ -62,16 +63,17 @@ struct InferenceConnectionFirstUseHTTPTests {
                     if count == 3 {
                         await self.finalRefresh?.pause()
                     }
+                    // Losing team authority is modeled as a disabled account; roles are stored in Trove.
                     if !self.teamAuthorityEnabled.withLock({ $0 }) {
-                        return .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: [])
+                        return .init(issuer: actor.issuer, subject: actor.subject, enabled: false)
                     }
                     if actor.subject == "removed-admin" || (actor.subject == "last-check" && count > 2) {
-                        return .init(issuer: actor.issuer, subject: actor.subject, enabled: false, roles: [], groups: [])
+                        return .init(issuer: actor.issuer, subject: actor.subject, enabled: false, roles: [])
                     }
                     return self.provider.fetch(actor)
                 },
                 platformAuthority: .init { actor in
-                    .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [role], groups: [])
+                    .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [role])
                 }
             )
             let service = InferenceConnectionService(database: app.db, authorization: authorization, routes: [Data("registered".utf8): route])
@@ -88,8 +90,7 @@ struct InferenceConnectionFirstUseHTTPTests {
                 subject: "fixture-operator",
                 email: "",
                 roles: [role],
-                groups: [],
-                researcherRole: TestApp.researcherRole,
+                realm: .researcher,
                 participantRole: TestApp.participantRole,
                 executingClientID: "trove-cli",
                 clientAccess: .interactive,
@@ -353,7 +354,7 @@ extension InferenceConnectionFirstUseHTTPTests {
     static func token(subject: String, groups: [String]) async throws -> String {
         let keys = JWTKeyCollection()
         await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256, kid: "test-key")
-        return try await TestApp.signToken(keys: keys, subject: subject, roles: [TestApp.researcherRole], groups: groups)
+        return try await TestApp.signToken(keys: keys, subject: subject, roles: [], groups: groups)
     }
 
     private static func routeInput(on app: Application, token: String) async throws -> Input {

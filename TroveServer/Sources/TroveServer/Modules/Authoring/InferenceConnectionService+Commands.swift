@@ -98,14 +98,16 @@ extension InferenceConnectionService {
     ) async throws -> CredentialPlan {
         let access = try await authorizedGroupAccess(.manageCredentials, groupID: request.groupID)
         let replay = try await database.transaction { transaction in
-            try await inspectCredentialCommand(request, commands: commands, access: access, readOnly: true, on: transaction)
+            try await TeamRows.useReadCommitted(on: transaction)
+            return try await inspectCredentialCommand(request, commands: commands, access: access, readOnly: true, on: transaction)
         }
         if let replay {
             return replay
         }
         // End the read transaction before taking the writer lock, then recheck for a concurrent commit.
         let result = try await database.transaction { transaction in
-            try await inspectCredentialCommand(request, commands: commands, access: access, readOnly: false, on: transaction)
+            try await TeamRows.useReadCommitted(on: transaction)
+            return try await inspectCredentialCommand(request, commands: commands, access: access, readOnly: false, on: transaction)
         }
         guard let result else { throw Failure.unavailable }
         return result

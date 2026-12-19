@@ -53,9 +53,8 @@ struct StudyExportOmissionCountTests {
         issuer: TestApp.researcherIssuer,
         subject: "researcher-test-user",
         email: "researcher@example.test",
-        roles: [TestApp.researcherRole],
-        groups: groups,
-        researcherRole: TestApp.researcherRole,
+        roles: [],
+        realm: .researcher,
         participantRole: TestApp.participantRole
     )
 

@@ -8,8 +8,8 @@
 #
 
 # Verifies the local development stack end to end: the backing services come up healthy,
-# the migrations apply, and the server answers an authenticated request with data it
-# synced from Keycloak. Run from TroveInfrastructure/docker after `docker compose up -d`.
+# the migrations apply, and the server lists the seeded researcher's team for an
+# authenticated request. Run from TroveInfrastructure/docker after `docker compose up -d`.
 
 set -euo pipefail
 
@@ -89,12 +89,12 @@ echo "$groups" | python3 -c '
 import json, sys
 groups = json.load(sys.stdin)
 if not groups:
-    raise SystemExit("the server returned no groups, so the Keycloak group sync did not run")
+    raise SystemExit("the server returned no teams, so the seeded memberships are missing")
 for group in groups:
     for key in ("id", "name"):
         if key not in group:
             raise SystemExit(f"group is missing {key}: {group}")
-print(f"ok: the server returned {len(groups)} group(s) synced from Keycloak")
+print(f"ok: the server returned {len(groups)} team(s) of the seeded researcher")
 '
 
 echo

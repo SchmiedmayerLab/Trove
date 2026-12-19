@@ -15,7 +15,7 @@ import Grove
 /// permission rules can be audited in one place.
 ///
 /// Naming convention:
-/// - `checkIs<Role>` for realm-role predicates (researcher, participant).
+/// - `checkIs<Role>` for the population of the caller (researcher, participant).
 /// - `check<Role>Has<Resource>Access` for resource-aware checks. Role identifies the
 ///   actor; resource identifies what is being accessed.
 /// - All guards throw on failure. When a guard fetches a resource as part of the
@@ -46,16 +46,23 @@ final class AuthorizationService: Module, @unchecked Sendable {
         try AuthContext.checkIsParticipant()
     }
 
+    /// Requires the stored role of the caller's active membership in the team to be at least `role`.
     @discardableResult
     func checkResearcherHasGroupAccess(_ groupId: UUID, role: AuthContext.GroupRole) async throws -> Group {
-        try AuthContext.checkIsResearcher()
-
+        let actor = try AuthContext.checkIsResearcher().auditContext.actor
         guard let group = try await groupRepository.find(id: groupId) else {
             throw ServerError.notFound(resource: "Group", identifier: groupId.uuidString)
         }
-
-        try AuthContext.checkHasAccess(groupName: group.name, role: role)
+        try await requireTeamRole(role, in: groupId, of: actor, on: groupRepository.database)
         return group
+    }
+
+    /// Requires the researcher's active membership in the team, read on `database`, to hold at least `role`. An effect
+    /// passes its own transaction, so that a removal or role change that committed first is seen.
+    func requireTeamRole(_ role: AuthContext.GroupRole, in groupId: UUID, of actor: AuditActor, on database: any Database) async throws {
+        guard let memberRole = try await TeamAuthority.role(of: actor, in: groupId, on: database), memberRole >= role else {
+            throw ServerError.forbidden
+        }
     }
 
     @discardableResult
@@ -71,15 +78,20 @@ final class AuthorizationService: Module, @unchecked Sendable {
         return study
     }
 
-    /// Audit visibility is an explicit capability in addition to group administration.
+    /// Reading a study's audit record requires its audit-reader grant; no team role implies it.
     func checkResearcherHasStudyAuditAccess(_ studyId: UUID) async throws -> Study {
-        try AuthContext.checkIsResearcher()
+        let actor = try AuthContext.checkIsResearcher().auditContext.actor
         guard let study = try await studyRepository.find(id: studyId) else {
             throw ServerError.notFound(resource: "Study", identifier: studyId.uuidString)
         }
-        let group = try await checkResearcherHasGroupAccess(study.$group.id, role: .admin)
-        try AuthContext.checkHasAuditAccess(groupName: group.name)
+        try await requireStudyAuditAccess(study, of: actor, on: studyRepository.database)
         return study
+    }
+
+    /// Requires the researcher's audit-reader grant on the study, read on `database`.
+    func requireStudyAuditAccess(_ study: Study, of actor: AuditActor, on database: any Database) async throws {
+        let grants = try await TeamAuthority.studyGrants(of: actor, study: study, on: database)
+        guard grants.contains(.auditReader) else { throw ServerError.forbidden }
     }
 
     /// Verifies the caller owns the enrollment with the given id. Returns the enrollment.

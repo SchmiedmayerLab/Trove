@@ -100,8 +100,7 @@ struct ClinicalRecordingRaceTests {
                 subject: "other-participant",
                 email: "other@example.invalid",
                 roles: original.roles,
-                groups: [],
-                researcherRole: original.researcherRole,
+                realm: original.realm,
                 participantRole: original.participantRole
             )
             _ = try await ParticipantFixtures.createParticipant(on: app.db, identityProviderId: other.subject)

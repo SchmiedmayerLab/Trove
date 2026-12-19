@@ -66,6 +66,9 @@ struct InferenceConnectionLiveRoleTests {
             observer = app.db
         }
         let context = AuthContext.current
+        if let actor = context?.auditContext.actor {
+            try await TeamFixtures.grant(["/\(groupName)/admin"], on: app.db, to: actor.subject, issuer: actor.issuer)
+        }
         try await observer.withConnection { (lease: any Database) async throws in
             let sql = try #require(lease as? any SQLDatabase)
             if sql.dialect.name == "sqlite" {
@@ -77,14 +80,8 @@ struct InferenceConnectionLiveRoleTests {
                 if isArmed(), try await writerIsLocked(connection, on: sql) {
                     revoked.withLock { $0 = true }
                 }
-                let paths = revoked.withLock { $0 } ? [] : ["/\(groupName)/admin", "/\(groupName)/principal-investigator"]
-                return .init(
-                    issuer: actor.issuer,
-                    subject: actor.subject,
-                    enabled: true,
-                    roles: [TestApp.researcherRole],
-                    groupMemberships: paths.map { .init(path: $0, parentID: group) }
-                )
+                // The account is disabled once the writer holds its lock; the refreshed read must deny.
+                return .init(issuer: actor.issuer, subject: actor.subject, enabled: !revoked.withLock { $0 })
             }
             try await AuthContext.$current.withValue(context) {
                 try await perform(.init(grantorAuthority: authority))

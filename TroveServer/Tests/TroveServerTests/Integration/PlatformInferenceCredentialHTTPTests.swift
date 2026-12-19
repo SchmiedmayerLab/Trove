@@ -92,7 +92,7 @@ struct PlatformInferenceCredentialHTTPTests {
             }
             let authorization = AuthorizationService(platformAuthority: .init { actor in
                 let roles = actor.subject == "operator" ? [role] : []
-                return .init(issuer: actor.issuer, subject: actor.subject, enabled: operatorEnabled(), roles: roles, groups: [])
+                return .init(issuer: actor.issuer, subject: actor.subject, enabled: operatorEnabled(), roles: roles)
             })
             let service = InferenceConnectionService(
                 database: app.db,

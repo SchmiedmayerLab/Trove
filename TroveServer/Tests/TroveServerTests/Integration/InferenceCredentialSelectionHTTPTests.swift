@@ -70,7 +70,7 @@ struct InferenceCredentialSelectionHTTPTests {
                 guard actor.subject == "removed-admin" else {
                     return authority
                 }
-                return .init(issuer: actor.issuer, subject: actor.subject, enabled: false, roles: [], groups: [])
+                return .init(issuer: actor.issuer, subject: actor.subject, enabled: false, roles: [])
             })
             return .init(
                 service: .init(database: app.db, authorization: authorization, routes: configured.routes),
@@ -176,7 +176,7 @@ extension InferenceCredentialSelectionHTTPTests {
         for (subject, memberships) in [
             ("reader", ["/Inference/researcher"]), ("outsider", ["/Other/admin"]), ("removed-admin", ["/Inference/admin"])
         ] {
-            let token = try await TestApp.signToken(keys: keys, subject: subject, roles: [TestApp.researcherRole], groups: memberships)
+            let token = try await TestApp.signToken(keys: keys, subject: subject, roles: [], groups: memberships)
             for request in requests {
                 try await request.expectStatus(.forbidden, on: app, token: token, noStore: true)
             }

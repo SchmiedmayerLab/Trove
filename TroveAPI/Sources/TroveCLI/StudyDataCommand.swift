@@ -15,7 +15,7 @@ struct GetStudyData: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "data",
         abstract: "Read one authorized page of study measurements with exact FHIR Bundles.",
-        discussion: "Requires interactive researcher and group data-reader access. Pages form a live view, not a frozen dataset. "
+        discussion: "Requires the caller's data-reader grant on the study. Pages form a live view, not a frozen dataset. "
             + "Bundle bytes are Base64 encoded to preserve numeric values. Superseded versions are not additional measurements."
     )
     @OptionGroup var connection: ConnectionOptions
