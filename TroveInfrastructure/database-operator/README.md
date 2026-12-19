@@ -35,8 +35,9 @@ for successful Job completion before applying serving resources.
 |---|---|---|
 | `trove-postgres-credentials` | Database provisioning and operator Job | `server-db-credentials` |
 | `trove-postgres-runtime-credentials` | Grant step and serving process | `server-runtime-db-credentials` |
+| `trove-postgres-cleanup-credentials` | Cleanup grant step and artifact cleanup CronJob | `server-cleanup-db-credentials` |
 
-Both contain `username` and `password`. Usernames and passwords must be distinct;
+Each contains `username` and `password`. Usernames and passwords must be distinct;
 runtime passwords must have 16–1024 characters without line breaks. Missing values
 block setup. Development Vault values are synthetic and must never be used in a
 production secret store. OpenTofu creates secret containers only; it does not create
@@ -67,10 +68,12 @@ in PostgreSQL.
 
 ## Artifact Cleanup
 
-Provision a distinct cleanup login with the same grant script and `DATABASE_RUNTIME_CLEANUP=true`.
-Provide its credentials only to the process that runs `TroveServer cleanup-artifacts`.
-The command checks that the login can claim abandoned export attempts and update artifact cleanup state.
-It uses the same database and object storage locations as the serving process.
+The Job's `grant-cleanup` container provisions a distinct cleanup login with the same grant script and `DATABASE_RUNTIME_CLEANUP=true`.
+It runs next to `grant-runtime` after schema initialization; the provisioning lock serializes their grants.
+The script refuses a cleanup login with the name in `SERVING_DATABASE_USERNAME`, the serving login.
+The cleanup login can read the artifact registry, update its cleanup state, probe the referencing columns, append audit events and claim abandoned export attempts; it has no other table privileges.
+Only the [`trove-artifact-cleanup` CronJob](../apps/base/server/artifact-cleanup.yaml) receives its credentials and runs `TroveServer cleanup-artifacts` every hour.
+The command checks these privileges at start and uses the same database and object storage locations as the serving process.
 The backup and restore verifier provisions a separate cleanup login after it authorizes the restored database.
 
 ## Verification

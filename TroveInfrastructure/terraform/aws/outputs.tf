@@ -155,6 +155,11 @@ output "artifact_backup_role_arn" {
   value       = aws_iam_role.workload["artifact-backup"].arn
 }
 
+output "artifact_cleanup_role_arn" {
+  description = "Role of the trove-artifact-cleanup service account that deletes expired artifacts."
+  value       = aws_iam_role.workload["artifact-cleanup"].arn
+}
+
 output "account_id" {
   description = "AWS account of the deployment."
   value       = local.account_id

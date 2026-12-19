@@ -375,6 +375,31 @@ run "development" {
   }
 
   assert {
+    condition = (
+      local.workloads["artifact-cleanup"].service_account == "trove:trove-artifact-cleanup" &&
+      local.workloads["artifact-cleanup"].managed == [] &&
+      jsondecode(aws_iam_role_policy.workload["artifact-cleanup"].policy).Statement == [
+        { Effect = "Allow", Action = "s3:GetBucketVersioning", Resource = "arn:aws:s3:::trove-dev-artifacts-example" },
+        {
+          Effect    = "Allow", Action = "s3:ListBucket", Resource = "arn:aws:s3:::trove-dev-artifacts-example",
+          Condition = { StringLike = { "s3:prefix" = ["study-export-archives/*", "derived/*"] } }
+        },
+        {
+          Effect = "Allow", Action = "s3:DeleteObject",
+          Resource = [
+            "arn:aws:s3:::trove-dev-artifacts-example/artifacts/*",
+            "arn:aws:s3:::trove-dev-artifacts-example/study-export-archives/*",
+            "arn:aws:s3:::trove-dev-artifacts-example/derived/*",
+          ]
+        },
+      ] &&
+      aws_iam_role.workload["artifact-cleanup"].name == "trove-dev-artifact-cleanup" &&
+      aws_iam_role.workload["artifact-cleanup"].permissions_boundary == aws_iam_role.workload["server"].permissions_boundary
+    )
+    error_message = "The cleanup role trusts its CronJob's service account and may only check versioning, list the cleaned prefixes and delete in them."
+  }
+
+  assert {
     condition = alltrue([
       for name, policy in aws_iam_role_policy.workload :
       !strcontains(policy.policy, "trove-dev-backups-example") if !contains(local.backup_workloads, name)
@@ -474,6 +499,7 @@ run "development" {
       output.trove_db_backup_role_arn != null,
       output.keycloak_db_backup_role_arn != null,
       output.artifact_backup_role_arn != null,
+      output.artifact_cleanup_role_arn != null,
       output.source_identity_keyring_secret == "source-identity-keyring",
       output.account_id == "111122223333",
       output.database_operator_role_arn != null,

@@ -14,3 +14,4 @@ resources:
   - service.yaml
   - configmap.yaml
   - service-account.yaml
+  - artifact-cleanup.yaml

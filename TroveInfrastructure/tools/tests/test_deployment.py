@@ -106,6 +106,7 @@ SITE_VALUES = {
     "trove_db_backup_role_arn": "arn:aws:iam::111122223333:role/trove-test-trove-db-backup",
     "keycloak_db_backup_role_arn": "arn:aws:iam::111122223333:role/trove-test-keycloak-db-backup",
     "artifact_backup_role_arn": "arn:aws:iam::111122223333:role/trove-test-artifact-backup",
+    "artifact_cleanup_role_arn": "arn:aws:iam::111122223333:role/trove-test-artifact-cleanup",
     "load_balancer_subnets": "subnet-0aaaaaaaaaaaaaaaa,subnet-0bbbbbbbbbbbbbbbb",
     "load_balancer_allocations": "eipalloc-0aaaaaaaaaaaaaaaa,eipalloc-0bbbbbbbbbbbbbbbb",
     "default_tags": json.dumps({"Environment": "test", "Project": "Trove"}),
@@ -228,6 +229,18 @@ def merged(base, override):
 
 def applications_of(documents):
     return [document for document in documents if document["kind"] == "Application"]
+
+
+def selects(selector, labels):
+    """Return whether a Kubernetes label selector selects a pod with these labels."""
+    if not all(labels.get(key) == value for key, value in selector.get("matchLabels", {}).items()):
+        return False
+    for expression in selector.get("matchExpressions", []):
+        key, operator, values = expression["key"], expression["operator"], expression.get("values", [])
+        if not {"In": key in labels and labels[key] in values, "NotIn": labels.get(key) not in values,
+                "Exists": key in labels, "DoesNotExist": key not in labels}[operator]:
+            return False
+    return True
 
 
 def secrets(container):
@@ -742,7 +755,8 @@ class DeploymentContractTests(unittest.TestCase):
             self.assertEqual(named(infrastructure, "Cluster", cluster)["spec"]["storage"]["storageClass"], "trove-ebs")
 
         storage = named(infrastructure, "NetworkPolicy", "allow-server-to-aws-storage")["spec"]
-        self.assertEqual(storage["podSelector"], {"matchLabels": {"app": "trove-server"}})
+        self.assertEqual(storage["podSelector"], {"matchExpressions": [
+            {"key": "app", "operator": "In", "values": ["trove-server", "trove-artifact-cleanup"]}]})
         self.assertEqual(storage["egress"][0]["ports"], [{"port": 443, "protocol": "TCP"}])
         for peer in storage["egress"][0]["to"]:
             self.assertEqual(ip_network(peer["ipBlock"]["cidr"]).prefixlen, 32)
@@ -1238,6 +1252,8 @@ class DeploymentContractTests(unittest.TestCase):
                              SITE_VALUES[f"{cluster.replace('-', '_')}_backup_role_arn"])
         self.assertEqual(named(infrastructure, "ServiceAccount", "trove-artifact-backup")["metadata"]["annotations"][
             "eks.amazonaws.com/role-arn"], SITE_VALUES["artifact_backup_role_arn"])
+        self.assertEqual(named(apps, "ServiceAccount", "trove-artifact-cleanup")["metadata"]["annotations"][
+            "eks.amazonaws.com/role-arn"], SITE_VALUES["artifact_cleanup_role_arn"])
         copy, = named(infrastructure, "CronJob", "trove-artifact-backup")["spec"]["jobTemplate"]["spec"]["template"][
             "spec"]["containers"]
         self.assertEqual({entry["name"]: entry["value"] for entry in copy["env"] if entry["name"] != "HOME"},
@@ -1732,6 +1748,128 @@ class DeploymentContractTests(unittest.TestCase):
                 for container in (initialize, grant, cleanup):
                     self.assertFalse(container["securityContext"]["allowPrivilegeEscalation"])
                     self.assertEqual(container["securityContext"]["capabilities"]["drop"], ["ALL"])
+
+    def test_artifact_cleanup_runs_hourly_from_the_server_image_with_only_the_cleanup_login(self):
+        for site in ("dev", "prod", "gke", "aws"):
+            with self.subTest(site=site):
+                apps = render(ROOT / "apps/gke") if site == "gke" else self.rendered["apps", site]
+                cron = named(apps, "CronJob", "trove-artifact-cleanup")
+                spec = cron["spec"]
+                self.assertEqual((spec["schedule"], spec["timeZone"], spec["concurrencyPolicy"]),
+                                 ("30 * * * *", "Etc/UTC", "Forbid"))
+                wave = "argocd.argoproj.io/sync-wave"
+                operator = named(apps, "Job", "trove-database-operator")
+                self.assertGreater(int(cron["metadata"]["annotations"][wave]), int(operator["metadata"]["annotations"][wave]))
+                job = spec["jobTemplate"]["spec"]
+                self.assertEqual((job["backoffLimit"], job["activeDeadlineSeconds"]), (0, 1800))
+                template = job["template"]
+                self.assertEqual(template["metadata"]["labels"], {"app": "trove-artifact-cleanup"})
+                pod = template["spec"]
+                self.assertEqual(pod["serviceAccountName"], "trove-artifact-cleanup")
+                self.assertFalse(pod["automountServiceAccountToken"])
+                self.assertFalse(named(apps, "ServiceAccount", "trove-artifact-cleanup")["automountServiceAccountToken"])
+                self.assertEqual(pod["restartPolicy"], "Never")
+                self.assertTrue(pod["securityContext"]["runAsNonRoot"])
+                container, = pod["containers"]
+                self.assertNotIn("initContainers", pod)
+                self.assertEqual(container["command"], ["./TroveServer", "cleanup-artifacts"])
+                server = named(apps, "Deployment", "trove-server")["spec"]["template"]["spec"]["containers"][0]
+                self.assertEqual(container["image"], server["image"])
+                self.assertFalse(container["securityContext"]["allowPrivilegeEscalation"])
+                self.assertEqual(container["securityContext"]["capabilities"]["drop"], ["ALL"])
+                # The database and object storage settings of the serving process, with the cleanup login.
+                self.assertEqual(container["envFrom"], [{"configMapRef": {"name": "trove-server-config"}}])
+                environment = {entry["name"]: entry.get("value", entry.get("valueFrom")) for entry in container["env"]}
+                for variable, key in (("DATABASE_USERNAME", "username"), ("DATABASE_PASSWORD", "password")):
+                    self.assertEqual(environment.pop(variable), {"secretKeyRef": {"name": CLEANUP, "key": key}})
+                self.assertNotIn(OWNER, json.dumps(pod))
+                self.assertNotIn(RUNTIME, json.dumps(pod))
+                expected = {}
+                if site != "dev":
+                    expected["TLS_CA_FILE"] = "/run/secrets/database/ca.crt"
+                    self.assertEqual(container["volumeMounts"], [
+                        {"name": "database-ca", "mountPath": "/run/secrets/database", "readOnly": True}])
+                    self.assertEqual(pod["volumes"], [{"name": "database-ca", "secret": {
+                        "secretName": "trove-db-ca", "items": [{"key": "ca.crt", "path": "ca.crt"}]}}])
+                else:
+                    self.assertNotIn("volumes", pod)
+                if site == "gke":
+                    expected |= {variable: {"secretKeyRef": {"name": "trove-artifact-storage", "key": key}}
+                                 for variable, key in (("S3_ACCESS_KEY", "access-key"), ("S3_SECRET_KEY", "secret-key"))}
+                self.assertEqual(environment, expected)
+                account = named(apps, "ServiceAccount", "trove-artifact-cleanup")["metadata"].get("annotations", {})
+                if site == "aws":
+                    server_account = named(apps, "ServiceAccount", "trove-server")["metadata"]["annotations"]
+                    self.assertEqual(account, {"eks.amazonaws.com/role-arn": "arn:aws:iam::000000000000:role/trove-artifact-cleanup",
+                                               "eks.amazonaws.com/sts-regional-endpoints": "true"})
+                    self.assertNotEqual(account["eks.amazonaws.com/role-arn"], server_account["eks.amazonaws.com/role-arn"])
+                else:
+                    self.assertEqual(account, {})
+
+    def test_artifact_cleanup_reaches_only_the_database_object_storage_and_dns(self):
+        cleanup = {"app": "trove-artifact-cleanup"}
+        expected = {
+            "prod": {"allow-dns-egress", "allow-server-to-db-egress"},
+            "aws": {"allow-dns-egress", "allow-server-to-db-egress", "allow-server-to-aws-storage"},
+            "dev": {"allow-dns-egress", "allow-server-to-db-egress", "allow-server-to-dev-services-egress"},
+        }
+        for environment, names in expected.items():
+            with self.subTest(environment=environment):
+                policies = [document for document in self.rendered["infrastructure", environment]
+                            if document["kind"] == "NetworkPolicy"]
+                egress = {policy["metadata"]["name"]: policy["spec"] for policy in policies
+                          if "Egress" in policy["spec"]["policyTypes"] and selects(policy["spec"]["podSelector"], cleanup)}
+                self.assertEqual(set(egress) - {"default-deny-egress"}, names)
+                self.assertNotIn("egress", egress["default-deny-egress"])
+                self.assertEqual(egress["allow-server-to-db-egress"]["egress"], [
+                    {"to": [{"podSelector": {"matchLabels": {"cnpg.io/cluster": "trove-db"}}}],
+                     "ports": [{"protocol": "TCP", "port": 5432}]}])
+                if environment == "aws":
+                    rule, = egress["allow-server-to-aws-storage"]["egress"]
+                    self.assertEqual(rule["ports"], [{"protocol": "TCP", "port": 443}])
+                    self.assertTrue(all(ip_network(peer["ipBlock"]["cidr"]).prefixlen == 32 for peer in rule["to"]))
+                if environment == "dev":
+                    self.assertEqual(egress["allow-server-to-dev-services-egress"]["egress"], [
+                        {"to": [{"podSelector": {"matchLabels": {"app": "trove-timescale"}}}], "ports": [{"protocol": "TCP", "port": 5432}]},
+                        {"to": [{"podSelector": {"matchLabels": {"app": "seaweedfs"}}}], "ports": [{"protocol": "TCP", "port": 8333}]},
+                    ])
+                # Each database and the development object store admit the cleanup pods.
+                targets = [{"cnpg.io/cluster": "trove-db"}] + ([{"app": "trove-timescale"}, {"app": "seaweedfs"}]
+                                                               if environment == "dev" else [])
+                for target in targets:
+                    admitted = any(
+                        selects(peer["podSelector"], cleanup)
+                        for policy in policies if "Ingress" in policy["spec"]["policyTypes"]
+                        and selects(policy["spec"]["podSelector"], target)
+                        for rule in policy["spec"].get("ingress", []) for peer in rule.get("from", []) if "podSelector" in peer
+                    )
+                    self.assertTrue(admitted, target)
+                # Nothing that admits the server's other destinations admits the cleanup pods.
+                self.assertNotIn("allow-server-to-keycloak-egress", egress)
+
+    def test_grant_script_refuses_the_serving_login_as_cleanup_login(self):
+        script = ROOT / "database-operator/grant-runtime.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory) / "psql"
+            fake.write_text("#!/bin/sh\nexit 42\n")
+            fake.chmod(0o755)
+            base = {"PATH": f"{directory}{os.pathsep}{os.environ['PATH']}", "PGUSER": "trove", "PGDATABASE": "trove",
+                    "PGPASSWORD": "operator-password-synthetic", "DATABASE_USERNAME": "trove_cleanup",
+                    "DATABASE_PASSWORD": "cleanup-password-synthetic"}
+            for extra, refusal in (
+                ({"DATABASE_RUNTIME_CLEANUP": "true", "SERVING_DATABASE_USERNAME": "trove_cleanup"}, "distinct from the serving login"),
+                ({"DATABASE_RUNTIME_CLEANUP": "yes"}, "Invalid cleanup login configuration"),
+                ({"DATABASE_RUNTIME_CLEANUP": "true", "SERVING_DATABASE_USERNAME": "trove_runtime"}, None),
+                ({}, None),
+            ):
+                with self.subTest(extra=extra):
+                    result = subprocess.run(["bash", str(script)], env=base | extra, capture_output=True, text=True, timeout=30)
+                    if refusal:
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn(refusal, result.stderr)
+                    else:
+                        # The checks pass and the script reaches the database client.
+                        self.assertEqual(result.returncode, 42, result.stderr)
 
     def test_sync_dependencies_precede_job_and_serving_follows_it(self):
         for environment in ("dev", "prod"):

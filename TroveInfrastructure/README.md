@@ -68,8 +68,9 @@ For an existing deployment, follow [the IAM adoption procedure](#gke-secret-acce
 The GKE site supplies S3-compatible artifact storage through the [GKE-only serving overlay](apps/gke/kustomization.yaml).
 Set the HTTPS endpoint, bucket and region in [the GKE storage patch](apps/gke/storage.yaml).
 Provision the `trove-artifact-storage` Secret in `trove` with keys `access-key` and `secret-key`, or set the references in that same patch to match your site Secret.
+The patch gives the server and the artifact cleanup CronJob the same storage credentials.
 Move any existing GKE storage settings from the shared production overlay into this patch before syncing.
-Allow only the serving pods to reach the site's storage endpoint on TCP 443 and provide a bucket that supports the [artifact storage lifecycle](../TroveServer/README.md#artifact-storage).
+Allow only the serving pods and the artifact cleanup pods (`app: trove-artifact-cleanup`) to reach the site's storage endpoint on TCP 443 and provide a bucket that supports the [artifact storage lifecycle](../TroveServer/README.md#artifact-storage).
 
 #### GKE Secret Access Adoption
 

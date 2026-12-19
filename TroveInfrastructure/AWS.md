@@ -282,6 +282,7 @@ See [EKS service-account roles](https://docs.aws.amazon.com/eks/latest/userguide
 | `system:serviceaccount:external-secrets:external-secrets-sa` | `secretsmanager:GetSecretValue` on the exact AWS Secrets Manager secret ARNs for this deployment. A customer-managed Secrets Manager key also requires `kms:Decrypt` on that key. |
 | `system:serviceaccount:cert-manager:cert-manager` | `route53:ChangeResourceRecordSets` on the hosted zone, limited to the TXT record `_acme-challenge.HOSTNAME`, `route53:ListResourceRecordSets` on the hosted zone and `route53:GetChange`. |
 | `system:serviceaccount:trove:trove-db` and `system:serviceaccount:trove:keycloak-db`, one role each | `s3:ListBucket` on the backup bucket, and `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BACKUP_BUCKET/databases/CLUSTER*` of its own cluster. Barman Cloud checks the bucket with HeadBucket, which needs `s3:ListBucket` without a prefix condition, so each role can list the key names of the whole bucket. |
+| `system:serviceaccount:trove:trove-artifact-cleanup` | `s3:GetBucketVersioning` on `arn:aws:s3:::BUCKET`, `s3:ListBucket` on it limited to the prefixes `study-export-archives/` and `derived/`, and `s3:DeleteObject` on `arn:aws:s3:::BUCKET/artifacts/*`, `arn:aws:s3:::BUCKET/study-export-archives/*` and `arn:aws:s3:::BUCKET/derived/*`. It cannot read or write objects. |
 | `system:serviceaccount:trove:trove-artifact-backup` | `s3:ListBucket` on both buckets, `s3:GetObject` on `arn:aws:s3:::BUCKET/*`, `s3:PutObject` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BACKUP_BUCKET/artifacts/*` and `arn:aws:s3:::BACKUP_BUCKET/keyring-versions/*`, and `secretsmanager:DescribeSecret` on the `source-identity-keyring` secret. |
 
 Create a dedicated, same-region, general-purpose S3 bucket with a dot-free name, Block Public Access and default encryption.
@@ -299,8 +300,8 @@ Its bucket policy denies writing and deleting objects to every principal except 
 The backup bucket is versioned and keeps noncurrent versions for seven days, as described under [Backups](#backups).
 The S3 interface endpoint's policy admits requests only to the two buckets and reads of the ECR image layer bucket `prod-REGION-starport-layer-bucket`, from which nodes pull the EKS add-on images.
 With private DNS, requests in the VPC to the regional S3 names of this region pass the endpoint, and a request to another bucket fails with `403 AccessDenied`, for example an agent update on the Session Manager instance.
-Requests to other names, such as another region's, leave through the NAT gateway, so the limit holds for the pods whose NetworkPolicies admit only the endpoint addresses: the server, the database pods and the artifact copy.
-The server role has no access to it, and the database backup roles have none to the artifact bucket.
+Requests to other names, such as another region's, leave through the NAT gateway, so the limit holds for the pods whose NetworkPolicies admit only the endpoint addresses: the server, the artifact cleanup, the database pods and the artifact copy.
+The server and cleanup roles have no access to it, and the database backup roles have none to the artifact bucket.
 See [S3 permissions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3.html), [HeadBucket](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadBucket.html), [S3 Versioning](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html), and [Block Public Access](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html).
 
 Set `S3_AUTH_MODE=aws-web-identity`, `S3_BUCKET`, and `S3_REGION` through the AWS application overlay.
@@ -386,6 +387,30 @@ The Compose restrictions that Kubernetes cannot express as written:
 | Validator `ulimits` `fsize` and `nofile` | The container command sets both limits with Python's `resource` module and then runs the image's entrypoint. |
 | `noexec`, `nosuid` and `nodev` on `/tmp` | An `emptyDir` volume has no mount options. Without capabilities or privilege escalation, `nosuid` and `nodev` change nothing; files written to `/tmp` can be executed. Accepted. |
 | Compose health checks and `depends_on` | The server starts without waiting for the validator or the extractor and fails closed while either is unavailable. The validator has a startup probe on `/health` and no liveness or readiness probe, because its single worker would delay probes behind a long validation; a hung worker is not restarted. The extractor has no probe, so a hung extractor leaves a retryable extraction lease and the server stays in service. An extractor that exits repeatedly makes the server pod not ready, which removes the server from its Service until the extractor runs again. |
+
+## Artifact Cleanup
+
+The serving process deletes stored objects only when an export attempt fails.
+The CronJob `trove-artifact-cleanup` of the [application base](apps/base/server/artifact-cleanup.yaml) runs `TroveServer cleanup-artifacts` from the server image every hour at minute 30 UTC.
+Each run deletes up to 100 expired unaccepted artifacts under `artifacts/` and the objects of up to 100 abandoned export attempts under `study-export-archives/`, and sweeps unreachable derived artifacts under `derived/`.
+A deletion that fails stays claimed in the database, the job fails, and the next run retries it.
+See [Artifact Storage](../TroveServer/README.md#artifact-storage) for what the command deletes.
+
+The job uses the server's ConfigMap and the database CA, and the login from `server-cleanup-db-credentials`, which the `grant-cleanup` container of the [database operator Job](database-operator/README.md#artifact-cleanup) provisions with only the cleanup privileges.
+Its service account carries the cleanup role from the `artifact_cleanup_role_arn` output, described under [Identity and Storage](#identity-and-storage).
+The NetworkPolicies `allow-server-to-db-egress` and `allow-server-to-aws-storage` admit it to the database and to the S3 and STS interface endpoints; every pod in `trove` may query DNS, and no other egress rule selects it.
+
+On an existing deployment, apply `terraform/aws` and run the secret script, which writes only the new secret and keeps the others, before applying `terraform/aws-cluster` and deploying.
+Check the last runs and run the job outside the schedule:
+
+```bash
+kubectl get cronjob -n trove trove-artifact-cleanup
+kubectl get pods -n trove -l app=trove-artifact-cleanup
+kubectl create job -n trove --from=cronjob/trove-artifact-cleanup artifact-cleanup-manual
+kubectl logs -n trove job/artifact-cleanup-manual
+```
+
+A successful run logs one line each for artifacts, export attempts and derived artifacts, with no failed deletions.
 
 ## Backups
 

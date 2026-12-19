@@ -38,6 +38,7 @@ override_data {
       trove_db_backup_role_arn          = "arn:aws:iam::111122223333:role/trove-test-trove-db-backup"
       keycloak_db_backup_role_arn       = "arn:aws:iam::111122223333:role/trove-test-keycloak-db-backup"
       artifact_backup_role_arn          = "arn:aws:iam::111122223333:role/trove-test-artifact-backup"
+      artifact_cleanup_role_arn         = "arn:aws:iam::111122223333:role/trove-test-artifact-cleanup"
       load_balancer_subnet_ids          = ["subnet-0aaaaaaaaaaaaaaaa", "subnet-0bbbbbbbbbbbbbbbb"]
       deployment_group                  = "trove-deployment"
       load_balancer_allocation_ids      = ["eipalloc-0aaaaaaaaaaaaaaaa", "eipalloc-0bbbbbbbbbbbbbbbb"]
@@ -109,7 +110,7 @@ run "creates_the_root_with_the_site_values" {
         "{\"ipBlock\":{\"cidr\":\"16.0.0.11/32\"}}", "{\"ipBlock\":{\"cidr\":\"10.20.64.21/32\"}}",
         "{\"Environment\":\"test\",\"Project\":\"Trove\"}",
         "s3://trove-test-backups-20260101/databases", "role/trove-test-trove-db-backup",
-        "role/trove-test-keycloak-db-backup", "role/trove-test-artifact-backup",
+        "role/trove-test-keycloak-db-backup", "role/trove-test-artifact-backup", "role/trove-test-artifact-cleanup",
         "{\"ipBlock\":{\"cidr\":\"10.20.64.30/32\"}}", "value: \"source-identity-keyring\"",
         "value: \"arn:aws:iam::111122223333:role/trove-test-database-operator\"",
       ] : strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), value)

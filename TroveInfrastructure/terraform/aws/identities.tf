@@ -50,6 +50,11 @@ locals {
       service_account = "trove:trove-artifact-backup"
       managed         = []
     }
+    # The CronJob that runs TroveServer cleanup-artifacts.
+    artifact-cleanup = {
+      service_account = "trove:trove-artifact-cleanup"
+      managed         = []
+    }
     # The provisioning step of the database operator Job.
     database-operator = {
       service_account = "trove:trove-database-operator"
@@ -58,6 +63,12 @@ locals {
   }
 
   inference_platform_secrets = "arn:aws:secretsmanager:${var.region}:${local.account_id}:secret:${local.inference_platform_namespace}-*"
+
+  # The key prefixes of the artifact bucket that the cleanup role lists and
+  # deletes in. TroveServer names them in StoredArtifact.key,
+  # StudyExportArchiveStorage.Scope.prefix and DerivedArtifactCache.root.
+  artifact_cleanup_list_prefixes   = ["study-export-archives/*", "derived/*"]
+  artifact_cleanup_delete_prefixes = ["artifacts/", "study-export-archives/", "derived/"]
 
   # The roles that may write the backup bucket.
   backup_workloads = ["trove-db-backup", "keycloak-db-backup", "artifact-backup"]
@@ -160,6 +171,33 @@ locals {
           Effect   = "Allow"
           Action   = "secretsmanager:DescribeSecret"
           Resource = aws_secretsmanager_secret.deployment["source-identity-keyring"].arn
+        },
+      ]
+    })
+
+    # Lists and deletes the objects that cleanup-artifacts removes: stored
+    # artifacts under artifacts/, which it deletes by key, the objects of
+    # abandoned export attempts under study-export-archives/ and derived
+    # artifacts under derived/, which it lists by prefix. It checks versioning
+    # before each deletion. It cannot read or write objects.
+    artifact-cleanup = jsonencode({
+      Version = "2012-10-17"
+      Statement = [
+        {
+          Effect   = "Allow"
+          Action   = "s3:GetBucketVersioning"
+          Resource = aws_s3_bucket.artifacts.arn
+        },
+        {
+          Effect    = "Allow"
+          Action    = "s3:ListBucket"
+          Resource  = aws_s3_bucket.artifacts.arn
+          Condition = { StringLike = { "s3:prefix" = local.artifact_cleanup_list_prefixes } }
+        },
+        {
+          Effect   = "Allow"
+          Action   = "s3:DeleteObject"
+          Resource = [for prefix in local.artifact_cleanup_delete_prefixes : "${aws_s3_bucket.artifacts.arn}/${prefix}*"]
         },
       ]
     })

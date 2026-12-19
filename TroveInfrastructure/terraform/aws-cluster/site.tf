@@ -36,6 +36,7 @@ locals {
     trove_db_backup_role_arn          = local.infrastructure.trove_db_backup_role_arn
     keycloak_db_backup_role_arn       = local.infrastructure.keycloak_db_backup_role_arn
     artifact_backup_role_arn          = local.infrastructure.artifact_backup_role_arn
+    artifact_cleanup_role_arn         = local.infrastructure.artifact_cleanup_role_arn
     load_balancer_subnets             = join(",", local.infrastructure.load_balancer_subnet_ids)
     load_balancer_allocations         = join(",", local.infrastructure.load_balancer_allocation_ids)
     default_tags                      = jsonencode(local.infrastructure.tags)

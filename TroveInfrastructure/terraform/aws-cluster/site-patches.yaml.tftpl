@@ -301,6 +301,14 @@
                     eks.amazonaws.com/role-arn: "${server_role_arn}"
             - patch: |
                 apiVersion: v1
+                kind: ServiceAccount
+                metadata:
+                  name: trove-artifact-cleanup
+                  namespace: trove
+                  annotations:
+                    eks.amazonaws.com/role-arn: "${artifact_cleanup_role_arn}"
+            - patch: |
+                apiVersion: v1
                 kind: ConfigMap
                 metadata:
                   name: trove-server-config

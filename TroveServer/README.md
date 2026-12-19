@@ -75,6 +75,15 @@ active membership, and it does not add a member again whose membership was remov
 the audit history with the system actor `urn:trove:system` and subject `development-seed`. It runs with the
 serving database credentials and looks the account up with the server's Keycloak client.
 
+The `cleanup-artifacts` command deletes expired unaccepted artifacts, the objects of abandoned export attempts and
+unreachable derived artifacts, described under [Artifact storage](#artifact-storage). Each run handles at most 100
+artifacts and 100 export attempts; `--limit` lowers both. It uses the server's database and object storage settings
+with a separate cleanup login, which the [database operator](../TroveInfrastructure/database-operator/README.md#artifact-cleanup)
+provisions with only the privileges the command needs. A deletion that fails stays claimed, the command exits with an
+error, and the next run retries it. The serving process deletes objects only when an export attempt fails, so
+deployments run this command on a schedule. The Kubernetes overlays run it every hour from the
+[`trove-artifact-cleanup` CronJob](../TroveInfrastructure/apps/base/server/artifact-cleanup.yaml).
+
 ## Artifact storage
 
 The S3 provider uploads and reads asynchronous byte chunks with backpressure. Its
