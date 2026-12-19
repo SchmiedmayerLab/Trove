@@ -17,6 +17,8 @@ data:
   KEYCLOAK_RESEARCHER_ISSUER: https://localhost/auth/realms/trove-researchers
   KEYCLOAK_PARTICIPANT_ISSUER: https://localhost/auth/realms/trove
   APP_ENVIRONMENT: development
+  # Invited email addresses must be in this domain, the domain of the local accounts.
+  TEAM_INVITATION_DOMAINS: example.com
   TROVE_STUDY_CANONICAL_BASE: https://localhost/fhir
   S3_ENDPOINT: http://seaweedfs.trove.svc.cluster.local:8333
   S3_ACCESS_KEY: admin

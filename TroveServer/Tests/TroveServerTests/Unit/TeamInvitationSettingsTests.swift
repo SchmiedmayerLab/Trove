@@ -16,20 +16,20 @@ struct TeamInvitationSettingsTests {
         let local = try TeamInvitationSettings.configured(environment: [:])
         #expect(local.kind == .email && local.allowedDomains.isEmpty && local.identityClaim == nil)
         let provider = try TeamInvitationSettings.configured(environment: [
-            "KEYCLOAK_IDENTITY_CLAIM": "trove_identity", "TEAM_INVITATION_DOMAINS": "stanford.edu, med.stanford.edu"
+            "KEYCLOAK_IDENTITY_CLAIM": "trove_identity", "TEAM_INVITATION_DOMAINS": "example.edu, med.example.edu"
         ])
         #expect(provider.kind == .account && provider.identityClaim == "trove_identity")
-        #expect(provider.allowedDomains == ["stanford.edu", "med.stanford.edu"])
+        #expect(provider.allowedDomains == ["example.edu", "med.example.edu"])
         #expect(try TeamInvitationSettings.configured(environment: ["KEYCLOAK_IDENTITY_CLAIM": ""]).kind == .email)
-        // The researcher realm takes the username from the identity provider, such as a Stanford SUNet ID.
+        // The researcher realm takes the username from the identity provider.
         #expect(try TeamInvitationSettings.configured(environment: ["KEYCLOAK_IDENTITY_CLAIM": "preferred_username"]).kind == .account)
         #expect(try TeamInvitationSettings.configured(environment: ["KEYCLOAK_IDENTITY_CLAIM": "upn"]).kind == .account)
     }
 
     @Test(arguments: [
         ["KEYCLOAK_IDENTITY_CLAIM": "trove identity"], ["KEYCLOAK_IDENTITY_CLAIM": "claim\u{00E9}"],
-        ["TEAM_INVITATION_DOMAINS": "Stanford.edu"], ["TEAM_INVITATION_DOMAINS": "stanford"], ["TEAM_INVITATION_DOMAINS": "a.edu,,b.edu"],
-        ["TEAM_INVITATION_DOMAINS": "-a.edu"], ["TEAM_INVITATION_DOMAINS": "*.stanford.edu"],
+        ["TEAM_INVITATION_DOMAINS": "Example.edu"], ["TEAM_INVITATION_DOMAINS": "example"], ["TEAM_INVITATION_DOMAINS": "a.edu,,b.edu"],
+        ["TEAM_INVITATION_DOMAINS": "-a.edu"], ["TEAM_INVITATION_DOMAINS": "*.example.edu"],
         ["KEYCLOAK_IDENTITY_CLAIM": "email"], ["KEYCLOAK_IDENTITY_CLAIM": "name"], ["KEYCLOAK_IDENTITY_CLAIM": "sub"],
         ["KEYCLOAK_IDENTITY_CLAIM": "locale"], ["KEYCLOAK_IDENTITY_CLAIM": "phone_number"],
         ["KEYCLOAK_IDENTITY_CLAIM": "trove.identity"]
@@ -47,7 +47,7 @@ struct TeamInvitationSettingsTests {
         #expect(TeamInvitationSettings.normalized(String(repeating: "a", count: 256), kind: .account) == nil)
         #expect(TeamInvitationSettings.normalized("jdoe", kind: .email) == nil)
         #expect(TeamInvitationSettings.normalized("jdoe@", kind: .email) == nil)
-        #expect(TeamInvitationSettings.domain(of: "jdoe@stanford.edu") == "stanford.edu")
+        #expect(TeamInvitationSettings.domain(of: "jdoe@example.edu") == "example.edu")
         #expect(TeamInvitationSettings.domain(of: "jdoe") == nil)
     }
 }

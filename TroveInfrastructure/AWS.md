@@ -548,7 +548,7 @@ The AWS health check for the CloudNativePG `Database` waits for the database ext
 The committed AWS overlays hold placeholders for every account-specific value.
 The cluster configuration reads the values from the outputs of the infrastructure configuration's state and writes them into the root's `spec.source.kustomize.patches`, rendered from [`site-patches.yaml.tftpl`](terraform/aws-cluster/site-patches.yaml.tftpl): hostname, region, hosted zone, VPC, cluster name, role ARNs, buckets, subnets and Elastic IP allocations, the NetworkPolicy addresses and the overlay paths.
 The variable `overlay` selects `aws-dev`, the development sizing, or `aws`.
-The variable `identity_provider` adds sign-in through an identity provider, as described under [Identity Provider](#identity-provider).
+The variable `identity_provider` adds sign-in through an identity provider, as described under [Identity Provider](#identity-provider), and the variable `team_invitation_domains` lists the email domains of [team invitations](#team-invitations).
 
 From `TroveInfrastructure/terraform/aws-cluster`, with credentials of the provisioning role, after the [provisioning](#provisioning) steps:
 
@@ -575,10 +575,11 @@ Without the variable `identity_provider` of the [cluster configuration](terrafor
 With the variable, the root adds the [identity provider component](infrastructure/components/identity-provider) to the infrastructure, and the researcher realm works as follows:
 
 - Its browser sign-in flow sends every sign-in to the identity provider and has no password form, also for Keycloak's account console. The realm has no registration and no password reset, the update-password action is disabled, and Keycloak's `admin-cli` client of the realm has no password grant, so an account has no way to obtain or use a password.
-- The first sign-in through the identity provider creates the account from its claims, with the email address marked as verified. When an account with the same username or email address exists in the researcher realm, the sign-in fails and does not link the two. The realm disables the account-linking action (`idp_link`), so a session of a local account cannot link itself to an identity of the provider either. Participant accounts are in the other realm and do not collide.
+- The first sign-in through the identity provider creates the account from its claims. At every sign-in, a mapper sets the Keycloak username to the value of `identity_claim`, which Keycloak stores in lowercase, without a fallback to another claim such as the email address or the subject. Researchers cannot change their username. When an account with the same username or email address exists in the researcher realm, the sign-in fails and does not link the two. The realm disables the account-linking action (`idp_link`), so a session of a local account cannot link itself to an identity of the provider either. Participant accounts are in the other realm and do not collide.
+- At every sign-in, Keycloak takes the email address and, where the provider releases them, the first and last name. When the provider releases `email_verified`, Keycloak stores its value: with `email_verified: false` the address stays unverified at every sign-in, and the server then records no verified email address for that person. Without the claim, Keycloak marks the address verified when it creates the account and whenever the provider's address differs from the stored one. Account holders cannot change their email address in the account console; the provider or an operator sets it. The researcher realm does not verify email addresses itself (`verifyEmail` is off) and sends no mail, and its import disables Keycloak's verification action, which skips a verification step that an account holds from before. A sign-in never stops at a verification step.
 - At each sign-in through the identity provider, a mapper sets `trove-platform-admin` when the identity claim is one of `administrators`, and removes it when the claim no longer is, also when it was granted in the Keycloak console. The provider grants no other role. The server holds team memberships and study access.
 
-The participant realm and the server's settings are the same with and without the provider.
+The participant realm is the same with and without the provider.
 In both cases the server receives `KEYCLOAK_PLATFORM_ADMIN_ROLE=trove-platform-admin`: accounts of the researcher realm with that role administer all teams and the inference routes of the deployment. The role grants no access to studies or collected data. Without the provider, an operator assigns the role in the Keycloak console.
 
 Authority that a provider removes upstream lasts until Keycloak next evaluates the mapper. An existing session keeps its roles in new tokens until it ends, at the latest after `ssoSessionMaxLifespan` of the realm, 24 hours. A user who does not sign in again keeps the role stored in Keycloak, which the server reads live for platform administration. An operator ends such access by removing the role in the Keycloak console and signing out the user's sessions. Disabling the account in the console also stops the queued work of that account, such as exports. Access tokens that are already issued stay valid until `accessTokenLifespan` of the realm ends, five minutes.
@@ -596,12 +597,12 @@ The administrator of Keycloak's `master` realm from `keycloak-admin-credentials`
 | `authorization_url`, `token_url`, `jwks_url`, `user_info_url` | `authorization_endpoint`, `token_endpoint`, `jwks_uri` and `userinfo_endpoint` of the discovery document. |
 | `client_id` | Client identifier that the provider issued for the deployment. |
 | `scopes` | Requested scopes: `openid`, `email`, and the scopes that release the identity claim. |
-| `identity_claim` | Claim with the identity that `administrators` lists, such as an account name. |
+| `identity_claim` | Claim with the account name of a researcher, such as `preferred_username`, as described under [Account Names](#account-names). |
 | `administrators` | Values of the identity claim that receive `trove-platform-admin`. |
 
-Identities match as exact text.
+`administrators` match the provider's value of the identity claim as exact text, including its case.
 Choose for `identity_claim` a stable identifier that the institution does not reassign to another person and that the account holder cannot edit at the provider, such as an account name. A person who receives a listed value, by reassignment or by editing it, receives `trove-platform-admin` at the next sign-in.
-OpenTofu refuses an incomplete or malformed `identity_provider` at planning time, including values that contain `$(` or `${`.
+OpenTofu refuses an incomplete or malformed `identity_provider` at planning time, including values that contain `$(` or `${` and an `identity_claim` that is one of the standard claims of OpenID Connect that describe the account holder's profile, which the account holder can often edit at the provider, such as `email`, `name`, `nickname`, `locale` or `phone_number`; `preferred_username` is allowed.
 
 ```hcl
 identity_provider = {
@@ -618,6 +619,26 @@ identity_provider = {
   administrators    = ["ACCOUNT_NAME"]
 }
 ```
+
+### Account Names
+
+The value of `identity_claim` is the account name of a researcher: it becomes the Keycloak username, `administrators` lists it, and team invitations name it.
+The provider must assign the claim, the account holder must not be able to change it, and the requested `scopes` must release it at every sign-in.
+
+- Without the claim, the first sign-in of a person fails and creates no account. When the claim is missing at a later sign-in of an existing account, the sign-in succeeds and sets the account's username to an empty value. Its tokens then carry an empty `preferred_username`, so the server matches the account to no team invitation, and a second account that signs in without the claim fails, because the empty username is taken. The symptom is an account with an empty username in the researcher realm of the Keycloak console while the sign-ins of other researchers fail because the username exists. Correct the provider's release of the claim or `scopes`; the next sign-in of each such account sets its username again. Keycloak's username mapper cannot refuse a sign-in without the claim, so Trove keeps this behavior: the account keeps its team memberships, and the empty name matches no team invitation.
+- When the provider renames an account, its next sign-in renames the researcher account, which keeps its team memberships and study grants. When the new name is the username of another account of the researcher realm, the sign-in fails and the account keeps its previous username until the other account is renamed or deleted. When `administrators` lists the old name, the renamed account loses `trove-platform-admin` at its next sign-in, until `administrators` lists the new name and the account signs in again.
+- When the provider gives an account name to another person, the old account keeps the name until the previous holder signs in again. Until then, the new person's first sign-in fails, and the old account's sessions keep receiving tokens with that name. When the previous holder keeps using Trove under a new name, sign out the old account's sessions; its next sign-in takes the new name and releases the old one. When the previous holder does not sign in again, delete the old account in the Keycloak console, which ends its sessions. When `administrators` lists the reused name, remove it, apply, and let the `infrastructure` Application synchronize before the new person signs in, or the new person receives `trove-platform-admin`. In all cases, revoke the pending team invitations that name the reused account name, because they would match the new person.
+
+### Team Invitations
+
+Team invitations name one identity per invited person, as the [server](../TroveServer/README.md#teams-and-study-grants) describes.
+With `identity_provider`, the server always receives `KEYCLOAK_IDENTITY_CLAIM=preferred_username`, whatever claim `identity_claim` names: the username mapper writes the value of `identity_claim` into the Keycloak username, and researcher tokens carry the username as `preferred_username`. Invitations then name these account names, which the server compares in lowercase, as Keycloak stores the username.
+Pending invitations from before `identity_provider` name email addresses and match no one after it is added; revoke them and invite the account names.
+Without `identity_provider`, `KEYCLOAK_IDENTITY_CLAIM` is empty, and invitations name email addresses, which match only an account whose email address is verified. Create local accounts with Email verified switched on in the Keycloak console.
+
+The variable `team_invitation_domains` lists lowercase email domains, such as `["example.edu"]`, which the server receives as `TEAM_INVITATION_DOMAINS`. An invited value with `@` must then be in one of these domains. Without the variable, such a value must be the identity of a researcher who has signed in before.
+
+The server reads both settings from `trove-server-config` at start. The site values also write them into the annotations `troveplatform.org/identity-claim` and `troveplatform.org/team-invitation-domains` of the server's pod template. Adding or removing `identity_provider` or changing `team_invitation_domains` therefore changes the pod template, and the synchronization of the `apps` Application replaces the server pods.
 
 ### Registration
 
@@ -652,7 +673,8 @@ When the provider or its settings fail, researchers cannot sign in; Keycloak's o
 1. Sign in to `https://HOSTNAME/auth/admin/` with the username and password from `keycloak-admin-credentials`.
 2. To correct the settings, change `identity_provider`, plan and apply the cluster configuration again, and let the `infrastructure` Application synchronize.
 3. When a researcher's first sign-in fails because an account with the same email address or username exists in the `trove-researchers` realm, for example a local account from before the provider, check that this account belongs to the researcher. Delete it, and the next sign-in through the provider creates the researcher's account.
-4. To return to local accounts, remove `identity_provider` and apply. The next import removes the provider, its mapper and the flow `trove-researcher-sign-in` and sets the realm's browser flow back to Keycloak's built-in `browser`, so the researcher clients show the password form again. The flow `trove-identity-provider-first-sign-in` remains until it is deleted under Authentication in the Keycloak console; without the provider it is not used. In the `trove-researchers` realm, give each researcher a local account with a password. The server keys memberships by account, so a new account holds none of the team memberships or study grants of the account it replaces. Accounts created through the provider keep the platform administrator role that the mapper last set, and no sign-in removes it any more. Review these accounts and remove the role where it should not continue, or delete the accounts.
+4. When the provider releases no identity claim for an account, or gives it a name that another account holds, follow [Account Names](#account-names).
+5. To return to local accounts, remove `identity_provider` and apply. The next import removes the provider, its mappers and the flow `trove-researcher-sign-in` and sets the realm's browser flow back to Keycloak's built-in `browser`, so the researcher clients show the password form again. The flow `trove-identity-provider-first-sign-in` remains until it is deleted under Authentication in the Keycloak console; without the provider it is not used. In the `trove-researchers` realm, give each researcher a local account with a password. The server keys memberships by account, so a new account holds none of the team memberships or study grants of the account it replaces. Accounts created through the provider keep the platform administrator role that the mapper last set, and no sign-in removes it any more. Review these accounts and remove the role where it should not continue, or delete the accounts. Team invitations name email addresses again, so pending invitations that name an account name match no one; revoke them.
 
 ## Revision and Image Digests
 

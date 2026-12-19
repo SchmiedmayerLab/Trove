@@ -355,9 +355,14 @@ The import keeps top-level groups that the realms do not define (`IMPORT_MANAGED
 Without identity provider settings, it has none and holds local accounts that an operator creates; on AWS, [Identity Provider](AWS.md#identity-provider) describes the settings.
 The development and Compose stacks hold local fixture accounts in both realms.
 
-[`tools/verify_keycloak_realm.py`](tools/verify_keycloak_realm.py) imports both realms into a disposable Keycloak with the pinned `keycloak-config-cli`, first without and then with the identity provider settings of the [cluster configuration's tests](terraform/aws-cluster/tests/identity-provider-settings.json), and a second Keycloak as the provider.
+[`tools/verify_keycloak_realm.py`](tools/verify_keycloak_realm.py) imports both realms into a disposable Keycloak with the pinned `keycloak-config-cli`, first without and then with the identity provider settings of the [module's tests](terraform/modules/identity-provider/tests/identity-provider-settings.json), and a second Keycloak as the provider.
 It checks that the researcher clients and the account console send the sign-in to the provider without a password form.
 It checks that an identity listed in `administrators` receives `trove-platform-admin`, that an unlisted one does not, and that every researcher account comes from the provider.
+Its provider releases names for some accounts and `email_verified` for one account only, as false: two of the accounts without names each sign in twice without a verification step, with the identity claim as username and a verified email address unless the provider states otherwise, and the account API refuses a username change.
+Between the two sign-ins, the provider renames one of them in mixed case, and the same account, with the same link to the provider, then has the new name in lowercase as username and in its token.
+An account with a stored verification action signs in without a verification step, and the first sign-in of an account for which the provider releases no identity claim fails in the researcher realm and creates no account.
+When the provider stops releasing the claim of an existing account, its next sign-in keeps the account and its link with an empty username, and the sign-in after the provider releases the claim again sets the username again.
+Researcher tokens carry the username claim, `email_verified` and the names that the provider released.
 It checks that a first sign-in fails and links nothing when a researcher account has the same username or email address, and that the next sign-in removes `trove-platform-admin` from an unlisted identity when an operator granted it.
 No researcher client issues an offline token, account linking is disabled, and the account API refuses an email change.
 It checks the participant app's password sign-in and registration in the participant realm, with a token that holds only `trove-participant`.
@@ -366,6 +371,17 @@ With the provider, the researcher realm refuses registration, password reset and
 A session of a local account from before the provider continues until the account is deleted, and a group created outside the import stays.
 An import without the settings removes the provider and its sign-in flow and restores the built-in browser flow, and an import creates the researcher realm with the provider in one run.
 The infrastructure workflow runs it; locally it needs Docker and Python 3.
+
+### Identity Provider
+
+Researchers can sign in through one OpenID Connect identity provider instead of local accounts.
+The OpenTofu module [`terraform/modules/identity-provider`](terraform/modules/identity-provider) validates the provider's settings and renders them as the environment of the realm import.
+Every deployment applies the same three parts: the [identity provider component](infrastructure/components/identity-provider), the rendered settings as the data of its ConfigMap `keycloak-identity-provider`, and the client secret under the key `clientSecret` of the secret `identity-provider-credentials` in the deployment's secret store.
+Registration at the provider, the settings and the claim that names an account are described under [Identity Provider](AWS.md#identity-provider) in the AWS guide; they are the same for every deployment.
+
+- AWS: the variable `identity_provider` of [`terraform/aws-cluster`](terraform/aws-cluster) adds the component and the settings through the site values, and [`terraform/aws`](terraform/aws) creates the secret.
+- GKE: [`terraform/gke`](terraform/gke) creates the secret in Secret Manager. With its variable `identity_provider` it outputs `identity_provider_settings` and `identity_provider_server_settings`. Add `../components/identity-provider` under `components` of [`infrastructure/prod`](infrastructure/prod), patch the data of the ConfigMap `keycloak-identity-provider` with `tofu output -json identity_provider_settings`, and add `identity_provider_server_settings` to `trove-server-config` in [`apps/prod`](apps/prod).
+- Local: the development cluster and the Compose stack import researcher realms with fixture accounts that read no provider settings. [`tools/verify_keycloak_realm.py`](tools/verify_keycloak_realm.py) imports the base realms with the module's test settings into a local Keycloak, with a second Keycloak as the provider.
 
 ### Local Kubernetes
 
