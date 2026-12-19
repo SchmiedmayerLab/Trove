@@ -281,13 +281,13 @@ run "development" {
         },
         {
           Effect   = "Allow",
-          Action   = "secretsmanager:CreateSecret",
+          Action   = ["secretsmanager:CreateSecret", "secretsmanager:GetSecretValue"],
           Resource = "arn:aws:secretsmanager:us-west-2:111122223333:secret:trove-dev-inference-platform-*",
         },
       ] &&
       !contains(jsondecode(aws_iam_role_policy.workload["secret-reader"].policy).Statement[0].Resource, aws_secretsmanager_secret.inference_provider_key.arn)
     )
-    error_message = "The database operator reads only the inference provider's key and creates platform credentials; External Secrets cannot read the key."
+    error_message = "The database operator reads the inference provider's key and creates and reads platform credentials; External Secrets cannot read the key."
   }
 
   assert {

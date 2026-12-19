@@ -278,7 +278,7 @@ See [EKS service-account roles](https://docs.aws.amazon.com/eks/latest/userguide
 | IRSA trust subject | Permissions |
 | --- | --- |
 | `system:serviceaccount:trove:trove-server` | `s3:ListBucket` (for HeadBucket) and `s3:GetBucketVersioning` on `arn:aws:s3:::BUCKET`. Grant `s3:PutObject`, `s3:GetObject` and `s3:DeleteObject` on `arn:aws:s3:::BUCKET/*`. `secretsmanager:CreateSecret`, `secretsmanager:PutSecretValue` and `secretsmanager:GetSecretValue` on the platform inference credentials `trove-ENVIRONMENT-inference-platform-*`. |
-| `system:serviceaccount:trove:trove-database-operator` | `secretsmanager:GetSecretValue` on the `inference-provider-key` secret and `secretsmanager:CreateSecret` on `trove-ENVIRONMENT-inference-platform-*`. Only the `provision-inference` container of the operator Job receives these credentials, as described under [Inference Provider](#inference-provider). |
+| `system:serviceaccount:trove:trove-database-operator` | `secretsmanager:GetSecretValue` on the `inference-provider-key` secret, and `secretsmanager:CreateSecret` and `secretsmanager:GetSecretValue` on `trove-ENVIRONMENT-inference-platform-*`, to carry a key over to the next route generation and to recover a first write whose response was lost. Only the `provision-inference` container of the operator Job receives these credentials, as described under [Inference Provider](#inference-provider). |
 | `system:serviceaccount:external-secrets:external-secrets-sa` | `secretsmanager:GetSecretValue` on the exact AWS Secrets Manager secret ARNs for this deployment. A customer-managed Secrets Manager key also requires `kms:Decrypt` on that key. |
 | `system:serviceaccount:cert-manager:cert-manager` | `route53:ChangeResourceRecordSets` on the hosted zone, limited to the TXT record `_acme-challenge.HOSTNAME`, `route53:ListResourceRecordSets` on the hosted zone and `route53:GetChange`. |
 | `system:serviceaccount:trove:trove-db` and `system:serviceaccount:trove:keycloak-db`, one role each | `s3:ListBucket` on the backup bucket, and `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BACKUP_BUCKET/databases/CLUSTER*` of its own cluster. Barman Cloud checks the bucket with HeadBucket, which needs `s3:ListBucket` without a prefix condition, so each role can list the key names of the whole bucket. |
@@ -724,11 +724,14 @@ The operator Job runs `provision-inference` after schema initialization and befo
 It creates the initial teams, sets the allowance, registers the route, imports the key from `inference-provider-key` into a platform credential once, assigns it to the initial teams, selects the route as the platform default when none was selected and grants the default to the initial teams.
 Only that container receives the role's credentials; the annotation `eks.amazonaws.com/skip-containers` keeps them from the schema and grant containers.
 The key never enters the OpenTofu state, a Kubernetes Secret, a command argument or a log; the vault holds it sealed with the inference keyring.
-Rotate or revoke the credential as a platform administrator; a new value in `inference-provider-key` changes nothing until the route's next generation.
+Rotate or revoke the credential as a platform administrator; a new value in `inference-provider-key` changes nothing, because later generations carry the active key over.
 A team creates its connection and approves its policy as for any route.
 
 Changing a value of `inference_provider` or the list of initial teams changes the route, so raise `generation` by one in the same apply; the operator Job stops on a changed route without its next generation.
-The next generation gets its own platform credential with the key that `inference-provider-key` holds then, and a platform default that the Job selected follows it.
+The next generation gets its own platform credential with the key of the previous generation's active credential, and a platform default that the Job selected follows it.
+Revocations stay: after an administrator revoked the previous credential, the next generation gets none and an administrator registers one; a team whose assignment or default grant was revoked does not get it back.
+Only teams that the server created from `initial_teams` have the identifiers that the route binds; the Job names a listed team that existed under its name before in a warning, and such a team is not reached.
+When the Job reports an unconfirmed credential, revoke it as a platform administrator and register one with the provider's key.
 
 The server sends requests to the provider's endpoint and reaches the platform credentials through the Secrets Manager endpoint.
 A NetworkPolicy selects addresses, not host names, so by default the server may connect to every public address on the port of `base_url`, 443 unless the URL names another.

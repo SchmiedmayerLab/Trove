@@ -114,8 +114,10 @@ locals {
       ]
     })
 
-    # Reads the inference provider's key and creates the platform credential
-    # that holds it, sealed. It cannot read or change existing credentials.
+    # Reads the inference provider's key, creates the platform credential that
+    # holds it, sealed, and reads platform credentials: the previous route
+    # generation's key, which a new generation carries over, and a first write
+    # whose response was lost. It cannot change existing credentials.
     database-operator = jsonencode({
       Version = "2012-10-17"
       Statement = [
@@ -126,7 +128,7 @@ locals {
         },
         {
           Effect   = "Allow"
-          Action   = "secretsmanager:CreateSecret"
+          Action   = ["secretsmanager:CreateSecret", "secretsmanager:GetSecretValue"]
           Resource = local.inference_platform_secrets
         },
       ]

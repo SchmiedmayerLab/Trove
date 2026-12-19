@@ -431,19 +431,35 @@ route is new, the next generation when its evidence changed, and nothing when it
 A changed route without its next generation, a skipped generation, a changed allowance
 identifier and a retired route stop the command. For a route with a platform credential vault it
 keeps one platform credential per route generation, with a name-based identifier. When that
-credential has no version yet, the command reads the provider's key from the source and
-registers, writes and activates it through the calls of a platform administrator, so the vault
-holds the sealed key with its write receipt and the audit history records each step with the
-actor `urn:trove:system`/`inference-provisioning`. Once the credential has an active or retired
-version or is revoked, later runs leave it unchanged and do not read the source; platform
-administrators rotate and revoke it like any platform credential. A write whose outcome is
-unknown is left for a platform administrator, and the command reports it. The command then
-assigns the credential to each route team that exists and never had an assignment of it,
-selects the route as the platform default when no default was ever selected or when the command
-selected an earlier generation of the route, and grants that default to each route team without
-an eligibility record. Assignments, eligibility and defaults that an administrator changed stay
-as they are. A team still creates its connection and approves its policy as for any route.
-The command prints counts, never identities or keys.
+credential has no version yet, the command registers, writes and activates it through the calls
+of a platform administrator, so the vault holds the sealed key with its write receipt and the
+audit history records each step with the actor `urn:trove:system`/`inference-provisioning`. The
+first generation's credential holds the key from the source. A later generation's holds the key
+of the previous generation's active credential, read from the vault, so a key that an
+administrator rotated carries over and the source is not read again; when an administrator
+revoked the previous generation's credential, the command creates none for the new generation,
+reports it, and a platform administrator registers one. Once a credential has an active or
+retired version or is revoked, later runs leave it unchanged; platform administrators rotate and
+revoke it like any platform credential.
+
+The command assigns the credential to each route team that exists, except a team whose
+assignment of a credential of any generation of the route was revoked. It selects the route as
+the platform default when no default was ever selected or when the command selected an earlier
+generation of the route, and grants that default to each route team without an eligibility
+record whose eligibility for a default of the route was never revoked. Changes of an
+administrator therefore stay in every later generation. A team still creates its connection and
+approves its policy as for any route. The route binds the initial teams by their name-based
+identifiers, so a team that existed under its name before the deployment listed it keeps another
+identifier and is not reached; the command names such teams in a warning. The command prints
+team names and counts, never identities or keys.
+
+A secret store that refuses a write, for example while a new role's permissions propagate,
+changes nothing, and the next run writes again; the command names the error. When the response
+to a first write is lost, the next run locates the version that the attempt created by its
+request identifier, verifies it and activates it, which AWS Secrets Manager supports. When the
+vault cannot locate it, as with Google Secret Manager or when the attempt created no version,
+the command reports the credential as unconfirmed: a platform administrator revokes it and
+registers a credential with the provider's key.
 
 ## Delegated Draft Access
 
