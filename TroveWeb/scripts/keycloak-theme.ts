@@ -24,7 +24,6 @@ import {
   Textarea,
   buttonVariance,
   buttonVariants,
-  cn,
   darkTheme,
   lightTheme,
   themeToCSSProperties,
@@ -33,6 +32,7 @@ import { compile, optimize } from "@tailwindcss/node";
 import { Scanner } from "@tailwindcss/oxide";
 import { type ReactElement, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { twMerge } from "tailwind-merge";
 
 const web = resolve(import.meta.dirname, "..");
 const theme = resolve(
@@ -80,13 +80,13 @@ const classes: Record<string, string> = {
   kcFormGroupClass: "pb-4",
   kcLabelWrapperClass: grove.labelContainer,
   kcLabelClass: grove.label,
-  kcInputClass: cn(grove.input, fieldText),
-  kcTextareaClass: cn(grove.textarea, fieldText),
+  kcInputClass: twMerge(grove.input, fieldText),
+  kcTextareaClass: twMerge(grove.textarea, fieldText),
   kcInputGroup: "input-group flex",
-  kcInputErrorMessageClass: cn(grove.error, "block"),
+  kcInputErrorMessageClass: twMerge(grove.error, "block"),
   kcInputHelperTextBeforeClass: "text-muted-foreground mt-1.5 text-xs",
   kcInputHelperTextAfterClass: "text-muted-foreground mt-1.5 text-xs",
-  kcFormPasswordVisibilityButtonClass: cn(
+  kcFormPasswordVisibilityButtonClass: twMerge(
     grove.outline,
     "shrink-0 rounded-s-none border-s-0",
   ),
@@ -102,17 +102,17 @@ const classes: Record<string, string> = {
   kcButtonBlockClass: "w-full",
   kcFormSocialAccountSectionClass: "flex flex-col gap-3 text-center",
   kcFormSocialAccountListClass: "flex flex-col gap-2",
-  kcFormSocialAccountListButtonClass: cn(grove.outline, "w-full"),
+  kcFormSocialAccountListButtonClass: twMerge(grove.outline, "w-full"),
   kcFormSocialAccountListButtonDisabledClass: "pointer-events-none opacity-50",
   kcSelectAuthListClass: "flex flex-col gap-2",
-  kcSelectAuthListItemClass: cn(
+  kcSelectAuthListItemClass: twMerge(
     grove.outline,
     "h-auto w-full justify-start py-3 text-start whitespace-normal",
   ),
   kcSelectAuthListItemHeadingClass: "text-text font-medium",
   kcSelectAuthListItemDescriptionClass: "text-muted-foreground text-sm",
   kcLoginOTPListClass: "flex flex-col gap-2",
-  kcLoginOTPListItemHeaderClass: cn(
+  kcLoginOTPListItemHeaderClass: twMerge(
     grove.outline,
     "h-auto w-full justify-start",
   ),
@@ -172,21 +172,19 @@ ${groveTheme(darkTheme, "dark")}
     throw new Error("color.css has no single dark appearance rule.");
   const [before, after] = parts as [string, string];
   const end = after.indexOf("}");
-  return [
-    "/*",
-    "",
-    generated,
-    "",
-    ...license,
-    "",
-    "*/",
-    "",
+  const rewritten = [
     before.trimStart(),
     "@media screen and (prefers-color-scheme: dark) {\n  :root {",
     after.slice(0, end),
     "}\n}",
     after.slice(end + 1),
   ].join("");
+  if (rewritten.includes("data-grove-color-scheme"))
+    throw new Error(
+      "color.css has a dark appearance rule that the theme does not rewrite.",
+    );
+  const header = ["/*", "", generated, "", ...license, "", "*/", ""].join("\n");
+  return `${header}\n${rewritten}`;
 };
 
 const buildProperties = (css: string) => {

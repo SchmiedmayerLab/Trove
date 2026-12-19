@@ -12,7 +12,8 @@ SPDX-License-Identifier: MIT
   The stylesheet of the Keycloak theme trove: the dashboard's Tailwind configuration, Grove's styles
   and colors, compiled by scripts/keycloak-theme.ts with only the theme's templates and properties
   as sources. The rules below style the markup of Keycloak's base templates that the theme cannot
-  give class names.
+  give class names. They are outside Tailwind's layers, so they apply over the utility classes of
+  the same elements.
 */
 @import "@schmiedmayerlab/grove-design-system/tailwind.css";
 @import "@schmiedmayerlab/grove-design-system/base.css";
@@ -26,73 +27,71 @@ SPDX-License-Identifier: MIT
   text-rendering: optimizeLegibility;
 }
 
-@layer components {
-  .instruction {
-    @apply text-text-secondary text-center text-pretty;
-  }
+.instruction {
+  @apply text-text-secondary text-center text-pretty;
+}
 
-  .required {
-    @apply text-destructive;
-  }
+.required {
+  @apply text-destructive;
+}
 
-  .checkbox,
-  .checkbox label {
-    @apply flex cursor-pointer items-center gap-2 text-sm;
-  }
+.checkbox,
+.checkbox label {
+  @apply flex cursor-pointer items-center gap-2 text-sm;
+}
 
-  input[type="checkbox"],
-  input[type="radio"] {
-    @apply accent-primary size-4;
-  }
+input[type="checkbox"],
+input[type="radio"] {
+  @apply accent-primary size-4;
+}
 
-  .input-group > input {
-    @apply rounded-e-none;
-  }
+.input-group > input {
+  @apply rounded-e-none;
+}
 
-  /* The field's focus ring stays above the visibility button beside it. */
-  .input-group > input:focus-visible {
-    @apply relative z-10;
-  }
+/* The field's focus ring stays above the visibility button beside it. */
+.input-group > input:focus-visible {
+  @apply relative z-10;
+}
 
-  /* Lucide's eye and eye-off icons, size-4, in the text color. */
-  .icon {
-    @apply block size-4 bg-current;
-    mask: var(--icon) center / contain no-repeat;
-  }
+/* Lucide's eye and eye-off icons, size-4, in the text color. */
+.icon {
+  @apply block size-4 bg-current;
+  mask: var(--icon) center / contain no-repeat;
+}
 
-  .icon-show {
-    --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E");
-  }
+.icon-show {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E");
+}
 
-  .icon-hide {
-    --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49'/%3E%3Cpath d='M14.084 14.158a3 3 0 0 1-4.242-4.242'/%3E%3Cpath d='M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143'/%3E%3Cpath d='m2 2 20 20'/%3E%3C/svg%3E");
-  }
+.icon-hide {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49'/%3E%3Cpath d='M14.084 14.158a3 3 0 0 1-4.242-4.242'/%3E%3Cpath d='M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143'/%3E%3Cpath d='m2 2 20 20'/%3E%3C/svg%3E");
+}
 
-  /* The reset page explains its form before the form. */
-  [data-page-id="login-login-reset-password"] #kc-info {
-    @apply -order-1;
-  }
+/* The reset page explains its form before the form. */
+[data-page-id="login-login-reset-password"] #kc-info {
+  @apply -order-1;
+}
 
-  #kc-info-message,
-  #kc-error-message {
-    @apply flex flex-col gap-3 text-center;
-  }
+#kc-info-message,
+#kc-error-message {
+  @apply flex flex-col gap-3 text-center;
+}
 
-  #kc-logout-confirm {
-    @apply flex flex-col gap-5;
-  }
+#kc-logout-confirm {
+  @apply flex flex-col gap-5;
+}
 
-  /* The menu script of the base theme shows the list with an inline style. */
-  .locale-list {
-    @apply bg-popover absolute end-0 z-10 mt-1 hidden min-w-40 rounded-md border p-1;
-  }
+/* The menu script of the base theme shows the list with an inline style. */
+.locale-list {
+  @apply bg-popover absolute end-0 z-10 mt-1 hidden min-w-40 rounded-md border p-1;
+}
 
-  .clearfix {
-    @apply hidden;
-  }
+.clearfix {
+  @apply hidden;
+}
 
-  /* Markup that base templates keep from PatternFly. */
-  .pf-screen-reader {
-    @apply sr-only;
-  }
+/* Markup that base templates keep from PatternFly. */
+.pf-screen-reader {
+  @apply sr-only;
 }

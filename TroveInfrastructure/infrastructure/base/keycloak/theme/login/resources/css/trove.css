@@ -1,4 +1,13 @@
-/*This file is written by TroveWeb/scripts/keycloak-theme.ts. Do not edit it.SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)SPDX-License-Identifier: MIT*//*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */
+/*
+
+This file is written by TroveWeb/scripts/keycloak-theme.ts. Do not edit it.
+
+SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+SPDX-License-Identifier: MIT
+
+*/
+
+/*! tailwindcss v4.3.5 | MIT License | https://tailwindcss.com */
 @layer properties {
   @supports (((-webkit-hyphens: none)) and (not (margin-trim: block))) or ((-moz-orient: inline) and (not (color: rgb(from red r g b)))) {
     *, :before, :after, ::backdrop {
@@ -386,106 +395,6 @@
 }
 
 @layer components {
-  .instruction {
-    text-align: center;
-    text-wrap: pretty;
-    color: var(--color-text-secondary);
-  }
-
-  .required {
-    color: var(--color-fill-critical);
-  }
-
-  .checkbox, .checkbox label {
-    cursor: pointer;
-    align-items: center;
-    gap: calc(var(--spacing) * 2);
-    font-size: var(--text-sm);
-    line-height: var(--tw-leading, var(--text-sm--line-height));
-    display: flex;
-  }
-
-  input[type="checkbox"], input[type="radio"] {
-    width: calc(var(--spacing) * 4);
-    height: calc(var(--spacing) * 4);
-    accent-color: var(--color-fill-brand);
-  }
-
-  .input-group > input {
-    border-start-end-radius: 0;
-    border-end-end-radius: 0;
-  }
-
-  .input-group > input:focus-visible {
-    z-index: 10;
-    position: relative;
-  }
-
-  .icon {
-    width: calc(var(--spacing) * 4);
-    height: calc(var(--spacing) * 4);
-    -webkit-mask: var(--icon) center / contain no-repeat;
-    -webkit-mask: var(--icon) center / contain no-repeat;
-    mask: var(--icon) center / contain no-repeat;
-    background-color: currentColor;
-    display: block;
-  }
-
-  .icon-show {
-    --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E");
-  }
-
-  .icon-hide {
-    --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49'/%3E%3Cpath d='M14.084 14.158a3 3 0 0 1-4.242-4.242'/%3E%3Cpath d='M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143'/%3E%3Cpath d='m2 2 20 20'/%3E%3C/svg%3E");
-  }
-
-  [data-page-id="login-login-reset-password"] #kc-info {
-    order: calc(1 * -1);
-  }
-
-  #kc-info-message, #kc-error-message {
-    gap: calc(var(--spacing) * 3);
-    text-align: center;
-    flex-direction: column;
-    display: flex;
-  }
-
-  #kc-logout-confirm {
-    gap: calc(var(--spacing) * 5);
-    flex-direction: column;
-    display: flex;
-  }
-
-  .locale-list {
-    z-index: 10;
-    margin-top: var(--spacing);
-    min-width: calc(var(--spacing) * 40);
-    border-radius: var(--radius-md);
-    border-style: var(--tw-border-style);
-    background-color: var(--color-layer);
-    padding: var(--spacing);
-    border-width: 1px;
-    display: none;
-    position: absolute;
-    inset-inline-end: calc(var(--spacing) * 0);
-  }
-
-  .clearfix {
-    display: none;
-  }
-
-  .pf-screen-reader {
-    clip-path: inset(50%);
-    white-space: nowrap;
-    border-width: 0;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    padding: 0;
-    position: absolute;
-    overflow: hidden;
-  }
-
   .link, #kc-content a:not([class]), .pf-c-button.pf-m-link {
     color: var(--color-fill-brand);
     text-underline-offset: 4px;
@@ -1175,6 +1084,109 @@
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizelegibility;
+}
+
+.instruction {
+  text-align: center;
+  text-wrap: pretty;
+  color: var(--color-text-secondary);
+}
+
+.required {
+  color: var(--color-fill-critical);
+}
+
+.checkbox, .checkbox label {
+  cursor: pointer;
+  align-items: center;
+  gap: calc(var(--spacing) * 2);
+  font-size: var(--text-sm);
+  line-height: var(--tw-leading, var(--text-sm--line-height));
+  display: flex;
+}
+
+input[type="checkbox"], input[type="radio"] {
+  width: calc(var(--spacing) * 4);
+  height: calc(var(--spacing) * 4);
+  accent-color: var(--color-fill-brand);
+}
+
+.input-group > input {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.input-group > input:focus-visible {
+  z-index: 10;
+  position: relative;
+}
+
+.icon {
+  width: calc(var(--spacing) * 4);
+  height: calc(var(--spacing) * 4);
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
+  background-color: currentColor;
+  display: block;
+}
+
+.icon-show {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E");
+}
+
+.icon-hide {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49'/%3E%3Cpath d='M14.084 14.158a3 3 0 0 1-4.242-4.242'/%3E%3Cpath d='M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143'/%3E%3Cpath d='m2 2 20 20'/%3E%3C/svg%3E");
+}
+
+[data-page-id="login-login-reset-password"] #kc-info {
+  order: calc(1 * -1);
+}
+
+#kc-info-message, #kc-error-message {
+  gap: calc(var(--spacing) * 3);
+  text-align: center;
+  flex-direction: column;
+  display: flex;
+}
+
+#kc-logout-confirm {
+  gap: calc(var(--spacing) * 5);
+  flex-direction: column;
+  display: flex;
+}
+
+.locale-list {
+  z-index: 10;
+  margin-top: var(--spacing);
+  min-width: calc(var(--spacing) * 40);
+  border-radius: var(--radius-md);
+  border-style: var(--tw-border-style);
+  background-color: var(--color-layer);
+  padding: var(--spacing);
+  border-width: 1px;
+  display: none;
+  position: absolute;
+  inset-inline-end: calc(var(--spacing) * 0);
+}
+
+.clearfix {
+  display: none;
+}
+
+.pf-screen-reader {
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border-width: 0;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  position: absolute;
+  overflow: hidden;
+}
+
+:root {
   --color-surface: #fafaf9;
   --color-surface-primary: #fff;
   --color-foreground: #090404;

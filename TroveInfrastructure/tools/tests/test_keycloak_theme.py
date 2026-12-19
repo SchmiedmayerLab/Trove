@@ -37,8 +37,9 @@ class KeycloakThemeTests(unittest.TestCase):
                         keycloak_theme.composite(appearance[f"color-{foreground}"], appearance["color-bg"]),
                         keycloak_theme.composite(appearance[f"color-{background}"], appearance["color-bg"]))
                     self.assertGreaterEqual(ratio, 4.5)
-            # Grove's error text and the border of a field in an error state use the critical fill, as in the dashboard,
-            # which needs 3:1 against the background.
+            # The border of a field in an error state needs 3:1 against the background. Grove's error text uses the same
+            # critical fill, as in the dashboard by the owner's decision, although as 12px text it stays below 4.5:1 in
+            # the dark appearance.
             with self.subTest(appearance=name, invalid=True):
                 self.assertGreaterEqual(keycloak_theme.contrast(
                     keycloak_theme.composite(appearance["color-fill-critical"], appearance["color-bg"]),

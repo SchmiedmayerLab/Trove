@@ -33,6 +33,12 @@ const properties = [
 // The Keycloak page combines the app surface with the sign-in page's padding.
 const surface = properties.filter((name) => !name.startsWith("padding"));
 
+/** Transitions are not compared, and their intermediate values would make the comparison depend on timing. */
+const withoutTransitions = (page: Page) =>
+  page.addStyleTag({
+    content: "*, *::before, *::after { transition: none !important; }",
+  });
+
 /** The computed styles of an element without focus, which a page can give a field on load. */
 const styles = async (
   locator: Locator,
@@ -43,10 +49,7 @@ const styles = async (
       document.activeElement.blur();
   });
   return locator.evaluate(
-    async (element, names) => {
-      await Promise.all(
-        element.getAnimations().map((animation) => animation.finished),
-      );
+    (element, names) => {
       const computed = getComputedStyle(element);
       return Object.fromEntries(
         names.map((name) => [name, computed.getPropertyValue(name)]),
@@ -56,16 +59,13 @@ const styles = async (
   );
 };
 
-/** The focus ring after keyboard focus, which :focus-visible styles, once its transition ends. */
+/** The focus ring after keyboard focus, which :focus-visible styles. */
 const focusRing = async (page: Page, locator: Locator) => {
   // A key press makes browsers treat the next focus as keyboard focus.
   await page.keyboard.press("Shift");
   await locator.focus();
   await expect(locator).toBeFocused();
-  return locator.evaluate(async (element) => {
-    await Promise.all(
-      element.getAnimations().map((animation) => animation.finished),
-    );
+  return locator.evaluate((element) => {
     const computed = getComputedStyle(element);
     return {
       boxShadow: computed.boxShadow,
@@ -120,6 +120,8 @@ for (const colorScheme of ["light", "dark"] as const) {
         .getByRole("button", { name: "Sign into the dashboard" })
         .click();
       await expect(keycloak.locator("#kc-form-login")).toBeVisible();
+      // The pointer stays away from the measured elements, which have hover styles.
+      await keycloak.mouse.move(0, 0);
 
       const fixtureUrl = new URL("/keycloak-theme", origin).href;
       await components.route(fixtureUrl, (route) =>
@@ -132,6 +134,11 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(
         components.getByRole("button", { name: "Sign in" }),
       ).toBeVisible();
+      await Promise.all(
+        [reference, components, keycloak].map((page) =>
+          withoutTransitions(page),
+        ),
+      );
 
       expect
         .soft(await styles(keycloak.locator("main"), surface), "surface")
@@ -150,29 +157,30 @@ for (const colorScheme of ["light", "dark"] as const) {
       expect
         .soft(await styles(keycloak.locator("label[for=username]")), "label")
         .toEqual(await styles(components.locator("label[for=field]")));
-      expect
-        .soft(
-          await focusRing(keycloak, keycloak.locator("#username")),
+      for (const [name, theme, dashboard] of [
+        [
           "input focus ring",
-        )
-        .toEqual(await focusRing(components, components.locator("#field")));
-      expect
-        .soft(
-          await focusRing(keycloak, keycloak.locator("#kc-login")),
+          keycloak.locator("#username"),
+          components.locator("#field"),
+        ],
+        [
           "button focus ring",
-        )
-        .toEqual(
-          await focusRing(
-            components,
-            components.getByRole("button", { name: "Sign in" }),
-          ),
-        );
+          keycloak.locator("#kc-login"),
+          components.getByRole("button", { name: "Sign in" }),
+        ],
+      ] as const) {
+        const expected = await focusRing(components, dashboard);
+        // Both sides without a ring would compare equal.
+        expect(expected.boxShadow, name).not.toBe("none");
+        expect.soft(await focusRing(keycloak, theme), name).toEqual(expected);
+      }
 
       // A wrong password shows the error text below the fields.
       await keycloak.locator("#username").fill("nobody@example.com");
       await keycloak.locator("#password").fill("not-the-password");
       await keycloak.locator("#kc-login").click();
       await expect(keycloak.locator("#input-error")).toBeVisible();
+      await withoutTransitions(keycloak);
       expect
         .soft(await styles(keycloak.locator("#input-error")), "error text")
         .toEqual(await styles(components.locator("[data-slot=error]")));
