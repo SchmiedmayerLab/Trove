@@ -21,15 +21,19 @@ struct InferenceProvisioningTests {
         let writes = Mutex(0)
         /// The next provider writes that fail after the request was handed over.
         let failingWrites = Mutex(0)
+        /// Errors with which the secret store refuses the next writes.
+        let refusals = Mutex<[String]>([])
         let bodies = Mutex<[Data]>([])
+        /// The versions that the vault read, by number.
+        let vaultReads = Mutex<[Int]>([])
     }
 
     static let key = "synthetic-gateway-key"
+    static let provisioningEnvironment = Environment(name: "testing", arguments: ["TroveServer", ProvisionInferenceCommand.name])
     static let lab = InitialTeams.id(name: "Lab")
     static let sleep = InitialTeams.id(name: "Sleep")
     static let absent = InitialTeams.id(name: "Absent")
 
-    static let provisioningEnvironment = Environment(name: "testing", arguments: ["TroveServer", ProvisionInferenceCommand.name])
     static func routeJSON(teams: [UUID], generation: Int64 = 1, model: String = "gateway-model") -> String {
         let teamList = teams.map { "\"\($0.uuidString.lowercased())\"" }.joined(separator: ",")
         return """
@@ -48,9 +52,23 @@ struct InferenceProvisioningTests {
 
     private static func transport(_ provider: Provider) -> ManagedInferenceCredentialStore.PrepareTransport {
         { method, url, body in
-            provider.bodies.withLock { $0.append(body ?? Data()) }
+            let secret = "projects/1/secrets/synthetic-platform"
+            if method == .get {
+                let path = url.absoluteString.replacingOccurrences(of: "https://secretmanager.googleapis.com/v1/\(secret)/versions/", with: "")
+                let version = try #require(Int(path.replacingOccurrences(of: ":access", with: "")))
+                provider.vaultReads.withLock { $0.append(version) }
+                let stored = try #require(provider.bodies.withLock { $0.indices.contains(version - 1) ? $0[version - 1] : nil })
+                let object = try #require(try JSONSerialization.jsonObject(with: stored) as? [String: Any])
+                let reply = try JSONSerialization.data(withJSONObject: ["name": "\(secret)/versions/\(version)", "payload": object["payload"] ?? [:]])
+                return .read { .init(response: { reply }, cancel: {}) }
+            }
             #expect(method == .post)
-            #expect(url.absoluteString == "https://secretmanager.googleapis.com/v1/projects/1/secrets/synthetic-platform:addVersion")
+            #expect(url.absoluteString == "https://secretmanager.googleapis.com/v1/\(secret):addVersion")
+            let refusal = provider.refusals.withLock { $0.isEmpty ? nil : $0.removeFirst() }
+            if let refusal {
+                return .write { .init(response: { throw ManagedCredentialVault.Failure.rejected(refusal) }, cancel: {}) }
+            }
+            provider.bodies.withLock { $0.append(body ?? Data()) }
             return .write {
                 let version = provider.writes.withLock { count in
                     count += 1
@@ -148,7 +166,7 @@ struct InferenceProvisioningTests {
             #expect(report.assignments == 2)
             #expect(report.defaultSelected)
             #expect(report.eligibilityGrants == 2)
-            #expect(report.missingTeams == 1)
+            #expect(report.missingTeams == [Self.absent])
             #expect(provider.reads.withLock { $0 } == 1)
             #expect(provider.writes.withLock { $0 } == 1)
 
@@ -218,18 +236,20 @@ struct InferenceProvisioningTests {
     }
 
     @Test
-    func aNewRouteGenerationImportsAgainAndTheDefaultFollows() async throws {
+    func aNewRouteGenerationCarriesTheKeyOverAndTheDefaultFollows() async throws {
         try await Self.withApp { app in
             let provider = Provider()
             _ = try await Self.provisioning(Self.routeJSON(teams: [Self.lab]), provider: provider, on: app).run()
             let next = Self.routeJSON(teams: [Self.lab, Self.sleep], generation: 2, model: "gateway-model-2")
             let report = try await Self.provisioning(next, provider: provider, on: app).run()
             #expect(report.registrations == [.advanced])
-            #expect(report.credentials == [.imported])
+            #expect(report.credentials == [.carried])
             #expect(report.assignments == 2)
             #expect(report.defaultSelected)
             #expect(report.eligibilityGrants == 2)
-            #expect(provider.reads.withLock { $0 } == 2)
+            // The second generation's credential holds the first one's key; the source is read once.
+            #expect(provider.reads.withLock { $0 } == 1)
+            #expect(provider.vaultReads.withLock { $0 } == [1])
             #expect(try await Self.strings("route_id", on: app, """
                 SELECT route_id FROM inference_platform_default WHERE route_generation = 2
                 """) == ["gateway"])

@@ -20,10 +20,57 @@ struct ProvisionInferenceCommand: AsyncCommand {
         "Create the initial teams and register the deployment's inference routes, provider key and platform default."
     }
 
+    private static func printCredentials(_ credentials: [InferenceProvisioning.Credential], on console: any Console) {
+        for (outcome, count) in [
+            ("imported", credentials.count { $0 == .imported }), ("carried over from the previous generation", credentials.count { $0 == .carried }),
+            ("kept", credentials.count { $0 == .kept }), ("revoked by an administrator", credentials.count { $0 == .revoked }),
+            ("without a credential source", credentials.count { $0 == .noSource })
+        ] where count > 0 {
+            console.print("Inference credentials \(outcome): \(count).")
+        }
+        let previousRevoked = credentials.count { $0 == .previousRevoked }
+        if previousRevoked > 0 {
+            console.warning("""
+                Inference routes without a provisioned credential, because an administrator revoked the previous generation's: \
+                \(previousRevoked). A platform administrator registers one.
+                """)
+        }
+        let unconfirmed = credentials.count { $0 == .unconfirmed }
+        if unconfirmed > 0 {
+            console.warning("""
+                Inference credentials with an unconfirmed provider write that could not be recovered: \(unconfirmed). \
+                A platform administrator revokes each and registers a credential.
+                """)
+        }
+        for case let .refused(code) in credentials {
+            let hint = ["ResourceExistsException", "InvalidRequestException"].contains(code)
+                ? " A secret with the credential's name may exist, for example one scheduled for deletion; delete it without recovery."
+                : " The next run writes again."
+            console.warning("Inference credential write refused by the secret store with \(code).\(hint)")
+        }
+    }
+
+    /// Names the listed initial teams that the route binds but that no team has the identifier of, such as a team with
+    /// the name that existed before it was listed.
+    private static func warnAboutMissingTeams(_ missing: Set<UUID>, teams: InitialTeams?, on console: any Console) {
+        guard !missing.isEmpty else {
+            return
+        }
+        let names = (teams?.teams ?? []).map(\.name).filter { missing.contains(InitialTeams.id(name: $0)) }
+        let unlisted = missing.count - names.count
+        let listed = names.map { "\"\($0)\"" }.joined(separator: ", ")
+        console.warning("""
+            Inference route teams that do not exist: \(missing.count)\(names.isEmpty ? "" : ", initial teams \(listed)")\
+            \(unlisted > 0 ? ", \(unlisted) not in INITIAL_TEAMS" : ""). A team that existed under its name before it was \
+            listed keeps another identifier and is not reached.
+            """)
+    }
+
     func run(using context: CommandContext, signature: Signature) async throws {
         let application = context.application
         let environment = ProcessInfo.processInfo.environment
-        if let teams = try InitialTeams.configured(invitations: .configured(environment: environment), environment: environment) {
+        let teams = try InitialTeams.configured(invitations: .configured(environment: environment), environment: environment)
+        if let teams {
             let outcomes = try await teams.provision(on: application.db, auditContext: .initialTeams(configuration: auditConfiguration))
             let created = outcomes.filter { if case .created = $0 { true } else { false } }.count
             context.console.print("Initial teams: \(created) created, \(outcomes.count - created) provisioned or recorded before.")
@@ -47,23 +94,12 @@ struct ProvisionInferenceCommand: AsyncCommand {
             Inference routes: \(registrations.count { $0 == .registered }) registered, \
             \(registrations.count { $0 == .advanced }) advanced, \(registrations.count { $0 == .unchanged }) unchanged.
             """)
-        for (outcome, count) in [
-            ("imported", report.credentials.count { $0 == .imported }), ("kept", report.credentials.count { $0 == .kept }),
-            ("revoked by an administrator", report.credentials.count { $0 == .revoked }),
-            ("without a credential source", report.credentials.count { $0 == .noSource })
-        ] where count > 0 {
-            context.console.print("Inference credentials \(outcome): \(count).")
-        }
-        let unconfirmed = report.credentials.count { $0 == .unconfirmed }
-        if unconfirmed > 0 {
-            context.console.warning("""
-                Inference credentials with an unconfirmed provider write: \(unconfirmed). A platform administrator settles them.
-                """)
-        }
+        Self.printCredentials(report.credentials, on: context.console)
         context.console.print("""
             Inference assignments: \(report.assignments) created; default \(report.defaultSelected ? "selected" : "unchanged"); \
-            \(report.eligibilityGrants) teams granted the default; \(report.missingTeams) route teams do not exist.
+            \(report.eligibilityGrants) teams granted the default.
             """)
+        Self.warnAboutMissingTeams(report.missingTeams, teams: teams, on: context.console)
     }
 }
 

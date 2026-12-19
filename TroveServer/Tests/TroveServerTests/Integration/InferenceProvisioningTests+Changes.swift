@@ -40,7 +40,7 @@ extension InferenceProvisioningTests {
             }
             let next = Self.routeJSON(teams: [Self.lab], generation: 2)
             let report = try await Self.provisioning(next, provider: provider, on: app).run()
-            #expect(report.credentials == [.imported])
+            #expect(report.credentials == [.carried])
             #expect(!report.defaultSelected)
             #expect(report.eligibilityGrants == 0)
             #expect(try await InferencePlatformDefault.read(on: sql).revision == revision)
