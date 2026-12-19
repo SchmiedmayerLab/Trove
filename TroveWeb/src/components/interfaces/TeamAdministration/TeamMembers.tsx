@@ -7,9 +7,10 @@
 //
 
 import { Button } from "@schmiedmayerlab/grove-design-system";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState } from "react";
 import { Card, CardHeader } from "@/components/ui/Card";
+import { ApiError } from "@/lib/api/client";
 import type { TeamMember, TeamRole } from "@/lib/api/generated/types.gen";
 import {
   teamMembersQueryOptions,
@@ -52,6 +53,7 @@ export const TeamMembers = ({
   const members = useQuery(teamMembersQueryOptions({ groupId }));
   const setRole = useSetTeamMemberRoleMutation();
   const remove = useRemoveTeamMemberMutation();
+  const queryClient = useQueryClient();
   const [status, setStatus] = useState("");
   const statusRef = useRef<HTMLParagraphElement>(null);
   const [rowError, setRowError] = useState<{ id: string; message: string }>();
@@ -91,7 +93,14 @@ export const TeamMembers = ({
       const removed = await remove.mutateAsync({
         path: { groupId, membershipId: member.id },
       });
-      if (leaving && onSelfRemoved) {
+      // The removal refreshed the member list. When the page could not tell that the person was the caller, for
+      // example without an identity from sign-in, a refused list shows that the caller left.
+      const refreshed = queryClient.getQueryState(
+        teamMembersQueryOptions({ groupId }).queryKey,
+      );
+      const refused =
+        refreshed?.error instanceof ApiError && refreshed.error.status === 403;
+      if ((leaving || refused) && onSelfRemoved) {
         onSelfRemoved();
         return;
       }
