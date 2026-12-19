@@ -38,7 +38,7 @@ struct ProvisionInferenceCommand: AsyncCommand {
             routes: configuration.routes.map(InferenceProvisioning.RouteRegistration.init),
             service: service,
             readCredential: InferenceCredentialSource.configured(application: application, environment: environment),
-            access: .deploymentProvisioning(configuration: auditConfiguration)
+            access: .deploymentProvisioning(configuration: auditConfiguration, environment: application.environment)
         )
         let report = try await provisioning.run()
         context.console.print("Inference allowances: \(provisioning.allowances.count) set.")

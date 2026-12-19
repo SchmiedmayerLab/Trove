@@ -29,6 +29,7 @@ struct InferenceProvisioningTests {
     static let sleep = InitialTeams.id(name: "Sleep")
     static let absent = InitialTeams.id(name: "Absent")
 
+    static let provisioningEnvironment = Environment(name: "testing", arguments: ["TroveServer", ProvisionInferenceCommand.name])
     static func routeJSON(teams: [UUID], generation: Int64 = 1, model: String = "gateway-model") -> String {
         let teamList = teams.map { "\"\($0.uuidString.lowercased())\"" }.joined(separator: ",")
         return """
@@ -90,7 +91,7 @@ struct InferenceProvisioningTests {
             routes: configuration.routes.map(InferenceProvisioning.RouteRegistration.init),
             service: InferenceConnectionService(database: app.db, authorization: AuthorizationService(), routes: routes),
             readCredential: source ? read : nil,
-            access: .deploymentProvisioning(configuration: nil)
+            access: .deploymentProvisioning(configuration: nil, environment: Self.provisioningEnvironment)
         )
     }
 

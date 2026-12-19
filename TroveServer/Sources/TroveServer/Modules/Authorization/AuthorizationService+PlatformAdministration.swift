@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import Vapor
 
 
 struct PlatformAdministrationAccess: Sendable {
@@ -18,9 +19,11 @@ struct PlatformAdministrationAccess: Sendable {
     fileprivate let authority: Authority
 
     /// The authority of the database operator's provisioning command, which applies the deployment's inference
-    /// configuration. Only that command, which runs with the schema owner's login, creates it; requests never do.
-    static func deploymentProvisioning(configuration: AuditConfiguration?) -> Self {
-        .init(authority: .deploymentProvisioning(.inferenceProvisioning(configuration: configuration)))
+    /// configuration with the schema owner's login. It exists only in a process started as that command; any other
+    /// process, such as a serving one, is refused.
+    static func deploymentProvisioning(configuration: AuditConfiguration?, environment: Environment) throws -> Self {
+        guard environment.commandInput.arguments.first == ProvisionInferenceCommand.name else { throw ServerError.forbidden }
+        return .init(authority: .deploymentProvisioning(.inferenceProvisioning(configuration: configuration)))
     }
 
     func currentActor() throws -> AuditEvent.Context {

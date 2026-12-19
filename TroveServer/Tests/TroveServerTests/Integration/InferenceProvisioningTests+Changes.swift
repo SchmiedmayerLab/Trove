@@ -99,6 +99,19 @@ extension InferenceProvisioningTests {
         #expect(UUID.nameBased(namespace: dns, name: "www.example.com") == UUID(uuidString: "2ed6657d-e927-568b-95e1-2665a8aea6a2"))
     }
 
+    @Test(arguments: [
+        ["TroveServer"], ["TroveServer", "serve"], ["TroveServer", "migrate", "--yes"], ["TroveServer", "serve", "--hostname", "provision-inference"]
+    ])
+    func onlyTheProvisioningCommandHoldsTheProvisioningAuthority(arguments: [String]) throws {
+        #expect(throws: ServerError.self) {
+            try PlatformAdministrationAccess.deploymentProvisioning(
+                configuration: nil, environment: Environment(name: "production", arguments: arguments)
+            )
+        }
+        let access = try PlatformAdministrationAccess.deploymentProvisioning(configuration: nil, environment: Self.provisioningEnvironment)
+        #expect(try access.currentActor().actor.subject == "inference-provisioning")
+    }
+
     @Test
     func theGoogleSourceReadsTheLatestVersion() async throws {
         let resource = try ManagedCredentialVault.Resource(projectNumber: 7, secretID: "gateway-key")
