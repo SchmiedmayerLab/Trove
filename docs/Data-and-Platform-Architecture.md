@@ -73,9 +73,9 @@ An append-only activity record identifies the actor, delegated initiator, action
 Activity history excludes bearer tokens, clinical bodies and contact addresses.
 Runtime roles cannot rewrite it, and reading it requires a separate permission. Database administrators still control the underlying storage.
 
-The study audit reader requires researcher identity and the `audit-reader` grant
-on the study, which Trove stores for a member of the study's group.
-Administration alone does not imply it.
+The study audit reader requires researcher identity and the `audit-reader` or
+`principal-investigator` grant on the study, which Trove stores for a member of the
+study's group, or the administrator role in that group.
 `GET /studies/{studyId}/audit-events` returns at most 100 records matching the study
 and group, never participant/source history inferred through an enrollment. Pages
 use an in-scope event ID as a cursor, require committed disclosure intent and carry
@@ -84,8 +84,10 @@ history reader is not a cross-study activity feed, frozen export or retention po
 
 ## Source Data and Study Attribution
 
-Clinical retrieval requires researcher identity and the `data-reader` grant on
-the study, held through an active membership in the study's group. `GET /studies/{studyId}/data`
+Clinical retrieval requires researcher identity and the `data-reader`,
+`data-exporter` or `principal-investigator` grant on the study, held through an
+active membership in the study's group. Frozen exports require `data-exporter` or
+`principal-investigator`. `GET /studies/{studyId}/data`
 returns bounded, live pages of derived FHIR collection Bundles with exact numeric
 tokens, stable study subjects, historical protocol context and derivation
 Provenance. The receiver retains original custody bytes separately. Selection,
@@ -144,7 +146,7 @@ Profile validation and graph-consistency checks establish different properties. 
 
 ## Artifact Storage
 
-Bundles, consent PDFs and collected recordings use object storage. A participant client declares a recording transfer, uploads the file and binds it to its clinical record only after the server verifies the content against the declaration and returns a receipt. Authorized study readers download recordings through the study data API under the same grant and audit checks as other study data.
+Bundles, consent PDFs and collected recordings use object storage. A participant client declares a recording transfer, uploads the file and binds it to its clinical record only after the server verifies the content against the declaration and returns a receipt. Researchers with the `data-exporter` or `principal-investigator` grant download recordings through the study data API under the same audit checks as other study data.
 
 Consent PDFs and recordings share this storage without sharing readers. Each feature module decides which permissions apply.
 

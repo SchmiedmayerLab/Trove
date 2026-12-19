@@ -17,6 +17,7 @@ struct StudyDataAccessTests {
     @Test(arguments: [
         TestApp.Token.none, .participant(subject: "test-participant"), .researcher(),
         .researcher(groups: ["/Test Group/admin", "/Test Group/audit-reader"]),
+        .researcher(groups: ["/Test Group/researcher", "/Test Group/audit-reader"]),
         .researcher(groups: ["/Test Group/researcher"]), .researcher(groups: ["/Test Group/data-reader"]),
         .researcher(groups: ["/Test Group/researcher", "/Other Group/data-reader"]),
         .researcher(groups: ["/Other Group/researcher", "/Other Group/data-reader"]),

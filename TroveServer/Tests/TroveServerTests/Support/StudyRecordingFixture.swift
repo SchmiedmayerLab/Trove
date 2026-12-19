@@ -47,7 +47,7 @@ struct StudyRecordingFixture: Sendable {
     }
 
     static func readerToken(
-        groups: [String] = ["/Test Group/researcher", "/Test Group/data-reader"], expiration: Date = Date().addingTimeInterval(3600)
+        groups: [String] = ["/Test Group/researcher", "/Test Group/data-exporter"], expiration: Date = Date().addingTimeInterval(3600)
     ) async throws -> String {
         let keys = JWTKeyCollection()
         await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256, kid: "test-key")

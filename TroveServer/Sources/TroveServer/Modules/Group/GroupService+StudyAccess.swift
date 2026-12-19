@@ -10,8 +10,8 @@ import Fluent
 import Foundation
 
 
-/// Study grants, managed by administrators of the study's team and, for `data-reader` and `audit-reader`, by the
-/// study's principal investigator. Each grant and revocation is audited in the study's scope.
+/// Study grants, managed by administrators of the study's team and, for `data-reader`, `data-exporter` and
+/// `audit-reader`, by the study's principal investigator. Each grant and revocation is audited in the study's scope.
 extension GroupService {
     private static func record(
         _ action: AuditEvent.Action, _ grant: StudyAccessGrantRecord, actor: AuditEvent.Context, on transaction: any Database

@@ -6701,7 +6701,7 @@ extension Components {
                 case role
             }
         }
-        /// The caller's role in a team, from the caller's active Trove membership. `admin` administers the team and its studies; `researcher` works on its studies. Neither role grants access to collected data or audit records; see StudyGrant.
+        /// The caller's role in a team, from the caller's active Trove membership. `admin` administers the team and its studies and reads their audit records; `researcher` works on its studies. Neither role grants access to collected data; see StudyGrant.
         ///
         /// - Remark: Generated from `#/components/schemas/TeamRole`.
         @frozen public enum TeamRole: String, Codable, Hashable, Sendable, CaseIterable {
@@ -7363,11 +7363,12 @@ extension Components {
                 case grants
             }
         }
-        /// Access to one study, granted to a member of the study's team and ended when that membership ends. `data-reader` reads the data collected in the study, and `audit-reader` reads the study's audit record. `principal-investigator` names the study's principal investigator; an export of the study needs both `data-reader` and `principal-investigator`.
+        /// Access to one study, granted to a member of the study's team and ended when that membership ends. `data-reader` inspects the data collected in the study: it receives every data page, each audited as a disclosure, but no original recording files or frozen export archives. `data-exporter` inspects, downloads and exports it. `audit-reader` reads the study's audit record. `principal-investigator` names the study's principal investigator, who inspects, downloads and exports the study's data, reads its audit record and grants `data-reader`, `data-exporter` and `audit-reader` within the study. Administrators of the study's team read its audit record without a grant.
         ///
         /// - Remark: Generated from `#/components/schemas/StudyGrant`.
         @frozen public enum StudyGrant: String, Codable, Hashable, Sendable, CaseIterable {
             case dataReader = "data-reader"
+            case dataExporter = "data-exporter"
             case auditReader = "audit-reader"
             case principalInvestigator = "principal-investigator"
         }

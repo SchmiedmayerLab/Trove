@@ -96,7 +96,20 @@ struct StudyGrantSchemaTests {
         }
     }
 
-    @Test(arguments: ["admin", "researcher", "", "Data-Reader"])
+    @Test
+    func everyGrantKindIsStored() async throws {
+        try await TestApp.withApp { app, _ in
+            let sql = try #require(app.db as? any SQLDatabase)
+            let lab = try await Self.team(named: "Lab", on: app, sql: sql)
+            for kind in AuthContext.StudyGrant.allCases {
+                try await Self.insertGrant(lab, on: sql, kind: kind.rawValue)
+            }
+            let kinds = try await sql.raw("SELECT kind FROM study_grants").all(decodingColumn: "kind", as: String.self)
+            #expect(Set(kinds) == ["data-reader", "data-exporter", "audit-reader", "principal-investigator"])
+        }
+    }
+
+    @Test(arguments: ["admin", "researcher", "", "Data-Reader", "data-export"])
     func grantKindsAreDataAuditAndPrincipalInvestigator(kind: String) async throws {
         try await TestApp.withApp { app, _ in
             let sql = try #require(app.db as? any SQLDatabase)

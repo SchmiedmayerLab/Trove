@@ -28,9 +28,23 @@ struct AuthContext: Sendable {
 
     /// Access to one study in addition to the team role.
     enum StudyGrant: String, Sendable, CaseIterable {
+        /// Inspects the data collected in the study.
         case dataReader = "data-reader"
+        /// Inspects, downloads and exports the data collected in the study.
+        case dataExporter = "data-exporter"
+        /// Reads the study's audit record.
         case auditReader = "audit-reader"
+        /// The study's principal investigator: inspects, downloads and exports its data, reads its audit record and grants
+        /// the other kinds within the study.
         case principalInvestigator = "principal-investigator"
+
+        /// Each of these grants lets a researcher inspect the study's collected data.
+        static let dataInspection: Set<Self> = [.dataReader, .dataExporter, .principalInvestigator]
+        /// Each of these grants lets a researcher download and export the study's collected data.
+        static let dataExport: Set<Self> = [.dataExporter, .principalInvestigator]
+        /// Each of these grants lets a researcher read the study's audit record. Administrators of the study's team read it
+        /// without a grant.
+        static let auditRecord: Set<Self> = [.auditReader, .principalInvestigator]
     }
 
     /// What a researcher realm token says about the person, for team invitations and the people they complete.

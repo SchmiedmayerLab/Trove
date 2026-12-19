@@ -64,9 +64,10 @@ draft. The illustrated study does not contain a Questionnaire.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="images/web/publication~dark.png"><img src="images/web/publication.png" alt="Review of an immutable publication candidate"></picture>
 
-Researchers with the study-data capability open **Results** to page through the
-study's authorized measurements as FHIR, optionally including superseded versions,
-and to download recordings. Each page and download checks current authority and
+Researchers with a study data grant open **Results** to page through the
+study's authorized measurements as FHIR, optionally including superseded versions.
+Researchers with the `data-exporter` or `principal-investigator` grant also download
+recordings there. Each page and download checks current authority and
 records a disclosure audit first. The CLI's `trove study data` command uses the
 same API.
 

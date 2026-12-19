@@ -13,11 +13,13 @@ import Vapor
 
 enum AuthEndpointRole: Sendable {
     case researcher(minRole: AuthContext.GroupRole, requiresGroupAccess: Bool)
-    /// Independent capability, not another rank in the researcher/admin hierarchy.
+    /// The study's audit record: the audit-reader or principal-investigator grant, or the administrator role in the
+    /// study's team.
     case auditReader
+    /// The study's collected data: the data-reader, data-exporter or principal-investigator grant.
     case dataReader
-    /// Study exports need both the data-reader and the principal-investigator capability.
-    case investigator
+    /// Study exports and their downloads: the data-exporter or principal-investigator grant.
+    case exporter
     case participant
     case authenticated
 }
@@ -49,7 +51,7 @@ struct AuthEndpoint: Sendable {
     var requiresGroupAccess: Bool {
         switch role {
         case .researcher(_, let required): required
-        case .auditReader, .dataReader, .investigator: true
+        case .auditReader, .dataReader, .exporter: true
         case .participant, .authenticated: false
         }
     }
@@ -58,7 +60,7 @@ struct AuthEndpoint: Sendable {
         switch role {
         case .researcher(let role, _): role
         case .auditReader: .admin
-        case .participant, .dataReader, .investigator, .authenticated: .researcher
+        case .participant, .dataReader, .exporter, .authenticated: .researcher
         }
     }
 
@@ -76,8 +78,8 @@ struct AuthEndpoint: Sendable {
         return false
     }
 
-    var requiresInvestigator: Bool {
-        if case .investigator = role {
+    var requiresExporter: Bool {
+        if case .exporter = role {
             return true
         }
         return false

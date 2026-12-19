@@ -60,6 +60,7 @@ extension Components.Schemas.StudyGrant {
     init(_ grant: AuthContext.StudyGrant) {
         switch grant {
         case .dataReader: self = .dataReader
+        case .dataExporter: self = .dataExporter
         case .auditReader: self = .auditReader
         case .principalInvestigator: self = .principalInvestigator
         }

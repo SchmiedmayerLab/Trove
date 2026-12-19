@@ -74,8 +74,9 @@ They exercise draft authoring, not publication or native data acquisition.
 ## Study results
 
 Results loads one authorized page on request, with current measurement versions
-selected by default. Researchers need the `data-reader` grant on the study;
-administrator or audit access alone is insufficient. The server independently authorizes and audits each disclosure.
+selected by default. Researchers need the `data-reader`, `data-exporter` or
+`principal-investigator` grant on the study; administrator or audit access alone is
+insufficient. The server independently authorizes and audits each disclosure.
 
 Choose history to include superseded versions without treating them as additional
 measurements. Next page follows the server's opaque cursor. Start from the first
@@ -90,7 +91,8 @@ previous page, and cancellation cannot restore it. Session termination unmounts
 the view through the existing authentication boundary. Downloads already saved by
 the researcher remain governed study data.
 
-External original recordings have a separate **Save recording** action. It requests the
+External original recordings have a separate **Save recording** action, which needs the
+`data-exporter` or `principal-investigator` grant. It requests the
 generated, authenticated study-recording endpoint for the selected grant and
 version view; attachment URLs cannot redirect credentials to other endpoints.
 The server verifies the original recording before disclosure. The browser checks
@@ -204,7 +206,7 @@ session and updates display claims. Logout uses Keycloak's POST flow, while loca
 credentials and UI access are closed even if navigation fails. This does not
 claim that the identity provider completed logout while it was unreachable.
 
-The dashboard takes the caller's group role from the group response and the
-caller's study grants from the study list. These values support the UI; the
-server independently authorizes every protected operation. Audit access is not
-inferred from a dashboard role.
+The dashboard takes the caller's group role from the group response. The server
+authorizes every protected operation, including audit access, which needs the
+`audit-reader` or `principal-investigator` grant or the administrator role in the
+study's team.

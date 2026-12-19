@@ -399,8 +399,9 @@ def main():
             raise SystemExit("Replacing the questionnaire did not apply the explicit administration language change")
         collection_study, collection_revision, candidate = validate_publishable_study(cli, group, directory)
 
-        # The seeded administrator holds no study grant, so it reads neither audit records nor data.
-        cli("study", "audit", study, "--limit", "1", expected=11, error={"code": "forbidden", "httpStatus": 403})
+        # The seeded administrator holds no study grant: it reads the team's audit records, but no data.
+        if json.loads(cli("study", "audit", study, "--limit", "1"))["studyId"] != study:
+            raise SystemExit("The team administrator did not read the study's audit record")
         cli("study", "data", collection_study, "--limit", "1", expected=11, error={"code": "forbidden", "httpStatus": 403})
         run(args.binary, ["study", "get", study, *connect], credential=b"invalid",
             expected=10, error={"code": "unauthenticated", "httpStatus": 401})

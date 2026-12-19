@@ -125,6 +125,34 @@ struct TeamAuthorizationTests {
     }
 
     @Test
+    func teamAdministratorsReadTheAuditRecordOfEveryStudyOfTheTeam() async throws {
+        try await TestApp.withApp { app, token in
+            let group = try await GroupFixtures.createGroup(on: app.db).requireId()
+            let first = try await StudyFixtures.createStudy(on: app.db, groupId: group, title: "First").requireId()
+            let second = try await StudyFixtures.createStudy(on: app.db, groupId: group, title: "Second").requireId()
+            let other = try await GroupFixtures.createGroup(on: app.db, name: "Other Group").requireId()
+            let foreign = try await StudyFixtures.createStudy(on: app.db, groupId: other, title: "Foreign").requireId()
+            for study in [first, second] {
+                #expect(try await Self.get("/studies/\(study)/audit-events", token, on: app).status == .ok)
+                // Administration alone neither inspects nor exports data.
+                #expect(try await Self.get("/studies/\(study)/data", token, on: app).status == .forbidden)
+            }
+            #expect(try await Self.get("/studies/\(foreign)/audit-events", token, on: app).status == .forbidden)
+
+            // The check reads the role on the database it is given, here a transaction, and sees a committed demotion.
+            let authorization = app.grove[AuthorizationService.self]
+            let actor = AuditActor(issuer: TestApp.researcherIssuer, subject: TeamFixtures.researcherSubject)
+            let study = try #require(try await Study.find(first, on: app.db))
+            try await app.db.transaction { try await authorization.requireStudyAuditAccess(study, of: actor, on: $0) }
+            try await TeamFixtures.changeRole(in: group, to: .researcher, on: app.db)
+            await #expect {
+                try await app.db.transaction { try await authorization.requireStudyAuditAccess(study, of: actor, on: $0) }
+            } throws: { ($0 as? ServerError)?.status == .forbidden }
+            #expect(try await Self.get("/studies/\(second)/audit-events", token, on: app).status == .forbidden)
+        }
+    }
+
+    @Test
     func aRenamedTeamKeepsItsMembers() async throws {
         try await TestApp.withApp { app, token in
             let team = try await GroupFixtures.createGroup(on: app.db)

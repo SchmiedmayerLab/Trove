@@ -370,4 +370,34 @@ extension StudyExportDispatchTests {
             #expect(await !storage.hasPendingUploadAction)
         }
     }
+
+    /// The worker applies the requester's grants when it executes: `data-exporter` and `principal-investigator` export;
+    /// `data-reader`, `audit-reader` and the administrator role do not.
+    @Test(arguments: [
+        (["/Test Group/researcher", "/Test Group/data-exporter"], true),
+        (["/Test Group/researcher", "/Test Group/principal-investigator"], true),
+        (["/Test Group/admin", "/Test Group/data-exporter"], true),
+        (["/Test Group/researcher", "/Test Group/data-reader"], false),
+        (["/Test Group/researcher", "/Test Group/audit-reader"], false),
+        (["/Test Group/admin", "/Test Group/data-reader", "/Test Group/audit-reader"], false)
+    ])
+    func workerExecutesOnlyForTheExportGrants(groups: [String], executes: Bool) async throws {
+        try await TestApp.withApp(
+            token: .researcher(groups: ["/Test Group/researcher", "/Test Group/data-exporter"]),
+            grantorAuthority: FrozenStudyExportTests.live
+        ) { app, token in
+            let job = try await Self.create(app: app, token: token)
+            #expect(try await Self.submit(job.path, app: app, token: token).preparation == .queued)
+            try await TeamFixtures.synchronize(subject: TeamFixtures.researcherSubject, paths: groups, on: app.db)
+            let sql = try #require(app.db as? any SQLDatabase)
+            try await Self.worker(app).tick()
+            if executes {
+                #expect(try await sql.raw("SELECT id FROM study_export_files").all().count == 1)
+                #expect(try await sql.raw("SELECT id FROM audit_events WHERE action = 'study.export.executed'").all().count == 1)
+            } else {
+                #expect(try await StudyExportDispatch(sql: sql).preparation(for: job.id) == .blocked)
+                try await Self.expectUnpublished(on: sql)
+            }
+        }
+    }
 }

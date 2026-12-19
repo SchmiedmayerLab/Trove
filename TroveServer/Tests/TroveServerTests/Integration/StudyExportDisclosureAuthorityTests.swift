@@ -13,8 +13,10 @@ import VaporTesting
 
 struct StudyExportDisclosureAuthorityTests {
     enum AuthorityLoss: CaseIterable, Sendable {
-        case principalInvestigator
-        case dataReader
+        /// The researcher keeps the administrator role and `data-reader`, which inspects data but does not export it.
+        case exportGrants
+        /// The researcher keeps only the administrator role.
+        case studyGrants
         case providerUnavailable
 
         var status: HTTPStatus {
@@ -26,12 +28,11 @@ struct StudyExportDisclosureAuthorityTests {
         private var loss: AuthorityLoss?
 
         static func apply(_ loss: AuthorityLoss, on database: any Database) async throws {
-            let lost = switch loss {
-            case .principalInvestigator: "principal-investigator"
-            case .dataReader: "data-reader"
-            case .providerUnavailable: ""
+            let paths = switch loss {
+            case .exportGrants: ["/Test Group/admin", "/Test Group/data-reader"]
+            case .studyGrants: ["/Test Group/admin"]
+            case .providerUnavailable: PublicationWorkflowFixtures.researcherPaths
             }
-            let paths = PublicationWorkflowFixtures.researcherPaths.filter { !$0.hasSuffix("/" + lost) || lost.isEmpty }
             try await TeamFixtures.synchronize(subject: TeamFixtures.researcherSubject, paths: paths, on: database)
         }
 
@@ -126,8 +127,8 @@ struct StudyExportDisclosureAuthorityTests {
             let status: HTTPStatus
             switch scenario {
             case .authorityLossInEmptyExport:
-                await authority.revoke(.dataReader)
-                try await Authority.apply(.dataReader, on: app.db)
+                await authority.revoke(.exportGrants)
+                try await Authority.apply(.exportGrants, on: app.db)
                 status = .forbidden
             case .authorityUnavailableInClinicalExport:
                 await authority.revoke(.providerUnavailable)
@@ -420,8 +421,8 @@ extension StudyExportDisclosureAuthorityTests {
             let first = try await segments.next()
             try #require(first?.count == 512)
 
-            await authority.revoke(.dataReader)
-            try await Authority.apply(.dataReader, on: app.db)
+            await authority.revoke(.exportGrants)
+            try await Authority.apply(.exportGrants, on: app.db)
 
             await #expect {
                 _ = try await segments.next()
