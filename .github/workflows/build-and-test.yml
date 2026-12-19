@@ -143,6 +143,7 @@ jobs:
               - "scripts/native-line-coverage.py"
               - "TroveInfrastructure/docker/keycloak/participant-realm.json"
               - "TroveInfrastructure/docker/keycloak/researcher-realm.json"
+              - "TroveInfrastructure/infrastructure/base/keycloak/theme/**"
               - "TroveInfrastructure/validator/manifest.json"
               - ".github/workflows/build-and-test.yml"
             infrastructure:
