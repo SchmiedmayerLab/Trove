@@ -37,6 +37,7 @@ configMapGenerator:
       - email_html_template.ftl=theme/email/html/template.ftl
       - email_messages_messages_en.properties=theme/email/messages/messages_en.properties
       - email_theme.properties=theme/email/theme.properties
+      - login_login-idp-link-confirm-override.ftl=theme/login/login-idp-link-confirm-override.ftl
       - login_login-page-expired.ftl=theme/login/login-page-expired.ftl
       - login_login.ftl=theme/login/login.ftl
       - login_messages_messages_en.properties=theme/login/messages/messages_en.properties

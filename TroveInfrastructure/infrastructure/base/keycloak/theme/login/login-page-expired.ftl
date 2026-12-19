@@ -13,8 +13,8 @@ The expired page of Keycloak's base theme with its two links as buttons.
         ${msg("pageExpiredTitle")}
     <#elseif section = "form">
         <div class="${properties.kcFormButtonsClass!}">
-            <a id="loginRestartLink" class="${properties.kcButtonPrimaryClass!} ${properties.kcButtonBlockClass!}" href="${url.loginRestartFlowUrl}">${msg("pageExpiredMsg1")}</a>
-            <a id="loginContinueLink" class="${properties.kcButtonDefaultClass!} ${properties.kcButtonBlockClass!}" href="${url.loginAction}">${msg("pageExpiredMsg2")}</a>
+            <a id="loginRestartLink" class="${properties.kcButtonPrimaryClass!} ${properties.kcButtonBlockClass!}" href="${url.loginRestartFlowUrl}">${msg("trovePageExpiredRestart")}</a>
+            <a id="loginContinueLink" class="${properties.kcButtonDefaultClass!} ${properties.kcButtonBlockClass!}" href="${url.loginAction}">${msg("trovePageExpiredContinue")}</a>
         </div>
     </#if>
 </@layout.registrationLayout>

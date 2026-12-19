@@ -17,6 +17,7 @@ external styles and many ignore oklch() and custom properties, so the colors are
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="supported-color-schemes" content="light dark">
+<title>${realmName}</title>
 <style>
   body { margin: 0; padding: 0; background: ${palette.light.background}; color: ${palette.light.textSecondary}; }
   .page { width: 100%; background: ${palette.light.background}; }

@@ -29,11 +29,8 @@ The sign-in form of Keycloak's base theme in document order, with the error desc
                 </#if>
 
                 <div class="${properties.kcFormGroupClass!}">
-                    <div class="${properties.kcLabelWrapperClass!} items-baseline">
+                    <div class="${properties.kcLabelWrapperClass!}">
                         <label for="password" class="${properties.kcLabelClass!}">${msg("password")}</label>
-                        <#if realm.resetPasswordAllowed>
-                            <a href="${url.loginResetCredentialsUrl}" class="${properties.troveLinkClass!} ms-auto text-sm leading-none">${msg("doForgotPassword")}</a>
-                        </#if>
                     </div>
                     <div class="${properties.kcInputGroup!}" dir="ltr">
                         <input id="password" class="${properties.kcInputClass!}" name="password" type="password" autocomplete="current-password"
@@ -46,6 +43,11 @@ The sign-in form of Keycloak's base theme in document order, with the error desc
                     </div>
                     <#if credentialsError>
                         <span id="input-error" class="${properties.kcInputErrorMessageClass!}" aria-live="polite">${kcSanitize(messagesPerField.getFirstError('username','password'))?no_esc}</span>
+                    </#if>
+                    <#if realm.resetPasswordAllowed>
+                        <p class="mt-2 text-end">
+                            <a id="kc-forgot-password" href="${url.loginResetCredentialsUrl}" class="${properties.troveLinkClass!} text-sm">${msg("doForgotPassword")}</a>
+                        </p>
                     </#if>
                 </div>
 
