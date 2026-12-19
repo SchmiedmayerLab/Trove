@@ -1,0 +1,584 @@
+/*
+
+This source file is part of the Trove open-source project
+
+SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+
+SPDX-License-Identifier: MIT
+
+The sign-in pages in the dashboard's styles. Every color and size comes from tokens.css; the
+comments name the Grove design system classes of the dashboard component that each rule follows.
+
+*/
+
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+/* Grove base: bg-surface text-foreground. */
+body {
+  margin: 0;
+  min-height: 100svh;
+  background: var(--color-bg);
+  color: var(--color-text-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: var(--text-base--line-height);
+}
+
+::selection {
+  background: color-mix(in srgb, var(--color-fill-brand) 30%, transparent);
+}
+
+h1,
+h2,
+p,
+ul {
+  margin: 0;
+}
+
+/* The dashboard's sign-in page: a centered column on the background, p-4. */
+.page {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2rem;
+  min-height: 100svh;
+  padding: 2.5rem 1rem;
+}
+
+.page-header,
+.content {
+  width: 100%;
+  max-width: 24rem;
+}
+
+.page-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.5rem;
+  text-align: center;
+}
+
+/* BrandIconGroup in FeaturedIconContainer: size-12, rounded-xl, p-0.5, border, shadow. */
+.brand {
+  width: 3rem;
+  height: 3rem;
+  padding: 0.125rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  background: var(--color-bg);
+  background-clip: padding-box;
+  box-shadow: var(--shadow);
+}
+
+.brand-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: calc(var(--radius-xl) - 0.125rem);
+  background: var(--color-brand-500);
+  box-shadow: var(--inset-shadow-sm);
+  color: var(--color-brand-50);
+  font-family: var(--font-serif);
+  font-size: var(--text-2xl);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1;
+  text-shadow: var(--text-shadow-xs);
+}
+
+.brand-mark span {
+  display: block;
+  transform: scaleY(1.1);
+}
+
+/* The sign-in page heading: text-text text-xl/snug font-medium text-balance. */
+h1 {
+  color: var(--color-text);
+  font-size: var(--text-xl);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--text-xl--line-height);
+  text-wrap: balance;
+}
+
+h2 {
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--text-sm--line-height);
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+}
+
+/* The reset page explains its form before the form. */
+[data-page-id="login-login-reset-password"] .info {
+  order: -1;
+}
+
+.instruction,
+.info,
+.required-note {
+  text-wrap: pretty;
+}
+
+.instruction,
+.info,
+.secondary-action,
+#kc-info-message,
+#kc-error-message {
+  text-align: center;
+}
+
+#kc-logout-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.required-note {
+  color: var(--color-text-tertiary);
+}
+
+.required {
+  color: var(--color-text-critical);
+}
+
+/* Button variant link, with an underline at all times so links do not depend on color alone. */
+a,
+.button-link {
+  color: var(--color-link);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+a:hover,
+.button-link:hover {
+  text-decoration-thickness: 2px;
+}
+
+.button-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+/* Grove focus-ring: ring-2 ring-ring ring-offset-2 ring-offset-surface. */
+:focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Grove Field: pb-5. */
+.field {
+  padding-bottom: 1.25rem;
+}
+
+/* Grove Label in its wrapper: mb-2 flex gap-2; text-sm leading-none font-medium. */
+.field-label {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.label,
+.field > label {
+  display: block;
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+  line-height: 1;
+}
+
+.field > label {
+  margin-bottom: 0.5rem;
+}
+
+.field-label-link {
+  margin-inline-start: auto;
+  font-size: var(--text-sm);
+  line-height: 1;
+}
+
+/* Grove Input: h-10 w-full rounded-md border border-input bg-surface-primary px-3 py-2 text-sm. */
+.input {
+  display: block;
+  width: 100%;
+  min-height: 2.5rem;
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+  color: var(--color-text);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+}
+
+textarea.input {
+  min-height: 5rem;
+}
+
+.input::placeholder {
+  color: var(--color-text-tertiary);
+}
+
+.input:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.input[aria-invalid="true"] {
+  border-color: var(--color-text-critical);
+}
+
+.input-group {
+  display: flex;
+}
+
+.input-group .input {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+/* The focus ring of the field stays above the button beside it. */
+.input-group .input:focus-visible {
+  position: relative;
+  z-index: 1;
+}
+
+.input-group-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  border: 1px solid var(--color-border);
+  border-inline-start: 0;
+  border-start-end-radius: var(--radius-md);
+  border-end-end-radius: var(--radius-md);
+  background: var(--color-bg);
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+
+.input-group-button:hover {
+  background: var(--color-bg-secondary);
+  color: var(--color-text-secondary);
+}
+
+/* Lucide's eye and eye-off icons, size-4, in the text color. */
+.icon {
+  display: block;
+  width: 1rem;
+  height: 1rem;
+  background: currentColor;
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
+}
+
+.icon-show {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E");
+}
+
+.icon-hide {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49'/%3E%3Cpath d='M14.084 14.158a3 3 0 0 1-4.242-4.242'/%3E%3Cpath d='M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143'/%3E%3Cpath d='m2 2 20 20'/%3E%3C/svg%3E");
+}
+
+/* Grove FormError: text-destructive mt-1.5 text-xs, in the dashboard's critical text color. */
+.field-error {
+  display: block;
+  margin-top: 0.375rem;
+  color: var(--color-text-critical);
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
+}
+
+.field-help {
+  margin-top: 0.375rem;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
+}
+
+/* Grove Checkbox: size-4 rounded-sm border border-input, checked in the brand color. */
+.checkbox,
+.field.checkbox {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.checkbox label,
+.field.checkbox label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  font-weight: normal;
+  line-height: var(--text-sm--line-height);
+  cursor: pointer;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: var(--color-button);
+}
+
+.form-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.form-options:not(:empty) {
+  margin-bottom: 1.25rem;
+}
+
+#kc-form-options .form-options-item:empty {
+  display: none;
+}
+
+.form-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+/* Grove Button: inline-flex h-10 rounded-md px-4 py-2 gap-2, transition, disabled:opacity-50. */
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 2.5rem;
+  margin: 0;
+  padding: 0.5rem 1rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--text-sm--line-height);
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 150ms, color 150ms;
+}
+
+.button:disabled,
+.button-disabled {
+  pointer-events: none;
+  opacity: 0.5;
+}
+
+.button-block {
+  width: 100%;
+}
+
+/* Variant default: bg-primary text-primary-foreground, in the brand step that keeps AA contrast. */
+.button-primary {
+  background: var(--color-button);
+  color: var(--color-text-brand-on-fill);
+}
+
+.button-primary:hover {
+  background: var(--color-button-hover);
+}
+
+/* Variant outline: border border-input hover:bg-accent. */
+.button-outline {
+  border-color: var(--color-border);
+  background: transparent;
+  color: var(--color-text-secondary);
+}
+
+.button-outline:hover {
+  background: var(--color-bg-secondary);
+}
+
+.button-ghost {
+  background: transparent;
+  color: var(--color-text-secondary);
+}
+
+.button-ghost:hover {
+  background: var(--color-bg-secondary);
+}
+
+/* Messages of a page. A border and a tint of the status color mark the kind; the text says it. */
+.alert {
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--alert-color);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--alert-color) 8%, var(--color-bg));
+  color: var(--color-text);
+}
+
+.alert-error {
+  --alert-color: var(--color-text-critical);
+}
+
+.alert-warning {
+  --alert-color: var(--color-fill-warning);
+}
+
+.alert-success {
+  --alert-color: var(--color-fill-success);
+}
+
+.alert-info {
+  --alert-color: var(--color-fill-info);
+}
+
+.attempted-username {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.25rem 0.75rem;
+  font-size: var(--text-sm);
+}
+
+#kc-attempted-username {
+  color: var(--color-text);
+  font-weight: var(--font-weight-medium);
+}
+
+.providers {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  text-align: center;
+}
+
+.provider-list,
+.option-list,
+.locale-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.option {
+  display: block;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  color: inherit;
+  text-decoration: none;
+}
+
+.option:hover {
+  background: var(--color-bg-secondary);
+}
+
+.option-title {
+  color: var(--color-text);
+  font-weight: var(--font-weight-medium);
+}
+
+.option-description {
+  color: var(--color-text-tertiary);
+}
+
+.locale {
+  position: absolute;
+  inset-block-start: 1rem;
+  inset-inline-end: 1rem;
+}
+
+.locale .locale-list {
+  position: absolute;
+  z-index: 1;
+  inset-inline-end: 0;
+  min-width: 10rem;
+  margin-top: 0.25rem;
+  padding: 0.25rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-layer);
+}
+
+/* The menu script of the base theme shows the list with an inline style. */
+.locale .locale-list {
+  display: none;
+}
+
+.locale-item {
+  display: block;
+  padding: 0.375rem 0.5rem;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-secondary);
+  text-decoration: none;
+}
+
+.locale-item:hover {
+  background: var(--color-bg-secondary);
+}
+
+.recovery-codes {
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  font-family: ui-monospace, monospace;
+}
+
+.clearfix,
+#kc-info-message:empty {
+  display: none;
+}
+
+#kc-info-message p + p,
+#kc-error-message p + p {
+  margin-top: 0.75rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .button {
+    transition: none;
+  }
+}
+
+@media print {
+  .locale,
+  .input-group-button {
+    display: none;
+  }
+}
