@@ -41,9 +41,11 @@ resource "google_secret_manager_secret_iam_member" "inference" {
     # The server reads and adds versions of the platform credentials.
     server-access = { secret = "trove-inference-platform", role = "roles/secretmanager.secretAccessor", account = "trove-server" }
     server-add    = { secret = "trove-inference-platform", role = "roles/secretmanager.secretVersionAdder", account = "trove-server" }
-    # The database operator reads the provider's key and adds the first platform credential.
-    operator-read = { secret = "inference-provider-key", role = "roles/secretmanager.secretAccessor", account = "trove-database-operator" }
-    operator-add  = { secret = "trove-inference-platform", role = "roles/secretmanager.secretVersionAdder", account = "trove-database-operator" }
+    # The database operator reads the provider's key, adds the first platform credential of a route generation and
+    # reads the previous generation's.
+    operator-read   = { secret = "inference-provider-key", role = "roles/secretmanager.secretAccessor", account = "trove-database-operator" }
+    operator-add    = { secret = "trove-inference-platform", role = "roles/secretmanager.secretVersionAdder", account = "trove-database-operator" }
+    operator-access = { secret = "trove-inference-platform", role = "roles/secretmanager.secretAccessor", account = "trove-database-operator" }
   }
 
   project   = var.project_id
@@ -60,6 +62,11 @@ module "inference_provider" {
     google = { project_number = tonumber(data.google_project.this.number), secret_id = "trove-inference-platform" }
   }
   credential_source = "projects/${data.google_project.this.number}/secrets/inference-provider-key"
+}
+
+output "inference_provider_egress" {
+  description = "Peers and port of the server's egress to the provider for the NetworkPolicy allow-server-to-inference-provider-egress of the inference-provider component."
+  value       = { peers = jsondecode(module.inference_provider.egress_peers), port = module.inference_provider.egress_port }
 }
 
 output "inference_provider_settings" {

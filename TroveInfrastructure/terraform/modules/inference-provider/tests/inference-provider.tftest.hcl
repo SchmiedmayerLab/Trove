@@ -60,6 +60,70 @@ run "aws_route" {
   }
 }
 
+run "the_server_reaches_every_public_address_on_port_443_by_default" {
+  command = plan
+
+  assert {
+    condition = (
+      jsondecode(output.egress_peers) == [{ ipBlock = { cidr = "0.0.0.0/0", except = [
+        "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
+      ] } }] &&
+      output.egress_port == 443
+    )
+    error_message = "Without address ranges the server reaches every public address on the base URL's port."
+  }
+}
+
+run "the_site_narrows_the_egress_to_the_provider" {
+  command = plan
+
+  variables {
+    inference_provider = {
+      base_url             = "https://gateway.example.edu:8443/v1"
+      model                = "gpt-example"
+      data_handling_policy = "Policy"
+      egress_cidrs         = ["192.0.2.0/24", "10.20.0.5/32"]
+    }
+  }
+
+  assert {
+    condition = (
+      jsondecode(output.egress_peers) == [{ ipBlock = { cidr = "192.0.2.0/24" } }, { ipBlock = { cidr = "10.20.0.5/32" } }] &&
+      output.egress_port == 8443
+    )
+    error_message = "The provider's address ranges and the base URL's port replace the default."
+  }
+}
+
+run "invalid_address_ranges" {
+  command = plan
+
+  variables {
+    inference_provider = {
+      base_url             = "https://gateway.example.edu/v1"
+      model                = "gpt-example"
+      data_handling_policy = "Policy"
+      egress_cidrs         = ["192.0.2.1/24"]
+    }
+  }
+
+  expect_failures = [var.inference_provider]
+}
+
+run "invalid_port" {
+  command = plan
+
+  variables {
+    inference_provider = {
+      base_url             = "https://gateway.example.edu:70000/v1"
+      model                = "gpt-example"
+      data_handling_policy = "Policy"
+    }
+  }
+
+  expect_failures = [var.inference_provider]
+}
+
 run "google_route_at_a_later_generation" {
   command = plan
 

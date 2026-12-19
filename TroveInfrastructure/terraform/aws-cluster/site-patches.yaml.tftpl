@@ -255,6 +255,16 @@
                 - op: replace
                   path: /metadata/annotations/eks.amazonaws.com~1role-arn
                   value: "${database_operator_role_arn}"
+            - target:
+                kind: NetworkPolicy
+                name: allow-server-to-inference-provider-egress
+              patch: |
+                - op: replace
+                  path: /spec/egress/0/to
+                  value: ${inference_provider_peers}
+                - op: replace
+                  path: /spec/egress/0/ports/0/port
+                  value: ${inference_provider_port}
             # Secrets Manager interface endpoint addresses, and the STS ones for the operator.
             - target:
                 kind: NetworkPolicy

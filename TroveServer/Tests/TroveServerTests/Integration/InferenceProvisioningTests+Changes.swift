@@ -40,7 +40,7 @@ extension InferenceProvisioningTests {
             }
             let next = Self.routeJSON(teams: [Self.lab], generation: 2)
             let report = try await Self.provisioning(next, provider: provider, on: app).run()
-            #expect(report.credentials == [.imported])
+            #expect(report.credentials == [.carried])
             #expect(!report.defaultSelected)
             #expect(report.eligibilityGrants == 0)
             #expect(try await InferencePlatformDefault.read(on: sql).revision == revision)
@@ -97,6 +97,19 @@ extension InferenceProvisioningTests {
         // RFC 9562 name-based UUID of www.example.com in the DNS namespace.
         let dns = try #require(UUID(uuidString: "6ba7b810-9dad-11d1-80b4-00c04fd430c8"))
         #expect(UUID.nameBased(namespace: dns, name: "www.example.com") == UUID(uuidString: "2ed6657d-e927-568b-95e1-2665a8aea6a2"))
+    }
+
+    @Test(arguments: [
+        ["TroveServer"], ["TroveServer", "serve"], ["TroveServer", "migrate", "--yes"], ["TroveServer", "serve", "--hostname", "provision-inference"]
+    ])
+    func onlyTheProvisioningCommandHoldsTheProvisioningAuthority(arguments: [String]) throws {
+        #expect(throws: ServerError.self) {
+            try PlatformAdministrationAccess.deploymentProvisioning(
+                configuration: nil, environment: Environment(name: "production", arguments: arguments)
+            )
+        }
+        let access = try PlatformAdministrationAccess.deploymentProvisioning(configuration: nil, environment: Self.provisioningEnvironment)
+        #expect(try access.currentActor().actor.subject == "inference-provisioning")
     }
 
     @Test

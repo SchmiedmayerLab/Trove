@@ -1,0 +1,171 @@
+// This source file is part of the Trove open-source project
+// SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+// SPDX-License-Identifier: MIT
+
+import Crypto
+import Fluent
+import Foundation
+import NIOHTTP1
+import SotoCore
+import SQLKit
+import Synchronization
+import Testing
+@testable import TroveServer
+import Vapor
+
+
+/// A first write whose response was lost is recovered on the next run where the vault can locate the version that the
+/// attempt created, as AWS Secrets Manager can by the request token.
+extension InferenceProvisioningTests {
+    /// A secret store with the semantics of AWS Secrets Manager: one secret per credential, versions named by the
+    /// attempt identifier.
+    final class SecretStore: Sendable {
+        let versions = Mutex<[String: Data]>([:])
+        /// The next writes that are stored but whose response is lost.
+        let lostResponses = Mutex(0)
+        let locates = Mutex(0)
+
+        func vault(for credentialID: UUID, encryption: CredentialEncryption) throws -> ManagedCredentialVault {
+            let name = "trove-test-inference-platform-\(credentialID.uuidString.lowercased())"
+            let resource = try ManagedCredentialVault.Resource(awsRegion: "us-west-2", secretName: name)
+            let arn = "arn:aws:secretsmanager:us-west-2:123456789012:secret:\(name)-AbCdEf"
+            return ManagedCredentialVault(resource: resource, encryption: encryption) { sealed, attempt, _ in
+                let version = attempt.uuidString.lowercased()
+                return {
+                    self.versions.withLock { $0[version] = sealed }
+                    let lost = self.lostResponses.withLock { remaining in
+                        defer { remaining = max(0, remaining - 1) }
+                        return remaining > 0
+                    }
+                    return .init(response: {
+                        guard !lost else { throw ManagedCredentialVault.Failure.unavailable }
+                        return .init(resource: resource.name, version: version, secretARN: arn)
+                    }, cancel: {})
+                }
+            } prepareRead: { reference in
+                {
+                    .init(response: {
+                        guard reference.secretARN == arn, let bytes = self.versions.withLock({ $0[reference.version] }) else {
+                            throw ManagedCredentialVault.Failure.unavailable
+                        }
+                        return bytes
+                    }, cancel: {})
+                }
+            } prepareLocate: { attempt in
+                {
+                    self.locates.withLock { $0 += 1 }
+                    let version = attempt.uuidString.lowercased()
+                    return .init(response: {
+                        guard self.versions.withLock({ $0[version] }) != nil else {
+                            throw ManagedCredentialVault.Failure.rejected("ResourceNotFoundException")
+                        }
+                        return .init(resource: resource.name, version: version, secretARN: arn)
+                    }, cancel: {})
+                }
+            }
+        }
+    }
+
+    private static func provisioning(_ store: SecretStore, provider: Provider, on app: Application) throws -> InferenceProvisioning {
+        let configuration = try configuration(routeJSON(teams: [lab]))
+        let registration = try InferenceProvisioning.RouteRegistration(try #require(configuration.routes.first))
+        let encryption = configuration.encryption
+        let route = InferenceConnectionService.Route(
+            generation: 1,
+            revision: registration.revision,
+            evidenceSHA256: registration.evidenceSHA256,
+            platformTeams: [lab],
+            platformCredentialVault: { credentialID in try store.vault(for: credentialID, encryption: encryption) }
+        )
+        return try InferenceProvisioning(
+            allowances: [],
+            routes: [registration],
+            service: InferenceConnectionService(database: app.db, authorization: AuthorizationService(), routes: [Data("gateway".utf8): route]),
+            readCredential: {
+                provider.reads.withLock { $0 += 1 }
+                return Data(key.utf8)
+            },
+            access: .deploymentProvisioning(configuration: nil, environment: provisioningEnvironment)
+        )
+    }
+
+    @Test
+    func aLostFirstWriteResponseIsRecoveredOnTheNextRun() async throws {
+        try await Self.withApp { app in
+            let store = SecretStore()
+            let provider = Provider()
+            store.lostResponses.withLock { $0 = 1 }
+            let first = try await Self.provisioning(store, provider: provider, on: app).run()
+            #expect(first.credentials == [.unconfirmed])
+            let second = try await Self.provisioning(store, provider: provider, on: app).run()
+            #expect(second.credentials == [.imported])
+            #expect(second.assignments == 1)
+            #expect(second.defaultSelected)
+            #expect(store.locates.withLock { $0 } == 1)
+            #expect(store.versions.withLock { $0.count } == 1)
+            #expect(provider.reads.withLock { $0 } == 1)
+            let credential = InferenceProvisioning.credentialID(routeID: "gateway", generation: 1)
+            let arns = try await Self.strings("secret_arn", on: app, """
+                SELECT secret_arn FROM integration_credential_versions WHERE credential_id = \(bind: credential) AND state = 'active'
+                """)
+            #expect(arns.count == 1 && arns.allSatisfy { $0.hasSuffix("-AbCdEf") })
+        }
+    }
+
+    @Test
+    func aFirstWriteThatReachedNoSecretStaysUnconfirmed() async throws {
+        try await Self.withApp { app in
+            let store = SecretStore()
+            let provider = Provider()
+            store.lostResponses.withLock { $0 = 1 }
+            _ = try await Self.provisioning(store, provider: provider, on: app).run()
+            store.versions.withLock { $0.removeAll() }
+            let second = try await Self.provisioning(store, provider: provider, on: app).run()
+            #expect(second.credentials == [.unconfirmed])
+            #expect(provider.reads.withLock { $0 } == 1)
+        }
+    }
+
+    @Test
+    func theAWSSourceReadsTheCurrentStringValue() async throws {
+        let secret = try ManagedCredentialVault.AWSSecret(region: "us-west-2", name: "inference-provider-key", accountID: "123456789012")
+        let requests = Mutex<[String]>([])
+        let signer: ManagedCredentialVault.MakeAWSSigner = {
+            AWSClient(
+                credentialProvider: .static(accessKeyId: "fixture-access", secretAccessKey: "fixture-key", sessionToken: "fixture-session"),
+                retryPolicy: .noRetry
+            )
+        }
+        func reply(_ body: String) -> ManagedCredentialVault.PrepareAWSSubmission {
+            { url, headers, request in
+                requests.withLock { $0.append((headers.first(name: "X-Amz-Target") ?? "") + " " + String(buffer: request)) }
+                #expect(url.absoluteString == "https://secretsmanager.us-west-2.amazonaws.com/")
+                return { .init(response: { Data(body.utf8) }, cancel: {}) }
+            }
+        }
+        let arn = "arn:aws:secretsmanager:us-west-2:123456789012:secret:inference-provider-key-AbCdEf"
+        let value = try await ManagedCredentialVault.awsCurrentSecretString(
+            secret, makeSigner: signer, prepareSubmission: reply(#"{"ARN":"\#(arn)","Name":"inference-provider-key","SecretString":"\#(Self.key)","VersionId":"v"}"#)
+        )
+        #expect(value == Data(Self.key.utf8))
+        #expect(requests.withLock { $0 } == [#"secretsmanager.GetSecretValue {"SecretId":"inference-provider-key"}"#])
+        for body in [
+            #"{"ARN":"arn:aws:secretsmanager:us-west-2:123456789012:secret:other-AbCdEf","Name":"inference-provider-key","SecretString":"k"}"#,
+            #"{"ARN":"\#(arn)","Name":"inference-provider-key","SecretBinary":"aw=="}"#,
+            #"{"ARN":"\#(arn)","Name":"other","SecretString":"k"}"#
+        ] {
+            await #expect(throws: ManagedCredentialVault.Failure.self) {
+                try await ManagedCredentialVault.awsCurrentSecretString(secret, makeSigner: signer, prepareSubmission: reply(body))
+            }
+        }
+    }
+
+    @Test
+    func refusalsNameOnlyTheErrorType() {
+        #expect(ManagedCredentialVault.awsErrorCode(Data(#"{"__type":"com.amazonaws#ResourceExistsException","message":"x"}"#.utf8))
+            == "ResourceExistsException")
+        #expect(ManagedCredentialVault.awsErrorCode(Data(#"{"__type":"InvalidRequestException"}"#.utf8)) == "InvalidRequestException")
+        #expect(ManagedCredentialVault.awsErrorCode(Data(#"{"__type":"secret value here"}"#.utf8)) == "refused")
+        #expect(ManagedCredentialVault.awsErrorCode(Data("not json".utf8)) == "refused")
+    }
+}

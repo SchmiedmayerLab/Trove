@@ -12,14 +12,19 @@ import SQLKit
 /// server starts.
 ///
 /// Each run registers the routes of the configuration file and, for a route with a platform credential vault, keeps
-/// one platform credential per route generation that holds the provider key of the deployment's credential source.
-/// The credential is registered, written and activated through the same service calls as a platform administrator's,
-/// audited with the actor `urn:trove:system inference-provisioning`. Its identifier derives from the route and its
-/// generation, so a later run finds it: once the credential has an active or retired version or is revoked, the run
-/// leaves it unchanged and does not read the source again. The run then assigns the credential to each route team
-/// that exists and was never assigned, selects the route as the platform default when no default was ever selected or
-/// when this provisioning selected an earlier generation of it, and grants that default to each route team without an
-/// eligibility record. Changes of an administrator are never undone.
+/// one platform credential per route generation. The credential is registered, written and activated through the same
+/// service calls as a platform administrator's, audited with the actor `urn:trove:system inference-provisioning`. Its
+/// identifier derives from the route and its generation, so a later run finds it: once the credential has an active or
+/// retired version or is revoked, the run leaves it unchanged and does not read a key again. A first write whose outcome
+/// is unknown is recovered by locating the version that its attempt created, where the vault can.
+///
+/// The first credential of a route holds the key of the deployment's credential source. A later generation holds the
+/// key of the previous generation's active credential, so a key that an administrator rotated carries over; when an
+/// administrator revoked that credential, the generation gets none. The run then assigns the credential to each route
+/// team that exists, except a team whose assignment of a credential of any generation of the route was revoked; selects
+/// the route as the platform default when no default was ever selected or when this provisioning selected an earlier
+/// generation of it; and grants that default to each route team without an eligibility record and whose eligibility for
+/// a default of the route was never revoked. Changes of an administrator are never undone.
 ///
 /// The daily token allowances of hosted authoring and connection checks, which only the operator sets, are written
 /// first; a run sets each configured allowance to its configured limits.
@@ -76,14 +81,21 @@ struct InferenceProvisioning: Sendable {
     }
 
     enum Credential: Equatable, Sendable {
-        /// The provider key was written and activated in this run.
+        /// The provider key from the source was written and activated in this run, or a write of an earlier run was
+        /// recovered.
         case imported
+        /// The key of the previous generation's active credential was written and activated in this run.
+        case carried
         /// The credential had an active or retired version before this run.
         case kept
         /// An administrator revoked the credential.
         case revoked
-        /// A provider write of an earlier run is unconfirmed. A platform administrator settles it.
+        /// An administrator revoked the previous generation's credential, so this generation gets none.
+        case previousRevoked
+        /// A provider write is unconfirmed and could not be recovered. A platform administrator settles it.
         case unconfirmed
+        /// The secret store refused the write with this error; nothing was written, and the next run writes again.
+        case refused(String)
         /// The deployment names no credential source.
         case noSource
     }
@@ -94,7 +106,8 @@ struct InferenceProvisioning: Sendable {
         var assignments = 0
         var defaultSelected = false
         var eligibilityGrants = 0
-        var missingTeams = 0
+        /// Route teams that no team has the identifier of.
+        var missingTeams: Set<UUID> = []
     }
 
     enum Failure: Error, CustomStringConvertible {
@@ -143,7 +156,7 @@ struct InferenceProvisioning: Sendable {
             }
             let credential = try await provisionCredential(route, configured: configured, report: &report)
             report.credentials.append(credential)
-            if [.imported, .kept].contains(credential) {
+            if [.imported, .carried, .kept].contains(credential) {
                 selectable.append((route, configured))
             }
         }
@@ -290,8 +303,14 @@ extension InferenceProvisioning {
         let outcome: Credential
         if versions.contains(where: { ["active", "retired"].contains($0.state) }) {
             outcome = .kept
-        } else if versions.contains(where: { ["dispatching", "uncertain"].contains($0.state) }) {
-            return .unconfirmed
+        } else if let pending = versions.first(where: { ["dispatching", "uncertain"].contains($0.state) }) {
+            let request = InferenceConnectionService.PlatformCredentialRotationRequest(
+                route: reviewed, credentialID: credentialID, versionID: pending.id, expectedVersionID: nil
+            )
+            guard try await service.recoverPlatformCredentialFirstWrite(request, access: access) else {
+                return .unconfirmed
+            }
+            outcome = .imported
         } else if let confirmed = versions.first(where: { $0.state == "confirmed" }) {
             let request = InferenceConnectionService.PlatformCredentialRotationRequest(
                 route: reviewed, credentialID: credentialID, versionID: confirmed.id, expectedVersionID: nil
@@ -299,23 +318,11 @@ extension InferenceProvisioning {
             try await service.activateConfirmedPlatformCredential(request, access: access)
             outcome = .imported
         } else {
-            guard let readCredential else {
-                return .noSource
+            let written = try await writeFirstVersion(route, credentialID: credentialID, registered: registered != nil, configured: configured)
+            guard [.imported, .carried].contains(written) else {
+                return written
             }
-            if registered == nil {
-                try await service.changePlatformCredential(
-                    .register(id: credentialID, label: Self.credentialLabel), route: reviewed, access: access
-                )
-            }
-            let request = InferenceConnectionService.PlatformCredentialRotationRequest(
-                route: reviewed, credentialID: credentialID, versionID: UUID(), expectedVersionID: nil
-            )
-            do {
-                _ = try await service.rotatePlatformCredential(request, credential: try await readCredential(), access: access)
-            } catch ManagedCredentialVault.Failure.writeUnconfirmed {
-                return .unconfirmed
-            }
-            outcome = .imported
+            outcome = written
         }
         try await assign(credentialID, route: reviewed, teams: configured.platformTeams, report: &report)
         return outcome
@@ -331,7 +338,7 @@ extension InferenceProvisioning {
         guard let sql = service.database as? any SQLDatabase else { throw InferenceConnectionService.Failure.unavailable }
         for groupID in teams.sorted(by: { $0.uuidString < $1.uuidString }) {
             guard try await Self.teamExists(groupID, on: sql) else {
-                report.missingTeams += 1
+                report.missingTeams.insert(groupID)
                 continue
             }
             let assigned = try await sql.raw("""
@@ -339,7 +346,7 @@ extension InferenceProvisioning {
                 WHERE credential_id = \(bind: credentialID) AND group_id = \(bind: groupID)
                 """)
                 .first()
-            guard assigned == nil else {
+            guard assigned == nil, try await !assignmentWasRevoked(groupID, routeID: route.id, on: sql) else {
                 continue
             }
             let assignment = IntegrationCredentialRepository.Assignment(
@@ -413,7 +420,7 @@ extension InferenceProvisioning {
                 WHERE default_revision = \(bind: current.revision) AND group_id = \(bind: groupID)
                 """)
                 .first()
-            guard recorded == nil else {
+            guard recorded == nil, try await !defaultWasRevoked(groupID, routeID: route.id, on: sql) else {
                 continue
             }
             _ = try await service.setPlatformDefaultEligibility(

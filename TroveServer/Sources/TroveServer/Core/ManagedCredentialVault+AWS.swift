@@ -109,58 +109,27 @@ extension ManagedCredentialVault {
         let version: String
     }
 
+    private struct AWSError: Decodable {
+        enum CodingKeys: String, CodingKey {
+            case type = "__type"
+        }
+
+        let type: String
+    }
+
     init(
         awsSecret: AWSSecret,
         encryption: CredentialEncryption,
         makeSigner: @escaping MakeAWSSigner,
         prepareSubmission: @escaping PrepareAWSSubmission
     ) {
-        self.init(resource: awsSecret.resource, encryption: encryption) { sealed, attempt, ownedARN in
-            let version = attempt.uuidString.lowercased()
-            let binary = AWSBase64Data.data(sealed)
-            guard binary.base64count <= 16_384 else { throw Failure.unavailable }
-            let operation: String
-            let input: any Encodable
-            if let ownedARN {
-                guard awsSecret.ownsARN(ownedARN) else { throw Failure.unavailable }
-                operation = "PutSecretValue"
-                input = SecretsManager.PutSecretValueRequest(clientRequestToken: version, secretBinary: binary, secretId: ownedARN)
-            } else {
-                operation = "CreateSecret"
-                input = SecretsManager.CreateSecretRequest(clientRequestToken: version, name: awsSecret.name, secretBinary: binary)
-            }
-            let start = try await Self.prepareAWSRequest(
-                operation, input: input, secret: awsSecret, makeSigner: makeSigner, prepareSubmission: prepareSubmission
-            )
-            return {
-                let pending = try start()
-                return .init(response: {
-                    try await Self.awsWriteReceipt(pending, version: version, secret: awsSecret, ownedARN: ownedARN)
-                }, cancel: pending.cancel)
-            }
-        } prepareRead: { reference in
-            guard let arn = reference.secretARN, awsSecret.ownsARN(arn),
-                  let version = UUID(uuidString: reference.version), version.uuidString.lowercased() == reference.version else {
-                throw Failure.unavailable
-            }
-            let input = SecretsManager.GetSecretValueRequest(secretId: arn, versionId: reference.version)
-            let start = try await Self.prepareAWSRequest(
-                "GetSecretValue", input: input, secret: awsSecret, makeSigner: makeSigner, prepareSubmission: prepareSubmission
-            )
-            return {
-                let pending = try start()
-                return .init(response: {
-                    let decoder = JSONDecoder()
-                    decoder.dateDecodingStrategy = .secondsSince1970
-                    let value = try decoder.decode(SecretsManager.GetSecretValueResponse.self, from: await pending.response())
-                    guard Reference.sameARN(value.arn, arn), value.name?.utf8.elementsEqual(awsSecret.name.utf8) == true,
-                          value.versionId == reference.version,
-                          value.secretString == nil, let binary = value.secretBinary, binary.base64count <= 16_384,
-                          let bytes = binary.decoded() else { throw Failure.unavailable }
-                    return Data(bytes)
-                }, cancel: pending.cancel)
-            }
-        }
+        self.init(
+            resource: awsSecret.resource,
+            encryption: encryption,
+            prepareWrite: Self.awsWrite(awsSecret, makeSigner: makeSigner, prepareSubmission: prepareSubmission),
+            prepareRead: Self.awsRead(awsSecret, makeSigner: makeSigner, prepareSubmission: prepareSubmission),
+            prepareLocate: Self.awsLocate(awsSecret, makeSigner: makeSigner, prepareSubmission: prepareSubmission)
+        )
     }
 
     /// Creates a vault for one configured secret name using the site's bounded HTTP client.
@@ -175,6 +144,12 @@ extension ManagedCredentialVault {
     /// imports into a vault. The value is returned to the caller only; nothing logs it.
     static func awsCurrentSecretString(_ secret: AWSSecret, httpClient: HTTPClient) async throws -> Data {
         let (makeSigner, prepareSubmission) = awsTransport(secret: secret, httpClient: httpClient)
+        return try await awsCurrentSecretString(secret, makeSigner: makeSigner, prepareSubmission: prepareSubmission)
+    }
+
+    static func awsCurrentSecretString(
+        _ secret: AWSSecret, makeSigner: @escaping MakeAWSSigner, prepareSubmission: @escaping PrepareAWSSubmission
+    ) async throws -> Data {
         let input = SecretsManager.GetSecretValueRequest(secretId: secret.name)
         let start = try await prepareAWSRequest(
             "GetSecretValue", input: input, secret: secret, makeSigner: makeSigner, prepareSubmission: prepareSubmission
@@ -186,6 +161,18 @@ extension ManagedCredentialVault {
               value.name?.utf8.elementsEqual(secret.name.utf8) == true, let arn = value.arn, secret.ownsARN(arn),
               value.secretBinary == nil, let string = value.secretString else { throw Failure.unavailable }
         return Data(string.utf8)
+    }
+
+
+    /// The error type of a Secrets Manager error response without its namespace, such as `ResourceExistsException`,
+    /// or `refused` when the body names none. Only letters and digits pass, so no value from the body leaks.
+    static func awsErrorCode(_ body: Data) -> String {
+        guard let type = try? JSONDecoder().decode(AWSError.self, from: body).type,
+              let name = type.split(separator: "#").last, (1...64).contains(name.count),
+              name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
+            return "refused"
+        }
+        return String(name)
     }
 
     private static func awsTransport(secret: AWSSecret, httpClient: HTTPClient) -> (MakeAWSSigner, PrepareAWSSubmission) {
@@ -213,6 +200,10 @@ extension ManagedCredentialVault {
                 )
                 return .init(response: {
                     let response = try await exchange.response()
+                    if (400...499).contains(response.status.code) {
+                        // Secrets Manager answers a refused request with 4xx and changes nothing.
+                        throw Failure.rejected(Self.awsErrorCode(response.body.map { Data($0.readableBytesView) } ?? Data()))
+                    }
                     guard response.status == .ok, NIODeadline.now() < deadline, let body = response.body else {
                         throw Failure.unavailable
                     }
@@ -221,6 +212,85 @@ extension ManagedCredentialVault {
             }
         }
         return (makeSigner, prepareSubmission)
+    }
+
+    private static func awsWrite(
+        _ awsSecret: AWSSecret, makeSigner: @escaping MakeAWSSigner, prepareSubmission: @escaping PrepareAWSSubmission
+    ) -> PrepareWrite {
+        { sealed, attempt, ownedARN in
+            let version = attempt.uuidString.lowercased()
+            let binary = AWSBase64Data.data(sealed)
+            guard binary.base64count <= 16_384 else { throw Failure.unavailable }
+            let operation: String
+            let input: any Encodable
+            if let ownedARN {
+                guard awsSecret.ownsARN(ownedARN) else { throw Failure.unavailable }
+                operation = "PutSecretValue"
+                input = SecretsManager.PutSecretValueRequest(clientRequestToken: version, secretBinary: binary, secretId: ownedARN)
+            } else {
+                operation = "CreateSecret"
+                input = SecretsManager.CreateSecretRequest(clientRequestToken: version, name: awsSecret.name, secretBinary: binary)
+            }
+            let start = try await Self.prepareAWSRequest(
+                operation, input: input, secret: awsSecret, makeSigner: makeSigner, prepareSubmission: prepareSubmission
+            )
+            return {
+                let pending = try start()
+                return .init(response: {
+                    try await Self.awsWriteReceipt(pending, version: version, secret: awsSecret, ownedARN: ownedARN)
+                }, cancel: pending.cancel)
+            }
+        }
+    }
+
+    private static func awsRead(
+        _ awsSecret: AWSSecret, makeSigner: @escaping MakeAWSSigner, prepareSubmission: @escaping PrepareAWSSubmission
+    ) -> PrepareRead {
+        { reference in
+            guard let arn = reference.secretARN, awsSecret.ownsARN(arn),
+                  let version = UUID(uuidString: reference.version), version.uuidString.lowercased() == reference.version else {
+                throw Failure.unavailable
+            }
+            let input = SecretsManager.GetSecretValueRequest(secretId: arn, versionId: reference.version)
+            let start = try await Self.prepareAWSRequest(
+                "GetSecretValue", input: input, secret: awsSecret, makeSigner: makeSigner, prepareSubmission: prepareSubmission
+            )
+            return {
+                let pending = try start()
+                return .init(response: {
+                    let decoder = JSONDecoder()
+                    decoder.dateDecodingStrategy = .secondsSince1970
+                    let value = try decoder.decode(SecretsManager.GetSecretValueResponse.self, from: await pending.response())
+                    guard Reference.sameARN(value.arn, arn), value.name?.utf8.elementsEqual(awsSecret.name.utf8) == true,
+                          value.versionId == reference.version,
+                          value.secretString == nil, let binary = value.secretBinary, binary.base64count <= 16_384,
+                          let bytes = binary.decoded() else { throw Failure.unavailable }
+                    return Data(bytes)
+                }, cancel: pending.cancel)
+            }
+        }
+    }
+
+    private static func awsLocate(
+        _ awsSecret: AWSSecret, makeSigner: @escaping MakeAWSSigner, prepareSubmission: @escaping PrepareAWSSubmission
+    ) -> PrepareLocate {
+        { attempt in
+            // A version's identifier is the client request token of the write that created it.
+            let version = attempt.uuidString.lowercased()
+            let input = SecretsManager.GetSecretValueRequest(secretId: awsSecret.name, versionId: version)
+            let start = try await Self.prepareAWSRequest(
+                "GetSecretValue", input: input, secret: awsSecret, makeSigner: makeSigner, prepareSubmission: prepareSubmission
+            )
+            return {
+                let pending = try start()
+                return .init(response: {
+                    let receipt = try JSONDecoder().decode(AWSVersionReceipt.self, from: await pending.response())
+                    guard receipt.name.utf8.elementsEqual(awsSecret.name.utf8), receipt.version == version,
+                          awsSecret.ownsARN(receipt.arn) else { throw Failure.unavailable }
+                    return .init(resource: awsSecret.resource.name, version: version, secretARN: receipt.arn)
+                }, cancel: pending.cancel)
+            }
+        }
     }
 
     private static func awsWriteReceipt(
@@ -233,6 +303,8 @@ extension ManagedCredentialVault {
             return .init(resource: secret.resource.name, version: version, secretARN: receipt.arn)
         } catch is CancellationError {
             throw CancellationError()
+        } catch let Failure.rejected(code) {
+            throw Failure.rejected(code)
         } catch {
             throw Failure.writeUnconfirmed
         }
