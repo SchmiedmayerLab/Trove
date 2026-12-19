@@ -8,16 +8,10 @@
 
 import { createFileRoute, redirect } from "@tanstack/react-router";
 import { ApiError, apiSessionSignal } from "@/lib/api/client";
-import { listPlatformInferenceRoutes } from "@/lib/api/generated/sdk.gen";
-import { zPlatformInferenceRoutes } from "@/lib/api/generated/zod.gen";
+import { listPlatformTeams } from "@/lib/api/generated/sdk.gen";
 import { groupListQueryOptions } from "@/lib/queries/group";
 import { studyListQueryOptions } from "@/lib/queries/study";
 import { retryQuery } from "@/lib/queryClient";
-import {
-  credentialRequest,
-  platformMetadata,
-  readCredentialMetadata,
-} from "./~platform/~inference/components/platformCredentialApi";
 
 const retryDashboardList = (count: number, error: unknown) =>
   !(error instanceof ApiError && error.status === 403) &&
@@ -46,10 +40,11 @@ const waitForDashboardRead = <T,>(
 // Platform access is decided by the server. A 403 means the account has none.
 const hasPlatformAccess = async (signal: AbortSignal) => {
   try {
-    const { data } = await readCredentialMetadata(
-      listPlatformInferenceRoutes(credentialRequest(signal)),
-    );
-    platformMetadata(zPlatformInferenceRoutes, data);
+    await listPlatformTeams({
+      query: { limit: 1 },
+      signal,
+      throwOnError: true,
+    });
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof ApiError && error.status === 403) return false;
@@ -75,7 +70,7 @@ export const Route = createFileRoute("/(dashboard)/")({
       signal.throwIfAborted();
       if (!(error instanceof ApiError) || error.status !== 403) throw error;
       if (await hasPlatformAccess(signal))
-        throw redirect({ to: "/platform/inference" });
+        throw redirect({ to: "/platform/teams" });
       throw error;
     });
     signal.throwIfAborted();
@@ -83,9 +78,9 @@ export const Route = createFileRoute("/(dashboard)/")({
     const firstGroup = groups.at(0);
 
     if (!firstGroup) {
-      // A platform administrator who belongs to no team manages inference.
+      // A platform administrator who belongs to no team manages teams.
       if (await hasPlatformAccess(signal))
-        throw redirect({ to: "/platform/inference" });
+        throw redirect({ to: "/platform/teams" });
       throw redirect({ to: "/onboarding" });
     }
 

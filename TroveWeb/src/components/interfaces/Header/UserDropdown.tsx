@@ -17,7 +17,7 @@ import {
   DropdownMenuTrigger,
 } from "@schmiedmayerlab/grove-design-system";
 import { Link } from "@tanstack/react-router";
-import { Layers2, ListTree, LogOut, User } from "lucide-react";
+import { Layers2, ListTree, LogOut, User, Users } from "lucide-react";
 import { useAuth } from "@/lib/auth/AuthProvider";
 import { notImplementedToast } from "@/utils/notImplementedToast";
 import { UserAvatar } from "./UserAvatar";
@@ -77,6 +77,12 @@ export const UserDropdown = () => {
           >
             <Layers2 className="size-3.5 opacity-80" />
             Shortcuts
+          </DropdownMenuItem>
+          <DropdownMenuItem asChild>
+            <Link to="/platform/teams">
+              <Users aria-hidden="true" className="size-3.5 opacity-80" />
+              Platform teams
+            </Link>
           </DropdownMenuItem>
           <DropdownMenuItem asChild>
             <Link to="/platform/inference">
