@@ -203,7 +203,7 @@ case "${1:-}" in
         shellcheck TroveiOS/scripts/capture-documentation.sh TroveiOS/scripts/run-bilingual-ui-test.sh
         shellcheck TroveInfrastructure/docker/verify-fhir-ingestion.sh TroveInfrastructure/docker/verify-timescale.sh
         shellcheck TroveInfrastructure/database-operator/grant-runtime.sh TroveInfrastructure/authoring/verify-stack.sh
-        shellcheck scripts/prepare-hosted-disk.sh scripts/check-xcode.sh TroveServer/tools/test-directory/start.sh
+        shellcheck scripts/prepare-hosted-disk.sh scripts/check-xcode.sh TroveServer/tools/test-directory/start.sh TroveServer/tools/test-directory/run.sh
         shellcheck TroveWeb/docker-entrypoint.sh
         shellcheck TroveInfrastructure/aws/account/*.sh TroveInfrastructure/tools/platform-check/*.sh
         python3 -B -m unittest discover -s scripts/tests -v
