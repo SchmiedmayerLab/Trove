@@ -47,7 +47,7 @@ case "${1:-}" in
         report_args=()
         if [[ "${TROVE_REQUIRE_FULL_VALIDATOR:-0}" == 1 ]]; then
             [[ "$package" == TroveServer ]] || { echo "Full validation requires TroveServer." >&2; exit 2; }
-            for variable in TROVE_TEST_VALIDATOR_ASSETS TROVE_TEST_LIFECYCLE_CORPUS TROVE_TEST_POSTGRES_PORT TROVE_TEST_S3_PORT FHIR_VALIDATOR_URL FHIR_VALIDATOR_IDENTITY TROVE_TEST_CLI_PATH; do
+            for variable in TROVE_TEST_VALIDATOR_ASSETS TROVE_TEST_LIFECYCLE_CORPUS TROVE_TEST_POSTGRES_PORT TROVE_TEST_S3_PORT FHIR_VALIDATOR_URL FHIR_VALIDATOR_IDENTITY TROVE_TEST_CLI_PATH TROVE_TEST_DIRECTORY_LDAPS_PORT TROVE_TEST_DIRECTORY_LDAP_PORT TROVE_TEST_DIRECTORY_CA_FILE; do
                 [[ -n "${!variable:-}" ]] || { echo "Full validation requires $variable." >&2; exit 2; }
             done
             report_args+=(--require-full-validator)
@@ -203,7 +203,7 @@ case "${1:-}" in
         shellcheck TroveiOS/scripts/capture-documentation.sh TroveiOS/scripts/run-bilingual-ui-test.sh
         shellcheck TroveInfrastructure/docker/verify-fhir-ingestion.sh TroveInfrastructure/docker/verify-timescale.sh
         shellcheck TroveInfrastructure/database-operator/grant-runtime.sh TroveInfrastructure/authoring/verify-stack.sh
-        shellcheck scripts/prepare-hosted-disk.sh scripts/check-xcode.sh
+        shellcheck scripts/prepare-hosted-disk.sh scripts/check-xcode.sh TroveServer/tools/test-directory/start.sh
         shellcheck TroveWeb/docker-entrypoint.sh
         shellcheck TroveInfrastructure/aws/account/*.sh TroveInfrastructure/tools/platform-check/*.sh
         python3 -B -m unittest discover -s scripts/tests -v

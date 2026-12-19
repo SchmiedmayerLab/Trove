@@ -34,6 +34,12 @@ FULL_VALIDATOR_TESTS = {
     ("TroveServerTests.ProviderFixtureAdmissionTests", "officiallyValidatedStructuredProviderFixturesPassReceiverAdmission()"),
     ("TroveServerTests.SyntheticStudyScenarioTests", "bilingualStudyCollectsAndReplaysItsFrozenExport()"),
     ("TroveServerTests.HostedCandidateAdministrationTests", "reviewedHostedCandidateIsPublishedAndAdministered()"),
+    # The real-store lane also starts the test directory.
+    ("TroveServerTests.DirectoryLDAPTests", "findsPeopleByNamePrefixAndEmail(startTLS:)"),
+    ("TroveServerTests.DirectoryLDAPTests", "returnsOnlyWhatIsAllowedAndDisclosed()"),
+    ("TroveServerTests.DirectoryLDAPTests", "filterCharactersMatchOnlyThemselves()"),
+    ("TroveServerTests.DirectoryLDAPTests", "limitsTheResults()"),
+    ("TroveServerTests.DirectoryLDAPTests", "refusesAWrongPasswordAndAnUntrustedServer()"),
 }
 
 
