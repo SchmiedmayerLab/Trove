@@ -5,7 +5,7 @@
 """Import the participant and researcher realms with and without an identity provider and check sign-in.
 
 Starts a Keycloak container for the Trove realms, with the theme of infrastructure/base/keycloak/theme
-mounted like the deployment mounts it, and a second one as the upstream identity provider, both at the
+bind-mounted at the path where the deployment mounts it, and a second one as the upstream identity provider, both at the
 image the deployment pins, and imports the realms of infrastructure/base/keycloak/realm with the pinned
 keycloak-config-cli. A mail catcher receives the emails that the participant realm sends. The identity
 provider settings are those that terraform/modules/identity-provider renders for its test values,
