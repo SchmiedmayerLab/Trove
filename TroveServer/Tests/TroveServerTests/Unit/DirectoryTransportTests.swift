@@ -8,6 +8,7 @@
 
 import Foundation
 import NIOCore
+import NIOEmbedded
 import NIOPosix
 import NIOSSL
 import Synchronization
@@ -105,6 +106,17 @@ struct DirectoryTransportTests {
         #expect(rest.first == 0x16)
         #expect(rest.firstRange(of: Array("synthetic-password".utf8)) == nil)
         #expect(rest.firstRange(of: Array("cn=trove,dc=example".utf8)) == nil)
+    }
+
+    @Test
+    func aSessionReadsABoundedNumberOfMessages() async throws {
+        let (stream, continuation) = AsyncThrowingStream.makeStream(of: [UInt8].self, throwing: (any Error).self)
+        let reference = DirectoryProtocolTests.message(9, DirectoryProtocolTests.tlv(0x73, DirectoryProtocolTests.octets("ldap://other/")))
+        for _ in 0...LDAPConnection.maximumMessages {
+            continuation.yield(reference)
+        }
+        let connection = LDAPConnection(channel: EmbeddedChannel(), responses: stream)
+        await #expect(throws: LDAPMessage.Failure.malformed) { try await connection.response(to: 2) }
     }
 
     @Test

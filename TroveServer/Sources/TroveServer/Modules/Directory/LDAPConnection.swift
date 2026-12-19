@@ -151,26 +151,23 @@ final class LDAPConnection {
         case tooLarge
     }
 
-    /// The TLS context, the name the certificate must carry, and the promise that TLS is in place.
-    struct TLSSetup {
-        let context: NIOSSLContext
-        let serverName: String?
-        let upgraded: EventLoopPromise<Void>
-    }
-
     /// The largest message the session reads.
     static let maximumMessageBytes = 256 * 1024
+    /// The most messages a session reads; a search asks for at most ten entries.
+    static let maximumMessages = 32
 
     private let channel: any Channel
     private var responses: AsyncThrowingStream<[UInt8], any Error>.Iterator
     private var nextID = 1
+    private var messagesRead = 0
+    private var deadlineTask: Scheduled<Void>?
 
     /// Closes the session without an unbind, from any task.
     var closer: @Sendable () -> Void {
         { [channel] in channel.close(promise: nil) }
     }
 
-    private init(channel: any Channel, responses: AsyncThrowingStream<[UInt8], any Error>) {
+    init(channel: any Channel, responses: AsyncThrowingStream<[UInt8], any Error>) {
         self.channel = channel
         self.responses = responses.makeAsyncIterator()
     }
@@ -182,76 +179,79 @@ final class LDAPConnection {
         // SNI takes a DNS name; NIOSSL checks an IP address against the certificate without it.
         let serverName = settings.host.utf8.allSatisfy { $0 == UInt8(ascii: ".") || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }
             ? nil : settings.host
+        let channel = try await connect(settings: settings, group: group, deadline: deadline, context: context, serverName: serverName)
+        let deadlineTask = channel.eventLoop.scheduleTask(deadline: deadline) { channel.close(promise: nil) }
+        // The session's handlers exist only on the connected channel, never on an attempt that lost the connection race.
         let (stream, continuation) = AsyncThrowingStream.makeStream(of: [UInt8].self, throwing: (any Error).self)
-        let security = settings.security
-        let eventLoop = group.next()
-        let upgraded = eventLoop.makePromise(of: Void.self)
-        let channel: any Channel
+        let upgraded = channel.eventLoop.makePromise(of: Void.self)
+        let connection = LDAPConnection(channel: channel, responses: stream)
+        connection.deadlineTask = deadlineTask
+        // A channel that closed before its handlers were added still ends the session's waits.
+        channel.closeFuture.whenComplete { _ in
+            upgraded.fail(Failure.closed)
+            continuation.finish(throwing: Failure.closed)
+        }
         do {
-            let tls = TLSSetup(context: context, serverName: serverName, upgraded: upgraded)
-            channel = try await connect(settings: settings, eventLoop: eventLoop, deadline: deadline, continuation: continuation, tls: tls)
+            try await channel.eventLoop.submit {
+                let pipeline = channel.pipeline.syncOperations
+                let handlers: (ChannelPipeline.SynchronousOperations) throws -> Void = { pipeline in
+                    try pipeline.addHandlers(ByteToMessageHandler(LDAPFrameDecoder()), LDAPResponseHandler(continuation: continuation))
+                }
+                switch settings.security {
+                case .tls:
+                    try handlers(pipeline)
+                    upgraded.succeed()
+                case .startTLS:
+                    try pipeline.addHandler(LDAPStartTLSHandler(
+                        tls: { try NIOSSLClientHandler(context: context, serverHostname: serverName) },
+                        handlers: handlers,
+                        upgraded: upgraded
+                    ))
+                }
+            }
+            .get()
+            if settings.security == .startTLS {
+                connection.nextID = 2
+                try await channel.writeAndFlush(ByteBuffer(bytes: LDAPMessage.startTLSRequest(id: 1)))
+            }
+            try await upgraded.futureResult.get()
+            try await connection.bind(name: settings.bindDN, password: settings.password)
         } catch {
             upgraded.fail(error)
             continuation.finish(throwing: error)
-            throw error
-        }
-        channel.eventLoop.scheduleTask(deadline: deadline) { channel.close(promise: nil) }
-        let connection = LDAPConnection(channel: channel, responses: stream)
-        do {
-            if security == .startTLS {
-                connection.nextID = 2
-                try await channel.writeAndFlush(ByteBuffer(bytes: LDAPMessage.startTLSRequest(id: 1)))
-                try await upgraded.futureResult.get()
-            }
-            let password = settings.password
-            let id = try await connection.send { LDAPMessage.bindRequest(id: $0, name: settings.bindDN, password: password) }
-            guard case .bind(let code) = try await connection.response(to: id) else {
-                throw LDAPMessage.Failure.malformed
-            }
-            guard code == LDAPMessage.success else {
-                throw LDAPMessage.Failure.result(code: code)
-            }
-        } catch {
             connection.close()
             throw error
         }
         return connection
     }
 
-    /// Connects before the deadline with TLS in front for LDAPS, or with the StartTLS handler for StartTLS.
+    /// Connects before the deadline, with TLS in front for LDAPS.
     private static func connect(
-        settings: DirectorySettings,
-        eventLoop: any EventLoop,
-        deadline: NIODeadline,
-        continuation: AsyncThrowingStream<[UInt8], any Error>.Continuation,
-        tls: TLSSetup
+        settings: DirectorySettings, group: any EventLoopGroup, deadline: NIODeadline, context: NIOSSLContext, serverName: String?
     ) async throws -> any Channel {
-        let (context, serverName, upgraded) = (tls.context, tls.serverName, tls.upgraded)
         let security = settings.security
-        return try await ClientBootstrap(group: eventLoop)
+        return try await ClientBootstrap(group: group)
             .connectTimeout(max(deadline - .now(), .zero))
             .channelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
-                    let pipeline = channel.pipeline.syncOperations
-                    let handlers: @Sendable (ChannelPipeline.SynchronousOperations) throws -> Void = { pipeline in
-                        try pipeline.addHandlers(ByteToMessageHandler(LDAPFrameDecoder()), LDAPResponseHandler(continuation: continuation))
-                    }
-                    switch security {
-                    case .tls:
-                        try pipeline.addHandler(NIOSSLClientHandler(context: context, serverHostname: serverName))
-                        try handlers(pipeline)
-                        upgraded.succeed()
-                    case .startTLS:
-                        try pipeline.addHandler(LDAPStartTLSHandler(
-                            tls: { try NIOSSLClientHandler(context: context, serverHostname: serverName) },
-                            handlers: handlers,
-                            upgraded: upgraded
-                        ))
+                    if security == .tls {
+                        try channel.pipeline.syncOperations.addHandler(NIOSSLClientHandler(context: context, serverHostname: serverName))
                     }
                 }
             }
             .connect(host: settings.host, port: settings.port)
             .get()
+    }
+
+    /// Binds with the credential; called only once TLS is in place.
+    private func bind(name: String, password: [UInt8]) async throws {
+        let id = try await send { LDAPMessage.bindRequest(id: $0, name: name, password: password) }
+        guard case .bind(let code) = try await response(to: id) else {
+            throw LDAPMessage.Failure.malformed
+        }
+        guard code == LDAPMessage.success else {
+            throw LDAPMessage.Failure.result(code: code)
+        }
     }
 
     /// Writes a request with the next message ID and returns that ID.
@@ -268,6 +268,10 @@ final class LDAPConnection {
             guard let bytes = try await responses.next() else {
                 throw Failure.closed
             }
+            messagesRead += 1
+            guard messagesRead <= Self.maximumMessages else {
+                throw LDAPMessage.Failure.malformed
+            }
             let message = try LDAPMessage.parse(bytes)
             if message.id == id {
                 return message.response
@@ -277,6 +281,7 @@ final class LDAPConnection {
 
     /// Sends an unbind without waiting and closes the session.
     func close() {
+        deadlineTask?.cancel()
         let unbind = ByteBuffer(bytes: LDAPMessage.unbindRequest(id: nextID))
         let channel = channel
         channel.writeAndFlush(unbind).whenComplete { _ in channel.close(promise: nil) }

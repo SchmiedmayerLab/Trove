@@ -40,6 +40,7 @@ FULL_VALIDATOR_TESTS = {
     ("TroveServerTests.DirectoryLDAPTests", "filterCharactersMatchOnlyThemselves()"),
     ("TroveServerTests.DirectoryLDAPTests", "limitsTheResults()"),
     ("TroveServerTests.DirectoryLDAPTests", "refusesAWrongPasswordAndAnUntrustedServer()"),
+    ("TroveServerTests.DirectoryLDAPTests", "refusesACertificateForAnotherHostName()"),
 }
 
 

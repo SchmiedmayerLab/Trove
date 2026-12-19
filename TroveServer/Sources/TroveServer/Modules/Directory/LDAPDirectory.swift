@@ -63,6 +63,7 @@ struct LDAPDirectory: PeopleDirectory {
     }
 
     private func run(filter: LDAPMessage.Filter, limit: Int) async throws -> [DirectoryPerson] {
+        try Task.checkCancellation()
         let connection = try await LDAPConnection.open(
             settings: settings, context: context, group: group, deadline: .now() + Self.timeout
         )
@@ -78,15 +79,9 @@ struct LDAPDirectory: PeopleDirectory {
             )
             let id = try await connection.send { LDAPMessage.searchRequest(id: $0, search) }
             var people: [DirectoryPerson] = []
-            var entries = 0
             while true {
                 switch try await connection.response(to: id) {
                 case .entry(let entry):
-                    // The search asks for at most `limit` entries; a directory that sends many more is not read further.
-                    entries += 1
-                    guard entries <= limit + 10 else {
-                        throw LDAPMessage.Failure.malformed
-                    }
                     if people.count < limit, let person = person(from: entry), !people.contains(where: { $0.identity == person.identity }) {
                         people.append(person)
                     }

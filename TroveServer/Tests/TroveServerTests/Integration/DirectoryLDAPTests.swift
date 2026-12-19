@@ -25,13 +25,14 @@ struct DirectoryLDAPTests {
 
     static func directory(
         startTLS: Bool = false,
+        host: String = "localhost",
         password: [UInt8] = password,
         fields: Set<DirectorySettings.Field> = [.name, .email],
         trusted: Bool = true
     ) throws -> LDAPDirectory {
         let port = try #require(Environment.get(startTLS ? "TROVE_TEST_DIRECTORY_LDAP_PORT" : "TROVE_TEST_DIRECTORY_LDAPS_PORT"))
         let settings = try DirectorySettings(
-            url: "\(startTLS ? "ldap" : "ldaps")://localhost:\(port)",
+            url: "\(startTLS ? "ldap" : "ldaps")://\(host):\(port)",
             bindDN: bindDN,
             password: password,
             searchBase: "dc=example,dc=org",
@@ -89,6 +90,16 @@ struct DirectoryLDAPTests {
             #expect(try await directory.search(query, limit: 10).isEmpty, "\(query)")
         }
         #expect(try await directory.lookUp("*") == nil)
+    }
+
+    @Test
+    func refusesACertificateForAnotherHostName() async throws {
+        // The test certificate names only localhost, so the trusted authority does not admit it for 127.0.0.1.
+        for startTLS in [false, true] {
+            await #expect(throws: (any Error).self) {
+                try await Self.directory(startTLS: startTLS, host: "127.0.0.1").search("jdoe", limit: 10)
+            }
+        }
     }
 
     @Test

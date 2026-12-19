@@ -497,7 +497,8 @@ without `DIRECTORY_URL`, or when the password file cannot be read or is empty.
   sends anything after its StartTLS answer before TLS is in place. The server checks
   the directory's certificate and host name against the system roots and the authority in
   `TLS_CA_FILE`, and requires TLS 1.2 or later. A request ends within 5 seconds, including
-  the connection and TLS; the search asks the directory for at most ten entries within that time.
+  the connection and TLS; the search asks the directory for at most ten entries within that time,
+  and a session that receives more than 32 messages ends.
 - **Search.** A query matches people of `DIRECTORY_OBJECT_CLASS` whose identity or email
   address starts with it, or whose name contains each of its words in order. The server
   requests and matches only the identity and the allowed fields. Filters are sent as BER
@@ -1260,7 +1261,8 @@ publishes the study and accepts a German response to the published bytes.
 
 The lane starts the test directory and requires the directory groups to execute: searches
 over LDAPS and StartTLS, the allowed and disclosed fields, filter characters in queries,
-and the refusal of a wrong password and of an untrusted certificate.
+and the refusal of a wrong password, of an untrusted certificate and of a certificate for
+another host name.
 
 To reproduce with disposable loopback PostgreSQL and S3 services, prepare the
 validator context with `--include-lifecycle-corpus`, run its image on an isolated
