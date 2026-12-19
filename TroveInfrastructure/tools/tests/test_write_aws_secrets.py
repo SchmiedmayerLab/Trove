@@ -36,11 +36,23 @@ FAKE_AWS = textwrap.dedent("""\
     with open(log_path, "a") as log:
         log.write(json.dumps(arguments) + "\\n")
     store = json.load(open(store_path))
+    if "create-secret" in arguments:
+        name = arguments[arguments.index("--name") + 1]
+        assert name not in store and "--secret-string" not in arguments
+        store[name] = []
+        store.setdefault("__tags__", {{}})[name] = arguments[arguments.index("--tags") + 1]
+        json.dump(store, open(store_path, "w"))
+        print(json.dumps(name))
+        sys.exit(0)
     name = arguments[arguments.index("--secret-id") + 1]
     if name not in store:
         print("ResourceNotFoundException", file=sys.stderr)
         sys.exit(254)
-    if "describe-secret" in arguments:
+    if "describe-secret" in arguments and name == "tls-certificate":
+        tags = store.get("__tags__", {{}}).get(name)
+        print(json.dumps({{"tags": [{{"Key": "managed-by", "Value": "external-secrets"}}] if tags == "Key=managed-by,Value=external-secrets" else None,
+                          "deleted": store.get("__deleted__", {{}}).get(name)}}))
+    elif "describe-secret" in arguments:
         versions = {{str(index): ["AWSCURRENT"] for index, _ in enumerate(store[name][-1:])}}
         print(json.dumps(versions or None))
     elif "put-secret-value" in arguments:
@@ -75,7 +87,12 @@ class WriteAwsSecretsTests(unittest.TestCase):
                               capture_output=True, text=True, env=self.environment, timeout=60)
 
     def values(self):
-        return json.loads(self.store.read_text())
+        store = json.loads(self.store.read_text())
+        return {name: versions for name, versions in store.items() if not name.startswith("__") and name != "tls-certificate"}
+
+    def certificate(self):
+        store = json.loads(self.store.read_text())
+        return store.get("tls-certificate"), store.get("__tags__", {}).get("tls-certificate")
 
     def assert_not_disclosed(self, result):
         values = [value for versions in self.values().values() for value in versions]
@@ -88,7 +105,9 @@ class WriteAwsSecretsTests(unittest.TestCase):
     def test_first_run_writes_every_secret_in_the_documented_format(self):
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), [f"{name}: written" for name in NAMES])
+        self.assertEqual(result.stdout.splitlines(),
+                         [f"{name}: written" for name in NAMES] + ["tls-certificate: created without a value"])
+        self.assertEqual(self.certificate(), ([], "Key=managed-by,Value=external-secrets"))
         current = {name: json.loads(versions[-1]) for name, versions in self.values().items()}
         self.assertEqual(current["server-db-credentials"]["username"], "trove")
         self.assertEqual(current["server-runtime-db-credentials"]["username"], "trove_runtime")
@@ -114,18 +133,47 @@ class WriteAwsSecretsTests(unittest.TestCase):
         before = self.values()
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), [f"{name}: kept" for name in NAMES])
+        self.assertEqual(result.stdout.splitlines(), [f"{name}: kept" for name in NAMES] + ["tls-certificate: kept"])
         self.assertEqual(self.values(), before)
 
-    def test_rerun_writes_only_a_secret_without_value(self):
-        self.run_script()
-        store = self.values()
-        store["server-cleanup-db-credentials"] = []
+    def test_stored_certificate_is_kept_and_never_read(self):
+        store = json.loads(self.store.read_text())
+        store["tls-certificate"] = ["stored-certificate"]
+        store["__tags__"] = {"tls-certificate": "Key=managed-by,Value=external-secrets"}
         self.store.write_text(json.dumps(store))
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-1], "tls-certificate: kept")
+        self.assertEqual(self.certificate()[0], ["stored-certificate"])
+        for line in self.log.read_text().splitlines():
+            arguments = json.loads(line)
+            if "tls-certificate" in arguments:
+                self.assertTrue({"describe-secret"} & set(arguments) and "get-secret-value" not in arguments)
+
+    def test_certificate_secret_that_external_secrets_cannot_use_stops_before_writing(self):
+        for change in ({"__tags__": {"tls-certificate": "Key=other,Value=tag"}},
+                       {"__tags__": {"tls-certificate": "Key=managed-by,Value=external-secrets"},
+                        "__deleted__": {"tls-certificate": "2026-12-19T00:00:00Z"}}):
+            with self.subTest(change=change):
+                store = {name: [] for name in NAMES}
+                store["tls-certificate"] = []
+                store.update(change)
+                self.store.write_text(json.dumps(store))
+                result = self.run_script()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("tls-certificate:", result.stderr)
+                self.assertEqual(self.values(), {name: [] for name in NAMES})
+
+    def test_rerun_writes_only_a_secret_without_value(self):
+        self.run_script()
+        store = json.loads(self.store.read_text())
+        store["server-cleanup-db-credentials"] = []
+        self.store.write_text(json.dumps(store))
+        store = self.values()
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
-            f"{name}: {'written' if name == 'server-cleanup-db-credentials' else 'kept'}" for name in NAMES])
+            f"{name}: {'written' if name == 'server-cleanup-db-credentials' else 'kept'}" for name in NAMES] + ["tls-certificate: kept"])
         after = self.values()
         self.assertEqual(json.loads(after["server-cleanup-db-credentials"][-1])["username"], "trove_cleanup")
         self.assertEqual({name: versions for name, versions in after.items() if name != "server-cleanup-db-credentials"},

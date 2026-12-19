@@ -202,13 +202,26 @@ locals {
       ]
     })
 
+    # Reads the deployment secrets, and reads and saves the platform
+    # certificate. Saving checks the External Secrets tag, skips an unchanged
+    # value and removes a resource policy, of which the secret has none.
     secret-reader = jsonencode({
       Version = "2012-10-17"
-      Statement = [{
-        Effect   = "Allow"
-        Action   = "secretsmanager:GetSecretValue"
-        Resource = sort([for secret in aws_secretsmanager_secret.deployment : secret.arn])
-      }]
+      Statement = [
+        {
+          Effect   = "Allow"
+          Action   = "secretsmanager:GetSecretValue"
+          Resource = sort([for secret in aws_secretsmanager_secret.deployment : secret.arn])
+        },
+        {
+          Effect = "Allow"
+          Action = [
+            "secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret", "secretsmanager:PutSecretValue",
+            "secretsmanager:DeleteResourcePolicy",
+          ]
+          Resource = local.tls_certificate_secret
+        },
+      ]
     })
 
     # The DNS-01 validation record of the deployment hostname in the one

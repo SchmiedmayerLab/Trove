@@ -606,12 +606,14 @@ class DeploymentContractTests(unittest.TestCase):
                                           "resourceNames": [reader["name"]], "verbs": ["create"]}])
         wave = "argocd.argoproj.io/sync-wave"
         store = named(aws, "ClusterSecretStore", "secret-store")
-        for resource, expected in ((role, "-3"), (binding, "-3"), (store, "-2")):
+        for resource, expected in ((role, "-3"), (binding, "-3"), (store, "-3")):
             self.assertEqual(resource["metadata"]["annotations"][wave], expected)
         external_secrets = [item for item in aws if item["kind"] == "ExternalSecret"]
         self.assertTrue(external_secrets)
+        # The certificate restore runs one wave before the Certificate; the others with the credentials.
         for secret in external_secrets:
-            self.assertEqual(secret["metadata"]["annotations"][wave], "-1")
+            expected = "-2" if secret["metadata"]["name"] == "trove-main-tls-restore" else "-1"
+            self.assertEqual(secret["metadata"]["annotations"][wave], expected)
         for environment in ("dev", "prod"):
             app = named(self.rendered["argocd-apps", environment], "Application", "external-secrets-operator")
             self.assertNotIn("rbac", app["spec"]["source"]["helm"]["valuesObject"])
@@ -1065,6 +1067,66 @@ class DeploymentContractTests(unittest.TestCase):
                               .get("volumes", []) if volume.get("secret", {}).get("secretName", "").endswith("-tls-secret")]
         self.assertEqual(len(consumers), 5)
         self.assertEqual(set(consumers), {certificate["secretName"]})
+
+    def test_aws_restores_and_saves_the_issued_certificate(self):
+        wave = "argocd.argoproj.io/sync-wave"
+        for environment in ("aws", "aws-dev"):
+            with self.subTest(environment=environment):
+                infrastructure = self.rendered["infrastructure", "aws"] if environment == "aws" else render(
+                    ROOT / "infrastructure" / environment)
+                certificate = named(infrastructure, "Certificate", "trove-main-tls-cert")
+                restore = named(infrastructure, "ExternalSecret", "trove-main-tls-restore")
+                save = named(infrastructure, "PushSecret", "trove-main-tls-save")
+                store = named(infrastructure, "ClusterSecretStore", "secret-store")
+                # Store, restore, Certificate and save run in this order.
+                waves = [int(item["metadata"]["annotations"][wave]) for item in (store, restore, certificate, save)]
+                self.assertEqual(waves, sorted(set(waves)))
+                # A failing save holds back no other resource: nothing runs after its wave.
+                later = [item["metadata"]["name"] for item in infrastructure
+                         if int(item["metadata"].get("annotations", {}).get(wave, "0")) > waves[-1]]
+                self.assertEqual(later, [])
+
+                spec = restore["spec"]
+                self.assertEqual(spec["secretStoreRef"], {"name": "secret-store", "kind": "ClusterSecretStore"})
+                # Written once and never again, so a renewal is not overwritten; a missing secret yields no data.
+                self.assertEqual(spec["refreshPolicy"], "CreatedOnce")
+                target = spec["target"]
+                self.assertEqual(target["name"], certificate["spec"]["secretName"])
+                self.assertEqual(target["creationPolicy"], "Orphan")
+                self.assertEqual(target["deletionPolicy"], "Merge")
+                template = target["template"]
+                self.assertEqual(template["type"], "kubernetes.io/tls")
+                issuer = certificate["spec"]["issuerRef"]
+                self.assertEqual(template["metadata"]["annotations"], {
+                    "cert-manager.io/certificate-name": certificate["metadata"]["name"],
+                    "cert-manager.io/issuer-name": issuer["name"],
+                    "cert-manager.io/issuer-kind": issuer["kind"],
+                    "cert-manager.io/issuer-group": "cert-manager.io",
+                })
+                self.assertEqual(template["data"], {key: f'{{{{ index . "{key}" }}}}' for key in ("tls.crt", "tls.key")})
+                remote, = spec["dataFrom"]
+                self.assertEqual(remote["extract"]["key"], "tls-certificate")
+                self.assertNotIn("data", spec)
+
+                spec = save["spec"]
+                self.assertEqual(spec["secretStoreRefs"], [{"name": "secret-store", "kind": "ClusterSecretStore"}])
+                self.assertEqual(spec["selector"], {"secret": {"name": certificate["spec"]["secretName"]}})
+                # Removing the PushSecret, as a teardown does, keeps the stored certificate.
+                self.assertEqual(spec["deletionPolicy"], "None")
+                self.assertEqual(spec["updatePolicy"], "Replace")
+                self.assertEqual(spec["refreshInterval"], "10m")
+                pushed, = spec["data"]
+                self.assertEqual(pushed["match"], {"secretKey": "certificate", "remoteRef": {"remoteKey": "tls-certificate"}})
+                self.assertEqual(pushed["metadata"]["spec"], {"secretPushFormat": "string"})
+                # One JSON value with both keys, which the restore extracts, so certificate and key change together.
+                self.assertEqual(set(spec["template"]["data"]), {"certificate"})
+                for key in ("tls.crt", "tls.key"):
+                    self.assertIn(f'"{key}" (index . "{key}")', spec["template"]["data"]["certificate"])
+                self.assertIn("| toJson", spec["template"]["data"]["certificate"])
+        # Secrets Manager names the secret; the secret script creates it outside the OpenTofu state.
+        self.assertIn('secret:tls-certificate-??????"', (ROOT / "terraform/aws/secrets.tf").read_text())
+        self.assertNotIn('"tls-certificate"', (ROOT / "terraform/aws/secrets.tf").read_text())
+        self.assertIn('CERTIFICATE = "tls-certificate"', (ROOT / "tools/write_aws_secrets.py").read_text())
 
     def test_every_extension_database_runs_the_server_the_extension_image_was_built_for(self):
         # The pinned TimescaleDB extension image is built for PostgreSQL 18.7.

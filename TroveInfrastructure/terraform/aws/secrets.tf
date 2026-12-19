@@ -29,6 +29,13 @@ locals {
   # are not managed here.
   inference_platform_namespace = "${local.name}-inference-platform"
 
+  # The issued platform certificate and key, which External Secrets saves and
+  # restores (infrastructure/aws/certificate.yaml). tools/write_aws_secrets.py
+  # creates the secret without a value and outside the OpenTofu state, so it
+  # remains after a destroy for the next deployment of this environment.
+  # Secrets Manager appends six random characters to the name in the ARN.
+  tls_certificate_secret = "arn:aws:secretsmanager:${var.region}:${local.account_id}:secret:tls-certificate-??????"
+
   # 0 deletes secrets at once, so the dev environment can be rebuilt the same day.
   secret_recovery_window_days = coalesce(var.secret_recovery_window_days, var.environment == "dev" ? 0 : 7)
 }

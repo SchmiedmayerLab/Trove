@@ -293,8 +293,24 @@ run "development" {
   assert {
     condition = jsondecode(aws_iam_role_policy.workload["secret-reader"].policy).Statement == [
       { Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [for secret in aws_secretsmanager_secret.deployment : secret.arn] },
+      {
+        Effect = "Allow",
+        Action = [
+          "secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret", "secretsmanager:PutSecretValue",
+          "secretsmanager:DeleteResourcePolicy",
+        ],
+        Resource = "arn:aws:secretsmanager:us-west-2:111122223333:secret:tls-certificate-??????",
+      },
     ]
-    error_message = "The secret reader may only read the deployment secrets."
+    error_message = "The secret reader may only read the deployment secrets, and read and save the platform certificate."
+  }
+
+  assert {
+    condition = (
+      !contains(keys(aws_secretsmanager_secret.deployment), "tls-certificate") &&
+      alltrue([for name, policy in aws_iam_role_policy.workload : name == "secret-reader" || !strcontains(policy.policy, "tls-certificate")])
+    )
+    error_message = "OpenTofu does not manage the certificate secret, so a destroy keeps it, and only the secret reader may use it."
   }
 
   assert {
