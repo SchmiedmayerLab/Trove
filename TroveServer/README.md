@@ -82,8 +82,9 @@ with a separate cleanup login, which the [database operator](../TroveInfrastruct
 provisions with only the privileges the command needs. A deletion that fails stays claimed, the command exits with an
 error, and a later run retries it after an hour. An artifact or export attempt is deleted once more 24 hours after
 its first deletion, because an interrupted upload can complete after a deletion, and then leaves the cleanup queue.
-Each claim of an artifact up to its first successful deletion records an audit event; the final deletion records none. The serving process deletes objects only when an export attempt fails, so
-deployments run this command on a schedule. The Kubernetes overlays run it every hour from the
+The claim that moves an artifact into the discarding state records its one audit event; retries and the final
+deletion record none. The serving process deletes objects only when an export attempt fails, so deployments run this
+command on a schedule. The Kubernetes overlays run it every hour from the
 [`trove-artifact-cleanup` CronJob](../TroveInfrastructure/apps/base/server/artifact-cleanup.yaml), and Docker Compose
 runs it from its `artifact-cleanup` service.
 

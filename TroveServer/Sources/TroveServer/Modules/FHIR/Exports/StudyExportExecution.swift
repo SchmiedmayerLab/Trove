@@ -137,6 +137,8 @@ struct StudyExportExecution: Sendable {
     }
 
     /// Schedules the final deletion of a claimed attempt after its first deletion, or retires it after the final one.
+    /// Call it only after deleting the attempt's prefix: its condition, a cleanup time within the next hour, also
+    /// matches an attempt whose final deletion is due within the hour.
     @discardableResult
     func finishCleanup(_ lease: Lease) async throws -> Bool {
         if sql.dialect.name == "sqlite" {

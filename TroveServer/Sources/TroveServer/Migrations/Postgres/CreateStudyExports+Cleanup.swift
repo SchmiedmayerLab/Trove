@@ -39,6 +39,8 @@ extension CreateStudyExports {
             """)
             .run()
         // Only an attempt within its cleanup claim: the first deletion schedules the final one, the final one retires it.
+        // The window also matches an attempt in the hour before its final deletion is due. Only the sweep calls this,
+        // after deleting the prefix, and the cleanup login could claim such an attempt without deleting anyway.
         try await sql.raw("""
             CREATE FUNCTION public.trove_finish_study_export_cleanup(job uuid, attempt uuid) RETURNS boolean
             LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$

@@ -174,6 +174,24 @@ struct ArtifactLifecycleTests {
     }
 
     @Test
+    func retriedDeletionIsAuditedOnce() async throws {
+        let provider = ArtifactStorage()
+        try await TestApp.withApp(storageProvider: provider) { app, _ in
+            let store = ArtifactStore(database: app.db, storage: app.grove[ObjectStorageService.self])
+            let reference = try await store.stage(Self.bytes, purpose: .consent, ownerID: Self.owner, scope: Self.scope)
+            let due = Date().addingTimeInterval(7200)
+            await provider.failDeletes(true)
+            for hours in [0.0, 1, 2] {
+                #expect(try await store.cleanup(now: due.addingTimeInterval(hours * 3600)).failed == 1)
+            }
+            await provider.failDeletes(false)
+            #expect(try await store.cleanup(now: due.addingTimeInterval(3 * 3600)).deleted == 1)
+            #expect(await !provider.contains(reference.key))
+            #expect(try await Self.discardEvents(on: app.db) == 1)
+        }
+    }
+
+    @Test
     func deletedArtifactIsDeletedOnceMoreAndThenLeavesTheQueue() async throws {
         let provider = ArtifactStorage()
         try await TestApp.withApp(storageProvider: provider) { app, _ in

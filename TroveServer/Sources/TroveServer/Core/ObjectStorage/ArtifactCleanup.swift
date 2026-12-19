@@ -24,7 +24,8 @@ extension ArtifactStore {
 
     /// Operator-only bounded sweep. An artifact is deleted once, and once more after ``finalCleanupDelay``; then it
     /// leaves the cleanup queue. A failed deletion stays claimed and becomes eligible again after an hour. Only the
-    /// claim of an artifact that was never deleted records the discard audit event.
+    /// claim that moves an artifact into `discarding` records the discard audit event, so each artifact has one, also
+    /// across retries and for a recording whose failed upload already scheduled its discard.
     func cleanup(
         limit: Int = 100, now: Date = Date(), auditContext: AuditEvent.Context = .artifactCleanup()
     ) async throws -> ArtifactCleanupReport {
@@ -98,7 +99,7 @@ extension ArtifactStore {
             for record in records where try await self.fenceCleanup(record, now: now, on: transaction) {
                 let reference = try record.reference()
                 let deletedBefore = record.lastDeletedAt != nil
-                if !deletedBefore {
+                if record.state != .discarding {
                     let event = AuditEvent(
                         context: auditContext,
                         action: reference.scope.discardAction,
@@ -118,7 +119,7 @@ extension ArtifactStore {
         let result = try await sql.raw("""
             UPDATE stored_artifacts SET state = 'discarding', cleanup_after = \(bind: now.addingTimeInterval(3600))
             WHERE id = \(bind: record.requireID()) AND state <> 'retained' AND cleanup_after <= \(bind: now)
-              AND (last_deleted_at IS NULL) = \(bind: record.lastDeletedAt == nil)
+              AND (last_deleted_at IS NULL) = \(bind: record.lastDeletedAt == nil) AND state = \(bind: record.state.rawValue)
               AND NOT EXISTS (SELECT 1 FROM enrollment_consents WHERE artifact_id = stored_artifacts.id)
               AND NOT EXISTS (SELECT 1 FROM published_studies WHERE artifact_id = stored_artifacts.id)
               AND NOT EXISTS (SELECT 1 FROM clinical_recording_attachments WHERE artifact_id = stored_artifacts.id)
