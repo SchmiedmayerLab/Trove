@@ -1,0 +1,23 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# The deployment's inference provider: the route file and allowances in the
+# ConfigMap trove-inference-provider, the inference keyring from the secret
+# store, the database operator step that registers the route and imports the
+# provider's key, and the server's access to the platform credential vault and
+# the provider. The site values replace the placeholders, as AWS.md describes
+# under Inference Provider.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - configmap.yaml
+  - keyring-es.yaml
+  - network-policy.yaml
+patches:
+  - path: server.yaml
+  - path: database-operator.yaml
+  - path: provision-inference.yaml
+    target:
+      kind: Job
+      name: trove-database-operator

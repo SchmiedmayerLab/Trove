@@ -23,6 +23,7 @@ NAMES = (
     "keycloak-admin-credentials",
     "server-credentials",
     "source-identity-keyring",
+    "inference-keyring",
 )
 
 # Keeps secrets in a JSON file and records every invocation's arguments.
@@ -96,10 +97,12 @@ class WriteAwsSecretsTests(unittest.TestCase):
         passwords = [current[name]["password"] for name in NAMES[:4]] + [current["server-credentials"]["KEYCLOAK_CLIENT_SECRET"]]
         self.assertEqual(len(set(passwords)), 5)
         self.assertTrue(all(len(password) >= 40 for password in passwords))
-        keyring = current["source-identity-keyring"]
-        self.assertEqual(keyring["version"], 1)
-        self.assertEqual([key["id"] for key in keyring["keys"]], [keyring["currentKeyID"]])
-        self.assertEqual(len(base64.b64decode(keyring["keys"][0]["keyBase64"], validate=True)), 32)
+        for name in ("source-identity-keyring", "inference-keyring"):
+            keyring = current[name]
+            self.assertEqual(keyring["version"], 1)
+            self.assertEqual([key["id"] for key in keyring["keys"]], [keyring["currentKeyID"]])
+            self.assertEqual(len(base64.b64decode(keyring["keys"][0]["keyBase64"], validate=True)), 32)
+        self.assertNotEqual(current["source-identity-keyring"]["keys"], current["inference-keyring"]["keys"])
         self.assert_not_disclosed(result)
 
     def test_rerun_keeps_every_value(self):
@@ -122,12 +125,35 @@ class WriteAwsSecretsTests(unittest.TestCase):
                          {name: versions for name, versions in before.items() if name != "server-credentials"})
         self.assert_not_disclosed(result)
 
-    def test_keyring_is_never_replaced(self):
+    def test_keyrings_are_never_replaced(self):
         self.run_script()
         before = self.values()
-        result = self.run_script("--replace", "source-identity-keyring")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.values(), before)
+        for name in ("source-identity-keyring", "inference-keyring"):
+            result = self.run_script("--replace", name)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.values(), before)
+
+    def run_with_input(self, value, *arguments):
+        return subprocess.run([sys.executable, "-B", str(SCRIPT), "--region", "us-west-2", *arguments],
+                              input=value, capture_output=True, text=True, env=self.environment, timeout=60)
+
+    def test_provider_key_is_written_alone_from_standard_input(self):
+        store = self.values()
+        store["inference-provider-key"] = []
+        self.store.write_text(json.dumps(store))
+        result = self.run_with_input("sk-synthetic-provider-key\n", "--inference-provider-key")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["inference-provider-key: written"])
+        after = self.values()
+        self.assertEqual(after["inference-provider-key"], ["sk-synthetic-provider-key"])
+        self.assertEqual({name: versions for name, versions in after.items() if name != "inference-provider-key"},
+                         {name: [] for name in NAMES})
+        self.assertNotIn("sk-synthetic-provider-key", result.stdout + result.stderr + self.log.read_text())
+        for invalid in ("", "\n", "two words\n", "x" * 4097):
+            refused = self.run_with_input(invalid, "--inference-provider-key")
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertNotIn("two words", refused.stdout + refused.stderr)
+        self.assertEqual(self.values()["inference-provider-key"], ["sk-synthetic-provider-key"])
 
     def test_missing_secret_stops_before_writing(self):
         store = self.values()

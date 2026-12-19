@@ -52,10 +52,22 @@ locals {
     initial_teams           = jsonencode(local.server_initial_teams)
     # Rolls the server pods when the list changes, without identities in the pod metadata.
     initial_teams_digest = sha256(local.server_initial_teams)
+    # The inference provider component and its settings, when the site has a provider.
+    apps_components             = jsonencode(module.inference_provider.configured ? ["../components/inference-provider"] : [])
+    inference_provider_settings = jsonencode(module.inference_provider.settings)
+    database_operator_role_arn  = local.infrastructure.database_operator_role_arn
+    # The provider's address ranges, or every public address, and the port of its endpoint.
+    inference_provider_peers = module.inference_provider.egress_peers
+    inference_provider_port  = tostring(module.inference_provider.egress_port)
+    # Rolls the server pods when the route file changes; the server reads it at start.
+    inference_routes_digest = sha256(module.inference_provider.routes)
   }
 
   # Built here with jsonencode from validated variables; JSON on one line is valid YAML.
-  encoded_site_values = ["infrastructure_components", "identity_provider_settings", "identity_claim", "team_invitation_domains", "initial_teams"]
+  encoded_site_values = [
+    "infrastructure_components", "identity_provider_settings", "identity_claim", "team_invitation_domains", "initial_teams",
+    "apps_components", "inference_provider_settings",
+  ]
 
   # Known at plan time, so a plan shows the changed patches. A value with
   # characters that break the YAML yields null here; the root depends on the

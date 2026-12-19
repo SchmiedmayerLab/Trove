@@ -77,3 +77,22 @@ variable "initial_teams" {
   default  = []
   nullable = false
 }
+
+variable "inference_provider" {
+  description = "The deployment's inference provider, as described in TroveServer/README.md under Inference Provider: base_url of an OpenAI-compatible Responses API, the model, the data handling policy that teams review, and optionally the generation, the daily token allowances and the provider's address ranges. The initial teams use it through the platform default. Null configures no provider. The inference-provider module validates it."
+  type = object({
+    base_url             = string
+    model                = string
+    data_handling_policy = string
+    generation           = optional(number, 1)
+    daily_input_tokens   = optional(number, 5000000)
+    daily_output_tokens  = optional(number, 1000000)
+    egress_cidrs         = optional(list(string))
+  })
+  default = null
+
+  validation {
+    condition     = var.inference_provider == null || length(var.initial_teams) > 0
+    error_message = "The inference provider serves the initial teams; list at least one in initial_teams."
+  }
+}

@@ -1,0 +1,40 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trove-server
+  namespace: trove
+spec:
+  template:
+    spec:
+      volumes:
+        - name: inference-routes
+          configMap:
+            name: trove-inference-provider
+            items:
+              - key: routes.json
+                path: routes.json
+        - name: inference-keyring
+          secret:
+            secretName: trove-inference-keyring
+            defaultMode: 0440
+            items:
+              - key: keyring.json
+                path: keyring.json
+      containers:
+        - name: trove-server-container
+          env:
+            - name: INFERENCE_CONFIGURATION_FILE
+              value: /run/trove/inference/routes.json
+            - name: INFERENCE_KEYS_FILE
+              value: /run/secrets/inference-keyring/keyring.json
+          volumeMounts:
+            - name: inference-routes
+              mountPath: /run/trove/inference
+              readOnly: true
+            - name: inference-keyring
+              mountPath: /run/secrets/inference-keyring
+              readOnly: true

@@ -154,3 +154,28 @@ output "artifact_backup_role_arn" {
   description = "Role of the trove-artifact-backup service account that copies the artifacts."
   value       = aws_iam_role.workload["artifact-backup"].arn
 }
+
+output "account_id" {
+  description = "AWS account of the deployment."
+  value       = local.account_id
+}
+
+output "database_operator_role_arn" {
+  description = "Role of the database operator Job's service account, which imports the inference provider's key."
+  value       = aws_iam_role.workload["database-operator"].arn
+}
+
+output "inference_provider_key_secret" {
+  description = "Secret that holds the inference provider's key."
+  value       = aws_secretsmanager_secret.inference_provider_key.name
+}
+
+output "inference_platform_namespace" {
+  description = "Name prefix of the secrets that hold the platform inference credentials."
+  value       = local.inference_platform_namespace
+}
+
+output "secret_recovery_window_days" {
+  description = "Recovery window of deleted secrets in days; 0 deletes them at once. The removal of platform credentials uses it."
+  value       = local.secret_recovery_window_days
+}

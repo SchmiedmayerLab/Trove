@@ -18,6 +18,9 @@ import Vapor
 /// named team that it has not provisioned before, with a pending administrator invitation for each listed identity, and
 /// records the name in `initial_teams`. A recorded name is never provisioned again, so a team that an administrator
 /// renamed is not created again, and later changes of its members go through team administration.
+///
+/// A created team's identifier is the name-based UUID of `id(name:)`, so a deployment can name the team in reviewed
+/// configuration, such as the teams of an inference route, before the server creates it.
 struct InitialTeams: Sendable {
     struct Team: Equatable, Sendable {
         /// The name as `TeamSettings.name` stores it.
@@ -57,6 +60,9 @@ struct InitialTeams: Sendable {
 
     static let maximumTeams = 50
     static let maximumAdministrators = 20
+
+    /// The namespace of `id(name:)`. OpenTofu derives the same identifiers with `uuidv5(namespace, name)`.
+    static let namespace = UUID(uuidString: "1b671a64-40d5-491e-99b0-da01ff1f3341")! // swiftlint:disable:this force_unwrapping
 
     let teams: [Team]
     let kind: TeamInvitationSettings.Kind
@@ -106,6 +112,11 @@ struct InitialTeams: Sendable {
             administrators.append(identity)
         }
         return administrators
+    }
+
+    /// The identifier of the team that the server creates for a name as `TeamSettings.name` stores it.
+    static func id(name: String) -> UUID {
+        .nameBased(namespace: namespace, name: name)
     }
 
     /// Reads `INITIAL_TEAMS` for a serving start; other commands, such as `migrate`, provision nothing and do not read it.
@@ -175,6 +186,7 @@ struct InitialTeams: Sendable {
 
     private func create(_ team: Team, at now: Date, on transaction: any Database, auditContext: AuditEvent.Context) async throws {
         let group = Group(name: team.name, icon: TeamSettings.defaultIcon)
+        group.id = Self.id(name: team.name)
         try await group.create(on: transaction)
         let id = try group.requireId()
         try await AuditRepository.recordMutation(

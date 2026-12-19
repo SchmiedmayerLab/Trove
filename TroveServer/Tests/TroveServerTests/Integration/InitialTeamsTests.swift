@@ -68,6 +68,7 @@ struct InitialTeamsTests {
             #expect(outcomes == [.created(invitations: 2), .created(invitations: 1)])
             let groups = try await Group.query(on: app.db).sort(\.$name).all()
             #expect(groups.map(\.name) == ["Cardiology Lab", "Sleep"])
+            #expect(groups.map(\.id) == ["Cardiology Lab", "Sleep"].map(InitialTeams.id(name:)))
             let invitations = try await Self.invitations(on: app)
             #expect(invitations.map(\.identity) == ["asmith", "bchen", "jdoe"])
             #expect(invitations.allSatisfy { $0.role == "admin" && $0.creator == "urn:trove:system initial-teams" })

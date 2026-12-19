@@ -37,14 +37,14 @@ private func configureDatabases(for app: Application, ephemeral: Bool) async thr
     } else {
         app.logger.info("Configuring PostgreSQL database connection...")
         try DatabaseConfiguration.postgres.configure(for: app)
-        if !app.environment.isDatabaseMigration {
+        if !app.environment.usesSchemaOwnerLogin {
             try await DatabaseRuntimePrivileges.validate(
                 on: app.db,
                 mode: app.environment.isArtifactCleanup ? .cleanup : .serving,
                 taskObservationFinalization: finalizationEnabled
             )
         }
-        try await DatabaseConfiguration.postgres.validatePrerequisites(for: app, runtime: !app.environment.isDatabaseMigration)
+        try await DatabaseConfiguration.postgres.validatePrerequisites(for: app, runtime: !app.environment.usesSchemaOwnerLogin)
     }
     configureMigrations(for: app, taskObservationFinalization: finalizationEnabled)
     if ephemeral {
@@ -150,6 +150,7 @@ public func configure(_ app: Application) async throws {
     app.asyncCommands.use(CleanupArtifactsCommand(auditConfiguration: auditConfiguration), as: "cleanup-artifacts")
     app.asyncCommands.use(TaskObservationDrainCommand(auditConfiguration: auditConfiguration), as: TaskObservationDrainCommand.name)
     app.asyncCommands.use(ReverseRetractionCommand(auditConfiguration: auditConfiguration), as: "reverse-retraction")
+    app.asyncCommands.use(ProvisionInferenceCommand(auditConfiguration: auditConfiguration), as: ProvisionInferenceCommand.name)
     if Environment.appEnvironment == .development {
         app.asyncCommands.use(SeedTeamMembershipCommand(auditConfiguration: auditConfiguration), as: SeedTeamMembershipCommand.name)
     }

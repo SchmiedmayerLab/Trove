@@ -1,0 +1,87 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# The server sends inference requests to the provider's public HTTPS
+# endpoint, whose addresses the deployment does not control. The server only
+# connects to the endpoint of a registered route.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-server-to-inference-provider-egress
+  namespace: trove
+  annotations:
+    # Before the operator Job, a Sync hook in wave -1, which needs this egress.
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  podSelector:
+    matchLabels:
+      app: trove-server
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
+---
+# The server reads and writes platform inference credentials in the secret
+# store. The site values set the store's endpoint addresses.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-server-to-credential-vault
+  namespace: trove
+  annotations:
+    # Before the operator Job, a Sync hook in wave -1, which needs this egress.
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  podSelector:
+    matchLabels:
+      app: trove-server
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock: {cidr: 203.0.113.30/32}
+      ports:
+        - protocol: TCP
+          port: 443
+---
+# The database operator obtains its workload credentials, reads the provider's
+# key and writes the first platform credential. The site values set the token
+# service and secret store endpoint addresses.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-database-operator-to-credential-vault
+  namespace: trove
+  annotations:
+    # Before the operator Job, a Sync hook in wave -1, which needs this egress.
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  podSelector:
+    matchLabels:
+      app: trove-database-operator
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock: {cidr: 203.0.113.20/32}
+      ports:
+        - protocol: TCP
+          port: 443
+    - to:
+        - ipBlock: {cidr: 203.0.113.30/32}
+      ports:
+        - protocol: TCP
+          port: 443

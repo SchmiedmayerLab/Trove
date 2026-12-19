@@ -1,0 +1,74 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# Appended to the init containers, so it runs after initialize-schema and
+# before the grants.
+- op: add
+  path: /spec/template/spec/initContainers/-
+  value:
+    name: provision-inference
+    image: ghcr.io/schmiedmayerlab/trove-server:latest
+    imagePullPolicy: Always
+    command: ["./TroveServer", "provision-inference"]
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: [ALL]
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
+    env:
+      - name: APP_ENVIRONMENT
+        valueFrom:
+          configMapKeyRef: {name: trove-server-config, key: APP_ENVIRONMENT}
+      - name: DATABASE_HOST
+        valueFrom:
+          configMapKeyRef: {name: trove-server-config, key: DATABASE_HOST}
+      - name: DATABASE_PORT
+        valueFrom:
+          configMapKeyRef: {name: trove-server-config, key: DATABASE_PORT}
+      - name: DATABASE_NAME
+        valueFrom:
+          configMapKeyRef: {name: trove-server-config, key: DATABASE_NAME}
+      - name: DATABASE_USERNAME
+        valueFrom:
+          secretKeyRef: {name: trove-postgres-credentials, key: username}
+      - name: DATABASE_PASSWORD
+        valueFrom:
+          secretKeyRef: {name: trove-postgres-credentials, key: password}
+      - name: TLS_CA_FILE
+        value: /run/secrets/database/ca.crt
+      - name: KEYCLOAK_IDENTITY_CLAIM
+        valueFrom:
+          configMapKeyRef: {name: trove-server-config, key: KEYCLOAK_IDENTITY_CLAIM, optional: true}
+      - name: TEAM_INVITATION_DOMAINS
+        valueFrom:
+          configMapKeyRef: {name: trove-server-config, key: TEAM_INVITATION_DOMAINS, optional: true}
+      - name: INITIAL_TEAMS
+        valueFrom:
+          configMapKeyRef: {name: trove-server-config, key: INITIAL_TEAMS, optional: true}
+      - name: INFERENCE_CONFIGURATION_FILE
+        value: /run/trove/inference/routes.json
+      - name: INFERENCE_KEYS_FILE
+        value: /run/secrets/inference-keyring/keyring.json
+      - name: INFERENCE_ALLOWANCE_LIMITS
+        valueFrom:
+          configMapKeyRef: {name: trove-inference-provider, key: INFERENCE_ALLOWANCE_LIMITS}
+      - name: INFERENCE_CREDENTIAL_SOURCE
+        valueFrom:
+          configMapKeyRef: {name: trove-inference-provider, key: INFERENCE_CREDENTIAL_SOURCE}
+    volumeMounts:
+      - name: database-ca
+        mountPath: /run/secrets/database
+        readOnly: true
+      - name: inference-routes
+        mountPath: /run/trove/inference
+        readOnly: true
+      - name: inference-keyring
+        mountPath: /run/secrets/inference-keyring
+        readOnly: true

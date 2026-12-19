@@ -1,0 +1,17 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# routes.json is the route file of INFERENCE_CONFIGURATION_FILE. The database
+# operator also reads the allowances and the credential source.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: trove-inference-provider
+  namespace: trove
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+data:
+  routes.json: '{"version":1,"routes":[]}'
+  INFERENCE_ALLOWANCE_LIMITS: '[]'
+  INFERENCE_CREDENTIAL_SOURCE: ""
