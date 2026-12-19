@@ -77,6 +77,7 @@ struct FHIRValidationClient: Sendable {
     static let tooLarge = ServerError(status: .contentTooLarge, title: "Event Too Large", detail: "Event exceeds the admission size limit")
 
     let expectedIdentity: String?
+    let nativeEventQualification: NativeEventQualificationInput?
     private let authoringLogger: Logger?
     private let send: @Sendable (Purpose, Data) async throws -> (Int, Data)
 
@@ -85,6 +86,10 @@ struct FHIRValidationClient: Sendable {
         endpoint: String? = Environment.get("FHIR_VALIDATOR_URL"),
         identity: String? = Environment.get("FHIR_VALIDATOR_IDENTITY")
     ) throws {
+        self.nativeEventQualification = NativeEventQualificationInput(
+            base64: Environment.get("FHIR_VALIDATION_NATIVE_QUALIFICATION_BASE64"),
+            approvedIdentity: Environment.get("FHIR_VALIDATION_NATIVE_QUALIFICATION_IDENTITY")
+        )
         let transport = try application.outboundTransport
         if let endpoint {
             guard try transport.validateEndpoint(endpoint).path == "/validate" else {
@@ -120,6 +125,7 @@ struct FHIRValidationClient: Sendable {
     /// Injectable transport for boundary tests; production uses the application-owned HTTP client.
     init(expectedIdentity: String?, send: @escaping @Sendable (Data) async throws -> (Int, Data)) {
         self.expectedIdentity = expectedIdentity
+        self.nativeEventQualification = nil
         self.authoringLogger = nil
         self.send = { purpose, bytes in
             guard purpose == .event else { throw Self.unavailable }
@@ -129,6 +135,7 @@ struct FHIRValidationClient: Sendable {
 
     init(expectedIdentity: String?, sendForPurpose: @escaping @Sendable (Purpose, Data) async throws -> (Int, Data)) {
         self.expectedIdentity = expectedIdentity
+        self.nativeEventQualification = nil
         self.authoringLogger = nil
         self.send = sendForPurpose
     }

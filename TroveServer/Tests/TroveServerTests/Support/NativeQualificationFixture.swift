@@ -24,7 +24,14 @@ enum NativeQualificationFixture {
         _ outcome: @escaping @Sendable (ExchangeGraph) -> ProfileValidationResult.Outcome?
     ) throws -> FHIRLiveEventRouter {
         let manifest = try JSONDecoder().decode(NativeEventManifest.self, from: bytes)
-        return try FHIRLiveEventRouter(testing: .testing, manifest: bytes, approvedIdentity: identity) { graph in
+        let input = NativeEventQualificationInput(base64: bytes.base64EncodedString(), approvedIdentity: identity)
+        return try FHIRLiveEventRouter(
+            testing: .testing,
+            input: input,
+            linked: manifest,
+            admissionQualified: true,
+            referenceIdentity: manifest.referenceValidatorIdentity
+        ) { graph in
             outcome(graph).map {
                 NativeEventWitness(
                     manifest: manifest,

@@ -283,7 +283,11 @@ private func configuredClinicalEvents(
         recordings: recordings,
         limits: capacity.admission,
         shadowObserver: shadow,
-        eventRouter: FHIRLiveEventRouter(cpuWidth: Environment.get("FHIR_VALIDATION_NATIVE_CPU_WIDTH"))
+        eventRouter: FHIRLiveEventRouter(
+            cpuWidth: Environment.get("FHIR_VALIDATION_NATIVE_CPU_WIDTH"),
+            input: validator.nativeEventQualification,
+            referenceIdentity: validator.expectedIdentity
+        )
     )
 }
 

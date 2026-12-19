@@ -5,7 +5,7 @@ import Foundation
 import GroveFHIRContract
 
 
-/// Returned by the synthetic inspector. The current Grove evaluator supplies no complete, qualified witness.
+/// Exact per-record evidence from the selected native evaluator.
 struct NativeEventWitness: Sendable {
     let manifest: NativeEventManifest
     let validatorIdentity: String
@@ -15,8 +15,20 @@ struct NativeEventWitness: Sendable {
     let outcome: ProfileValidationResult.Outcome
 }
 
-/// Test-only qualification evidence. The approved identity is supplied independently of the original manifest bytes.
+/// Qualification evidence. Its approved identity is supplied independently of the original manifest bytes.
 struct NativeEventManifest: Codable, Equatable, Sendable {
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case purpose, contractRevision, referenceValidatorIdentity
+        case buildSHA256, guideSHA256, terminologySHA256, scopeSHA256
+    }
+
+    static let maximumBytes = 4 * 1024
+
+    // The current linked Grove package exposes neither a qualified complete graph scope nor its
+    // independent build/guide/terminology/scope identities. A reviewed qualified Grove pin must
+    // supply this value from its actual linked evaluator, independently of operator configuration.
+    static let linkedIdentity: Self? = nil
+
     let purpose: FHIRValidationClient.Purpose
     let contractRevision: String
     let referenceValidatorIdentity: String
@@ -26,7 +38,11 @@ struct NativeEventManifest: Codable, Equatable, Sendable {
     let scopeSHA256: String
 
     static func verified(_ bytes: Data, approvedIdentity: String) -> Self? {
-        guard approvedIdentity == "sha256:" + FHIRValidationClient.digest(bytes),
+        guard !bytes.isEmpty, bytes.count <= maximumBytes,
+              approvedIdentity == "sha256:" + FHIRValidationClient.digest(bytes),
+              (try? StrictJSONDocument.validate(bytes, rejectCanonicalAliases: true)) != nil,
+              let object = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any],
+              Set(object.keys) == Set(CodingKeys.allCases.map(\.rawValue)),
               let manifest = try? JSONDecoder().decode(Self.self, from: bytes),
               manifest.purpose == .event, manifest.contractRevision == FHIRValidationClient.contractRevision,
               manifest.referenceValidatorIdentity != approvedIdentity,

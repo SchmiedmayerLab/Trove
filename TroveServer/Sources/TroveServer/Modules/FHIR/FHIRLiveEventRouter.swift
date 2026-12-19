@@ -8,13 +8,32 @@ import Synchronization
 import Vapor
 
 
-/// Validates and projects one original live record. No production qualification is configured.
+/// Validates and projects one original live record. Official validation is the default.
 final class FHIRLiveEventRouter: Sendable {
     typealias Inspect = @Sendable (ExchangeGraph) -> NativeEventWitness?
     private struct Qualification: Sendable {
         let manifest: NativeEventManifest
         let identity: String
-        let inspect: Inspect
+        let syntheticInspect: Inspect?
+
+        func witness(_ graph: ExchangeGraph, evaluate: () -> ProfileValidationResult) -> NativeEventWitness? {
+            if let syntheticInspect {
+                return syntheticInspect(graph)
+            }
+            guard WearableProfileValidator.admissionQualified, NativeEventManifest.linkedIdentity == manifest else {
+                return nil
+            }
+            // The offered evaluator reads the already checked original graph and its lossless tree.
+            let result = evaluate()
+            return NativeEventWitness(
+                manifest: manifest,
+                validatorIdentity: identity,
+                inputSHA256: FHIRValidationClient.digest(graph.json),
+                complete: result.outcome == .valid && result.diagnostics.isEmpty,
+                admissionQualified: WearableProfileValidator.admissionQualified,
+                outcome: result.outcome
+            )
+        }
     }
 
     private let qualification: Qualification?
@@ -25,21 +44,61 @@ final class FHIRLiveEventRouter: Sendable {
         available = Mutex(0)
     }
 
-    /// Bounds concurrent native work per process; selecting a width does not supply a qualification.
-    init(cpuWidth: String?) throws {
-        qualification = nil
+    /// A serving qualification needs both the reviewed input and the independent linked evaluator identity.
+    init(cpuWidth: String?, input: NativeEventQualificationInput? = nil, referenceIdentity: String? = nil) throws {
+        qualification = Self.verifiedQualification(
+            input,
+            linked: NativeEventManifest.linkedIdentity,
+            admissionQualified: WearableProfileValidator.admissionQualified,
+            referenceIdentity: referenceIdentity
+        )
         available = Mutex(try Self.configuredWidth(cpuWidth, cores: NIOCore.System.coreCount))
+    }
+
+    /// Test the same startup gate with independently supplied synthetic linked evidence.
+    init(
+        testing environment: Environment,
+        input: NativeEventQualificationInput?,
+        linked: NativeEventManifest?,
+        admissionQualified: Bool,
+        referenceIdentity: String?,
+        width: Int = 1,
+        inspect: @escaping Inspect
+    ) throws {
+        guard environment == .testing, (1...2).contains(width) else { throw FHIRValidationClient.unavailable }
+        qualification = Self.verifiedQualification(
+            input,
+            linked: linked,
+            admissionQualified: admissionQualified,
+            referenceIdentity: referenceIdentity,
+            syntheticInspect: inspect
+        )
+        available = Mutex(width)
     }
 
     /// Exercises the qualified branch on a synthetic fixture without changing the serving initializer.
     init(testing environment: Environment, manifest bytes: Data, approvedIdentity: String, width: Int = 1, inspect: @escaping Inspect) throws {
         guard environment == .testing, (1...2).contains(width) else { throw FHIRValidationClient.unavailable }
         if let manifest = NativeEventManifest.verified(bytes, approvedIdentity: approvedIdentity) {
-            qualification = Qualification(manifest: manifest, identity: approvedIdentity, inspect: inspect)
+            qualification = Qualification(manifest: manifest, identity: approvedIdentity, syntheticInspect: inspect)
         } else {
             qualification = nil
         }
         available = Mutex(width)
+    }
+
+    private static func verifiedQualification(
+        _ input: NativeEventQualificationInput?,
+        linked: NativeEventManifest?,
+        admissionQualified: Bool,
+        referenceIdentity: String?,
+        syntheticInspect: Inspect? = nil
+    ) -> Qualification? {
+        guard let input,
+              let manifest = input.verified(linked: linked, admissionQualified: admissionQualified, referenceIdentity: referenceIdentity) else {
+            return nil
+        }
+        return Qualification(manifest: manifest, identity: input.approvedIdentity, syntheticInspect: syntheticInspect)
     }
 
     static func configuredWidth(_ setting: String?, cores: Int) throws -> Int {
@@ -93,11 +152,11 @@ final class FHIRLiveEventRouter: Sendable {
             return nil
         }
         var accepted = false
-        let graph = try? ExchangeGraph(validating: bytes, kind: .active) { graph, _ in
+        let graph = try? ExchangeGraph(validating: bytes, kind: .active) { graph, evaluate in
             guard !FHIRValidationShadow.containsRecording(graph) else {
                 return
             }
-            guard let witness = qualification.inspect(graph) else {
+            guard let witness = qualification.witness(graph, evaluate: evaluate) else {
                 return
             }
             accepted = witness.admissionQualified && witness.complete && witness.outcome == .valid
@@ -112,8 +171,11 @@ final class FHIRLiveEventRouter: Sendable {
             return try FHIRPointProjection.projectActive(
                 graph, quantities: quantities, validatorIdentity: qualification.identity
             )
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
-            throw FHIRValidationClient.invalid
+            try Task.checkCancellation()
+            return nil
         }
     }
 }
