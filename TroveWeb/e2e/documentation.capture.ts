@@ -98,7 +98,7 @@ test("capture the synthetic researcher walkthrough", async ({
   await page
     .getByRole("textbox", { name: "Password", exact: true })
     .fill(password);
-  await page.getByRole("button", { name: "Sign In", exact: true }).click();
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Daily Activity Study", exact: true }),
   ).toBeVisible();
