@@ -26,7 +26,10 @@ ldaps_port=$2
 ldap_port=$3
 certificates=$4
 fixtures="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Keep the base equal to TroveInfrastructure/validator/runtime/Dockerfile; the package versions are pinned below.
+# The base is pinned by digest and kept equal to TroveInfrastructure/validator/runtime/Dockerfile, and apk installs
+# the exact package versions below from the Wolfi repository, which verifies each package's signature. The same base
+# and versions give the same directory. Should Wolfi withdraw a version, apk fails here and the pins move together
+# with the validator runtime's.
 image=cgr.dev/chainguard/wolfi-base:latest@sha256:a3d83c66a74e1b56efd55040a69a92e1f7b6d23176636e404379be291b7902f2
 packages=(openldap-2.6=2.6.14-r0 openldap-2.6-back-mdb=2.6.14-r0)
 
