@@ -18,6 +18,7 @@ final class ClinicalEventService: Module, Sendable {
     let validator: FHIRValidationClient
     let limits: EventSubmissionLimits.Configuration
     let shadowObserver: FHIRValidationShadow?
+    let eventRouter: FHIRLiveEventRouter
     let recordings: RecordingTransferService
 
     init(
@@ -25,11 +26,13 @@ final class ClinicalEventService: Module, Sendable {
         validator: FHIRValidationClient,
         recordings: RecordingTransferService,
         limits: EventSubmissionLimits.Configuration = .standard,
-        shadowObserver: FHIRValidationShadow? = nil
+        shadowObserver: FHIRValidationShadow? = nil,
+        eventRouter: FHIRLiveEventRouter = .init()
     ) {
         self.database = database
         self.limits = limits
         self.validator = validator
+        self.eventRouter = eventRouter
         self.recordings = recordings
         self.shadowObserver = shadowObserver
     }
@@ -59,15 +62,18 @@ final class ClinicalEventService: Module, Sendable {
             // Transport diagnostics may contain request data. Only a complete body may be validated.
             throw ServerError(status: .serviceUnavailable, title: "Upload Interrupted", detail: "Retry the unchanged event")
         }
-        let identity = try await validator.validate(bytes)
+        let event: ValidatedExchangeEvent
+        if attachments.isEmpty {
+            event = try await eventRouter.project(bytes, official: validator, live: .init(path: .participant, observer: shadowObserver))
+        } else {
+            let identity = try await validator.validate(bytes)
+            try Task.checkCancellation()
+            let verified = try await recordings.verifyAttachments(
+                attachments, bytes: bytes, source: source, targets: targets, installation: installation
+            )
+            event = try FHIRPointProjection.project(validatedBytes: bytes, validatorIdentity: identity, recordings: verified)
+        }
         try Task.checkCancellation()
-        let verified = try await recordings.verifyAttachments(attachments, bytes: bytes, source: source, targets: targets, installation: installation)
-        let event = try FHIRPointProjection.project(
-            validatedBytes: bytes,
-            validatorIdentity: identity,
-            recordings: verified,
-            live: .init(path: .participant, observer: attachments.isEmpty ? shadowObserver : nil)
-        )
         return try await ClinicalEventStore(database: database).accept(event, sourceID: sourceID, targets: targets, installation: installation)
     }
 }

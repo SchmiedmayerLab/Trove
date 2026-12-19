@@ -36,6 +36,7 @@ struct ProviderIngestionService: Sendable {
     let client: any ProviderAcquisitionClient
     var dormantRetention: TimeInterval = 86_400
     var shadowObserver: FHIRValidationShadow?
+    var eventRouter: FHIRLiveEventRouter = .init()
 
     private static func omissionID(source: UUID, digest: String) -> UUID {
         var bytes = Array(SHA256.hash(data: Data((source.uuidString.lowercased() + "/" + digest).utf8)).prefix(16))
@@ -89,9 +90,7 @@ struct ProviderIngestionService: Sendable {
         }
         // Complete validation precedes staging. The original page remains unacknowledged on any failure.
         for bytes in page.records {
-            let identity = try await validator.validate(bytes)
-            let sample = FHIRValidationShadow.Admission(path: .providerStage, observer: shadowObserver)
-            let event = try FHIRPointProjection.project(validatedBytes: bytes, validatorIdentity: identity, live: sample)
+            let event = try await eventRouter.project(bytes, official: validator, live: .init(path: .providerStage, observer: shadowObserver))
             guard event.outputs.allSatisfy({ $0.sourceTypeIdentifier == dispatch.authority.sourceToken }) else {
                 throw ProviderFailure.scopeLost
             }
@@ -182,10 +181,7 @@ struct ProviderIngestionService: Sendable {
             let bytes = try row.decode(column: "record_bytes", as: Data.self)
             let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
             guard try row.decode(column: "record_digest", as: String.self) == digest else { throw ProviderFailure.unavailable }
-            let validatorIdentity = try await validator.validate(bytes)
-            let event = try FHIRPointProjection.project(
-                validatedBytes: bytes, validatorIdentity: validatorIdentity, live: .init(path: .providerDrain, observer: shadowObserver)
-            )
+            let event = try await eventRouter.project(bytes, official: validator, live: .init(path: .providerDrain, observer: shadowObserver))
             try await database.transaction { transaction in
                 let receipt = try await ClinicalEventStore(database: transaction).accept(
                     event, commandID: id, worker: dispatch.authority, on: transaction

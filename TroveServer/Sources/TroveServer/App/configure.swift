@@ -228,9 +228,9 @@ func configureServices(
     let studyService = try configuredStudyService(
         for: app, extractor: authoringExtractor, validator: validator, studies: studies, collectionCapacity: collectionCapacity
     )
-    let shadow = shadowConfiguration.configure(for: app, synthetic: syntheticShadowObserver)
-    let clinicalEvents = ClinicalEventService(
-        database: app.db(.psql), validator: validator, recordings: recordings, limits: collectionCapacity.admission, shadowObserver: shadow
+    let observer = shadowConfiguration.configure(for: app, synthetic: syntheticShadowObserver)
+    let clinicalEvents = try configuredClinicalEvents(
+        for: app, validator: validator, recordings: recordings, capacity: collectionCapacity, shadow: observer
     )
     // Tests supply a runtime with fixed registrations; deployments configure it from the provider configuration.
     let providers = if let providerRuntime { providerRuntime(authorization, studies) } else { try await ProviderRuntime.configured(
@@ -241,7 +241,8 @@ func configureServices(
         studies: studies,
         limits: collectionCapacity.admission,
         validator: validator,
-        shadowObserver: shadow
+        shadowObserver: clinicalEvents.shadowObserver,
+        eventRouter: clinicalEvents.eventRouter
     ) }
     await app.grove.configure {
         reconciliation
@@ -267,6 +268,23 @@ func configureServices(
 
         repositories(for: app, studies: studies)
     }
+}
+
+private func configuredClinicalEvents(
+    for app: Application,
+    validator: FHIRValidationClient,
+    recordings: RecordingTransferService,
+    capacity: CollectionCapacityConfiguration,
+    shadow: FHIRValidationShadow?
+) throws -> ClinicalEventService {
+    try ClinicalEventService(
+        database: app.db(.psql),
+        validator: validator,
+        recordings: recordings,
+        limits: capacity.admission,
+        shadowObserver: shadow,
+        eventRouter: FHIRLiveEventRouter(cpuWidth: Environment.get("FHIR_VALIDATION_NATIVE_CPU_WIDTH"))
+    )
 }
 
 private func configuredStudyService(

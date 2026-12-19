@@ -51,9 +51,7 @@ extension FHIRPointProjection {
         // Enforce the receiver's tighter nesting bound and retain number tokens before
         // any model decoder can round them. This is not graph or identity validation.
         let quantities = try ValidatedQuantityLexemes.extract(from: bytes)
-        let header = try JSONDecoder().decode(Header.self, from: bytes)
-        if let profile = Profile.groveMobileRetractionBundle.value?.url.absoluteString,
-           header.meta?.profile.contains(profile) == true {
+        if try declaresRetraction(bytes) {
             guard !receiptBacked, recordings.isEmpty else { throw FHIRValidationClient.invalid }
             return try FHIRRetractionProjection.project(bytes: bytes, validatorIdentity: validatorIdentity)
         }
@@ -62,6 +60,31 @@ extension FHIRPointProjection {
         let graph = try live.flatMap { admission in
             try admission.observer?.activeGraph(validating: bytes, path: admission.path)
         } ?? ExchangeGraph(validating: bytes, kind: .active)
+        return try extractActive(
+            graph, quantities: quantities, validatorIdentity: validatorIdentity, recordings: recordings, receiptBacked: receiptBacked
+        )
+    }
+
+    static func declaresRetraction(_ bytes: Data) throws -> Bool {
+        let header = try JSONDecoder().decode(Header.self, from: bytes)
+        guard let profile = Profile.groveMobileRetractionBundle.value?.url.absoluteString else {
+            return false
+        }
+        return header.meta?.profile.contains(profile) == true
+    }
+
+    static func projectActive(_ graph: ExchangeGraph, quantities: [Int: String], validatorIdentity: String) throws -> ValidatedExchangeEvent {
+        try extractActive(graph, quantities: quantities, validatorIdentity: validatorIdentity, recordings: [], receiptBacked: false)
+    }
+
+    private static func extractActive(
+        _ graph: ExchangeGraph,
+        quantities: [Int: String],
+        validatorIdentity: String,
+        recordings: [ClinicalRecordingAttachment],
+        receiptBacked: Bool
+    ) throws -> ValidatedExchangeEvent {
+        let bytes = graph.json
         try FHIRPointSupportBoundary.validateExtensionLocations(in: bytes, receiptBacked: receiptBacked)
         guard let entries = graph.bundle.entry, (1...512).contains(entries.count) else { throw FHIRValidationClient.invalid }
         let records = try graph.records()
