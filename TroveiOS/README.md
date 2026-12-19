@@ -43,7 +43,7 @@ checks the result and the consent receipts, and removes the simulator and the st
 
 ```sh
 export JAVA_HOME=/absolute/path/to/jdk-21
-export KEYCLOAK_HOME=/absolute/path/to/keycloak-26.8.2
+export KEYCLOAK_HOME=/absolute/path/to/keycloak-26.8.3
 export FHIR_VALIDATOR_URL=http://127.0.0.1:18080/validate
 TROVE_UI_TEST_RESULT=/absolute/path/to/Bilingual.xcresult bash TroveiOS/scripts/run-bilingual-ui-test.sh
 ```

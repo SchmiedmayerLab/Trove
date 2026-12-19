@@ -221,7 +221,7 @@ jobs:
     # xcodebuild.yml v0.5 has no strict package resolution option and tolerates errors in
     # its resolution step, so this job does not enforce the iOS Package.resolved. The
     # real-stack UI job resolves strictly but does not prove this job used the same graph.
-    uses: SchmiedmayerLab/.github/.github/workflows/xcodebuild.yml@fb9dd6c658af3d5b6073b986655cb093ea5821c3 # v0.5.23
+    uses: SchmiedmayerLab/.github/.github/workflows/xcodebuild.yml@e3794bcec4db85775d97d16712391ce9e5f2da11 # v0.5.27
     permissions:
       contents: read
     with:
@@ -291,8 +291,8 @@ jobs:
       - name: Install the native test stack
         shell: bash
         env:
-          KEYCLOAK_VERSION: 26.8.2
-          KEYCLOAK_SHA256: dd124787283918bc597628887168333465ee2a811a389e0003569e52be7e487f
+          KEYCLOAK_VERSION: 26.8.3
+          KEYCLOAK_SHA256: 93c1f35fe34d210332c54f16ce7feb6e01b4da456baa5d6700d18125b98e2641
         run: |
           if ! brew list --versions openjdk@21 >/dev/null; then
             brew install openjdk@21

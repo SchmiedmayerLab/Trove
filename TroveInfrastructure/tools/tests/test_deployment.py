@@ -394,7 +394,7 @@ class DeploymentContractTests(unittest.TestCase):
                 self.assertEqual(accounts["admin@example.com"]["credentials"], accounts["leland@example.com"]["credentials"])
 
     def test_only_the_server_client_can_obtain_admin_api_tokens(self):
-        # Keycloak 26.8.2 rejects Admin REST API tokens without the kc-admin-api scope.
+        # Since 26.8.2, Keycloak rejects Admin REST API tokens without the kc-admin-api scope.
         environment = {"WEB_URL": "https://example.org", "SERVER_CLIENT_SECRET": "x"}
         for path in (ROOT / "docker/keycloak/participant-realm.json", ROOT / "docker/keycloak/researcher-realm.json",
                      ROOT / "infrastructure/base/keycloak/realm/participant-realm.json",
@@ -1664,6 +1664,12 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertIn(f"^{checksum}$", (repository / ".gitleaks.toml").read_text())
         for readme in ("TroveInfrastructure/validator/README.md", "TroveServer/Benchmarks/README.md"):
             self.assertEqual(set(references(r"keycloak-(\d+\.\d+\.\d+)\.tar\.gz", readme)), {version})
+        self.assertEqual(set(references(r"keycloak-(\d+\.\d+\.\d+)\b", "TroveiOS/README.md")), {version})
+        configuration = references(r"image: (quay\.io/adorsys/keycloak-config-cli:\S+)",
+                                   "TroveInfrastructure/docker/docker-compose.yml",
+                                   "TroveInfrastructure/infrastructure/base/keycloak/keycloak-config-cli-job.yaml")
+        self.assertEqual(len(configuration), 2)
+        self.assertEqual(len(set(configuration)), 1)
 
         vault = references(r"image: (hashicorp/vault:\S+)", "TroveInfrastructure/infrastructure/dev/vault-server.yaml",
                            "TroveInfrastructure/infrastructure/dev/vault-seed-jobs.yaml")

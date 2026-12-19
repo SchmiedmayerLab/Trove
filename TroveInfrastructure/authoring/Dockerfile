@@ -1,13 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 # SPDX-License-Identifier: MIT
 
-FROM swift:6.4.2-noble@sha256:23d9b28ad97fb1cf1999edc3a0cb265ee915ed42299a9344e7173d5a6d2b05f4 AS compiler
+FROM swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64 AS compiler
 COPY ExtractWord.swift /src/ExtractWord.swift
 # The Swift runtime and Foundation are linked statically; the reader needs only libxml2 and the C++ runtime.
 RUN swiftc -O -static-stdlib /src/ExtractWord.swift -o /extract-word
 
 # The same minimal base as the server image; the Wolfi Runtime Refresh workflow moves both together.
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:2e22ccbdda930c47e6b315a6a41a7480c595fc0a0ddfadda0fad58b1edb86e54
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:349d1adbd25aa286f696c7b98fecf82e61949dffb6bc10f408958125ef678464
 RUN apk upgrade --no-cache \
     && apk add --no-cache glibc libstdc++ libgcc "so:libxml2.so.2" python-3.13 poppler-utils \
     && install -d -o 999 -g 999 -m 0700 /run/trove-authoring

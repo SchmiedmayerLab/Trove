@@ -34,8 +34,8 @@ from datetime import datetime, timezone
 from rekey_fixture import recovered_arguments
 
 ROOT = Path(__file__).resolve().parents[2]
-KEYCLOAK_VERSION = "26.8.2"
-KEYCLOAK_SHA = "dd124787283918bc597628887168333465ee2a811a389e0003569e52be7e487f"
+KEYCLOAK_VERSION = "26.8.3"
+KEYCLOAK_SHA = "93c1f35fe34d210332c54f16ce7feb6e01b4da456baa5d6700d18125b98e2641"
 PROFILE = "https://grovealliance.org/fhir/mobile/StructureDefinition/grove-mobile-heart-rate"
 PDF = b"%PDF-1.4 Synthetic process-restart consent evidence"
 READINESS = {
@@ -48,7 +48,7 @@ READINESS = {
     "contacts": [{"name": "Synthetic Coordinator", "role": "Coordinator", "email": "coordinator@example.org"}],
 }
 POSTGRES_IMAGE = "timescale/timescaledb:2.32.3-pg18-oss@sha256:5a5ffbf915cbbf5dddd5faa4f3b184d7f0a2e986480b3b66bd2baee9f4379fb7"
-STORAGE_IMAGE = "chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15"
+STORAGE_IMAGE = "chrislusf/seaweedfs:4.58@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168"
 
 # The relay can reach only its fixed worker destination in this implementation.
 # The worker itself has only the internal network, without Internet egress.
