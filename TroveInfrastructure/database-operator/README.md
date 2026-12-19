@@ -74,6 +74,7 @@ The script refuses a cleanup login with the name in `SERVING_DATABASE_USERNAME`,
 The cleanup login can read the artifact registry, update its cleanup state, probe the referencing columns, append audit events and claim abandoned export attempts; it has no other table privileges.
 Only the [`trove-artifact-cleanup` CronJob](../apps/base/server/artifact-cleanup.yaml) receives its credentials and runs `TroveServer cleanup-artifacts` every hour.
 The command checks these privileges at start and uses the same database and object storage locations as the serving process.
+Docker Compose provisions the same login with its `server-cleanup-grants` service.
 The backup and restore verifier provisions a separate cleanup login after it authorizes the restored database.
 
 ## Verification

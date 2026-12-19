@@ -1871,6 +1871,28 @@ class DeploymentContractTests(unittest.TestCase):
                         # The checks pass and the script reaches the database client.
                         self.assertEqual(result.returncode, 42, result.stderr)
 
+    def test_compose_provisions_the_cleanup_login_and_runs_the_cleanup_every_hour(self):
+        services = yaml.safe_load((ROOT / "docker/docker-compose.yml").read_text())["services"]
+        grants, cleanup_grants, cleanup = services["server-grants"], services["server-cleanup-grants"], services["artifact-cleanup"]
+        self.assertEqual({key: value for key, value in cleanup_grants.items() if key != "environment"},
+                         {key: value for key, value in grants.items() if key != "environment"})
+        environment = cleanup_grants["environment"]
+        self.assertEqual((environment["DATABASE_USERNAME"], environment["DATABASE_PASSWORD"], environment["DATABASE_RUNTIME_CLEANUP"],
+                          environment["SERVING_DATABASE_USERNAME"]),
+                         ("${DATABASE_CLEANUP_USERNAME}", "${DATABASE_CLEANUP_PASSWORD}", "true", "${DATABASE_USERNAME}"))
+        self.assertEqual(cleanup["image"], services["server"]["image"])
+        self.assertEqual(cleanup["command"], ["while :; do ./TroveServer cleanup-artifacts; sleep 3600; done"])
+        self.assertEqual((cleanup["environment"]["DATABASE_USERNAME"], cleanup["environment"]["DATABASE_PASSWORD"]),
+                         ("${DATABASE_CLEANUP_USERNAME}", "${DATABASE_CLEANUP_PASSWORD}"))
+        self.assertEqual({key: value for key, value in cleanup["environment"].items() if key.startswith("S3_")},
+                         {key: value for key, value in services["server"]["environment"].items() if key.startswith("S3_")})
+        self.assertNotIn("DATABASE_OPERATOR", json.dumps(cleanup))
+        self.assertEqual(cleanup["depends_on"]["server-cleanup-grants"], {"condition": "service_completed_successfully"})
+        example = dict(line.split("=", 1) for line in (ROOT / "docker/.env.example").read_text().splitlines()
+                       if line and not line.startswith("#"))
+        self.assertNotEqual(example["DATABASE_CLEANUP_USERNAME"], example["DATABASE_USERNAME"])
+        self.assertGreaterEqual(len(example["DATABASE_CLEANUP_PASSWORD"]), 16)
+
     def test_sync_dependencies_precede_job_and_serving_follows_it(self):
         for environment in ("dev", "prod"):
             documents = self.rendered["apps", environment]
@@ -1979,7 +2001,7 @@ class DeploymentContractTests(unittest.TestCase):
         benchmark = [image for path, image in references if path == "TroveServer/Benchmarks/docker-compose.yml"]
         images = [image for path, image in references if path != "TroveServer/Benchmarks/docker-compose.yml"]
         pinned = re.compile(r"timescale/timescaledb:(\S+)@(sha256:[0-9a-f]{64})")
-        self.assertEqual(len(images), 7)
+        self.assertEqual(len(images), 8)
         self.assertEqual(len(set(images)), 1)
         self.assertEqual(len(benchmark), 1)
         tag, digest = pinned.fullmatch(images[0]).groups()

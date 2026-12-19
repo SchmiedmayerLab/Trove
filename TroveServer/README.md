@@ -82,7 +82,8 @@ with a separate cleanup login, which the [database operator](../TroveInfrastruct
 provisions with only the privileges the command needs. A deletion that fails stays claimed, the command exits with an
 error, and the next run retries it. The serving process deletes objects only when an export attempt fails, so
 deployments run this command on a schedule. The Kubernetes overlays run it every hour from the
-[`trove-artifact-cleanup` CronJob](../TroveInfrastructure/apps/base/server/artifact-cleanup.yaml).
+[`trove-artifact-cleanup` CronJob](../TroveInfrastructure/apps/base/server/artifact-cleanup.yaml), and Docker Compose
+runs it from its `artifact-cleanup` service.
 
 ## Artifact storage
 

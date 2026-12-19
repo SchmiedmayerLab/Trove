@@ -108,6 +108,7 @@ Run on their own against an already-running stack:
 ```bash
 docker compose run --rm server-migrate
 docker compose run --rm server-grants
+docker compose run --rm server-cleanup-grants
 ```
 
 The `server-migrate` service creates the schema and Fluent history in one transaction.
@@ -117,7 +118,8 @@ transaction is limited to two minutes, each statement to one minute and database
 waits to 15 seconds. It does not migrate previous development schemas, verify their
 equivalence or import legacy records. Recreate disposable databases after schema changes;
 reversion is unsupported. Schema creation and grants use `DATABASE_OPERATOR_*`;
-the server uses `DATABASE_*`.
+the server uses `DATABASE_*`. The `artifact-cleanup` service runs `cleanup-artifacts` every hour
+with the separate `DATABASE_CLEANUP_*` login that `server-cleanup-grants` provisions.
 The [shared operator scripts](../database-operator/README.md) contain the explicit
 grant list for the study, source identity, clinical, recording, reconciliation and
 provider tables, audit append/read, and one fixed Boolean preload check. It grants no

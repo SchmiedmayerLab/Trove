@@ -237,6 +237,51 @@ services:
         condition: service_completed_successfully
     restart: "no"
 
+  # The restricted login of artifact-cleanup, provisioned by the same grant script.
+  server-cleanup-grants:
+    image: timescale/timescaledb:2.32.3-pg18-oss@sha256:5a5ffbf915cbbf5dddd5faa4f3b184d7f0a2e986480b3b66bd2baee9f4379fb7
+    entrypoint: ["bash", "/operator/grant-runtime.sh"]
+    environment:
+      PGHOST: server-db
+      PGPORT: 5432
+      PGDATABASE: ${DATABASE_NAME}
+      PGUSER: ${DATABASE_OPERATOR_USERNAME}
+      PGPASSWORD: ${DATABASE_OPERATOR_PASSWORD}
+      DATABASE_USERNAME: ${DATABASE_CLEANUP_USERNAME}
+      DATABASE_PASSWORD: ${DATABASE_CLEANUP_PASSWORD}
+      DATABASE_RUNTIME_CLEANUP: "true"
+      SERVING_DATABASE_USERNAME: ${DATABASE_USERNAME}
+    volumes:
+      - ../database-operator:/operator:ro
+    depends_on:
+      server-migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
+  # Runs cleanup-artifacts every hour, like the CronJob of the Kubernetes deployments.
+  artifact-cleanup:
+    image: ghcr.io/schmiedmayerlab/trove-server:main
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["while :; do ./TroveServer cleanup-artifacts; sleep 3600; done"]
+    environment:
+      APP_ENVIRONMENT: ${APP_ENVIRONMENT}
+      LOG_LEVEL: ${LOG_LEVEL}
+      DATABASE_HOST: server-db
+      DATABASE_PORT: 5432
+      DATABASE_NAME: ${DATABASE_NAME}
+      DATABASE_USERNAME: ${DATABASE_CLEANUP_USERNAME}
+      DATABASE_PASSWORD: ${DATABASE_CLEANUP_PASSWORD}
+      S3_ENDPOINT: http://seaweedfs:8333
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY}
+      S3_SECRET_KEY: ${S3_SECRET_KEY}
+      S3_BUCKET: ${S3_BUCKET}
+      S3_REGION: ${S3_REGION}
+    depends_on:
+      server-cleanup-grants:
+        condition: service_completed_successfully
+      seaweedfs:
+        condition: service_healthy
+
   web:
     image: ghcr.io/schmiedmayerlab/trove-web:main
     read_only: true
