@@ -34,6 +34,14 @@ extension AuditEvent.Context {
         )
     }
 
+    /// The development seed command is the actor; a shell invocation does not establish a human initiator.
+    static func developmentSeed(configuration: AuditConfiguration? = nil) -> Self {
+        .init(
+            actor: .init(issuer: "urn:trove:system", subject: "development-seed"),
+            applicationRevision: configuration?.applicationRevision
+        )
+    }
+
     /// The operator command is the actor; a shell invocation does not establish a human initiator.
     static func retractionReversal(configuration: AuditConfiguration? = nil) -> Self {
         .init(

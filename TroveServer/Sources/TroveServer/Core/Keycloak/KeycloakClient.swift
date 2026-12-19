@@ -162,6 +162,26 @@ struct KeycloakClient: Sendable {
         throw ServerError(status: .serviceUnavailable, title: "Authorization Unavailable", detail: "Group membership response exceeded its limit")
     }
 
+    /// The identity of the enabled researcher realm account with exactly this user name.
+    func researcherAccount(named username: String) async throws -> AuditActor {
+        struct User: Decodable {
+            let id: String
+            let username: String
+            let enabled: Bool
+        }
+        // Keycloak stores user names in lower case.
+        let name = username.lowercased()
+        let token = try await authorityToken()
+        let realm = Self.encodeSegment(config.researcherRealm)
+        let url = "\(config.url)/admin/realms/\(realm)/users?username=\(Self.encodeSegment(name))&exact=true&briefRepresentation=true"
+        let users = try JSONDecoder().decode([User].self, from: await authorityDocument(url, token, nil))
+        let matches = users.filter { $0.username.utf8.elementsEqual(name.utf8) }
+        guard matches.count == 1, let user = matches.first, user.enabled, !user.id.isEmpty, user.id.utf8.count <= 255 else {
+            throw ServerError.notFound(resource: "Account", identifier: username)
+        }
+        return .init(issuer: config.researcherIssuer, subject: user.id)
+    }
+
     private func makeAuthorityProvider(includeGroups: Bool) -> GrantorAuthorityProvider {
         .init { actor in
             do {

@@ -21,6 +21,7 @@ enum GroupFixtures {
     ) async throws -> Group {
         let group = Group(name: name, icon: icon, id: id)
         try await group.save(on: database)
+        try await TeamFixtures.recordMembership(group: group, on: database)
         return group
     }
 }

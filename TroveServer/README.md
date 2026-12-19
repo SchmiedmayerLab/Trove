@@ -61,6 +61,15 @@ This command is not an upgrade path or a schema-equivalence check for older deve
 versions. Recreate an identified disposable database when the schema changes;
 `--revert` is unsupported. Audit history remains append-only within a database's lifetime.
 
+The `seed-team-membership` command exists only when `APP_ENVIRONMENT` is `development`. It gives an enabled
+account of the researcher realm a membership with
+`--team <name> --account <user name> --role admin|researcher` and creates the team when no team has
+that name. With `--study <id> --grants data-reader,audit-reader,principal-investigator` it also grants
+access to a study of that team. It adds only what is missing: it does not change the role of an active
+membership, and it does not add a member again whose membership was removed. It records each change in the audit
+history with the system actor `urn:trove:system` and subject `development-seed`. It runs with the
+serving database credentials and looks the account up with the server's Keycloak client.
+
 ## Artifact storage
 
 The S3 provider uploads and reads asynchronous byte chunks with backpressure. Its

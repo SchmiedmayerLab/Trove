@@ -102,13 +102,16 @@ enum TestApp {
             case .none:
                 nil
             case .researcher(let groups):
-                try await signToken(keys: keys, subject: "researcher-test-user", roles: [researcherRole], groups: groups)
+                try await signToken(keys: keys, subject: TeamFixtures.researcherSubject, roles: [researcherRole], groups: groups)
             case let .participant(subject, email):
                 try await signToken(
                     keys: keys, realm: .participant, subject: subject, email: email, roles: [participantRole], groups: [], clientID: "trove-app"
                 )
             }
-            try await test(app, token)
+            let groups: [String] = if case .researcher(let groups) = tokenConfig { groups } else { [] }
+            try await TeamFixtures.$tokenGroups.withValue(groups) {
+                try await test(app, token)
+            }
         } catch {
             do {
                 try await TestDatabase.shutdown(app)

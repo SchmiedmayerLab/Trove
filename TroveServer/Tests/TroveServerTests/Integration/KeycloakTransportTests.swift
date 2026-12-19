@@ -179,6 +179,34 @@ struct KeycloakTransportTests {
         }
     }
 
+    @Test
+    func researcherAccountsAreFoundByTheirExactUserName() async throws {
+        try await withServer(configure: { app in
+            app.post("realms", "fixture", "protocol", "openid-connect", "token") { _ in
+                Response(status: .ok, body: .init(string: "{\"access_token\":\"synthetic-token\"}"))
+            }
+            app.get("admin", "realms", "fixture", "users") { request in
+                #expect(try request.query.get(Bool.self, at: "exact"))
+                let user = { (id: String, name: String) in "{\"id\":\"\(id)\",\"username\":\"\(name)\",\"enabled\":\(name != "disabled")}" }
+                let users = switch try request.query.get(String.self, at: "username") {
+                case "leland@example.com": [user("subject-1", "leland@example.com")]
+                // Matches that differ from the requested name, several matches or a disabled account identify no account.
+                case "jane": [user("subject-2", "jane.doe")]
+                case "twice": [user("subject-3", "twice"), user("subject-4", "twice")]
+                case "disabled": [user("subject-5", "disabled")]
+                default: [String]()
+                }
+                return Response(status: .ok, body: .init(string: "[\(users.joined(separator: ","))]"))
+            }
+        }) { client in
+            let account = try await client.researcherAccount(named: "Leland@example.com")
+            #expect(account == .init(issuer: TestApp.researcherIssuer, subject: "subject-1"))
+            for name in ["jane", "twice", "disabled", "nobody"] {
+                await #expect(throws: ServerError.self) { try await client.researcherAccount(named: name) }
+            }
+        }
+    }
+
     private func withServer(
         configure: @Sendable (Application) -> Void,
         test: @Sendable (KeycloakClient) async throws -> Void
