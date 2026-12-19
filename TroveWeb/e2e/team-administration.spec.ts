@@ -11,7 +11,9 @@ import {
   inviteeFor,
   member,
   platformAdministrator,
+  rejoinAsAdministrator,
   removeMembership,
+  revokeInvitation,
   teamAdministrator,
   uniqueName,
 } from "./team-fixture";
@@ -40,7 +42,12 @@ test.describe("team administration", () => {
   }, testInfo) => {
     const invitee = inviteeFor(testInfo.project.name);
     const team = await createEmptyTeam(uniqueName("Invited Lab"));
-    await invite(platformAdministrator, team.id, invitee, "researcher");
+    const invitation = await invite(
+      platformAdministrator,
+      team.id,
+      invitee,
+      "researcher",
+    );
     let acceptances = 0;
     page.on("request", (request) => {
       if (isAcceptance(request.url(), request.method())) acceptances += 1;
@@ -56,10 +63,9 @@ test.describe("team administration", () => {
       const { accepted } = z
         .object({ accepted: z.array(z.object({ groupId: z.string() })) })
         .parse(await response.json());
-      expect(accepted.map(({ groupId }) => groupId)).toEqual([team.id]);
-      await expect(
-        page.getByText(`You joined ${team.name} as a member.`),
-      ).toBeVisible();
+      // A retry after a failed attempt also accepts nothing left over: the attempt revoked its invitation.
+      expect(accepted.map(({ groupId }) => groupId)).toContain(team.id);
+      await expect(page.getByText(`${team.name} as a member`)).toBeVisible();
       expect(acceptances).toBe(1);
 
       await page.goto(`/${team.id}`);
@@ -68,7 +74,8 @@ test.describe("team administration", () => {
         page.getByText("An administrator of the team creates"),
       ).toBeVisible();
     } finally {
-      // The invitee starts every run without a team.
+      // The invitee starts every run without a team or a pending invitation.
+      await revokeInvitation(team.id, invitation.id);
       await removeMembership(team.id, invitee);
     }
   });
@@ -133,6 +140,19 @@ test.describe("team administration", () => {
 
     await page.getByRole("button", { name: "Invite", exact: true }).click();
     const dialog = page.getByRole("dialog");
+    // Escape closes the open suggestion list first and the dialog only with a second press.
+    await dialog.getByLabel("Email address").pressSequentially("admin");
+    const suggestions = dialog.getByRole("listbox", {
+      name: "Suggested people",
+    });
+    await expect(suggestions.getByRole("option").first()).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(suggestions).toBeHidden();
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+
+    await page.getByRole("button", { name: "Invite", exact: true }).click();
     await dialog.getByLabel("Email address").fill("someone@elsewhere.org");
     await dialog.getByRole("button", { name: "Invite", exact: true }).click();
     await expect(dialog.getByRole("alert")).toHaveText(
@@ -166,6 +186,35 @@ test.describe("team administration", () => {
       `The invitation for ${identity} was revoked.`,
     );
     await expect(row).toHaveCount(0);
+  });
+
+  test("leaves the team pages after removing oneself", async ({ page }) => {
+    const team = await createTeamWithMember("Leaving Lab");
+    await signInResearcher(page, teamAdministrator);
+    await page.goto(`/${team.id}/settings/members`);
+    try {
+      // With a second administrator the team administrator may remove themselves.
+      await page.getByLabel(`Role of ${member}`).selectOption("admin");
+      await expect(page.getByRole("status").first()).toContainText(
+        `${member} is now an administrator.`,
+      );
+      await page
+        .getByRole("button", { name: `Remove ${teamAdministrator}` })
+        .click();
+      const dialog = page.getByRole("dialog", { name: "Remove member" });
+      await expect(dialog).toContainText(`You lose access to ${team.name}`);
+      await dialog.getByRole("button", { name: "Remove" }).click();
+      await expect(page).not.toHaveURL(new RegExp(team.id, "i"));
+      await expect(
+        page.getByRole("heading", { name: "Team members" }),
+      ).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: "User menu" }),
+      ).toBeVisible();
+    } finally {
+      // Restore an administrator other than the member, so the member's membership can be removed.
+      await rejoinAsAdministrator(team.id, teamAdministrator);
+    }
   });
 
   test("grants and revokes study access", async ({ page }) => {

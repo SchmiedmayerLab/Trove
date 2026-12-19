@@ -44,8 +44,13 @@ export const tokenFor = async (username: string) => {
       password,
     }),
   });
+  // The Compose realm is imported into Keycloak's volume once. A stack created before an account was added
+  // to keycloak/researcher-realm.json lacks it until the stack is recreated with its volumes
+  // (`docker compose down -v`).
   if (!response.ok)
-    throw new Error(`Fixture authentication failed (${response.status})`);
+    throw new Error(
+      `Fixture authentication failed for ${username} (${response.status}); recreate the stack's volumes if the account was added to the realm since`,
+    );
   return z
     .object({ access_token: z.string().min(1) })
     .parse(await response.json()).access_token;
@@ -154,6 +159,34 @@ export const removeMembership = async (groupId: string, account: string) => {
       `/groups/${groupId}/members/${membership.id}/remove`,
       z.object({ id: z.string() }),
     );
+};
+
+/** Revokes the invitation unless it was accepted, which the server refuses with 409. */
+export const revokeInvitation = async (
+  groupId: string,
+  invitationId: string,
+) => {
+  const response = await fetch(
+    `${api}/groups/${groupId}/invitations/${invitationId}/revoke`,
+    {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        Authorization: `Bearer ${await tokenFor(platformAdministrator)}`,
+      },
+    },
+  );
+  if (!response.ok && response.status !== 409)
+    throw new Error(`Fixture revocation failed (${response.status})`);
+};
+
+/** Invites the account back as administrator and accepts for it, after it removed itself. */
+export const rejoinAsAdministrator = async (
+  groupId: string,
+  account: string,
+) => {
+  await invite(platformAdministrator, groupId, account, "admin");
+  await acceptInvitations(account);
 };
 
 export const createStudy = async (groupId: string, title: string) =>
