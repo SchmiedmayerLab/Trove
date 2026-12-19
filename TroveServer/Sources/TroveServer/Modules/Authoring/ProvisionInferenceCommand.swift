@@ -8,9 +8,19 @@ import Vapor
 
 /// The database operator's step after schema initialization: it creates the initial teams and applies the inference
 /// routes of the deployment, as `InferenceProvisioning` describes. It uses the schema owner's login, which alone may
-/// register routes, and is not exposed through HTTP. The output names counts, never identities or keys.
+/// register routes, and is not exposed through HTTP. The output names counts and team names, never identities or keys.
+/// A write that the secret store refused fails the command after its report, so the operator Job fails and the sync
+/// retries it.
 struct ProvisionInferenceCommand: AsyncCommand {
     struct Signature: CommandSignature {}
+
+    enum Failure: Error, CustomStringConvertible {
+        case refused
+
+        var description: String {
+            "The secret store refused an inference credential write; the next run writes again."
+        }
+    }
 
     static let name = "provision-inference"
 
@@ -22,7 +32,8 @@ struct ProvisionInferenceCommand: AsyncCommand {
 
     private static func printCredentials(_ credentials: [InferenceProvisioning.Credential], on console: any Console) {
         for (outcome, count) in [
-            ("imported", credentials.count { $0 == .imported }), ("carried over from the previous generation", credentials.count { $0 == .carried }),
+            ("imported", credentials.count { $0 == .imported }), ("recovered", credentials.count { $0 == .recovered }),
+            ("carried over from the previous generation", credentials.count { $0 == .carried }),
             ("kept", credentials.count { $0 == .kept }), ("revoked by an administrator", credentials.count { $0 == .revoked }),
             ("without a credential source", credentials.count { $0 == .noSource })
         ] where count > 0 {
@@ -100,6 +111,10 @@ struct ProvisionInferenceCommand: AsyncCommand {
             \(report.eligibilityGrants) teams granted the default.
             """)
         Self.warnAboutMissingTeams(report.missingTeams, teams: teams, on: context.console)
+        // A refusal changed nothing; failing the Job lets the sync run it again instead of waiting for the next sync.
+        if report.credentials.contains(where: { if case .refused = $0 { true } else { false } }) {
+            throw Failure.refused
+        }
     }
 }
 

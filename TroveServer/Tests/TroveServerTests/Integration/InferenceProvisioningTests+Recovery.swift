@@ -98,7 +98,7 @@ extension InferenceProvisioningTests {
             let first = try await Self.provisioning(store, provider: provider, on: app).run()
             #expect(first.credentials == [.unconfirmed])
             let second = try await Self.provisioning(store, provider: provider, on: app).run()
-            #expect(second.credentials == [.imported])
+            #expect(second.credentials == [.recovered])
             #expect(second.assignments == 1)
             #expect(second.defaultSelected)
             #expect(store.locates.withLock { $0 } == 1)

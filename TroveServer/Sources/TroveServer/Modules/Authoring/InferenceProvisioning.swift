@@ -81,9 +81,10 @@ struct InferenceProvisioning: Sendable {
     }
 
     enum Credential: Equatable, Sendable {
-        /// The provider key from the source was written and activated in this run, or a write of an earlier run was
-        /// recovered.
+        /// The provider key from the source was written and activated in this run.
         case imported
+        /// A first write of an earlier run, whose response was lost, was located, verified and activated in this run.
+        case recovered
         /// The key of the previous generation's active credential was written and activated in this run.
         case carried
         /// The credential had an active or retired version before this run.
@@ -156,7 +157,7 @@ struct InferenceProvisioning: Sendable {
             }
             let credential = try await provisionCredential(route, configured: configured, report: &report)
             report.credentials.append(credential)
-            if [.imported, .carried, .kept].contains(credential) {
+            if [.imported, .recovered, .carried, .kept].contains(credential) {
                 selectable.append((route, configured))
             }
         }
@@ -310,7 +311,7 @@ extension InferenceProvisioning {
             guard try await service.recoverPlatformCredentialFirstWrite(request, access: access) else {
                 return .unconfirmed
             }
-            outcome = .imported
+            outcome = .recovered
         } else if let confirmed = versions.first(where: { $0.state == "confirmed" }) {
             let request = InferenceConnectionService.PlatformCredentialRotationRequest(
                 route: reviewed, credentialID: credentialID, versionID: confirmed.id, expectedVersionID: nil
