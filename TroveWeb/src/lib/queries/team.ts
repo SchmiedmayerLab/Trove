@@ -14,7 +14,9 @@ import {
 } from "@tanstack/react-query";
 import {
   createTeamInvitationMutation,
+  createTeamMutation,
   grantStudyAccessMutation,
+  listPlatformTeamsQueryKey,
   listStudyAccessGrantsQueryKey,
   listTeamInvitationsQueryKey,
   listTeamMembersQueryKey,
@@ -25,11 +27,16 @@ import {
   updateTeamMutation,
 } from "../api/generated/@tanstack/react-query.gen";
 import {
+  listPlatformTeams,
   listStudyAccessGrants,
   listTeamInvitations,
   listTeamMembers,
 } from "../api/generated/sdk.gen";
-import type { TeamInvitation, TeamMember } from "../api/generated/types.gen";
+import type {
+  Team,
+  TeamInvitation,
+  TeamMember,
+} from "../api/generated/types.gen";
 import { useInvalidateFn } from "./mutationCallbacks";
 
 // Teams have tens of members, so each list reads every page; the server pages at 100 at most.
@@ -100,6 +107,26 @@ export const studyAccessGrantsQueryOptions = ({
         throwOnError: true,
       });
       return data.grants;
+    },
+  });
+
+/** Every team of the deployment, for platform administrators. */
+export const platformTeamsQueryOptions = () =>
+  queryOptions({
+    queryKey: listPlatformTeamsQueryKey(),
+    queryFn: async ({ signal }) => {
+      const teams: Team[] = [];
+      let afterGroupId: string | undefined;
+      do {
+        const { data } = await listPlatformTeams({
+          query: { limit: pageLimit, ...(afterGroupId && { afterGroupId }) },
+          signal,
+          throwOnError: true,
+        });
+        teams.push(...data.teams);
+        afterGroupId = data.nextAfterGroupId;
+      } while (afterGroupId);
+      return teams;
     },
   });
 
@@ -181,3 +208,7 @@ export const useRevokeStudyAccessMutation = teamMutationHook(
   revokeStudyAccessMutation,
   { invalidate: ["listStudyAccessGrants", "getGroupsByGroupIdStudies"] },
 );
+
+export const useCreateTeamMutation = teamMutationHook(createTeamMutation, {
+  invalidate: ["listPlatformTeams"],
+});

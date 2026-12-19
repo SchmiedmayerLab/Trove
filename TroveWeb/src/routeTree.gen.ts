@@ -33,6 +33,8 @@ import { Route as dashboardGroupSettingsAccessRouteImport } from './routes/~(das
 import { Route as dashboardGroupSettingsInferenceRouteImport } from './routes/~(dashboard)/~$group/~settings/~inference'
 import { Route as dashboardGroupSettingsMembersRouteImport } from './routes/~(dashboard)/~$group/~settings/~members'
 import { Route as dashboardGroupSettingsTeamRouteImport } from './routes/~(dashboard)/~$group/~settings/~team'
+import { Route as dashboardPlatformTeamsIndexRouteImport } from './routes/~(dashboard)/~platform/~teams/~index'
+import { Route as dashboardPlatformTeamsTeamRouteImport } from './routes/~(dashboard)/~platform/~teams/~$team'
 import { Route as dashboardGroupStudyConfigurationIndexRouteImport } from './routes/~(dashboard)/~$group/~$study/~configuration/~index'
 import { Route as dashboardGroupStudyConfigurationCollectionRouteImport } from './routes/~(dashboard)/~$group/~$study/~configuration/~collection'
 import { Route as dashboardGroupStudyConfigurationConsentRouteImport } from './routes/~(dashboard)/~$group/~$study/~configuration/~consent'
@@ -121,6 +123,18 @@ const dashboardGroupSettingsTeamRoute =
     path: '/$group/settings/team',
     getParentRoute: () => dashboardLayoutRoute,
   } as any)
+const dashboardPlatformTeamsIndexRoute =
+  dashboardPlatformTeamsIndexRouteImport.update({
+    id: '/platform/teams/',
+    path: '/platform/teams/',
+    getParentRoute: () => dashboardLayoutRoute,
+  } as any)
+const dashboardPlatformTeamsTeamRoute =
+  dashboardPlatformTeamsTeamRouteImport.update({
+    id: '/platform/teams/$team',
+    path: '/platform/teams/$team',
+    getParentRoute: () => dashboardLayoutRoute,
+  } as any)
 const dashboardGroupStudyConfigurationIndexRoute =
   dashboardGroupStudyConfigurationIndexRouteImport.update({
     id: '/configuration/',
@@ -186,12 +200,14 @@ export interface FileRoutesByFullPath {
   '/$group/$study': typeof dashboardGroupStudyLayoutRouteWithChildren
   '/platform/inference': typeof dashboardPlatformInferenceRoute
   '/$group/$study/': typeof dashboardGroupStudyIndexRoute
+  '/platform/teams/': typeof dashboardPlatformTeamsIndexRoute
   '/$group/$study/participants': typeof dashboardGroupStudyParticipantsRoute
   '/$group/$study/results': typeof dashboardGroupStudyResultsRoute
   '/$group/settings/access': typeof dashboardGroupSettingsAccessRoute
   '/$group/settings/inference': typeof dashboardGroupSettingsInferenceRoute
   '/$group/settings/members': typeof dashboardGroupSettingsMembersRoute
   '/$group/settings/team': typeof dashboardGroupSettingsTeamRoute
+  '/platform/teams/$team': typeof dashboardPlatformTeamsTeamRoute
   '/$group/$study/configuration/': typeof dashboardGroupStudyConfigurationIndexRoute
   '/$group/$study/configuration/collection': typeof dashboardGroupStudyConfigurationCollectionRoute
   '/$group/$study/configuration/consent': typeof dashboardGroupStudyConfigurationConsentRoute
@@ -209,12 +225,14 @@ export interface FileRoutesByTo {
   '/$group': typeof dashboardGroupIndexRoute
   '/platform/inference': typeof dashboardPlatformInferenceRoute
   '/$group/$study': typeof dashboardGroupStudyIndexRoute
+  '/platform/teams': typeof dashboardPlatformTeamsIndexRoute
   '/$group/$study/participants': typeof dashboardGroupStudyParticipantsRoute
   '/$group/$study/results': typeof dashboardGroupStudyResultsRoute
   '/$group/settings/access': typeof dashboardGroupSettingsAccessRoute
   '/$group/settings/inference': typeof dashboardGroupSettingsInferenceRoute
   '/$group/settings/members': typeof dashboardGroupSettingsMembersRoute
   '/$group/settings/team': typeof dashboardGroupSettingsTeamRoute
+  '/platform/teams/$team': typeof dashboardPlatformTeamsTeamRoute
   '/$group/$study/configuration': typeof dashboardGroupStudyConfigurationIndexRoute
   '/$group/$study/configuration/collection': typeof dashboardGroupStudyConfigurationCollectionRoute
   '/$group/$study/configuration/consent': typeof dashboardGroupStudyConfigurationConsentRoute
@@ -235,12 +253,14 @@ export interface FileRoutesById {
   '/(dashboard)/$group/$study': typeof dashboardGroupStudyLayoutRouteWithChildren
   '/(dashboard)/platform/inference': typeof dashboardPlatformInferenceRoute
   '/(dashboard)/$group/$study/': typeof dashboardGroupStudyIndexRoute
+  '/(dashboard)/platform/teams/': typeof dashboardPlatformTeamsIndexRoute
   '/(dashboard)/$group/$study/participants': typeof dashboardGroupStudyParticipantsRoute
   '/(dashboard)/$group/$study/results': typeof dashboardGroupStudyResultsRoute
   '/(dashboard)/$group/settings/access': typeof dashboardGroupSettingsAccessRoute
   '/(dashboard)/$group/settings/inference': typeof dashboardGroupSettingsInferenceRoute
   '/(dashboard)/$group/settings/members': typeof dashboardGroupSettingsMembersRoute
   '/(dashboard)/$group/settings/team': typeof dashboardGroupSettingsTeamRoute
+  '/(dashboard)/platform/teams/$team': typeof dashboardPlatformTeamsTeamRoute
   '/(dashboard)/$group/$study/configuration/': typeof dashboardGroupStudyConfigurationIndexRoute
   '/(dashboard)/$group/$study/configuration/collection': typeof dashboardGroupStudyConfigurationCollectionRoute
   '/(dashboard)/$group/$study/configuration/consent': typeof dashboardGroupStudyConfigurationConsentRoute
@@ -261,12 +281,14 @@ export interface FileRouteTypes {
     | '/$group/$study'
     | '/platform/inference'
     | '/$group/$study/'
+    | '/platform/teams/'
     | '/$group/$study/participants'
     | '/$group/$study/results'
     | '/$group/settings/access'
     | '/$group/settings/inference'
     | '/$group/settings/members'
     | '/$group/settings/team'
+    | '/platform/teams/$team'
     | '/$group/$study/configuration/'
     | '/$group/$study/configuration/collection'
     | '/$group/$study/configuration/consent'
@@ -284,12 +306,14 @@ export interface FileRouteTypes {
     | '/$group'
     | '/platform/inference'
     | '/$group/$study'
+    | '/platform/teams'
     | '/$group/$study/participants'
     | '/$group/$study/results'
     | '/$group/settings/access'
     | '/$group/settings/inference'
     | '/$group/settings/members'
     | '/$group/settings/team'
+    | '/platform/teams/$team'
     | '/$group/$study/configuration'
     | '/$group/$study/configuration/collection'
     | '/$group/$study/configuration/consent'
@@ -309,12 +333,14 @@ export interface FileRouteTypes {
     | '/(dashboard)/$group/$study'
     | '/(dashboard)/platform/inference'
     | '/(dashboard)/$group/$study/'
+    | '/(dashboard)/platform/teams/'
     | '/(dashboard)/$group/$study/participants'
     | '/(dashboard)/$group/$study/results'
     | '/(dashboard)/$group/settings/access'
     | '/(dashboard)/$group/settings/inference'
     | '/(dashboard)/$group/settings/members'
     | '/(dashboard)/$group/settings/team'
+    | '/(dashboard)/platform/teams/$team'
     | '/(dashboard)/$group/$study/configuration/'
     | '/(dashboard)/$group/$study/configuration/collection'
     | '/(dashboard)/$group/$study/configuration/consent'
@@ -429,6 +455,20 @@ declare module '@tanstack/react-router' {
       path: '/$group/settings/team'
       fullPath: '/$group/settings/team'
       preLoaderRoute: typeof dashboardGroupSettingsTeamRouteImport
+      parentRoute: typeof dashboardLayoutRoute
+    }
+    '/(dashboard)/platform/teams/': {
+      id: '/(dashboard)/platform/teams/'
+      path: '/platform/teams'
+      fullPath: '/platform/teams/'
+      preLoaderRoute: typeof dashboardPlatformTeamsIndexRouteImport
+      parentRoute: typeof dashboardLayoutRoute
+    }
+    '/(dashboard)/platform/teams/$team': {
+      id: '/(dashboard)/platform/teams/$team'
+      path: '/platform/teams/$team'
+      fullPath: '/platform/teams/$team'
+      preLoaderRoute: typeof dashboardPlatformTeamsTeamRouteImport
       parentRoute: typeof dashboardLayoutRoute
     }
     '/(dashboard)/$group/$study/configuration/': {
@@ -548,10 +588,12 @@ interface dashboardLayoutRouteChildren {
   dashboardGroupIndexRoute: typeof dashboardGroupIndexRoute
   dashboardGroupStudyLayoutRoute: typeof dashboardGroupStudyLayoutRouteWithChildren
   dashboardPlatformInferenceRoute: typeof dashboardPlatformInferenceRoute
+  dashboardPlatformTeamsIndexRoute: typeof dashboardPlatformTeamsIndexRoute
   dashboardGroupSettingsAccessRoute: typeof dashboardGroupSettingsAccessRoute
   dashboardGroupSettingsInferenceRoute: typeof dashboardGroupSettingsInferenceRoute
   dashboardGroupSettingsMembersRoute: typeof dashboardGroupSettingsMembersRoute
   dashboardGroupSettingsTeamRoute: typeof dashboardGroupSettingsTeamRoute
+  dashboardPlatformTeamsTeamRoute: typeof dashboardPlatformTeamsTeamRoute
 }
 
 const dashboardLayoutRouteChildren: dashboardLayoutRouteChildren = {
@@ -560,10 +602,12 @@ const dashboardLayoutRouteChildren: dashboardLayoutRouteChildren = {
   dashboardGroupIndexRoute: dashboardGroupIndexRoute,
   dashboardGroupStudyLayoutRoute: dashboardGroupStudyLayoutRouteWithChildren,
   dashboardPlatformInferenceRoute: dashboardPlatformInferenceRoute,
+  dashboardPlatformTeamsIndexRoute: dashboardPlatformTeamsIndexRoute,
   dashboardGroupSettingsAccessRoute: dashboardGroupSettingsAccessRoute,
   dashboardGroupSettingsInferenceRoute: dashboardGroupSettingsInferenceRoute,
   dashboardGroupSettingsMembersRoute: dashboardGroupSettingsMembersRoute,
   dashboardGroupSettingsTeamRoute: dashboardGroupSettingsTeamRoute,
+  dashboardPlatformTeamsTeamRoute: dashboardPlatformTeamsTeamRoute,
 }
 
 const dashboardLayoutRouteWithChildren = dashboardLayoutRoute._addFileChildren(
