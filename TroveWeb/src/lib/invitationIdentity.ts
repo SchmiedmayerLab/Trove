@@ -76,6 +76,17 @@ export const candidateLabel = (person: Person) =>
     .filter((part, index, parts) => part && parts.indexOf(part) === index)
     .join(", ");
 
+/**
+ * The two lines of a suggested person: the name, or the identity without one, and the remaining distinct values. A
+ * value that repeats, such as an identity that is the email address, appears once.
+ */
+export const suggestionLines = (person: Person) => {
+  const parts = [person.displayName, person.identity, person.email].filter(
+    (part, index, all): part is string => !!part && all.indexOf(part) === index,
+  );
+  return { primary: parts[0] ?? "", detail: parts.slice(1).join(", ") };
+};
+
 /** The option that a key moves the highlight to, wrapping at both ends, or undefined to leave it unchanged. */
 export const highlightAfterKey = (
   key: string,
