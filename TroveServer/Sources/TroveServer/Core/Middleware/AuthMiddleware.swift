@@ -25,6 +25,8 @@ struct AuthMiddleware: ServerMiddleware {
     let logger: Logger
     let auditConfiguration: AuditConfiguration
     var clientPolicy: KeycloakClientPolicy = .production
+    /// The researcher token claim with the account name that team invitations name, or nil when they name email addresses.
+    var identityClaim: String?
 
     func intercept(
         _ request: HTTPRequest,
@@ -150,7 +152,12 @@ struct AuthMiddleware: ServerMiddleware {
             clientAccess: access,
             delegationID: delegationID,
             tokenExpiresAt: payload.exp.value,
-            sessionID: payload.sid
+            sessionID: payload.sid,
+            person: .init(
+                accountName: identityClaim.flatMap { payload.stringClaims[$0] },
+                emailVerified: payload.emailVerified,
+                displayName: payload.displayName
+            )
         )
     }
 }

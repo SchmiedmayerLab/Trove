@@ -12,10 +12,11 @@ import SQLKit
 
 
 /// Locks of teams for writers, and the transaction isolation of checks on the transaction of an effect. Writers of
-/// teams, memberships, invitations and study grants lock the team row first, then invitation rows, then the study row,
-/// then membership rows, then study grant rows. Inference credential writers also lock the team row first. Draft
-/// validation and publication lock a study first and reach the team row only through foreign-key checks, which do not
-/// wait for the team lock of these writers.
+/// teams, memberships, invitations and study grants, study creation and draft deletion lock the team row first, then
+/// invitation rows, then the study row, then membership rows, then study grant rows. An acceptance of invitations locks
+/// the team rows in ID order. Inference credential writers also lock the team row first. Draft validation and
+/// publication lock a study first and reach the team row only through foreign-key checks, which do not wait for the
+/// team lock of these writers.
 enum TeamRows {
     /// Locks the team row for the rest of the transaction; nil when the team does not exist.
     static func lock(_ id: UUID, on transaction: any Database) async throws -> Group? {
@@ -61,6 +62,13 @@ enum TeamRows {
             return "max((julianday('now') - 2440587.5) * 86400.0, \(unsafeRaw: column))"
         }
         return "GREATEST(clock_timestamp(), \(unsafeRaw: column))"
+    }
+
+    /// The database's current time as a value, so that times compared in one transaction come from one clock.
+    static func currentTime(on sql: any SQLDatabase) async throws -> Date {
+        let row = try await sql.raw("SELECT \(now(on: sql)) AS now").first()
+        guard let now = try row?.decode(column: "now", as: Date.self) else { throw ServerError.unexpectedError }
+        return now
     }
 
     /// The database's current time.

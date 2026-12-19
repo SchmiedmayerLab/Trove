@@ -302,21 +302,45 @@ platform administrator role; its groups and other realm roles grant nothing in T
   administrator of the team does not change the role of their own membership. A
   removal revokes the membership's study grants and the team's pending, unexpired
   invitations for the identity recorded at the member's last sign-in, in the same
-  transaction.
+  transaction. A removal and a demotion from administrator also revoke the team's
+  pending, unexpired invitations that the member created.
 - An administrator of a study's team grants and revokes all three study grants
   (`/api/v0/studies/{studyId}/access-grants`); the study's principal investigator
   grants and revokes `data-reader` and `audit-reader`. Both may grant to themselves.
   Grants go only to active members of the study's team. A study has one principal
   investigator; naming another revokes the current grant in the same transaction.
   The platform administrator role grants nothing here.
+- Administrators of a team and platform administrators invite people to the team with
+  a team role (`/api/v0/groups/{groupId}/invitations`), list and revoke invitations,
+  and complete the invitation form from the people who signed in before
+  (`/api/v0/groups/{groupId}/invitation-candidates`). An invitation names one identity:
+  an account name from the researcher token claim that `KEYCLOAK_IDENTITY_CLAIM` names,
+  which a deployment with an identity provider sets, or else a verified email address.
+  Values are ASCII and compared in lowercase. A value with `@` needs a domain listed in
+  `TEAM_INVITATION_DOMAINS`; without the setting, it must be the identity of a person
+  who has signed in before. Invitations expire after 14 days by default and after at
+  most 30 days. A team has one pending invitation per identity.
+- Clients call `POST /api/v0/team-invitations/accept` after sign-in. For a caller whose
+  token carries an identity, it records the identity, a verified email address and the
+  name, then accepts the pending invitations for the identity: it adds a membership
+  bound to the caller's issuer and subject, or raises the role of the caller's
+  membership, and never lowers one. The acceptance is audited with the inviting
+  administrator as initiator, and a raised role also as `team.member.role.changed`. An invitation that the caller created, or that is not
+  newer than the caller's last removal from the team, grants nothing, and a removal
+  also revokes the pending invitations for the member's recorded identity. Recorded
+  people are removed 365 days after their last call. `KEYCLOAK_IDENTITY_CLAIM` names a
+  claim that the account holder cannot edit, such as `preferred_username`: the researcher
+  realm creates the username from the identity provider's claims at the first sign-in
+  and does not let the account holder change it. Registered claims and profile claims
+  that the account holder can edit, such as `email` and `name`, are refused.
 - Every change of a member, a grant or an invitation is audited in its transaction
   with the acting identity: membership and invitation events in the team's scope,
   `study.access.granted` and `study.access.revoked` in the study's scope. Writers of
-  teams, members, invitations and grants lock the team row first, then invitation rows,
-  then the study row, then membership rows, then grant rows. Inference credential
-  writers also lock the team row first. Draft validation and publication lock a study
-  first and reach the team row only through foreign-key checks, which do not wait for
-  the team lock of these writers.
+  teams, members, invitations and grants, study creation and draft deletion lock the
+  team row first, then invitation rows, then the study row, then membership rows, then
+  grant rows. Inference credential writers also lock the team row first. Draft
+  validation and publication lock a study first and reach the team row only through
+  foreign-key checks, which do not wait for the team lock of these writers.
 - Work that runs without a token, such as a queued export or a browser download,
   and consequential work, such as publication, hosted authoring and inference
   connections, also read the account from Keycloak and are refused when it is

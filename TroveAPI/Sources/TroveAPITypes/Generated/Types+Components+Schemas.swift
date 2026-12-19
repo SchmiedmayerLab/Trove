@@ -6992,6 +6992,275 @@ extension Components {
                 ])
             }
         }
+        /// `account` for account names of the identity provider, `email` for verified email addresses.
+        ///
+        /// - Remark: Generated from `#/components/schemas/TeamIdentityKind`.
+        @frozen public enum TeamIdentityKind: String, Codable, Hashable, Sendable, CaseIterable {
+            case account = "account"
+            case email = "email"
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamInvitationInput`.
+        public struct TeamInvitationInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationInput/identity`.
+            public var identity: Swift.String
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationInput/role`.
+            public var role: Components.Schemas.TeamRole
+            /// At most 30 days ahead; 14 days ahead when omitted.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationInput/expiresAt`.
+            public var expiresAt: Foundation.Date?
+            /// Creates a new `TeamInvitationInput`.
+            ///
+            /// - Parameters:
+            ///   - identity:
+            ///   - role:
+            ///   - expiresAt: At most 30 days ahead; 14 days ahead when omitted.
+            public init(
+                identity: Swift.String,
+                role: Components.Schemas.TeamRole,
+                expiresAt: Foundation.Date? = nil
+            ) {
+                self.identity = identity
+                self.role = role
+                self.expiresAt = expiresAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case identity
+                case role
+                case expiresAt
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.identity = try container.decode(
+                    Swift.String.self,
+                    forKey: .identity
+                )
+                self.role = try container.decode(
+                    Components.Schemas.TeamRole.self,
+                    forKey: .role
+                )
+                self.expiresAt = try container.decodeIfPresent(
+                    Foundation.Date.self,
+                    forKey: .expiresAt
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "identity",
+                    "role",
+                    "expiresAt"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamInvitationState`.
+        @frozen public enum TeamInvitationState: String, Codable, Hashable, Sendable, CaseIterable {
+            case pending = "pending"
+            case accepted = "accepted"
+            case revoked = "revoked"
+            case expired = "expired"
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamInvitation`.
+        public struct TeamInvitation: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/groupId`.
+            public var groupId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/identityKind`.
+            public var identityKind: Components.Schemas.TeamIdentityKind
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/identity`.
+            public var identity: Swift.String
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/role`.
+            public var role: Components.Schemas.TeamRole
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/state`.
+            public var state: Components.Schemas.TeamInvitationState
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/invitedBy`.
+            public var invitedBy: Components.Schemas.Person?
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/createdAt`.
+            public var createdAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/expiresAt`.
+            public var expiresAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/revokedAt`.
+            public var revokedAt: Foundation.Date?
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/acceptedAt`.
+            public var acceptedAt: Foundation.Date?
+            /// Creates a new `TeamInvitation`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - groupId:
+            ///   - identityKind:
+            ///   - identity:
+            ///   - role:
+            ///   - state:
+            ///   - invitedBy:
+            ///   - createdAt:
+            ///   - expiresAt:
+            ///   - revokedAt:
+            ///   - acceptedAt:
+            public init(
+                id: Swift.String,
+                groupId: Swift.String,
+                identityKind: Components.Schemas.TeamIdentityKind,
+                identity: Swift.String,
+                role: Components.Schemas.TeamRole,
+                state: Components.Schemas.TeamInvitationState,
+                invitedBy: Components.Schemas.Person? = nil,
+                createdAt: Foundation.Date,
+                expiresAt: Foundation.Date,
+                revokedAt: Foundation.Date? = nil,
+                acceptedAt: Foundation.Date? = nil
+            ) {
+                self.id = id
+                self.groupId = groupId
+                self.identityKind = identityKind
+                self.identity = identity
+                self.role = role
+                self.state = state
+                self.invitedBy = invitedBy
+                self.createdAt = createdAt
+                self.expiresAt = expiresAt
+                self.revokedAt = revokedAt
+                self.acceptedAt = acceptedAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case groupId
+                case identityKind
+                case identity
+                case role
+                case state
+                case invitedBy
+                case createdAt
+                case expiresAt
+                case revokedAt
+                case acceptedAt
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamInvitationPage`.
+        public struct TeamInvitationPage: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationPage/items`.
+            public var items: [Components.Schemas.TeamInvitation]
+            /// Exclusive cursor for the next page. Omitted on the last page.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationPage/nextBefore`.
+            public var nextBefore: Swift.String?
+            /// Creates a new `TeamInvitationPage`.
+            ///
+            /// - Parameters:
+            ///   - items:
+            ///   - nextBefore: Exclusive cursor for the next page. Omitted on the last page.
+            public init(
+                items: [Components.Schemas.TeamInvitation],
+                nextBefore: Swift.String? = nil
+            ) {
+                self.items = items
+                self.nextBefore = nextBefore
+            }
+            public enum CodingKeys: String, CodingKey {
+                case items
+                case nextBefore
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamInvitationPolicy`.
+        public struct TeamInvitationPolicy: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationPolicy/identityKind`.
+            public var identityKind: Components.Schemas.TeamIdentityKind
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationPolicy/allowedDomains`.
+            public var allowedDomains: [Swift.String]
+            /// Creates a new `TeamInvitationPolicy`.
+            ///
+            /// - Parameters:
+            ///   - identityKind:
+            ///   - allowedDomains:
+            public init(
+                identityKind: Components.Schemas.TeamIdentityKind,
+                allowedDomains: [Swift.String]
+            ) {
+                self.identityKind = identityKind
+                self.allowedDomains = allowedDomains
+            }
+            public enum CodingKeys: String, CodingKey {
+                case identityKind
+                case allowedDomains
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamInvitationCandidates`.
+        public struct TeamInvitationCandidates: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationCandidates/people`.
+            public var people: [Components.Schemas.Person]
+            /// Creates a new `TeamInvitationCandidates`.
+            ///
+            /// - Parameters:
+            ///   - people:
+            public init(people: [Components.Schemas.Person]) {
+                self.people = people
+            }
+            public enum CodingKeys: String, CodingKey {
+                case people
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance`.
+        public struct TeamInvitationAcceptance: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance/identityKind`.
+            public var identityKind: Components.Schemas.TeamIdentityKind
+            /// The caller's value that invitations must name; omitted when the token carries none.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance/identity`.
+            public var identity: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance/AcceptedPayload`.
+            public struct AcceptedPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance/AcceptedPayload/invitationId`.
+                public var invitationId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance/AcceptedPayload/groupId`.
+                public var groupId: Swift.String
+                /// The caller's role in the team after the acceptance, which can be higher than the invited role.
+                ///
+                /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance/AcceptedPayload/role`.
+                public var role: Components.Schemas.TeamRole
+                /// Creates a new `AcceptedPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - invitationId:
+                ///   - groupId:
+                ///   - role: The caller's role in the team after the acceptance, which can be higher than the invited role.
+                public init(
+                    invitationId: Swift.String,
+                    groupId: Swift.String,
+                    role: Components.Schemas.TeamRole
+                ) {
+                    self.invitationId = invitationId
+                    self.groupId = groupId
+                    self.role = role
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case invitationId
+                    case groupId
+                    case role
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance/accepted`.
+            public typealias AcceptedPayload = [Components.Schemas.TeamInvitationAcceptance.AcceptedPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance/accepted`.
+            public var accepted: Components.Schemas.TeamInvitationAcceptance.AcceptedPayload
+            /// Creates a new `TeamInvitationAcceptance`.
+            ///
+            /// - Parameters:
+            ///   - identityKind:
+            ///   - identity: The caller's value that invitations must name; omitted when the token carries none.
+            ///   - accepted:
+            public init(
+                identityKind: Components.Schemas.TeamIdentityKind,
+                identity: Swift.String? = nil,
+                accepted: Components.Schemas.TeamInvitationAcceptance.AcceptedPayload
+            ) {
+                self.identityKind = identityKind
+                self.identity = identity
+                self.accepted = accepted
+            }
+            public enum CodingKeys: String, CodingKey {
+                case identityKind
+                case identity
+                case accepted
+            }
+        }
         /// Access to one study held by one membership of the study's team.
         ///
         /// - Remark: Generated from `#/components/schemas/StudyAccessGrant`.

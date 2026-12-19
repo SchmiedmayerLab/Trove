@@ -179,7 +179,9 @@ paths:
         returns 409, also for a platform administrator, who restores a team without an administrator by
         promoting a member. A platform administrator who is not an administrator of the team cannot change
         their own membership's role (403). Setting the current role changes nothing. A removed membership
-        returns 409. Writes the audit event `team.member.role.changed`.
+        returns 409. A demotion from administrator revokes, in the same transaction, the team's pending
+        invitations that the member created and that have not expired, each with `team.invitation.revoked`.
+        Writes the audit event `team.member.role.changed`.
       parameters:
         - $ref: '#/components/parameters/GroupId'
         - $ref: '#/components/parameters/MembershipId'
@@ -206,8 +208,8 @@ paths:
         Requires an administrator of the team or a platform administrator. The member's next request no
         longer has the membership. In the same transaction the membership's study grants are revoked, each
         with the audit event `study.access.revoked` in its study, and the team's pending invitations for the
-        identity recorded at the member's last sign-in that have not expired are revoked with
-        `team.invitation.revoked`. Removing the last active administrator returns 409 under the same rule
+        identity recorded at the member's last sign-in and those that the member created, each when it has
+        not expired, are revoked with `team.invitation.revoked`. Removing the last active administrator returns 409 under the same rule
         as a role change. Writes the audit event `team.member.removed`. A retry returns the original
         removal.
       parameters:
@@ -219,6 +221,120 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/TeamMember'}
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /groups/{groupId}/invitations:
+    get:
+      operationId: listTeamInvitations
+      tags: [Groups]
+      summary: List the invitations of a team
+      description: >-
+        Requires an administrator of the team or a platform administrator; others receive 403 before any
+        invitation is read. Lists the team's pending invitations, or with `state=all` every invitation,
+        newest first.
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+        - name: state
+          in: query
+          description: '`pending` (default) or `all`.'
+          schema: {type: string, enum: [pending, all]}
+        - name: before
+          in: query
+          description: Exclusive cursor returned by the preceding page.
+          schema: {type: string, format: uuid}
+        - name: limit
+          in: query
+          description: Maximum number of invitations to return. Defaults to 50.
+          schema: {type: integer, minimum: 1, maximum: 100}
+      responses:
+        '200':
+          description: A page of invitations
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TeamInvitationPage'}
+        default:
+          $ref: '#/components/responses/OperationFailure'
+    post:
+      operationId: createTeamInvitation
+      tags: [Groups]
+      summary: Invite a person to a team
+      description: >-
+        Requires an administrator of the team or a platform administrator. The invitation names one
+        identity of the kind that `GET /team-invitations/policy` reports, with a team role. Inviting the
+        identity of the caller's own token returns 403, and acceptance ignores an invitation that the invited
+        person created. The server
+        stores the value in ASCII lowercase without surrounding white space and refuses a value that is not
+        ASCII. A value with `@` needs a domain of the policy's allowed domains; when the deployment allows
+        none, it must be the identity of a person who has signed in before. An invitation expires after 14
+        days unless the request sets an earlier time, and at most after 30 days. A second pending invitation
+        for the identity in the team, or an identity whose recorded person is a member of the team, returns
+        409. Writes the audit event `team.invitation.created`.
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TeamInvitationInput'}
+      responses:
+        '201':
+          description: The pending invitation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TeamInvitation'}
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /groups/{groupId}/invitations/{invitationId}/revoke:
+    post:
+      operationId: revokeTeamInvitation
+      tags: [Groups]
+      summary: Revoke a team invitation
+      description: >-
+        Requires an administrator of the team or a platform administrator. A revoked invitation grants
+        nothing. A retry returns the original revocation, and an expired invitation is returned unchanged.
+        Revoking an accepted invitation returns 409; remove the member instead. Writes the audit event
+        `team.invitation.revoked`.
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+        - name: invitationId
+          in: path
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: The revoked invitation
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TeamInvitation'}
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /groups/{groupId}/invitation-candidates:
+    get:
+      operationId: listTeamInvitationCandidates
+      tags: [Groups]
+      summary: Complete the invitation form with people who signed in before
+      description: >-
+        Requires an administrator of the team or a platform administrator; others receive 403 before any
+        person is read. Returns at most ten people of the deployment's identity kind whose identity or email
+        address starts with the query, or whose name contains it, ignoring case, most recently signed in
+        first. People are recorded when they call `POST /team-invitations/accept` and removed 365 days
+        after their last call.
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+        - name: query
+          in: query
+          required: true
+          description: 2 to 100 ASCII characters.
+          schema: {type: string, minLength: 2, maxLength: 100}
+      responses:
+        '200':
+          description: Matching people
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TeamInvitationCandidates'}
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -4102,6 +4218,47 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuthoringJob'
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /team-invitations/policy:
+    get:
+      operationId: getTeamInvitationPolicy
+      tags: [Groups]
+      summary: Get the identity that team invitations name
+      description: >-
+        Requires a researcher. Reports whether invitations name account names or email addresses, and the
+        domains that an invited value with `@` may name.
+      responses:
+        '200':
+          description: The invitation policy of the deployment
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TeamInvitationPolicy'}
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /team-invitations/accept:
+    post:
+      operationId: acceptTeamInvitations
+      tags: [Groups]
+      summary: Accept the caller's pending team invitations
+      description: >-
+        Requires an interactive, undelegated token of a researcher. Clients call it after sign-in. The
+        caller's identity is the configured account name claim, or an email address whose `email_verified`
+        claim is true; a caller without one is neither recorded nor accepts anything. Otherwise the call
+        records the caller's identity, verified email address and name, then accepts up to 100 pending
+        invitations for the identity that another person created after the caller's last removal from the
+        team. An acceptance adds a membership bound to the caller's account, or raises the role of the
+        caller's membership to the invited role; it never lowers a role. Writes `team.invitation.accepted`
+        with the inviting administrator as initiator and the role in effect as its version, and for a raised
+        role also `team.member.role.changed`. A second call accepts nothing more.
+      responses:
+        '200':
+          description: The caller's identity and the invitations accepted by this call
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TeamInvitationAcceptance'}
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -8048,6 +8205,97 @@ components:
       required: [role]
       properties:
         role: {$ref: '#/components/schemas/TeamRole'}
+
+    TeamIdentityKind:
+      type: string
+      description: '`account` for account names of the identity provider, `email` for verified email addresses.'
+      enum: [account, email]
+
+    TeamInvitationInput:
+      type: object
+      additionalProperties: false
+      required: [identity, role]
+      properties:
+        identity: {type: string, minLength: 1, maxLength: 320}
+        role: {$ref: '#/components/schemas/TeamRole'}
+        expiresAt:
+          type: string
+          format: date-time
+          description: At most 30 days ahead; 14 days ahead when omitted.
+
+    TeamInvitationState:
+      type: string
+      enum: [pending, accepted, revoked, expired]
+
+    TeamInvitation:
+      type: object
+      required: [id, groupId, identityKind, identity, role, state, createdAt, expiresAt]
+      properties:
+        id: {type: string, format: uuid}
+        groupId: {type: string, format: uuid}
+        identityKind: {$ref: '#/components/schemas/TeamIdentityKind'}
+        identity: {type: string, maxLength: 320}
+        role: {$ref: '#/components/schemas/TeamRole'}
+        state: {$ref: '#/components/schemas/TeamInvitationState'}
+        invitedBy: {$ref: '#/components/schemas/Person'}
+        createdAt: {type: string, format: date-time}
+        expiresAt: {type: string, format: date-time}
+        revokedAt: {type: string, format: date-time}
+        acceptedAt: {type: string, format: date-time}
+
+    TeamInvitationPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items: {$ref: '#/components/schemas/TeamInvitation'}
+        nextBefore:
+          type: string
+          format: uuid
+          description: Exclusive cursor for the next page. Omitted on the last page.
+
+    TeamInvitationPolicy:
+      type: object
+      required: [identityKind, allowedDomains]
+      properties:
+        identityKind: {$ref: '#/components/schemas/TeamIdentityKind'}
+        allowedDomains:
+          type: array
+          maxItems: 64
+          items: {type: string}
+
+    TeamInvitationCandidates:
+      type: object
+      required: [people]
+      properties:
+        people:
+          type: array
+          maxItems: 10
+          items: {$ref: '#/components/schemas/Person'}
+
+    TeamInvitationAcceptance:
+      type: object
+      required: [identityKind, accepted]
+      properties:
+        identityKind: {$ref: '#/components/schemas/TeamIdentityKind'}
+        identity:
+          type: string
+          maxLength: 320
+          description: The caller's value that invitations must name; omitted when the token carries none.
+        accepted:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required: [invitationId, groupId, role]
+            properties:
+              invitationId: {type: string, format: uuid}
+              groupId: {type: string, format: uuid}
+              role:
+                $ref: '#/components/schemas/TeamRole'
+                description: The caller's role in the team after the acceptance, which can be higher than the invited role.
 
     StudyAccessGrant:
       type: object

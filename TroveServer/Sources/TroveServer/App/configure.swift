@@ -174,7 +174,7 @@ public func configure(_ app: Application) async throws {
         throw ServerError.internalServerError("Token verification is not configured")
     }
 
-    try await AccountAttributeRetentionLifecycle.configure(for: app)
+    try await configureRetention(for: app)
     configureDevelopmentCORS(for: app)
     try await configureObjectStorage(for: app, ephemeral: usesEphemeralServices, keycloak: keycloak, sourceKeyring: sourceKeyring)
     if usesEphemeralServices {
@@ -201,6 +201,12 @@ public func configure(_ app: Application) async throws {
     logger.info("Server configuration complete.")
 }
 
+/// Retention of account attribute observations and of the people recorded at sign-in.
+private func configureRetention(for app: Application) async throws {
+    try await AccountAttributeRetentionLifecycle.configure(for: app)
+    app.lifecycle.use(ResearcherIdentityRetentionLifecycle())
+}
+
 /// The live role read and the role of platform administrators that tests supply in place of Keycloak.
 struct PlatformAdministrationStandIn: Sendable {
     let authority: GrantorAuthorityProvider
@@ -215,6 +221,7 @@ func configureServices(
     sourceKeyring: SourceIdentityKeyring,
     grantorAuthority: GrantorAuthorityProvider = .unavailable,
     platformAdministration: PlatformAdministrationStandIn? = nil,
+    teamInvitations: TeamInvitationSettings? = nil,
     keycloak: KeycloakClient? = nil,
     clientPolicy: KeycloakClientPolicy = .production,
     recordingLimits: RecordingTransferService.Limits = .standard,
@@ -236,7 +243,7 @@ func configureServices(
     let storage = ObjectStorageService(provider: storageProvider)
     let recordings = RecordingTransferService(database: app.db(.psql), storage: storage, limits: recordingLimits)
     let downloads = try RecordingDownloadService(storage: storage, maximumByteCount: recordingDownloadByteLimit)
-    let authorization = try configuredAuthorization(keycloak, grantorAuthority, platformAdministration)
+    let (authorization, invites) = try (configuredAuthorization(keycloak, grantorAuthority, platformAdministration), teamInvitations ?? .configured())
     let studies = StudyRepository(database: app.db(.psql))
     let studyService = try configuredStudyService(
         for: app, extractor: authoringExtractor, validator: validator, studies: studies, collectionCapacity: collectionCapacity
@@ -254,6 +261,7 @@ func configureServices(
     await app.grove.configure {
         reconciliation
         accountAttributes
+        invites
         taskAssignment
         providers
         storage
@@ -366,7 +374,8 @@ private func configureAuthenticatedRoutes(
         isTeamMember: { [database = app.db(.psql)] actor in try await TeamAuthority.isMember(actor, on: database) },
         logger: app.logger,
         auditConfiguration: audit,
-        clientPolicy: keycloak.config.clientPolicy
+        clientPolicy: keycloak.config.clientPolicy,
+        identityClaim: app.grove[TeamInvitationSettings.self].identityClaim
     )
     try configureRoutes(
         for: app,

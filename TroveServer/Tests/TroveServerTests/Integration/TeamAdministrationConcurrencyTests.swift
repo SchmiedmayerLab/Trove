@@ -18,7 +18,8 @@ import Vapor
 /// and each writer reads the rows committed while it waited.
 @Suite(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil, "Requires PostgreSQL lock waits"))
 struct TeamAdministrationConcurrencyTests {
-    private static let platform = TeamFixtures.context(TeamFixtures.platformAdministrator, roles: [TeamFixtures.platformAdminRole])
+    static let platform = TeamFixtures.context(TeamFixtures.platformAdministrator, roles: [TeamFixtures.platformAdminRole])
+    static let jane = TeamFixtures.verified("jane", email: "jane@example.com")
 
     private static func prepare(_ subject: String, team: UUID, app: Application) async throws -> TeamAdministrationAccess {
         try await AuthContext.$current.withValue(TeamFixtures.context(subject)) {
@@ -33,7 +34,7 @@ struct TeamAdministrationConcurrencyTests {
     }
 
     /// Whether another transaction waits for a lock that this connection's transaction holds, within five seconds.
-    private static func blocksAnotherTransaction(on sql: any SQLDatabase) async throws -> Bool {
+    static func blocksAnotherTransaction(on sql: any SQLDatabase) async throws -> Bool {
         let deadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < deadline {
             let blocked = try await sql.raw("""
@@ -48,7 +49,7 @@ struct TeamAdministrationConcurrencyTests {
         return false
     }
 
-    private static func status<Value>(_ operation: @Sendable () async throws -> Value) async -> Int {
+    static func status<Value>(_ operation: @Sendable () async throws -> Value) async -> Int {
         do {
             _ = try await operation()
             return 201
@@ -60,9 +61,14 @@ struct TeamAdministrationConcurrencyTests {
     }
 
     /// Runs the operations at the same time as `context` and returns the status of each: 201 for success.
-    private static func concurrently(as context: AuthContext, _ operations: [@Sendable () async throws -> Void]) async -> [Int] {
+    static func concurrently(as context: AuthContext, _ operations: [@Sendable () async throws -> Void]) async -> [Int] {
+        await concurrently(operations.map { (context, $0) })
+    }
+
+    /// Runs each operation as its context at the same time and returns the status of each, sorted: 201 for success.
+    static func concurrently(_ operations: [(AuthContext, @Sendable () async throws -> Void)]) async -> [Int] {
         await withTaskGroup(of: Int.self) { tasks in
-            for operation in operations {
+            for (context, operation) in operations {
                 tasks.addTask {
                     await Self.status { try await AuthContext.$current.withValue(context) { try await operation() } }
                 }
