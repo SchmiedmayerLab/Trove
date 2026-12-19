@@ -40,7 +40,6 @@ configMapGenerator:
       - login_login-page-expired.ftl=theme/login/login-page-expired.ftl
       - login_login.ftl=theme/login/login.ftl
       - login_messages_messages_en.properties=theme/login/messages/messages_en.properties
-      - login_resources_css_tokens.css=theme/login/resources/css/tokens.css
       - login_resources_css_trove.css=theme/login/resources/css/trove.css
       - login_resources_img_favicon.svg=theme/login/resources/img/favicon.svg
       - login_template.ftl=theme/login/template.ftl

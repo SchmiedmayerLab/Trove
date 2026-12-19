@@ -82,71 +82,84 @@ The layout of every sign-in page. It keeps the scripts and sections of Keycloak'
 </head>
 
 <body class="${bodyClass}" data-page-id="login-${pageId}">
-<main class="page">
-    <header class="page-header">
-        <div class="brand" role="img" aria-label="${realm.displayName!realm.name}">
-            <div class="brand-mark" aria-hidden="true"><span>T</span></div>
-        </div>
-        <#if realm.internationalizationEnabled && locale.supported?size gt 1>
-            <div class="locale" id="kc-locale">
-                <div id="kc-locale-dropdown" class="menu-button-links">
-                    <button id="kc-current-locale-link" class="button button-ghost" aria-label="${msg("languages")}" aria-haspopup="true" aria-expanded="false" aria-controls="language-switch1">${locale.current}</button>
-                    <ul role="menu" tabindex="-1" aria-labelledby="kc-current-locale-link" aria-activedescendant="" id="language-switch1" class="locale-list">
-                        <#assign i = 1>
-                        <#list locale.supported as l>
-                            <li role="none">
-                                <a role="menuitem" id="language-${i}" class="locale-item" href="${l.url}">${l.label}</a>
-                            </li>
-                            <#assign i++>
-                        </#list>
-                    </ul>
-                </div>
+<#-- The dashboard's app surface (src/routes/~__root.tsx in TroveWeb) with the layout of its sign-in page
+     (src/routes/~(auth)/~sign-in.tsx). -->
+<main class="bg-bg text-text flex-center relative min-h-svh flex-col gap-10 p-4">
+    <#-- BrandIconGroup in FeaturedIconContainer. -->
+    <div class="[--container-padding:--spacing(0.5)] [--container-radius:var(--radius-xl)] rounded-(--container-radius) p-(--container-padding) bg-surface size-12 border bg-clip-padding shadow" role="img" aria-label="${realm.displayName!realm.name}">
+        <div class="size-full overflow-hidden rounded-[calc(var(--container-radius)-var(--container-padding))]">
+            <div class="flex-center bg-brand-500 text-brand-50 size-full inset-shadow-sm" aria-hidden="true">
+                <div class="scale-y-110 font-serif text-2xl font-semibold text-shadow-xs">T</div>
             </div>
-        </#if>
+        </div>
+    </div>
+    <#if realm.internationalizationEnabled && locale.supported?size gt 1>
+        <div class="${properties.kcLocaleMainClass!}" id="kc-locale">
+            <div id="kc-locale-dropdown" class="menu-button-links relative">
+                <button id="kc-current-locale-link" class="${properties.kcButtonDefaultClass!}" aria-label="${msg("languages")}" aria-haspopup="true" aria-expanded="false" aria-controls="language-switch1">${locale.current}</button>
+                <ul role="menu" tabindex="-1" aria-labelledby="kc-current-locale-link" aria-activedescendant="" id="language-switch1" class="${properties.kcLocaleListClass!}">
+                    <#assign i = 1>
+                    <#list locale.supported as l>
+                        <li role="none">
+                            <a role="menuitem" id="language-${i}" class="${properties.kcLocaleItemClass!}" href="${l.url}">${l.label}</a>
+                        </li>
+                        <#assign i++>
+                    </#list>
+                </ul>
+            </div>
+        </div>
+    </#if>
+    <div class="flex-center flex-col gap-6">
         <#if auth?has_content && auth.showUsername() && !auth.showResetCredentials()>
             <#nested "show-username">
-            <h1 id="kc-page-title"><#nested "header"></h1>
-            <div id="kc-username" class="attempted-username">
-                <span id="kc-attempted-username">${auth.attemptedUsername}</span>
-                <a id="reset-login" href="${url.loginRestartFlowUrl}">${msg("restartLoginTooltip")}</a>
-            </div>
+            <h1 id="kc-page-title" class="text-text max-w-48 text-center text-xl/snug font-medium text-balance"><#nested "header"></h1>
+            <p id="kc-username" class="text-text-secondary flex max-w-96 flex-wrap justify-center gap-x-3 text-center">
+                <span id="kc-attempted-username" class="text-text font-medium">${auth.attemptedUsername}</span>
+                <a id="reset-login" class="${properties.troveLinkClass!}" href="${url.loginRestartFlowUrl}">${msg("restartLoginTooltip")}</a>
+            </p>
         <#else>
-            <h1 id="kc-page-title"><#nested "header"></h1>
+            <h1 id="kc-page-title" class="text-text max-w-48 text-center text-xl/snug font-medium text-balance"><#nested "header"></h1>
         </#if>
-    </header>
+    </div>
 
-    <div id="kc-content" class="content">
+    <div id="kc-content" class="flex w-full max-w-sm flex-col gap-5">
         <#if displayRequiredFields>
-            <p class="required-note"><span class="required" aria-hidden="true">*</span> ${msg("requiredFields")}</p>
+            <p class="text-muted-foreground text-sm"><span class="required" aria-hidden="true">*</span> ${msg("requiredFields")}</p>
         </#if>
 
         <#-- App-initiated actions do not show warnings about completing the action during sign-in. -->
         <#if displayMessage && message?has_content && (message.type != 'warning' || !isAppInitiatedAction??)>
-            <div class="alert alert-${message.type}" role="<#if message.type = 'error'>alert<#else>status</#if>">
-                <span class="alert-text">${kcSanitize(message.summary)?no_esc}</span>
+            <#switch message.type>
+                <#case "error"><#assign alertClass = "border-destructive bg-destructive/5"><#break>
+                <#case "warning"><#assign alertClass = "border-warning bg-warning/10"><#break>
+                <#case "success"><#assign alertClass = "border-success bg-success/10"><#break>
+                <#default><#assign alertClass = "border-border bg-muted">
+            </#switch>
+            <div class="text-text rounded-md border px-4 py-3 text-sm ${alertClass} alert-${message.type}" role="<#if message.type = 'error'>alert<#else>status</#if>">
+                ${kcSanitize(message.summary)?no_esc}
             </div>
         </#if>
 
         <#nested "form">
 
         <#if auth?has_content && auth.showTryAnotherWayLink()>
-            <form id="kc-select-try-another-way-form" class="secondary-action" action="${url.loginAction}" method="post">
+            <form id="kc-select-try-another-way-form" class="text-center" action="${url.loginAction}" method="post">
                 <input type="hidden" name="tryAnotherWay" value="on">
-                <button type="submit" id="try-another-way" class="button-link">${msg("doTryAnotherWay")}</button>
+                <button type="submit" id="try-another-way" class="${properties.troveLinkClass!} cursor-pointer">${msg("doTryAnotherWay")}</button>
             </form>
         </#if>
 
         <#if switchOrganizationEnabled?? && switchOrganizationEnabled>
-            <form id="kc-switch-organization-form" class="secondary-action" action="${url.loginAction}" method="post">
+            <form id="kc-switch-organization-form" class="text-center" action="${url.loginAction}" method="post">
                 <input type="hidden" name="switchOrganization" value="true">
-                <button type="submit" id="switch-organization" class="button-link">${msg("doSwitchOrganization")}</button>
+                <button type="submit" id="switch-organization" class="${properties.troveLinkClass!} cursor-pointer">${msg("doSwitchOrganization")}</button>
             </form>
         </#if>
 
         <#nested "socialProviders">
 
         <#if displayInfo>
-            <div id="kc-info" class="info">
+            <div id="kc-info" class="text-text-secondary text-center text-pretty">
                 <#nested "info">
             </div>
         </#if>

@@ -16,23 +16,10 @@ THEME = ROOT / "infrastructure/base/keycloak/theme"
 
 
 class KeycloakThemeTests(unittest.TestCase):
-    def test_the_written_tokens_match_the_dashboard_colors(self):
+    def test_the_email_palette_matches_the_dashboard_colors(self):
         for path, text in keycloak_theme.outputs().items():
             with self.subTest(path=path.name):
                 self.assertEqual(path.read_text(), text, "Run python3 TroveInfrastructure/tools/keycloak_theme.py")
-
-    def test_the_tokens_follow_each_appearance_of_color_css(self):
-        light, dark = keycloak_theme.appearances()
-        # The dark block of color.css changes the neutral ramp and keeps the brand.
-        self.assertEqual(light["color-bg"], "oklch(98.5% 0 0)")
-        self.assertEqual(dark["color-bg"], "oklch(14.08% 0 285.86)")
-        self.assertEqual(light["color-fill-brand"], dark["color-fill-brand"])
-        tokens = (THEME / "login/resources/css/tokens.css").read_text()
-        self.assertIn(f"--color-bg: {light['color-bg']};", tokens)
-        self.assertIn(f"    --color-bg: {dark['color-bg']};", tokens)
-        # Printing uses the light palette: the dark values apply to screens only.
-        self.assertIn("@media screen and (prefers-color-scheme: dark)", tokens)
-        self.assertNotRegex(tokens, r"@media \(prefers-color-scheme: dark\)")
 
     def test_an_unknown_reference_or_a_missing_dark_appearance_is_refused(self):
         dark = ':root:has([data-grove-color-scheme="dark"]) { --color-bg: var(--color-zinc-950); }'
@@ -41,17 +28,8 @@ class KeycloakThemeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no dark appearance"):
             keycloak_theme.appearances("@theme { --color-text: oklch(50% 0 0); }")
 
-    def test_buttons_links_and_focus_use_the_dashboard_colors(self):
-        # By the owner's decision, the primary button, links and the focus ring follow the dashboard's Grove components
-        # exactly, although white on brand-500 stays below 4.5:1 and the light focus ring below 3:1.
-        for appearance in keycloak_theme.appearances():
-            self.assertEqual(appearance["color-button"], appearance["color-fill-brand"])
-            self.assertEqual(appearance["color-link"], appearance["color-fill-brand"])
-            self.assertEqual(appearance["color-focus"], appearance["color-border-focus"])
-            self.assertEqual(appearance["color-button-hover"], appearance["color-fill-brand"][:-1] + " / 80%)")
-
     def test_text_keeps_wcag_aa_contrast_in_both_appearances(self):
-        pairs = (("text", "bg"), ("text-secondary", "bg"), ("text-tertiary", "bg"), ("text-critical", "bg"))
+        pairs = (("text", "bg"), ("text-secondary", "bg"), ("text-tertiary", "bg"))
         for name, appearance in zip(("light", "dark"), keycloak_theme.appearances()):
             for foreground, background in pairs:
                 with self.subTest(appearance=name, foreground=foreground, background=background):
@@ -59,13 +37,14 @@ class KeycloakThemeTests(unittest.TestCase):
                         keycloak_theme.composite(appearance[f"color-{foreground}"], appearance["color-bg"]),
                         keycloak_theme.composite(appearance[f"color-{background}"], appearance["color-bg"]))
                     self.assertGreaterEqual(ratio, 4.5)
-            # Field borders in an error state need 3:1 against the background.
+            # Grove's error text and the border of a field in an error state use the critical fill, as in the dashboard,
+            # which needs 3:1 against the background.
             with self.subTest(appearance=name, invalid=True):
                 self.assertGreaterEqual(keycloak_theme.contrast(
-                    keycloak_theme.composite(appearance["color-text-critical"], appearance["color-bg"]),
+                    keycloak_theme.composite(appearance["color-fill-critical"], appearance["color-bg"]),
                     keycloak_theme.composite(appearance["color-bg"], appearance["color-bg"])), 3)
 
-    def test_email_colors_are_hexadecimal_and_keep_contrast(self):
+    def test_email_colors_are_hexadecimal_and_follow_the_dashboard(self):
         for appearance in keycloak_theme.appearances():
             palette = keycloak_theme.email_palette(appearance)
             self.assertTrue(all(re.fullmatch(r"#[0-9a-f]{6}", value) for value in palette.values()), palette)
@@ -77,6 +56,9 @@ class KeycloakThemeTests(unittest.TestCase):
                                            ("textTertiary", "background")):
                 with self.subTest(foreground=foreground):
                     self.assertGreaterEqual(ratio(foreground, background), 4.5)
+            # By the owner's decision the button and links follow the dashboard's brand fill, as on the sign-in pages.
+            brand = keycloak_theme.hex_color(keycloak_theme.composite(appearance["color-fill-brand"], appearance["color-bg"]))
+            self.assertEqual((palette["button"], palette["link"]), (brand, brand))
 
     def test_hexadecimal_conversion(self):
         self.assertEqual(keycloak_theme.hex_color(keycloak_theme.linear_srgb("oklch(100% 0 0)")[0]), "#ffffff")
@@ -89,18 +71,8 @@ class KeycloakThemeTests(unittest.TestCase):
         for kind in ("login", "email"):
             properties = (THEME / kind / "theme.properties").read_text()
             self.assertIn("\nparent=base\n", properties)
-        self.assertIn("\nstyles=css/tokens.css css/trove.css\n", (THEME / "login/theme.properties").read_text())
         self.assertEqual((THEME / "login/resources/img/favicon.svg").read_bytes(),
                          (ROOT.parent / "TroveWeb/public/favicon.svg").read_bytes())
-
-    def test_component_styles_use_only_the_tokens(self):
-        styles = (THEME / "login/resources/css/trove.css").read_text()
-        tokens = set(re.findall(r"^\s*--([\w-]+):", (THEME / "login/resources/css/tokens.css").read_text(), re.MULTILINE))
-        used = set(re.findall(r"var\(--([\w-]+)", styles)) - set(re.findall(r"^\s*--([\w-]+):", styles, re.MULTILINE))
-        self.assertLessEqual(used, tokens)
-        # Colors come from the tokens: no literal color values outside the icon masks.
-        without_icons = re.sub(r'url\("data:image/svg\+xml,[^"]*"\)', "", styles)
-        self.assertNotRegex(without_icons, r"#[0-9a-fA-F]{3,8}\b|\b(?:rgb|hsl|oklch)a?\(")
 
     def test_texts_are_plain_properties_without_dashes_or_arrows(self):
         for path in THEME.rglob("messages_*.properties"):

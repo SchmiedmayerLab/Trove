@@ -128,8 +128,6 @@ spec:
                   path: login/login.ftl
                 - key: login_messages_messages_en.properties
                   path: login/messages/messages_en.properties
-                - key: login_resources_css_tokens.css
-                  path: login/resources/css/tokens.css
                 - key: login_resources_css_trove.css
                   path: login/resources/css/trove.css
                 - key: login_resources_img_favicon.svg

@@ -15,48 +15,50 @@ The sign-in form of Keycloak's base theme in document order, with the error desc
         ${msg("loginAccountTitle")}
     <#elseif section = "form">
         <#if realm.password>
-            <form id="kc-form-login" class="form" onsubmit="login.disabled = true; return true;" action="${url.loginAction}" method="post">
+            <form id="kc-form-login" class="${properties.kcFormClass!}" onsubmit="login.disabled = true; return true;" action="${url.loginAction}" method="post">
                 <#if !usernameHidden??>
-                    <div class="field">
-                        <label for="username" class="label"><#if !realm.loginWithEmailAllowed>${msg("username")}<#elseif !realm.registrationEmailAsUsername>${msg("usernameOrEmail")}<#else>${msg("email")}</#if></label>
-                        <input id="username" class="input" name="username" value="${(login.username!'')}" type="text" dir="ltr"
+                    <div class="${properties.kcFormGroupClass!}">
+                        <div class="${properties.kcLabelWrapperClass!}">
+                            <label for="username" class="${properties.kcLabelClass!}"><#if !realm.loginWithEmailAllowed>${msg("username")}<#elseif !realm.registrationEmailAsUsername>${msg("usernameOrEmail")}<#else>${msg("email")}</#if></label>
+                        </div>
+                        <input id="username" class="${properties.kcInputClass!}" name="username" value="${(login.username!'')}" type="text" dir="ltr"
                                autofocus autocapitalize="none" spellcheck="false"
                                autocomplete="${(enableWebAuthnConditionalUI?has_content)?then('username webauthn', 'username')}"
                                <#if credentialsError>aria-invalid="true" aria-describedby="input-error"</#if>>
                     </div>
                 </#if>
 
-                <div class="field">
-                    <div class="field-label">
-                        <label for="password" class="label">${msg("password")}</label>
+                <div class="${properties.kcFormGroupClass!}">
+                    <div class="${properties.kcLabelWrapperClass!} items-baseline">
+                        <label for="password" class="${properties.kcLabelClass!}">${msg("password")}</label>
                         <#if realm.resetPasswordAllowed>
-                            <a href="${url.loginResetCredentialsUrl}" class="field-label-link">${msg("doForgotPassword")}</a>
+                            <a href="${url.loginResetCredentialsUrl}" class="${properties.troveLinkClass!} ms-auto text-sm leading-none">${msg("doForgotPassword")}</a>
                         </#if>
                     </div>
-                    <div class="input-group" dir="ltr">
-                        <input id="password" class="input" name="password" type="password" autocomplete="current-password"
+                    <div class="${properties.kcInputGroup!}" dir="ltr">
+                        <input id="password" class="${properties.kcInputClass!}" name="password" type="password" autocomplete="current-password"
                                <#if credentialsError>aria-invalid="true" aria-describedby="input-error"</#if>>
-                        <button class="input-group-button" type="button" aria-label="${msg("showPassword")}" aria-controls="password" data-password-toggle
-                                data-icon-show="icon icon-show" data-icon-hide="icon icon-hide"
+                        <button class="${properties.kcFormPasswordVisibilityButtonClass!}" type="button" aria-label="${msg("showPassword")}" aria-controls="password" data-password-toggle
+                                data-icon-show="${properties.kcFormPasswordVisibilityIconShow!}" data-icon-hide="${properties.kcFormPasswordVisibilityIconHide!}"
                                 data-label-show="${msg('showPassword')}" data-label-hide="${msg('hidePassword')}">
-                            <i class="icon icon-show" aria-hidden="true"></i>
+                            <i class="${properties.kcFormPasswordVisibilityIconShow!}" aria-hidden="true"></i>
                         </button>
                     </div>
                     <#if credentialsError>
-                        <span id="input-error" class="field-error" aria-live="polite">${kcSanitize(messagesPerField.getFirstError('username','password'))?no_esc}</span>
+                        <span id="input-error" class="${properties.kcInputErrorMessageClass!}" aria-live="polite">${kcSanitize(messagesPerField.getFirstError('username','password'))?no_esc}</span>
                     </#if>
                 </div>
 
                 <#if realm.rememberMe && !usernameHidden??>
-                    <div class="field checkbox">
+                    <div class="${properties.kcFormGroupClass!} checkbox">
                         <input id="rememberMe" name="rememberMe" type="checkbox"<#if login.rememberMe??> checked</#if>>
                         <label for="rememberMe">${msg("rememberMe")}</label>
                     </div>
                 </#if>
 
-                <div id="kc-form-buttons" class="form-buttons">
+                <div id="kc-form-buttons" class="${properties.kcFormButtonsClass!}">
                     <input type="hidden" id="id-hidden-input" name="credentialId"<#if auth.selectedCredential?has_content> value="${auth.selectedCredential}"</#if>>
-                    <input class="button button-primary button-block" name="login" id="kc-login" type="submit" value="${msg("doLogIn")}">
+                    <input class="${properties.kcButtonPrimaryClass!} ${properties.kcButtonBlockClass!}" name="login" id="kc-login" type="submit" value="${msg("doLogIn")}">
                 </div>
             </form>
         </#if>
@@ -64,16 +66,16 @@ The sign-in form of Keycloak's base theme in document order, with the error desc
         <script type="module" src="${url.resourcesPath}/js/passwordVisibility.js"></script>
     <#elseif section = "info">
         <#if realm.password && realm.registrationAllowed && !registrationDisabled??>
-            <p id="kc-registration">${msg("noAccount")} <a href="${url.registrationUrl}">${msg("doRegister")}</a></p>
+            <p id="kc-registration">${msg("noAccount")} <a class="${properties.troveLinkClass!}" href="${url.registrationUrl}">${msg("doRegister")}</a></p>
         </#if>
     <#elseif section = "socialProviders">
         <#if realm.password && social?? && social.providers?has_content>
-            <section id="kc-social-providers" class="providers" aria-labelledby="kc-social-providers-title">
-                <h2 id="kc-social-providers-title">${msg("identity-provider-login-label")}</h2>
-                <ul class="provider-list">
+            <section id="kc-social-providers" class="${properties.kcFormSocialAccountSectionClass!}" aria-labelledby="kc-social-providers-title">
+                <h2 id="kc-social-providers-title" class="text-text text-sm font-medium">${msg("identity-provider-login-label")}</h2>
+                <ul class="${properties.kcFormSocialAccountListClass!}">
                     <#list social.providers as p>
                         <li>
-                            <a data-once-link data-disabled-class="button-disabled" id="social-${p.alias}" class="button button-outline button-block" href="${p.loginUrl}">${p.displayName!}</a>
+                            <a data-once-link data-disabled-class="${properties.kcFormSocialAccountListButtonDisabledClass!}" id="social-${p.alias}" class="${properties.kcFormSocialAccountListButtonClass!}" href="${p.loginUrl}">${p.displayName!}</a>
                         </li>
                     </#list>
                 </ul>

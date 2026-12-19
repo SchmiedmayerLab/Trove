@@ -382,7 +382,7 @@ class Check:
         """Whether a sign-in page links the theme's stylesheets and Keycloak serves them as committed."""
         url, page = self.first_page(client, redirect, realm)
         stylesheets = Page(page).stylesheets
-        expected = [f"/login/{THEME_NAME}/css/{name}" for name in ("tokens.css", "trove.css")]
+        expected = [f"/login/{THEME_NAME}/css/trove.css"]
         if [urllib.parse.urlparse(link).path.rsplit("/resources/", 1)[-1].split("/", 1)[-1] for link in stylesheets] \
                 != [path.lstrip("/") for path in expected]:
             return False, f"{url.split('?')[0]} {stylesheets}"

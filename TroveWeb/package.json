@@ -23,6 +23,8 @@
   "scripts": {
     "dev": "vite --port 3000",
     "build": "tsc && vite build",
+    "build:keycloak-theme": "node scripts/keycloak-theme.ts",
+    "check:keycloak-theme": "node scripts/keycloak-theme.ts --check",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint .",

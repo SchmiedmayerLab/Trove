@@ -2,21 +2,16 @@
 # SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 # SPDX-License-Identifier: MIT
 
-"""Write the design tokens of the Keycloak theme from the dashboard's color tokens.
+"""Write the colors of the Keycloak theme's emails from the dashboard's color tokens.
 
 The dashboard defines its colors in TroveWeb/src/styles/color.css: a primitive ramp, semantic
-tokens for the light appearance and the overrides of the dark appearance. This script resolves
-them and writes the login theme's tokens.css and the email theme's palette.ftl. The component
-styles in the login theme's trove.css use only these tokens.
-
-Keycloak serves theme resources under a path that changes only with its own version, with a
-cache lifetime of 30 days, so the script also writes a hash of the stylesheets to the login
-theme's stylesVersion, which template.ftl appends to their addresses. Run it after changing
-color.css or trove.css; tests/test_keycloak_theme.py fails while the written files differ from
-its output.
+tokens for the light appearance and the overrides of the dark appearance. Email clients do not all
+support oklch() or custom properties, so this script resolves the tokens and writes the email
+theme's palette.ftl in hexadecimal. TroveWeb/scripts/keycloak-theme.ts writes the stylesheet of the
+sign-in pages. Run this script after changing color.css; tests/test_keycloak_theme.py fails while
+palette.ftl differs from its output.
 """
 
-import hashlib
 import math
 from pathlib import Path
 import re
@@ -26,13 +21,9 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 COLORS = ROOT.parent / "TroveWeb/src/styles/color.css"
 THEME = ROOT / "infrastructure/base/keycloak/theme"
-TOKENS = THEME / "login/resources/css/tokens.css"
 PALETTE = THEME / "email/html/palette.ftl"
-STYLES = THEME / "login/resources/css/trove.css"
-PROPERTIES = THEME / "login/theme.properties"
 
-# Tailwind CSS 4 defaults that the dashboard uses without redefining them: the hues that color.css
-# references from Tailwind's palette, and the type, radius and shadow scale of its components.
+# Tailwind CSS 4 defaults that color.css references without defining them.
 TAILWIND_COLORS = {
     "red-400": "oklch(70.4% 0.191 22.216)",
     "red-600": "oklch(57.7% 0.245 27.325)",
@@ -40,42 +31,6 @@ TAILWIND_COLORS = {
     "yellow-500": "oklch(79.5% 0.184 86.047)",
     "green-500": "oklch(72.3% 0.219 149.579)",
     "blue-500": "oklch(62.3% 0.214 259.815)",
-}
-TAILWIND_SCALE = {
-    "font-sans": "ui-sans-serif, system-ui, sans-serif, \"Apple Color Emoji\", \"Segoe UI Emoji\", \"Segoe UI Symbol\", "
-                 "\"Noto Color Emoji\"",
-    "font-serif": "ui-serif, Georgia, Cambria, \"Times New Roman\", Times, serif",
-    "text-xs": "0.75rem",
-    "text-xs--line-height": "calc(1 / 0.75)",
-    "text-sm": "0.875rem",
-    "text-sm--line-height": "calc(1.25 / 0.875)",
-    "text-base": "1rem",
-    "text-base--line-height": "1.5",
-    "text-xl": "1.25rem",
-    "text-xl--line-height": "1.375",
-    "text-2xl": "1.5rem",
-    "font-weight-medium": "500",
-    "font-weight-semibold": "600",
-    "radius-sm": "0.25rem",
-    "radius-md": "0.375rem",
-    "radius-xl": "0.75rem",
-    "shadow": "0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1)",
-    "inset-shadow-sm": "inset 0 2px 4px rgb(0 0 0 / 0.05)",
-    "text-shadow-xs": "0 1px 1px rgb(0 0 0 / 0.2)",
-}
-# The semantic tokens that the theme uses. The dashboard's Grove aliases map primary to fill-brand,
-# accent to bg-secondary-hover and input to border.
-SEMANTIC = ("bg", "bg-secondary", "bg-secondary-hover", "layer", "fill-brand", "fill-critical", "fill-info", "fill-success", "fill-warning",
-            "border", "border-secondary", "text", "text-secondary", "text-tertiary", "text-critical",
-            "text-brand-on-fill", "brand-50", "brand-500")
-# Tokens of the theme for the dashboard's Grove components, as a semantic token and an opacity:
-# the link button variant (text-primary), the default button (bg-primary, hover:bg-primary/80) and
-# the focus ring (ring-ring).
-DERIVED = {
-    "link": ("fill-brand", None),
-    "button": ("fill-brand", None),
-    "button-hover": ("fill-brand", 80),
-    "focus": ("border-focus", None),
 }
 HEADER = "This file is written by TroveInfrastructure/tools/keycloak_theme.py from TroveWeb/src/styles/color.css. Do not edit it."
 LICENSE = ("SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)",
@@ -111,12 +66,7 @@ def appearances(text=None):
         return resolve(tokens, match.group(1), (*seen, name)) if match else value
 
     combined = {**light, **dark}
-    light, dark = ({name: resolve(light, name) for name in light}, {name: resolve(combined, name) for name in combined})
-    for name, (token, opacity) in DERIVED.items():
-        for appearance in (light, dark):
-            value = appearance[f"color-{token}"]
-            appearance[f"color-{name}"] = value if opacity is None else f"{value[:-1]} / {opacity}%)"
-    return light, dark
+    return {name: resolve(light, name) for name in light}, {name: resolve(combined, name) for name in combined}
 
 
 def oklch(value):
@@ -168,27 +118,15 @@ def contrast(first, second):
     return (lighter + 0.05) / (darker + 0.05)
 
 
-def tokens_css(light, dark):
-    names = [f"color-{name}" for name in (*SEMANTIC, *DERIVED)]
-    changed = [name for name in names if dark[name] != light[name]]
-    lines = ["/*", "", HEADER, "", *LICENSE, "", "*/", "", ":root {", "  color-scheme: light dark;"]
-    lines += [f"  --{name}: {value};" for name, value in TAILWIND_SCALE.items()]
-    lines += [f"  --{name}: {light[name]};" for name in names]
-    lines += ["}", "", "/* The dark appearance applies on screens only, so pages print in the light palette. */",
-              "@media screen and (prefers-color-scheme: dark) {", "  :root {"]
-    lines += [f"    --{name}: {dark[name]};" for name in changed]
-    lines += ["  }", "}", "", "@media print {", "  :root {", "    color-scheme: light;", "  }", "}", ""]
-    return "\n".join(lines)
-
-
 def email_palette(appearance):
     """Hexadecimal colors for email clients, which do not all support oklch() or custom properties."""
     page = appearance["color-bg"]
     colors = {"background": page, "text": appearance["color-text"], "textSecondary": appearance["color-text-secondary"],
               "textTertiary": appearance["color-text-tertiary"],
               "brand": appearance["color-brand-500"], "brandText": appearance["color-brand-50"],
-              "button": appearance["color-button"], "buttonText": appearance["color-text-brand-on-fill"],
-              "link": appearance["color-link"]}
+              # The dashboard's primary button (bg-primary) and link button (text-primary) use the brand fill.
+              "button": appearance["color-fill-brand"], "buttonText": appearance["color-text-brand-on-fill"],
+              "link": appearance["color-fill-brand"]}
     return {name: hex_color(composite(value, page)) for name, value in colors.items()}
 
 
@@ -200,19 +138,9 @@ def palette_ftl(light, dark):
     return "\n".join(lines)
 
 
-def theme_properties(tokens):
-    """The login theme's properties with the hash of both stylesheets as stylesVersion."""
-    version = hashlib.sha256(tokens.encode() + STYLES.read_bytes()).hexdigest()[:12]
-    text, count = re.subn(r"^stylesVersion=.*$", f"stylesVersion={version}", PROPERTIES.read_text(), flags=re.MULTILINE)
-    if count != 1:
-        raise ValueError(f"{PROPERTIES.name} needs one stylesVersion line")
-    return text
-
-
 def outputs():
     light, dark = appearances()
-    tokens = tokens_css(light, dark)
-    return {TOKENS: tokens, PALETTE: palette_ftl(light, dark), PROPERTIES: theme_properties(tokens)}
+    return {PALETTE: palette_ftl(light, dark)}
 
 
 def main():

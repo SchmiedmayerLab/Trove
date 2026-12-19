@@ -385,8 +385,10 @@ Kubernetes mounts it read-only from the ConfigMap `keycloak-theme`, which [`kust
 The Compose stack mounts the same folder.
 A new file in the theme needs an entry in the ConfigMap generator and in the volume's `items` of [`keycloak.yaml`](infrastructure/base/keycloak/keycloak.yaml).
 
-[`tools/keycloak_theme.py`](tools/keycloak_theme.py) writes the theme's colors from the dashboard's [`color.css`](../TroveWeb/src/styles/color.css): `tokens.css` for the pages and `palette.ftl` for the emails.
-Run it after changing `color.css`; the tooling tests fail while its output differs from the committed files.
+The pages use the class names of the dashboard's Grove components and its Tailwind utilities.
+[`TroveWeb/scripts/keycloak-theme.ts`](../TroveWeb/scripts/keycloak-theme.ts) writes the class names into the login theme's `theme.properties` and compiles its stylesheet `trove.css` from [`keycloak-theme.css`](../TroveWeb/src/styles/keycloak-theme.css) with the dashboard's Tailwind configuration and colors.
+After a change to the dashboard's colors, Tailwind, Grove or the theme's templates, run `npm run build:keycloak-theme` in `TroveWeb`; the web checks fail while the committed files differ from its output.
+[`tools/keycloak_theme.py`](tools/keycloak_theme.py) writes the emails' colors to `palette.ftl` from the dashboard's [`color.css`](../TroveWeb/src/styles/color.css), as hexadecimal values for email clients; the tooling tests fail while it is stale.
 
 ### Identity Provider
 
