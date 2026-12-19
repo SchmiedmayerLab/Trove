@@ -371,8 +371,11 @@ The same fixture includes four interrupted artifact records: a PUT that never
 completed, an uploaded but unverified object, a verified but unaccepted object,
 and a deletion followed by a late PUT. After exact restoration, the restricted
 runtime's `cleanup-artifacts` command must delete only abandoned objects, retain
-their recovery locators and commit each cleanup audit. A second sweep removes a
-simulated late PUT; only the synthetic records' retry deadlines are advanced.
+their recovery locators and commit one cleanup audit for each record it moves into
+the discarding state. The first sweep schedules the final deletion of the three new
+records and retires the record that was already deleted. A second sweep removes a
+simulated late PUT and retires all four; only the synthetic records are made due
+again, as the restore procedure does after restoring artifacts.
 Both publications and both accepted consent PDFs must remain byte-for-byte intact
 through both sweeps. No application serving resumes until these checks pass.
 

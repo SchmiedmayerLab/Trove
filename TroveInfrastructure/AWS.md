@@ -401,10 +401,11 @@ The job uses the server's ConfigMap and the database CA, and the login from `ser
 Its service account carries the cleanup role from the `artifact_cleanup_role_arn` output, described under [Identity and Storage](#identity-and-storage).
 The NetworkPolicies `allow-server-to-db-egress` and `allow-server-to-aws-storage` admit it to the database and to the S3 and STS interface endpoints, `allow-dns-egress` admits its name lookups, and no other egress rule selects it.
 
-On an existing deployment, apply `terraform/aws` and run the secret script, which writes only the new secret and keeps the others, before deploying a commit with the CronJob.
-The operator Job needs `server-cleanup-db-credentials`; without it the Job fails and the `apps` Application does not update the server.
-The change touches `database-operator/`, so the Deploy workflow stops at the schema check; the grant is additive, so deploy it with the operator command under [Revision and Image Digests](#revision-and-image-digests) instead of a reset.
-Apply `terraform/aws-cluster` afterwards to set the cleanup role; until then the job fails on the placeholder role.
+An existing development deployment takes the CronJob in this order:
+
+1. Apply `terraform/aws` for the cleanup role and the `server-cleanup-db-credentials` secret, and run the secret script, which writes only the new secret and keeps the others. The operator Job needs this secret; without it the Job fails and the `apps` Application does not update the server.
+2. Apply `terraform/aws-cluster`, which passes the cleanup role to the CronJob's service account. Its patch matches nothing at a commit without the CronJob, so the deployed commit keeps synchronizing, and the first runs of the job already have the role.
+3. Deploy the commit with the [Development Database Reset](#development-database-reset). The commit that added the CronJob also changed the export cleanup schema in place: `migrate --yes` leaves an existing schema unchanged, and the operator Job's grants then fail on the missing cleanup function. The Deploy workflow stops at its schema check for the same reason. The reset runs only in the `dev` environment; any other deployment of this change starts from a new database.
 Check the last runs and run the job outside the schedule:
 
 ```bash
@@ -438,6 +439,7 @@ It adds a sidecar with the Barman Cloud tools to each database pod; the `infrast
 Each cluster's service account carries its own role, which can use only the prefixes that start with its cluster name and has no access to the artifact bucket.
 The CronJob `trove-artifact-backup` runs `aws s3 sync` with a role that only reads the artifact bucket and adds objects under `artifacts/` and `keyring-versions/`.
 It copies the objects that are missing in the backup bucket and deletes nothing, so artifacts that the server deletes stay in the backup bucket, and a restore of `artifacts/` brings them back.
+A restore therefore also puts the deleted artifacts and export attempts back into the cleanup queue, as described under [Replacing a Cluster](#replacing-a-cluster).
 S3 replication and AWS Backup need versioning on the artifact bucket, which the server refuses, so the copy is a job.
 The backup bucket itself is versioned: an object that a backup role overwrites or deletes stays as a noncurrent version for seven days, and only the provisioning role may delete versions; the lifecycle rule removes them after the seven days.
 The NetworkPolicy `allow-backup-to-aws-storage` lets the database pods and the job reach the S3 and STS interface endpoints, and `allow-artifact-backup-to-secrets-manager` lets the job reach the Secrets Manager endpoint.
@@ -569,6 +571,16 @@ Restore the artifacts with the provisioning role from `TroveInfrastructure/aws/a
 
 ```bash
 ./aws-operator.sh aws s3 sync "s3://BACKUP_BUCKET/artifacts" "s3://ARTIFACT_BUCKET" --copy-props metadata-directive
+```
+
+The copy also brings back objects that the cleanup deleted, whose rows have left the cleanup queue.
+Put those rows back into the queue from the primary database pod, so the next cleanup run deletes the objects once more and retires the rows again:
+
+```bash
+kubectl exec -n trove "$(kubectl get pod -n trove -l cnpg.io/cluster=trove-db,cnpg.io/instanceRole=primary -o name)" \
+  -c postgres -- psql -U postgres -d trove -v ON_ERROR_STOP=1 -c "
+  UPDATE stored_artifacts SET cleanup_after = now() WHERE state = 'discarding' AND cleanup_after IS NULL;
+  UPDATE study_export_attempts SET cleanup_after = now() WHERE cleanup_after IS NULL AND last_deleted_at IS NOT NULL;"
 ```
 
 ## Argo CD and Site Values

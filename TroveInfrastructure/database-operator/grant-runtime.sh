@@ -23,8 +23,8 @@ if [[ ${#DATABASE_PASSWORD} -lt 16 || ${#DATABASE_PASSWORD} -gt 1024 || "$DATABA
 fi
 
 case "${DATABASE_RUNTIME_CLEANUP:-false}" in
-    true) [[ "$DATABASE_USERNAME" != "${SERVING_DATABASE_USERNAME:-}" ]] || {
-        echo "The cleanup login must be distinct from the serving login" >&2
+    true) [[ -n "${SERVING_DATABASE_USERNAME:-}" && "$DATABASE_USERNAME" != "$SERVING_DATABASE_USERNAME" ]] || {
+        echo "The cleanup login must be distinct from the serving login named in SERVING_DATABASE_USERNAME" >&2
         exit 1
     } ;;
     false) ;;

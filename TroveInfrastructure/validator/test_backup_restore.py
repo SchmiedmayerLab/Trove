@@ -192,8 +192,10 @@ class BackupRestoreTests(unittest.TestCase):
                 checkpoint.assert_stopped = Mock()
                 checkpoint.run = Mock(return_value=b"completed")
                 checkpoint.s3 = Mock(return_value=Mock())
-                checkpoint.sql = Mock(side_effect=["3" if failure == "locator" else "4",
-                                                   "3" if failure == "audit" else "4", "", "4", "8"])
+                # First sweep: three queued, one retired, three audits; second sweep after making
+                # the rows due: none queued, four retired, still three audits.
+                checkpoint.sql = Mock(side_effect=["2" if failure == "locator" else "3", "1",
+                                                   "4" if failure == "audit" else "3", "", "0", "4", "3"])
                 keys = [item["key"] for item in retained]
                 with patch("verify_backup_restore.object_keys", return_value=keys + (["abandoned"] if failure == "inventory" else [])), \
                      patch("verify_backup_restore.read_object", return_value=(b"changed" if failure == "content" else content,
@@ -205,7 +207,7 @@ class BackupRestoreTests(unittest.TestCase):
                     else:
                         checkpoint.check_artifact_cleanup(artifacts, retained, cleanup_env=cleanup_env)
                         self.assertEqual(checkpoint.run.call_count, 2)
-                        self.assertEqual(checkpoint.summary["interruptedArtifactRecovery"]["cleanupAudits"], 8)
+                        self.assertEqual(checkpoint.summary["interruptedArtifactRecovery"]["cleanupAudits"], 3)
                         for call in checkpoint.run.call_args_list:
                             self.assertEqual(call.args[0][1:], ["cleanup-artifacts", "--limit", "100"])
                             self.assertEqual(call.kwargs["env"], cleanup_env)

@@ -1859,6 +1859,7 @@ class DeploymentContractTests(unittest.TestCase):
             for extra, refusal in (
                 ({"DATABASE_RUNTIME_CLEANUP": "true", "SERVING_DATABASE_USERNAME": "trove_cleanup"}, "distinct from the serving login"),
                 ({"DATABASE_RUNTIME_CLEANUP": "yes"}, "Invalid cleanup login configuration"),
+                ({"DATABASE_RUNTIME_CLEANUP": "true"}, "named in SERVING_DATABASE_USERNAME"),
                 ({"DATABASE_RUNTIME_CLEANUP": "true", "SERVING_DATABASE_USERNAME": "trove_runtime"}, None),
                 ({}, None),
             ):
