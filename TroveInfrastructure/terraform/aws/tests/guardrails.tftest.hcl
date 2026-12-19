@@ -396,9 +396,9 @@ run "development" {
   assert {
     condition = toset(keys(aws_secretsmanager_secret.deployment)) == toset([
       "server-db-credentials", "server-runtime-db-credentials", "keycloak-db-credentials",
-      "keycloak-admin-credentials", "server-credentials", "source-identity-keyring",
+      "keycloak-admin-credentials", "server-credentials", "source-identity-keyring", "identity-provider-credentials",
     ])
-    error_message = "The six secrets from AWS.md exist."
+    error_message = "The seven secrets from AWS.md exist."
   }
 
   assert {

@@ -38,8 +38,7 @@ public struct KeycloakConfiguration: Sendable {
         self.researcherRole = Environment.Keycloak.researcherRole
         self.participantRole = Environment.Keycloak.participantRole
         self.clientPolicy = .configured(
-            dashboardClientID: Environment.get("VITE_KEYCLOAK_CLIENT_ID") ?? KeycloakClientPolicy.defaultDashboardClientID,
-            development: Environment.appEnvironment == .development
+            environment: ProcessInfo.processInfo.environment, development: Environment.appEnvironment == .development
         )
     }
 
