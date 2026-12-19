@@ -41,7 +41,8 @@ REALM_FILES = ("participant-realm.json", "researcher-realm.json")
 THEME = ROOT / "infrastructure/base/keycloak/theme"
 THEME_NAME = "trove"
 THEME_DIR = f"/opt/keycloak/themes/{THEME_NAME}"
-# Receives the participant realm's emails over SMTP on port 1025 and lists them over HTTP on port 8025.
+# Receives the participant realm's emails over SMTP on port 1025 and lists them over HTTP on port 8025. Dependabot does
+# not update this pin.
 MAIL_CATCHER = "axllent/mailpit:v1.29@sha256:757f22b56c1da03570afdb3d259effe5091018008a81bbedc8158cee7e16fdbc"
 PARTICIPANT_REALM, RESEARCHER_REALM = "trove", "trove-researchers"
 SETTINGS = ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json"
@@ -405,7 +406,9 @@ class Check:
         action = Page(page).forms.get("kc-reset-password-form")
         if not action:
             raise RuntimeError(f"No password reset form at {url.split('?')[0]}")
-        browser.follow(urllib.parse.urljoin(url, action.replace("&amp;", "&")), urllib.parse.urlencode({"username": address}).encode())
+        url, page = browser.follow(urllib.parse.urljoin(url, action), urllib.parse.urlencode({"username": address}).encode())
+        if page is None or page.startswith("HTTP ") or "kc-reset-password-form" in Page(page).forms:
+            raise RuntimeError(f"Keycloak did not accept the password reset at {url.split('?')[0]}")
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             with urllib.request.urlopen(f"{self.mail}/api/v1/messages", timeout=30) as response:
@@ -420,17 +423,21 @@ class Check:
     def themed_email(self):
         """Whether the reset email has the Trove layout and texts in its HTML part, the same link in both parts, and no secret."""
         subject, html_part, text = self.reset_email()
-        palette = (THEME / "email/html/palette.ftl").read_text()
-        background = re.search(r'<#assign light = \{"background": "(#[0-9a-f]{6})"', palette).group(1)
+        light = re.search(r"<#assign light = \{([^}]*)\}>", (THEME / "email/html/palette.ftl").read_text())
+        if not light:
+            raise RuntimeError("palette.ftl has no light palette")
+        colors = dict(re.findall(r'"(\w+)": "(#[0-9a-f]{6})"', light.group(1)))
         links = re.findall(r'<a class="button" href="([^"]+)"', html_part)
         text_links = re.findall(r"https?://\S+", text)
         checks = {
             "subject": subject == "Reset your password",
-            "layout": 'class="brand"' in html_part and '<td class="realm">Trove</td>' in html_part and background in html_part,
+            "layout": 'class="brand"' in html_part and '<td class="realm">Trove</td>' in html_part
+                      and all(colors[name] in html_part for name in ("background", "brand", "button", "buttonText")),
             "button": len(links) == 1 and links[0].startswith(f"{self.trove}/realms/{PARTICIPANT_REALM}/login-actions/action-token?"),
             "text": "password of your Trove account" in text and "<" not in text,
             "same link": len(text_links) == 1 and [html.unescape(link) for link in links] == text_links,
-            "no secret": not any(value in part for value in (self.admin_login, self.broker_login) for part in (html_part, text)),
+            "no secret": not any(value in part for value in (self.admin_login, self.broker_login, "fixture-server-secret")
+                                 for part in (html_part, text)),
         }
         return all(checks.values()), json.dumps({name: passed for name, passed in checks.items() if not passed})
 
