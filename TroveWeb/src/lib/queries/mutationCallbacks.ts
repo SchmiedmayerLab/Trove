@@ -30,7 +30,11 @@ type OperationId =
   | "getStudiesByStudyIdComponentsInformationalByComponentId"
   | "getStudiesByStudyIdComponentsQuestionnaireByComponentId"
   | "getStudiesByStudyIdComponentsHealthDataByComponentId"
-  | "getStudiesByStudyIdComponentsByComponentIdSchedules";
+  | "getStudiesByStudyIdComponentsByComponentIdSchedules"
+  | "listTeamMembers"
+  | "listTeamInvitations"
+  | "listStudyAccessGrants"
+  | "listPlatformTeams";
 
 const getErrorDescription = (error: unknown): string | undefined => {
   if (typeof error !== "object" || error === null) return undefined;

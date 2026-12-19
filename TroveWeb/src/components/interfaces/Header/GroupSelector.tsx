@@ -11,6 +11,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import type { IconName } from "lucide-react/dynamic";
 import { groupListQueryOptions } from "@/lib/queries/group";
+import { studyListQueryOptions } from "@/lib/queries/study";
 import {
   HeaderSelector,
   HeaderSelectorMenuItem,
@@ -22,6 +23,15 @@ export const GroupSelector = () => {
   const params = useParams({ strict: false });
   const { data: groups } = useQuery(groupListQueryOptions());
   const selectedGroup = groups?.find((group) => group.id === params.group);
+  const { data: studies } = useQuery({
+    ...studyListQueryOptions({ groupId: params.group ?? "" }),
+    enabled: !!params.group,
+  });
+  const isAdmin = selectedGroup?.role === "admin";
+  // A study's principal investigator manages its access without administering the team.
+  const managesStudyAccess =
+    isAdmin ||
+    !!studies?.some((study) => study.grants.includes("principal-investigator"));
 
   if (!params.group) {
     return null;
@@ -42,7 +52,43 @@ export const GroupSelector = () => {
         icon: selectedGroup?.icon as IconName | undefined,
       }}
     >
-      {selectedGroup?.role === "admin" && (
+      {selectedGroup && isAdmin && (
+        <>
+          <HeaderSelectorMenuItem
+            icon="users"
+            linkOptions={{
+              to: "/$group/settings/members",
+              preload: false,
+              params: { group: selectedGroup.id },
+            }}
+          >
+            Team members
+          </HeaderSelectorMenuItem>
+          <HeaderSelectorMenuItem
+            icon="settings-2"
+            linkOptions={{
+              to: "/$group/settings/team",
+              preload: false,
+              params: { group: selectedGroup.id },
+            }}
+          >
+            Team settings
+          </HeaderSelectorMenuItem>
+        </>
+      )}
+      {selectedGroup && managesStudyAccess && (
+        <HeaderSelectorMenuItem
+          icon="key-round"
+          linkOptions={{
+            to: "/$group/settings/access",
+            preload: false,
+            params: { group: selectedGroup.id },
+          }}
+        >
+          Study access
+        </HeaderSelectorMenuItem>
+      )}
+      {selectedGroup && isAdmin && (
         <HeaderSelectorMenuItem
           icon="settings"
           linkOptions={{

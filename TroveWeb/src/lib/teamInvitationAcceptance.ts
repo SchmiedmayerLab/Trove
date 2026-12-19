@@ -68,7 +68,7 @@ const isCancellation = (error: unknown) =>
 /**
  * Accepts the caller's pending team invitations once per session and refreshes the team list when any were
  * accepted. A failure does not block the dashboard: it is reported, and onboarding can check again.
- * `force` checks again in the same session.
+ * `force` checks again in the same session and leaves reporting a failure to the caller.
  */
 export const acceptPendingTeamInvitations = async (
   queryClient: QueryClient,
@@ -98,6 +98,8 @@ export const acceptPendingTeamInvitations = async (
     return acceptance;
   } catch (error) {
     if (isCancellation(error)) throw error;
+    // A check on request reports its outcome where it was requested.
+    if (force) return undefined;
     toast.error("Pending team invitations could not be accepted.", {
       id: "team-invitations-failed",
       description: "Reload the page to try again.",

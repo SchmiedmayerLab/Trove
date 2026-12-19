@@ -97,7 +97,8 @@ const OnboardingRoute = () => {
             You are not a member of a team
           </h1>
           <OnboardingInstructions acceptance={acceptance.data} />
-          {acceptance.isError && !status && (
+          {/* Only the check at sign-in; a failed check on request reports in the status line. */}
+          {acceptance.isError && !acceptance.data && !checking && !status && (
             <p>Invitations could not be checked at sign-in.</p>
           )}
         </div>
