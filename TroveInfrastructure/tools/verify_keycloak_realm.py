@@ -43,7 +43,7 @@ THEME_NAME = "trove"
 THEME_DIR = f"/opt/keycloak/themes/{THEME_NAME}"
 # Receives the participant realm's emails over SMTP on port 1025 and lists them over HTTP on port 8025. Dependabot does
 # not update this pin.
-MAIL_CATCHER = "axllent/mailpit:v1.29@sha256:757f22b56c1da03570afdb3d259effe5091018008a81bbedc8158cee7e16fdbc"
+MAIL_CATCHER = "ghcr.io/axllent/mailpit:v1.29@sha256:757f22b56c1da03570afdb3d259effe5091018008a81bbedc8158cee7e16fdbc"
 PARTICIPANT_REALM, RESEARCHER_REALM = "trove", "trove-researchers"
 SETTINGS = ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json"
 # The administrator of both Keycloak containers. Its password and the client secret are generated for each run
