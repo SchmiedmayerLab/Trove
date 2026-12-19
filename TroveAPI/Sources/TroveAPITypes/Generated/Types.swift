@@ -98,13 +98,20 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `POST /groups/{groupId}/invitations/{invitationId}/revoke`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/invitations/{invitationId}/revoke/post(revokeTeamInvitation)`.
     func revokeTeamInvitation(_ input: Operations.RevokeTeamInvitation.Input) async throws -> Operations.RevokeTeamInvitation.Output
-    /// Complete the invitation form with people who signed in before
+    /// Complete the invitation form with people who signed in before and people in the directory
     ///
-    /// Requires an administrator of the team or a platform administrator; others receive 403 before any person is read. Returns at most ten people of the deployment's identity kind whose identity or email address starts with the query, or whose name contains it, ignoring case, most recently signed in first. People are recorded when they call `POST /team-invitations/accept` and removed 365 days after their last call.
+    /// Requires an administrator of the team or a platform administrator; others receive 403 before any person is read. Returns at most ten people of the deployment's identity kind whose identity or email address starts with the query, or whose name contains it, ignoring case, most recently signed in first. People are recorded when they call `POST /team-invitations/accept` and removed 365 days after their last call. With a directory, people from the directory that the team could invite follow, with the fields the deployment allows and the directory discloses; their identity or email address starts with the query, or their name contains each of its words in order. `directory` reports whether the directory answered. Each such search is audited as `team.directory.searched` with the caller and counts toward 60 directory requests per caller per minute; beyond them the directory is not asked and `directory` is `limited`.
     ///
     /// - Remark: HTTP `GET /groups/{groupId}/invitation-candidates`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/invitation-candidates/get(listTeamInvitationCandidates)`.
     func listTeamInvitationCandidates(_ input: Operations.ListTeamInvitationCandidates.Input) async throws -> Operations.ListTeamInvitationCandidates.Output
+    /// Check an identity against the directory before inviting it
+    ///
+    /// Requires an administrator of the team or a platform administrator; others receive 403 before the directory is asked. Reports whether the deployment's directory knows the identity, which is normalized as for an invitation; a value with `@` outside the allowed domains receives 400. The answer does not change what an invitation grants: an invitation is accepted only by a person who signs in with the identity. Each check is audited as `team.directory.searched` with the caller and counts toward 60 directory requests per caller per minute; more receive 429. A deployment without a directory answers 404, and a directory that does not answer 503.
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/invitation-identity`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/invitation-identity/get(lookUpTeamInvitationIdentity)`.
+    func lookUpTeamInvitationIdentity(_ input: Operations.LookUpTeamInvitationIdentity.Input) async throws -> Operations.LookUpTeamInvitationIdentity.Output
     /// List all studies in a group
     ///
     /// - Remark: HTTP `GET /groups/{groupId}/studies`.
@@ -849,7 +856,7 @@ public protocol APIProtocol: Sendable {
     func createAuthoringCandidate(_ input: Operations.CreateAuthoringCandidate.Input) async throws -> Operations.CreateAuthoringCandidate.Output
     /// Get the identity that team invitations name
     ///
-    /// Requires a researcher. Reports whether invitations name account names or email addresses, and the domains that an invited value with `@` may name.
+    /// Requires a researcher. Reports whether invitations name account names or email addresses, the domains that an invited value with `@` may name, and whether the deployment has a directory that completes and checks identities.
     ///
     /// - Remark: HTTP `GET /team-invitations/policy`.
     /// - Remark: Generated from `#/paths//team-invitations/policy/get(getTeamInvitationPolicy)`.
@@ -1209,9 +1216,9 @@ extension APIProtocol {
             headers: headers
         ))
     }
-    /// Complete the invitation form with people who signed in before
+    /// Complete the invitation form with people who signed in before and people in the directory
     ///
-    /// Requires an administrator of the team or a platform administrator; others receive 403 before any person is read. Returns at most ten people of the deployment's identity kind whose identity or email address starts with the query, or whose name contains it, ignoring case, most recently signed in first. People are recorded when they call `POST /team-invitations/accept` and removed 365 days after their last call.
+    /// Requires an administrator of the team or a platform administrator; others receive 403 before any person is read. Returns at most ten people of the deployment's identity kind whose identity or email address starts with the query, or whose name contains it, ignoring case, most recently signed in first. People are recorded when they call `POST /team-invitations/accept` and removed 365 days after their last call. With a directory, people from the directory that the team could invite follow, with the fields the deployment allows and the directory discloses; their identity or email address starts with the query, or their name contains each of its words in order. `directory` reports whether the directory answered. Each such search is audited as `team.directory.searched` with the caller and counts toward 60 directory requests per caller per minute; beyond them the directory is not asked and `directory` is `limited`.
     ///
     /// - Remark: HTTP `GET /groups/{groupId}/invitation-candidates`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/invitation-candidates/get(listTeamInvitationCandidates)`.
@@ -1221,6 +1228,23 @@ extension APIProtocol {
         headers: Operations.ListTeamInvitationCandidates.Input.Headers = .init()
     ) async throws -> Operations.ListTeamInvitationCandidates.Output {
         try await listTeamInvitationCandidates(Operations.ListTeamInvitationCandidates.Input(
+            path: path,
+            query: query,
+            headers: headers
+        ))
+    }
+    /// Check an identity against the directory before inviting it
+    ///
+    /// Requires an administrator of the team or a platform administrator; others receive 403 before the directory is asked. Reports whether the deployment's directory knows the identity, which is normalized as for an invitation; a value with `@` outside the allowed domains receives 400. The answer does not change what an invitation grants: an invitation is accepted only by a person who signs in with the identity. Each check is audited as `team.directory.searched` with the caller and counts toward 60 directory requests per caller per minute; more receive 429. A deployment without a directory answers 404, and a directory that does not answer 503.
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/invitation-identity`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/invitation-identity/get(lookUpTeamInvitationIdentity)`.
+    public func lookUpTeamInvitationIdentity(
+        path: Operations.LookUpTeamInvitationIdentity.Input.Path,
+        query: Operations.LookUpTeamInvitationIdentity.Input.Query,
+        headers: Operations.LookUpTeamInvitationIdentity.Input.Headers = .init()
+    ) async throws -> Operations.LookUpTeamInvitationIdentity.Output {
+        try await lookUpTeamInvitationIdentity(Operations.LookUpTeamInvitationIdentity.Input(
             path: path,
             query: query,
             headers: headers
@@ -2922,7 +2946,7 @@ extension APIProtocol {
     }
     /// Get the identity that team invitations name
     ///
-    /// Requires a researcher. Reports whether invitations name account names or email addresses, and the domains that an invited value with `@` may name.
+    /// Requires a researcher. Reports whether invitations name account names or email addresses, the domains that an invited value with `@` may name, and whether the deployment has a directory that completes and checks identities.
     ///
     /// - Remark: HTTP `GET /team-invitations/policy`.
     /// - Remark: Generated from `#/paths//team-invitations/policy/get(getTeamInvitationPolicy)`.

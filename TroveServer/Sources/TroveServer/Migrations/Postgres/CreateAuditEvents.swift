@@ -33,6 +33,12 @@ struct CreateAuditEvents: AsyncMigration {
                 ON audit_events (participant_id, source_binding_id, occurred_at, id)
                 """)
                 .run()
+            // Counts each person's recent directory searches for their rate limit.
+            try await sql.raw("""
+                CREATE INDEX audit_events_directory_searches ON audit_events (actor_issuer, actor_subject, occurred_at)
+                WHERE action = 'team.directory.searched'
+                """)
+                .run()
             try await sql.raw("""
                 CREATE UNIQUE INDEX audit_events_platform_default_revision ON audit_events (lower(CAST(target_id AS TEXT)))
                 WHERE action = 'inference.platform.default.changed'

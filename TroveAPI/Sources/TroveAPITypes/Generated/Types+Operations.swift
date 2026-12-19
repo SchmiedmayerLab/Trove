@@ -1968,9 +1968,9 @@ public enum Operations {
             }
         }
     }
-    /// Complete the invitation form with people who signed in before
+    /// Complete the invitation form with people who signed in before and people in the directory
     ///
-    /// Requires an administrator of the team or a platform administrator; others receive 403 before any person is read. Returns at most ten people of the deployment's identity kind whose identity or email address starts with the query, or whose name contains it, ignoring case, most recently signed in first. People are recorded when they call `POST /team-invitations/accept` and removed 365 days after their last call.
+    /// Requires an administrator of the team or a platform administrator; others receive 403 before any person is read. Returns at most ten people of the deployment's identity kind whose identity or email address starts with the query, or whose name contains it, ignoring case, most recently signed in first. People are recorded when they call `POST /team-invitations/accept` and removed 365 days after their last call. With a directory, people from the directory that the team could invite follow, with the fields the deployment allows and the directory discloses; their identity or email address starts with the query, or their name contains each of its words in order. `directory` reports whether the directory answered. Each such search is audited as `team.directory.searched` with the caller and counts toward 60 directory requests per caller per minute; beyond them the directory is not asked and `directory` is `limited`.
     ///
     /// - Remark: HTTP `GET /groups/{groupId}/invitation-candidates`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/invitation-candidates/get(listTeamInvitationCandidates)`.
@@ -2088,6 +2088,179 @@ public enum Operations {
             /// Operation denied or unavailable; no protected change or disclosure was accepted.
             ///
             /// - Remark: Generated from `#/paths//groups/{groupId}/invitation-candidates/get(listTeamInvitationCandidates)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Check an identity against the directory before inviting it
+    ///
+    /// Requires an administrator of the team or a platform administrator; others receive 403 before the directory is asked. Reports whether the deployment's directory knows the identity, which is normalized as for an invitation; a value with `@` outside the allowed domains receives 400. The answer does not change what an invitation grants: an invitation is accepted only by a person who signs in with the identity. Each check is audited as `team.directory.searched` with the caller and counts toward 60 directory requests per caller per minute; more receive 429. A deployment without a directory answers 404, and a directory that does not answer 503.
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/invitation-identity`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/invitation-identity/get(lookUpTeamInvitationIdentity)`.
+    public enum LookUpTeamInvitationIdentity {
+        public static let id: Swift.String = "lookUpTeamInvitationIdentity"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/invitation-identity/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/invitation-identity/GET/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                public init(groupId: Components.Parameters.GroupId) {
+                    self.groupId = groupId
+                }
+            }
+            public var path: Operations.LookUpTeamInvitationIdentity.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/invitation-identity/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// The account name or email address, as for an invitation.
+                ///
+                /// - Remark: Generated from `#/paths/groups/{groupId}/invitation-identity/GET/query/identity`.
+                public var identity: Swift.String
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - identity: The account name or email address, as for an invitation.
+                public init(identity: Swift.String) {
+                    self.identity = identity
+                }
+            }
+            public var query: Operations.LookUpTeamInvitationIdentity.Input.Query
+            /// - Remark: Generated from `#/paths/groups/{groupId}/invitation-identity/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.LookUpTeamInvitationIdentity.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.LookUpTeamInvitationIdentity.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.LookUpTeamInvitationIdentity.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - query:
+            ///   - headers:
+            public init(
+                path: Operations.LookUpTeamInvitationIdentity.Input.Path,
+                query: Operations.LookUpTeamInvitationIdentity.Input.Query,
+                headers: Operations.LookUpTeamInvitationIdentity.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.query = query
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/invitation-identity/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/invitation-identity/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.TeamInvitationIdentity)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.TeamInvitationIdentity {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.LookUpTeamInvitationIdentity.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.LookUpTeamInvitationIdentity.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// Whether the directory knows the identity
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/invitation-identity/get(lookUpTeamInvitationIdentity)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.LookUpTeamInvitationIdentity.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.LookUpTeamInvitationIdentity.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/invitation-identity/get(lookUpTeamInvitationIdentity)/responses/default`.
             ///
             /// HTTP response code: `default`.
             case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
@@ -27768,7 +27941,7 @@ public enum Operations {
     }
     /// Get the identity that team invitations name
     ///
-    /// Requires a researcher. Reports whether invitations name account names or email addresses, and the domains that an invited value with `@` may name.
+    /// Requires a researcher. Reports whether invitations name account names or email addresses, the domains that an invited value with `@` may name, and whether the deployment has a directory that completes and checks identities.
     ///
     /// - Remark: HTTP `GET /team-invitations/policy`.
     /// - Remark: Generated from `#/paths//team-invitations/policy/get(getTeamInvitationPolicy)`.

@@ -315,13 +315,18 @@ paths:
     get:
       operationId: listTeamInvitationCandidates
       tags: [Groups]
-      summary: Complete the invitation form with people who signed in before
+      summary: Complete the invitation form with people who signed in before and people in the directory
       description: >-
         Requires an administrator of the team or a platform administrator; others receive 403 before any
         person is read. Returns at most ten people of the deployment's identity kind whose identity or email
         address starts with the query, or whose name contains it, ignoring case, most recently signed in
         first. People are recorded when they call `POST /team-invitations/accept` and removed 365 days
-        after their last call.
+        after their last call. With a directory, people from the directory that the team could invite
+        follow, with the fields the deployment allows and the directory discloses; their identity or
+        email address starts with the query, or their name contains each of its words in order.
+        `directory` reports whether the directory answered. Each such search is audited as
+        `team.directory.searched` with the caller and counts toward 60 directory requests per caller per
+        minute; beyond them the directory is not asked and `directory` is `limited`.
       parameters:
         - $ref: '#/components/parameters/GroupId'
         - name: query
@@ -335,6 +340,36 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/TeamInvitationCandidates'}
+        default:
+          $ref: '#/components/responses/OperationFailure'
+
+  /groups/{groupId}/invitation-identity:
+    get:
+      operationId: lookUpTeamInvitationIdentity
+      tags: [Groups]
+      summary: Check an identity against the directory before inviting it
+      description: >-
+        Requires an administrator of the team or a platform administrator; others receive 403 before the
+        directory is asked. Reports whether the deployment's directory knows the identity, which is
+        normalized as for an invitation; a value with `@` outside the allowed domains receives 400. The
+        answer does not change what an invitation grants: an
+        invitation is accepted only by a person who signs in with the identity. Each check is audited as
+        `team.directory.searched` with the caller and counts toward 60 directory requests per caller per
+        minute; more receive 429. A deployment without a directory answers 404, and a directory that
+        does not answer 503.
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+        - name: identity
+          in: query
+          required: true
+          description: The account name or email address, as for an invitation.
+          schema: {type: string, minLength: 1, maxLength: 320}
+      responses:
+        '200':
+          description: Whether the directory knows the identity
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TeamInvitationIdentity'}
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -4299,8 +4334,9 @@ paths:
       tags: [Groups]
       summary: Get the identity that team invitations name
       description: >-
-        Requires a researcher. Reports whether invitations name account names or email addresses, and the
-        domains that an invited value with `@` may name.
+        Requires a researcher. Reports whether invitations name account names or email addresses, the
+        domains that an invited value with `@` may name, and whether the deployment has a directory that
+        completes and checks identities.
       responses:
         '200':
           description: The invitation policy of the deployment
@@ -8333,13 +8369,16 @@ components:
 
     TeamInvitationPolicy:
       type: object
-      required: [identityKind, allowedDomains]
+      required: [identityKind, allowedDomains, directory]
       properties:
         identityKind: {$ref: '#/components/schemas/TeamIdentityKind'}
         allowedDomains:
           type: array
           maxItems: 64
           items: {type: string}
+        directory:
+          type: boolean
+          description: Whether the deployment has a directory for `invitation-candidates` and `invitation-identity`.
 
     TeamInvitationCandidates:
       type: object
@@ -8349,6 +8388,23 @@ components:
           type: array
           maxItems: 10
           items: {$ref: '#/components/schemas/Person'}
+        directory:
+          type: string
+          enum: [available, unavailable, limited]
+          description: >-
+            Whether the directory answered, or `limited` when the caller used their directory requests of the
+            minute; omitted without a directory.
+
+    TeamInvitationIdentity:
+      type: object
+      required: [identity, known]
+      properties:
+        identity:
+          type: string
+          maxLength: 320
+          description: The identity as an invitation stores it.
+        known: {type: boolean, description: Whether the directory knows the identity.}
+        person: {$ref: '#/components/schemas/Person'}
 
     TeamInvitationAcceptance:
       type: object
