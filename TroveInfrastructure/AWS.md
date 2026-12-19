@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT
 Trove runs on an Amazon EKS cluster in a dedicated AWS account.
 The AWS overlays reuse the production Traefik routes, database and schema provisioning, Keycloak, and application TLS.
 The deployment uses a public TCP Network Load Balancer (NLB), Amazon EBS for the two databases, AWS Secrets Manager for bootstrap secrets, and Amazon S3 for artifacts.
-The [infrastructure configuration](terraform/aws) creates the network, cluster, identities, bucket, secret containers and hostname record that the sections below describe.
+The [infrastructure configuration](terraform/aws) creates the network, cluster, identities, buckets, secret containers and hostname record that the sections below describe.
 The [cluster configuration](terraform/aws-cluster) installs Argo CD and the root Application, which installs everything else in the cluster.
 
 A deployment follows these steps:
@@ -17,7 +17,7 @@ A deployment follows these steps:
 1. An account administrator prepares the account, as described under [Account Setup](#account-setup).
 2. The operator provisions the infrastructure and writes the secret values, as described under [Provisioning](#provisioning).
 3. The operator installs Argo CD with the site values, as described under [Argo CD and Site Values](#argo-cd-and-site-values).
-4. The operator sets the commit and image digests to deploy, as described under [Revision and Image Digests](#revision-and-image-digests), and Argo CD synchronizes the cluster.
+4. The operator sets the commit, image digests and validator identity to deploy, as described under [Revision and Image Digests](#revision-and-image-digests), and Argo CD synchronizes the cluster.
 
 ## Account Setup
 
@@ -219,6 +219,7 @@ Every other component in the cluster is an Argo CD Application or a resource in 
 - The [AWS Load Balancer Controller](argocd-apps/aws/aws-load-balancer-controller.yaml) in `kube-system` with the service account `aws-load-balancer-controller`, the role from `load_balancer_controller_role_arn`, and the `region` and `vpc_id` outputs as settings, because pods cannot reach instance metadata. Its Shield, WAF and WAFv2 integrations are disabled, because the account boundary denies them. The deployment tags are its default tags, and cert-manager issues its webhook certificate.
 - cert-manager with the role from `cert_manager_role_arn`, which may change only the TXT record `_acme-challenge.HOSTNAME` in the hosted zone `hosted_zone_id`, the DNS-01 issuer and the [platform certificate](infrastructure/aws/certificate.yaml), as described under [Identity and Storage](#identity-and-storage).
 - External Secrets with the role from `secret_reader_identity`, as described under [Identity and Storage](#identity-and-storage).
+- The Barman Cloud plugin of CloudNativePG, as described under [Backups](#backups).
 
 ## Cluster and Network
 
@@ -259,6 +260,8 @@ See [EKS service-account roles](https://docs.aws.amazon.com/eks/latest/userguide
 | `system:serviceaccount:trove:trove-server` | `s3:ListBucket` (for HeadBucket) and `s3:GetBucketVersioning` on `arn:aws:s3:::BUCKET`. Grant `s3:PutObject`, `s3:GetObject` and `s3:DeleteObject` on `arn:aws:s3:::BUCKET/*`. |
 | `system:serviceaccount:external-secrets:external-secrets-sa` | `secretsmanager:GetSecretValue` on the exact AWS Secrets Manager secret ARNs for this deployment. A customer-managed Secrets Manager key also requires `kms:Decrypt` on that key. |
 | `system:serviceaccount:cert-manager:cert-manager` | `route53:ChangeResourceRecordSets` on the hosted zone, limited to the TXT record `_acme-challenge.HOSTNAME`, `route53:ListResourceRecordSets` on the hosted zone and `route53:GetChange`. |
+| `system:serviceaccount:trove:trove-db` and `system:serviceaccount:trove:keycloak-db`, one role each | `s3:ListBucket` on the backup bucket, and `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BACKUP_BUCKET/databases/CLUSTER*` of its own cluster. Barman Cloud checks the bucket with HeadBucket, which needs `s3:ListBucket` without a prefix condition, so each role can list the key names of the whole bucket. |
+| `system:serviceaccount:trove:trove-artifact-backup` | `s3:ListBucket` on both buckets, `s3:GetObject` on `arn:aws:s3:::BUCKET/*`, `s3:PutObject` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BACKUP_BUCKET/artifacts/*` and `arn:aws:s3:::BACKUP_BUCKET/keyring-versions/*`, and `secretsmanager:DescribeSecret` on the `source-identity-keyring` secret. |
 
 Create a dedicated, same-region, general-purpose S3 bucket with a dot-free name, Block Public Access and default encryption.
 SSE-S3 works with the permissions above.
@@ -269,6 +272,14 @@ The S3 provider also checks versioning before each artifact deletion in both cre
 The versioning check and the object operation use separate S3 requests, so versioning can change between them.
 Use IAM to restrict `s3:PutBucketVersioning` to designated bucket administrators and keep versioning disabled for this bucket.
 The bucket policy from OpenTofu denies it to every principal except the provisioning role and denies requests without TLS.
+
+A second bucket of the same kind holds the backups described under [Backups](#backups).
+Its bucket policy denies writing and deleting objects to every principal except the three backup roles above and the provisioning role, and denies requests without TLS.
+The backup bucket is versioned and keeps noncurrent versions for seven days, as described under [Backups](#backups).
+The S3 interface endpoint's policy admits requests only to the two buckets and reads of the ECR image layer bucket `prod-REGION-starport-layer-bucket`, from which nodes pull the EKS add-on images.
+With private DNS, requests in the VPC to the regional S3 names of this region pass the endpoint, and a request to another bucket fails with `403 AccessDenied`, for example an agent update on the Session Manager instance.
+Requests to other names, such as another region's, leave through the NAT gateway, so the limit holds for the pods whose NetworkPolicies admit only the endpoint addresses: the server, the database pods and the artifact copy.
+The server role has no access to it, and the database backup roles have none to the artifact bucket.
 See [S3 permissions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3.html), [HeadBucket](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadBucket.html), [S3 Versioning](https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html), and [Block Public Access](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html).
 
 Set `S3_AUTH_MODE=aws-web-identity`, `S3_BUCKET`, and `S3_REGION` through the AWS application overlay.
@@ -292,6 +303,195 @@ It uses the Let's Encrypt production endpoint, because the server and the realm 
 Let's Encrypt issues at most five certificates for the same hostname in seven days, which limits how often a deployment can be rebuilt; see [Let's Encrypt rate limits](https://letsencrypt.org/docs/rate-limits/).
 See [Production Transport](README.md#production-transport) for the shared trust and renewal behavior.
 
+## FHIR Validator and Document Extractor
+
+The [application overlay](apps/aws) runs the pinned FHIR validator and the document extractor from the images `trove-fhir-validator` and `trove-authoring-worker`, by the digests that the deployment sets (see [Revision and Image Digests](#revision-and-image-digests)).
+
+The validator runs in its own pod, `trove-fhir-validator`, behind the Service of the same name.
+The worker serves plain HTTP on port 8080, and the server accepts only HTTPS validator URLs outside development, so a [ghostunnel](https://github.com/ghostunnel/ghostunnel) TLS proxy in the same pod serves port 8443 with a certificate for `trove-fhir-validator.trove.svc`.
+cert-manager issues that certificate from a private CA in the `trove` namespace, defined in [`internal-tls.yaml`](infrastructure/aws/internal-tls.yaml).
+The server sets `FHIR_VALIDATOR_URL` to `https://trove-fhir-validator.trove.svc:8443/validate`.
+Its `TLS_CA_FILE` names a file that an init container writes at pod start from the database CA and the private CA's certificate, because the server reads one CA file.
+The CA certificate is valid for ten years; the proxy reloads the renewed validator certificate every hour.
+The server's trust file changes only when its pod is recreated, so a new CA certificate, for example after the CA's renewal, needs the server pods restarted.
+One validator replica with the `Recreate` strategy runs at a time, so validation is unavailable while the validator is replaced, for example during a rollout.
+The server reads `FHIR_VALIDATOR_IDENTITY` from its pod annotation `troveplatform.org/fhir-validator-identity`, which the deployment sets from the candidate's `validatorIdentity`, the SHA-256 of [`validator/manifest.json`](validator/manifest.json) at the deployed commit.
+
+The server reaches the extractor only through the Unix socket `/run/trove-authoring/worker.sock`, so the extractor runs as the container `document-extractor` in the server pod and shares the socket directory through a memory-backed volume, which the server mounts read-only.
+A separate pod cannot share a Unix socket with the server.
+
+Both run as the users of their Compose services with a read-only root file system, all capabilities dropped, privilege escalation disabled, the runtime's default seccomp profile, the Compose CPU and memory limits, a memory-backed `/tmp` of the Compose size, no environment from the server and no service account token.
+The images outside this repository are pinned by digest: the TLS proxy, the AWS CLI of the artifact copy and the Barman Cloud plugin.
+Dependabot proposes updates of the TLS proxy and the AWS CLI from the Kubernetes manifests; the plugin's images change together with its chart version in [`barman-cloud-plugin.yaml`](argocd-apps/aws/barman-cloud-plugin.yaml).
+The repository's image vulnerability check covers only its own images; scan a new pin of these images with `bash scripts/check vulnerabilities image` on the pulled image before changing it.
+
+The NetworkPolicies in [`validation-network.yaml`](infrastructure/aws/validation-network.yaml) admit only the server to the validator on port 8443 and give the validator no egress; it is also excluded from the shared DNS egress rule, and its pod resolves names only through the loopback address, so lookups fail inside the pod.
+
+The Compose restrictions that Kubernetes cannot express as written:
+
+| Compose restriction | On Kubernetes |
+| --- | --- |
+| Extractor `network_mode: none` | The sidecar shares the server pod's network namespace. It has no network listener, and the pod annotation `eks.amazonaws.com/skip-containers` keeps the web identity token and role out of it, so it holds no database, identity provider or storage credentials of the deployment. It can open connections to what the server's NetworkPolicies allow: the two databases' ports, Keycloak, the validator, the load balancer addresses on port 443, and the S3 and STS interface endpoints, as well as DNS. The server's NetworkPolicies admit no other S3 address, and the S3 endpoint policy admits only the deployment's buckets and the ECR image layers, so credentials that a compromised extractor brought along do not reach another bucket; STS requests and DNS queries remain as channels out. Accepted. |
+| Validator on an internal network | Its own pod with the NetworkPolicies above. The validator's port 8080 stays plain HTTP inside the pod; the NetworkPolicy admits only port 8443. |
+| `pids_limit` of both services (validator 128, extractor 16) | Kubernetes has no per-container process limit, and the node group sets no pod process limit. The CPU and memory limits bound a process flood to the container. The extractor runs each document in one child process with CPU time, file size and memory limits. Accepted. |
+| Validator `ulimits` `fsize` and `nofile` | The container command sets both limits with Python's `resource` module and then runs the image's entrypoint. |
+| `noexec`, `nosuid` and `nodev` on `/tmp` | An `emptyDir` volume has no mount options. Without capabilities or privilege escalation, `nosuid` and `nodev` change nothing; files written to `/tmp` can be executed. Accepted. |
+| Compose health checks and `depends_on` | The server starts without waiting for the validator or the extractor and fails closed while either is unavailable. The validator has a startup probe on `/health` and no liveness or readiness probe, because its single worker would delay probes behind a long validation; a hung worker is not restarted. The extractor has no probe, so a hung extractor leaves a retryable extraction lease and the server stays in service. An extractor that exits repeatedly makes the server pod not ready, which removes the server from its Service until the extractor runs again. |
+
+## Backups
+
+The [infrastructure overlay](infrastructure/aws/backup.yaml) backs up both database clusters and the artifacts to the backup bucket from the `backup_bucket` output.
+
+The pinned CloudNativePG 1.30.1 (chart 0.29.1) still accepts the built-in `barmanObjectStore` backup, which is deprecated since 1.26 and which the CloudNativePG documentation announces for removal in 1.32.0.
+It runs the Barman Cloud tools of the PostgreSQL image, and the pinned minimal PostgreSQL images do not contain them.
+The clusters therefore use the [Barman Cloud plugin](https://cloudnative-pg.io/plugin-barman-cloud/), installed by the [`barman-cloud-plugin` Application](argocd-apps/aws/barman-cloud-plugin.yaml) from chart 0.9.0 (plugin 0.16.0) next to the operator in `cnpg-system`.
+The plugin requires CloudNativePG 1.30 or later and cert-manager, which issues the certificates between the operator and the plugin.
+It adds a sidecar with the Barman Cloud tools to each database pod; the `infrastructure` Application waits for it in a later sync wave.
+
+| What | Schedule | Where in the backup bucket | Retention |
+| --- | --- | --- | --- |
+| WAL of `trove-db` and `keycloak-db` | Continuously, at least every five minutes while the database writes | `databases/SERVER/wals/` | 14 days |
+| Base backups of both clusters | Daily at 03:00 (`trove-db`) and 03:15 UTC (`keycloak-db`), and once when the cluster is created | `databases/SERVER/base/` | 14 days: the plugin keeps the base backups and WAL needed to recover to any point in the last 14 days |
+| Artifacts | Daily at 04:00 UTC | `artifacts/` | Until the backup bucket is emptied |
+| Version IDs and staging labels of the source identity keyring | Daily at 04:00 UTC, before the copy | `keyring-versions/TIME.json` | Until the backup bucket is emptied |
+
+`SERVER` is the cluster name, or the name set under [Replacing a Cluster](#replacing-a-cluster).
+Each cluster's service account carries its own role, which can use only the prefixes that start with its cluster name and has no access to the artifact bucket.
+The CronJob `trove-artifact-backup` runs `aws s3 sync` with a role that only reads the artifact bucket and adds objects under `artifacts/` and `keyring-versions/`.
+It copies the objects that are missing in the backup bucket and deletes nothing, so artifacts that the server deletes stay in the backup bucket, and a restore of `artifacts/` brings them back.
+S3 replication and AWS Backup need versioning on the artifact bucket, which the server refuses, so the copy is a job.
+The backup bucket itself is versioned: an object that a backup role overwrites or deletes stays as a noncurrent version for seven days, and only the provisioning role may delete versions; the lifecycle rule removes them after the seven days.
+The NetworkPolicy `allow-backup-to-aws-storage` lets the database pods and the job reach the S3 and STS interface endpoints, and `allow-artifact-backup-to-secrets-manager` lets the job reach the Secrets Manager endpoint.
+
+List the base backups and run a backup or a copy outside the schedule:
+
+```bash
+kubectl get backups -n trove
+kubectl create -f - <<'EOF'
+apiVersion: postgresql.cnpg.io/v1
+kind: Backup
+metadata:
+  generateName: trove-db-manual-
+  namespace: trove
+spec:
+  cluster:
+    name: trove-db
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+EOF
+kubectl create job -n trove --from=cronjob/trove-artifact-backup artifact-backup-manual
+```
+
+A cluster whose WAL archiving fails reports it in its `ContinuousArchiving` condition, and its WAL then accumulates on its volume until the volume is full.
+Check both clusters after every change to them:
+
+```bash
+kubectl get cluster -n trove trove-db keycloak-db \
+  -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="ContinuousArchiving")].status}{"\n"}{end}'
+```
+
+### Source Identity Keyring
+
+A restore needs the version of the `source-identity-keyring` secret that holds the keys of the restored data.
+The keyring is not append-only: it holds one to eight keys, and `rewrap` seals an envelope again under the current key, after which an older key can be removed ([`SourceIdentityKeyring.swift`](../TroveServer/Sources/TroveServer/Modules/Source/SourceIdentityKeyring.swift), `init` and `rewrap`).
+The artifact copy job therefore records, daily before it copies, the secret's version IDs and their staging labels, never its value, from `secretsmanager:DescribeSecret` on that one secret.
+For a restore to a point in time, use the version marked `AWSCURRENT` in the first record after that time, and read it with `aws secretsmanager get-secret-value --secret-id source-identity-keyring --version-id VERSION_ID`.
+Secrets Manager can remove a version without a staging label; after replacing the keyring, keep the earlier version's `AWSPREVIOUS` label, or add a label with `aws secretsmanager update-secret-version-stage`, for as long as backups need it.
+
+The keyring is not copied to the backup bucket.
+In the dev environment, `tofu destroy` deletes the secret at once without a recovery window, while a backup bucket that holds objects remains, so those backups cannot be decrypted afterwards.
+Other environments keep deleted secrets recoverable for seven days; production also needs an escrow copy of the keyring outside this deployment, which `tofu destroy` does not reach.
+
+### Restore Check
+
+A restore check starts fresh clusters from the backups, here `trove-db-restore` and `keycloak-db-restore` next to the running clusters.
+Each copies the specification of its source cluster, recovers from the source's base backup and WAL, and archives nothing itself.
+It uses the source cluster's service account, so it reads the backups with the source's role:
+
+```bash
+for cluster in trove-db keycloak-db; do
+  kubectl get cluster -n trove "$cluster" -o json | jq --arg cluster "$cluster" '(.spec.plugins[0].parameters.serverName // $cluster) as $server | {
+    apiVersion, kind,
+    metadata: {name: ($cluster + "-restore"), namespace: "trove"},
+    spec: (.spec | del(.plugins, .serviceAccountTemplate, .bootstrap) + {
+      serviceAccountName: $cluster,
+      bootstrap: {recovery: {source: "origin"}},
+      externalClusters: [{name: "origin", plugin: {name: "barman-cloud.cloudnative-pg.io",
+        parameters: {barmanObjectName: "trove-backup", serverName: $server}}}]
+    })
+  }' | kubectl apply -f -
+done
+kubectl wait -n trove --for=condition=Ready cluster/trove-db-restore cluster/keycloak-db-restore --timeout=30m
+```
+
+To recover to an earlier time, add `recoveryTarget: {targetTime: "2026-12-01T10:00:00Z"}` to `bootstrap.recovery`.
+The server and Keycloak keep using `trove-db` and `keycloak-db`; the NetworkPolicies do not admit them to the restored clusters.
+The restored clusters' volumes are kept like all `trove-ebs` volumes.
+Remove the clusters after the check, then their volumes as under [Deployment Removal](#deployment-removal):
+
+```bash
+kubectl delete cluster -n trove trove-db-restore keycloak-db-restore
+```
+
+### Replacing a Cluster
+
+When `trove-db` or `keycloak-db` loses its data, Argo CD creates the cluster again with `initdb`.
+The new cluster's archiver then finds the earlier archive under the same server name, refuses to archive into a non-empty archive, and the cluster runs without backups while its WAL fills the volume.
+Replace a lost cluster from its backups instead, through the infrastructure overlay:
+
+1. Append a patch for the cluster as the last entry of `patches` in [`infrastructure/aws/kustomization.yaml`](infrastructure/aws/kustomization.yaml): `bootstrap` with `initdb: null` and `recovery: {source: origin}`, an `externalClusters` entry `origin` that reads the earlier archive, and a new `serverName` for the cluster's own archive. Placed before the patch that adds the plugin to both clusters, the new `serverName` is replaced without an error, and the recovered cluster archives into the earlier, non-empty archive. For `trove-db`:
+
+   ```yaml
+   - patch: |
+       apiVersion: postgresql.cnpg.io/v1
+       kind: Cluster
+       metadata:
+         name: trove-db
+         namespace: trove
+       spec:
+         bootstrap:
+           initdb: null
+           recovery:
+             source: origin
+         externalClusters:
+           - name: origin
+             plugin:
+               name: barman-cloud.cloudnative-pg.io
+               parameters:
+                 barmanObjectName: trove-backup
+                 serverName: trove-db
+         plugins:
+           - name: barman-cloud.cloudnative-pg.io
+             isWALArchiver: true
+             parameters:
+               barmanObjectName: trove-backup
+               serverName: trove-db-2
+   ```
+
+   The earlier `serverName` is the cluster name, or the name of the previous replacement. The new one must start with the cluster name, because the cluster's role may write only below `databases/CLUSTER*`.
+2. Deploy the commit as described under [Revision and Image Digests](#revision-and-image-digests), with `--revision` and the digests and validator identity that run.
+3. Delete the cluster, and with it its volume claims; Argo CD creates it again from the recovery bootstrap:
+
+   ```bash
+   kubectl delete cluster -n trove trove-db
+   kubectl wait -n trove --for=condition=Ready cluster/trove-db --timeout=30m
+   ```
+
+4. Check the server name it archives under and its `ContinuousArchiving` condition, and delete the retained volume of the lost cluster as under [Deployment Removal](#deployment-removal):
+
+   ```bash
+   kubectl get cluster -n trove trove-db -o jsonpath='{.spec.plugins[0].parameters.serverName}{"\n"}'
+   ```
+
+
+Keep the patch: the overlay describes the cluster as it now runs.
+Restore the artifacts with the provisioning role from `TroveInfrastructure/aws/account` if the artifact bucket lost objects:
+
+```bash
+./aws-operator.sh aws s3 sync "s3://BACKUP_BUCKET/artifacts" "s3://ARTIFACT_BUCKET" --copy-props metadata-directive
+```
+
 ## Argo CD and Site Values
 
 The [cluster configuration](terraform/aws-cluster) installs Argo CD with the chart version pinned in [the bootstrap script](tools/setup.py), the [shared](bootstrap/helm-values/base.yaml) and [AWS](bootstrap/helm-values/aws.yaml) values, the [`trove` project](argocd-apps/aws/project.yaml) and the [`root-aws` Application](argocd-apps/aws/root-app.yaml) with automated sync.
@@ -302,7 +502,7 @@ An Application is healthy only after its children are synchronized and healthy, 
 The AWS health check for the CloudNativePG `Database` waits for the database extension before the schema Job runs.
 
 The committed AWS overlays hold placeholders for every account-specific value.
-The cluster configuration reads the values from the outputs of the infrastructure configuration's state and writes them into the root's `spec.source.kustomize.patches`, rendered from [`site-patches.yaml.tftpl`](terraform/aws-cluster/site-patches.yaml.tftpl): hostname, region, hosted zone, VPC, cluster name, role ARNs, bucket, subnets and Elastic IP allocations, the NetworkPolicy addresses and the overlay paths.
+The cluster configuration reads the values from the outputs of the infrastructure configuration's state and writes them into the root's `spec.source.kustomize.patches`, rendered from [`site-patches.yaml.tftpl`](terraform/aws-cluster/site-patches.yaml.tftpl): hostname, region, hosted zone, VPC, cluster name, role ARNs, buckets, subnets and Elastic IP allocations, the NetworkPolicy addresses and the overlay paths.
 The variable `overlay` selects `aws-dev`, the development sizing, or `aws`.
 
 From `TroveInfrastructure/terraform/aws-cluster`, with credentials of the provisioning role, after the [provisioning](#provisioning) steps:
@@ -322,8 +522,8 @@ The apply changes only the site values.
 
 ## Revision and Image Digests
 
-The root's `spec.source.targetRevision` and five annotations in its `spec.source.kustomize.commonAnnotations` select what runs: `troveplatform.org/revision` with the commit, and `troveplatform.org/server-digest`, `troveplatform.org/web-digest`, `troveplatform.org/fhir-validator-digest` and `troveplatform.org/document-extractor-digest` with the image digests.
-Committed replacements in the [AWS Argo CD overlay](argocd-apps/aws/kustomization.yaml) copy them into every child that reads this repository, the Traefik values source and the image digests of the `apps` Application; chart versions stay as committed.
+The root's `spec.source.targetRevision` and six annotations in its `spec.source.kustomize.commonAnnotations` select what runs: `troveplatform.org/revision` with the commit, `troveplatform.org/server-digest`, `troveplatform.org/web-digest`, `troveplatform.org/fhir-validator-digest` and `troveplatform.org/document-extractor-digest` with the image digests, and `troveplatform.org/fhir-validator-identity` with the validator identity that the server expects.
+Committed replacements in the [AWS Argo CD overlay](argocd-apps/aws/kustomization.yaml) copy them into every child that reads this repository, the Traefik values source, and the image digests and the pod annotation with the validator identity of the `apps` Application; chart versions stay as committed.
 
 A deployment writes only these fields and OpenTofu never writes them.
 The cluster configuration sets the revision only when it creates the root and treats both fields as computed afterwards, so a plan reads them from the cluster and reports no change after a deployment.
@@ -339,35 +539,37 @@ From `TroveInfrastructure/aws/account`, with the kubeconfig from the `credential
 Before the first deployment, confirm that the parent zone delegates the hosted zone: `dig +short NS ZONE` must print the name servers that `setup-account.sh` printed.
 Without the delegation, Let's Encrypt cannot validate the DNS-01 challenge, so the certificate, the `infrastructure` and `apps` Applications and the root stay progressing, and the hostname does not resolve.
 
-The command reads the commit and the four index digests from the publication evidence, checks the image repositories, patches only these fields of `root-aws` and prints the previous and new revision.
+The command reads the commit, the four index digests and the validator identity from the publication evidence, checks the image repositories, patches only these fields of `root-aws` and prints the previous and new revision.
 An automated sync keeps the source it started with, revision and annotations included, so the command then ends a running operation of the root whose source differs from the patched one, as `argocd app terminate-op` does, and waits until an operation with the patched source has started; it fails if none starts within `--wait-seconds`.
 The Argo CD values end any sync after six hours, which leaves a first deployment time for the zone delegation and the certificate and keeps a child whose resources stay unhealthy from holding an old revision indefinitely.
-Argo CD does not retry a failed sync of the same commit and digests, for example one that ran out of time or retries: fix the cause and run the command again with the same candidate; it starts a new sync and succeeds once a sync of the patched source runs or has succeeded.
+Argo CD does not retry a failed sync of the same commit, digests and validator identity, for example one that ran out of time or retries: fix the cause and run the command again with the same candidate; it starts a new sync and succeeds once a sync of the patched source runs or has succeeded.
 A child Application that reads this repository keeps an older commit while its own sync waits on a resource that stays unhealthy, for example a broken database that the new commit repairs.
 After the root's sync has started, the command waits until the root has given each such child the new commit, ends a child's running sync of an older commit and prints what it did per child; Argo CD then syncs the child at the new commit.
 The deployment function may only read and patch `root-aws`, so an automatic deployment relies on the six-hour limit for such a child, and this command repairs a stuck child sooner.
 Start a new sync of a child whose sync of the current commit failed from the Argo CD interface or with `argocd app sync NAME`.
-`--revision` with `--server-digest`, `--web-digest`, `--fhir-validator-digest` and `--document-extractor-digest` replaces `--candidate`.
+`--revision` with `--server-digest`, `--web-digest`, `--fhir-validator-digest`, `--document-extractor-digest` and `--fhir-validator-identity` replaces `--candidate`.
 Argo CD then synchronizes the root and its children; follow it with `kubectl get applications -n argocd`.
 Access Argo CD through a port forward to the `argocd-server` Service in the `argocd` namespace at `/argo`.
 
 ## Development Sizing
 
-The `aws-dev` overlays, [`apps/aws-dev`](apps/aws-dev/kustomization.yaml) and [`infrastructure/aws-dev`](infrastructure/aws-dev/kustomization.yaml), change only sizing: one server and one web replica without disruption budgets, 10 GiB database volumes, and requests of 100m CPU and 256 MiB for the server and each database and 250m CPU and 768 MiB for Keycloak.
+The `aws-dev` overlays, [`apps/aws-dev`](apps/aws-dev/kustomization.yaml) and [`infrastructure/aws-dev`](infrastructure/aws-dev/kustomization.yaml), change only sizing: one server and one web replica without disruption budgets, 10 GiB database volumes, and requests of 100m CPU and 256 MiB for the server and each database, 250m CPU and 768 MiB for Keycloak and 100m CPU and 2 GiB for the FHIR validator.
 `apps/dev` and `infrastructure/dev` are the local kind overlays.
 
 The two `t3.large` nodes provide about 3.8 CPUs and 14 GiB of allocatable memory.
-The declared requests add up to about 1.4 CPUs and 3 GiB:
+The declared requests add up to about 1.6 CPUs and 5.3 GiB:
 
 | Pods | CPU | Memory |
 | --- | ---: | ---: |
 | Server, web and Keycloak in the `aws-dev` overlays | 400m | 1,152 MiB |
-| The two database instances | 200m | 512 MiB |
+| FHIR validator with its TLS proxy, and the document extractor | 120m | 2,144 MiB |
+| The two database instances with their Barman Cloud sidecars | 220m | 640 MiB |
 | Schema Job while it runs | 100m | 256 MiB |
+| Artifact copy while it runs | 50m | 128 MiB |
 | AWS Load Balancer Controller, two replicas | 100m | 256 MiB |
 | EKS add-ons: VPC CNI, kube-proxy, CoreDNS and EBS CSI driver | about 630m | about 860 MiB |
 
-Argo CD, Calico, cert-manager, External Secrets, the CloudNativePG operator and Traefik declare no requests.
+Argo CD, Calico, cert-manager, External Secrets, the CloudNativePG operator, the Barman Cloud plugin and Traefik declare no requests.
 A drain does not fit on one node: a `t3.large` node holds at most 35 pods with the VPC CNI, fewer than the platform runs, and the database volumes are bound to the availability zone of their node.
 With one node in each of the two zones, a node drain or replacement stops the pods that do not fit and the databases on that node until it returns.
 
@@ -393,7 +595,7 @@ On the target cluster, verify NetworkPolicy enforcement and the NLB return path,
 Use a synthetic artifact to verify native S3 startup, upload, download and deletion, including after credential refresh.
 Verify certificate renewal and restoration of the databases, retained artifacts and matching encryption keys before using study data.
 Use an AWS account that is approved for the data it will hold.
-Backups, high availability and egress for additional integrations require site configuration.
+High availability and egress for additional integrations require site configuration.
 Local renders establish configuration shape.
 EKS reconciliation, TLS, workload identity and data operations require verification on the target cluster.
 
@@ -402,7 +604,7 @@ If an Application's health looks stale, for example Progressing while every reso
 ## Cost Estimate
 
 Estimated cost of the development sizing in `us-west-2`, from the on-demand list prices on the AWS pricing pages for [EKS](https://aws.amazon.com/eks/pricing/), [EC2](https://aws.amazon.com/ec2/pricing/on-demand/), [EBS](https://aws.amazon.com/ebs/pricing/), [VPC, NAT gateway and public IPv4 addresses](https://aws.amazon.com/vpc/pricing/), [PrivateLink](https://aws.amazon.com/privatelink/pricing/), [Elastic Load Balancing](https://aws.amazon.com/elasticloadbalancing/pricing/), [Secrets Manager](https://aws.amazon.com/secrets-manager/pricing/), [CloudWatch](https://aws.amazon.com/cloudwatch/pricing/) and [Route 53](https://aws.amazon.com/route53/pricing/).
-Usage charges, such as data processed by the NAT gateway and endpoints, data transfer, S3 storage and requests, and Route 53 queries, are small for a development deployment and not included.
+Usage charges, such as data processed by the NAT gateway and endpoints, data transfer, artifact storage and requests, and Route 53 queries, are small for a development deployment and not included.
 Confirm the prices on those pages before relying on the figures.
 
 | Service | Resources | Assumed price | Per day (USD) | Per month (USD) |
@@ -415,7 +617,8 @@ Confirm the prices on those pages before relying on the figures.
 | Network Load Balancer | One load balancer, at most one capacity unit | 0.0225 per hour and 0.006 per capacity unit hour | 0.68 | 20.81 |
 | Public IPv4 addresses | NAT gateway and two load balancer addresses | 0.005 per hour each | 0.36 | 10.95 |
 | Secrets Manager | Six secrets | 0.40 per secret-month | 0.08 | 2.40 |
-| Total | | | 10.19 | 310.08 |
+| S3 backups | Base backups and WAL of both databases for 14 days and noncurrent versions for seven more, assuming 4.5 GB, and about 18,000 PUT requests for WAL segments every five minutes | 0.023 per GB-month and 0.005 per 1,000 PUT requests | 0.01 | 0.19 |
+| Total | | | 10.20 | 310.27 |
 
 A month has 730 hours.
 The account setup bills the hosted zone at 0.50 USD per month and the state bucket's storage, a few cents per month.
@@ -454,8 +657,28 @@ aws ec2 delete-volume --region "$(tofu output -raw region)" --volume-id VOLUME_I
 aws s3 rm "s3://$(tofu output -raw artifact_bucket)" --recursive
 ```
 
-Deleting the volumes and emptying the bucket remove study data and artifacts; keep backups and the source identity keyring first.
-The bucket is not deleted while it holds objects.
+The backup bucket is versioned, so `aws s3 rm` leaves its versions.
+Only the provisioning role may delete versions.
+It removes every version and delete marker in batches of at most 1,000, the limit of `delete-objects`, and stops at the first failed listing or deletion, whose errors it prints:
+
+```bash
+set -o pipefail
+bucket=$(tofu output -raw backup_bucket)
+while aws s3api list-object-versions --bucket "$bucket" --max-items 1000 --output json \
+    --query '{Objects: [Versions, DeleteMarkers][][].{Key: Key, VersionId: VersionId}}' |
+  jq '{Objects: (.Objects // [])[:1000], Quiet: true}' > versions.json &&
+  jq -e '.Objects | length > 0' versions.json > /dev/null; do
+  if ! aws s3api delete-objects --bucket "$bucket" --delete file://versions.json --output json > result.json ||
+    ! jq -s -e '(.[0].Errors // []) | length == 0' result.json > /dev/null; then
+    cat result.json
+    break
+  fi
+done
+rm -f versions.json result.json
+```
+
+Deleting the volumes and emptying the buckets remove study data, artifacts and their backups; copy what must be kept, and the source identity keyring, first.
+A bucket is not deleted while it holds objects.
 Outside the dev environment, Secrets Manager keeps deleted secrets recoverable for seven days, and a new apply within that time needs them restored with `aws secretsmanager restore-secret` and imported.
 If a spend limit stage has stopped the cluster's controllers, scale the node group up after the account setup's resume step before removing these resources.
 
@@ -464,5 +687,5 @@ After the destroy, these keep billing:
 - The hosted zone and the state bucket, which belong to the account setup.
 - EBS volumes, snapshots and objects that were not deleted with the commands above.
 - The TXT record `_acme-challenge.HOSTNAME` in the hosted zone if the Certificate was not deleted first; delete it in Route 53.
-- The artifact bucket while it holds objects; the destroy then stops with an error and leaves it.
+- The artifact and backup buckets while they hold objects; the destroy then stops with an error and leaves them.
 

@@ -44,3 +44,18 @@ patches:
         namespace: trove
       spec:
         replicas: 1
+  - patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: trove-fhir-validator
+        namespace: trove
+      spec:
+        template:
+          spec:
+            containers:
+              - name: fhir-validator
+                resources:
+                  requests:
+                    cpu: 100m
+                    memory: 2Gi

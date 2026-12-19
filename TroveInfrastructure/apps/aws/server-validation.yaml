@@ -1,0 +1,117 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# The server's validator identity and trust, and the document extractor as a
+# sidecar. The server reaches the extractor only through the Unix socket
+# /run/trove-authoring/worker.sock, so the extractor runs in the server pod
+# with the restrictions of its Compose service (../../authoring/compose.yaml).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trove-server
+  namespace: trove
+spec:
+  template:
+    metadata:
+      annotations:
+        # Only the server container receives the web identity credentials.
+        eks.amazonaws.com/skip-containers: trust-bundle,document-extractor
+    spec:
+      initContainers:
+        # The server trusts one CA file: the database CA and the internal CA
+        # of the validator's certificate.
+        - name: trust-bundle
+          image: ghcr.io/schmiedmayerlab/trove-server
+          command:
+            - /bin/sh
+            - -c
+            - cat /run/trust/database/ca.crt /run/trust/internal/ca.crt > /run/trust/bundle/ca.crt
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 32Mi
+          volumeMounts:
+            - name: database-ca
+              mountPath: /run/trust/database
+              readOnly: true
+            - name: internal-ca
+              mountPath: /run/trust/internal
+              readOnly: true
+            - name: trust-bundle
+              mountPath: /run/trust/bundle
+      containers:
+        - name: trove-server-container
+          env:
+            - name: FHIR_VALIDATOR_IDENTITY
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['troveplatform.org/fhir-validator-identity']
+          volumeMounts:
+            - name: trust-bundle
+              mountPath: /run/secrets/trust
+              readOnly: true
+            - name: authoring-socket
+              mountPath: /run/trove-authoring
+              readOnly: true
+        - name: document-extractor
+          image: ghcr.io/schmiedmayerlab/trove-authoring-worker
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          volumeMounts:
+            - name: authoring-socket
+              mountPath: /run/trove-authoring
+            - name: extractor-tmp
+              mountPath: /tmp
+          # No probe: a hung extractor leaves a retryable extraction lease and
+          # the server stays in service. An extractor that exits repeatedly
+          # makes the pod not ready and removes the server from its Service.
+      volumes:
+        - name: internal-ca
+          secret:
+            secretName: trove-internal-ca
+            items:
+              - key: ca.crt
+                path: ca.crt
+        - name: trust-bundle
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: authoring-socket
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: extractor-tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi

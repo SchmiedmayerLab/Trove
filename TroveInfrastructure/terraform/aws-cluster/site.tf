@@ -16,6 +16,7 @@ locals {
       api              = concat([local.infrastructure.kubernetes_service_ip], local.infrastructure.kubernetes_api_private_ips)
       load_balancer    = local.infrastructure.load_balancer_addresses
       storage_endpoint = local.infrastructure.storage_endpoint_ips
+      secrets_manager  = local.infrastructure.secrets_manager_endpoint_ips
     } : name => jsonencode([for address in addresses : { ipBlock = { cidr = "${address}/32" } }])
   }
 
@@ -31,12 +32,18 @@ locals {
     cert_manager_role_arn             = local.infrastructure.cert_manager_role_arn
     load_balancer_controller_role_arn = local.infrastructure.load_balancer_controller_role_arn
     artifact_bucket                   = local.infrastructure.artifact_bucket
+    backup_bucket                     = local.infrastructure.backup_bucket
+    trove_db_backup_role_arn          = local.infrastructure.trove_db_backup_role_arn
+    keycloak_db_backup_role_arn       = local.infrastructure.keycloak_db_backup_role_arn
+    artifact_backup_role_arn          = local.infrastructure.artifact_backup_role_arn
     load_balancer_subnets             = join(",", local.infrastructure.load_balancer_subnet_ids)
     load_balancer_allocations         = join(",", local.infrastructure.load_balancer_allocation_ids)
     default_tags                      = jsonencode(local.infrastructure.tags)
     api_peers                         = local.peers.api
     load_balancer_peers               = local.peers.load_balancer
     storage_endpoint_peers            = local.peers.storage_endpoint
+    secrets_manager_peers             = local.peers.secrets_manager
+    keyring_secret                    = local.infrastructure.source_identity_keyring_secret
   }
 
   # Known at plan time, so a plan shows the changed patches. A value with
@@ -63,6 +70,7 @@ resource "terraform_data" "site_values" {
       condition = (
         length(local.infrastructure.kubernetes_api_private_ips) > 0 &&
         length(local.infrastructure.storage_endpoint_ips) > 0 &&
+        length(local.infrastructure.secrets_manager_endpoint_ips) > 0 &&
         length(local.infrastructure.load_balancer_addresses) == length(local.infrastructure.load_balancer_subnet_ids)
       )
       error_message = "The ../aws outputs lack the API or endpoint addresses; run tofu apply -refresh-only there first."

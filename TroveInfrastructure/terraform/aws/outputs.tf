@@ -62,7 +62,17 @@ output "kubernetes_api_private_ips" {
 
 output "storage_endpoint_ips" {
   description = "Private addresses of the S3 and STS interface endpoints."
-  value       = sort([for interface in data.aws_network_interface.storage_endpoint : interface.private_ip])
+  value       = sort([for key, interface in data.aws_network_interface.storage_endpoint : interface.private_ip if !startswith(key, "secretsmanager-")])
+}
+
+output "secrets_manager_endpoint_ips" {
+  description = "Private addresses of the Secrets Manager interface endpoint."
+  value       = sort([for key, interface in data.aws_network_interface.storage_endpoint : interface.private_ip if startswith(key, "secretsmanager-")])
+}
+
+output "source_identity_keyring_secret" {
+  description = "Name of the secret with the source identity keyring, whose version the artifact copy records."
+  value       = aws_secretsmanager_secret.deployment["source-identity-keyring"].name
 }
 
 output "load_balancer_subnet_ids" {
@@ -118,4 +128,24 @@ output "port_forward_command" {
     "--document-name AWS-StartPortForwardingSessionToRemoteHost",
     "--parameters host=${trimprefix(aws_eks_cluster.this.endpoint, "https://")},portNumber=443,localPortNumber=8443",
   ]) : null
+}
+
+output "backup_bucket" {
+  description = "Name of the backup bucket for the database archives and the artifact copies."
+  value       = aws_s3_bucket.backups.id
+}
+
+output "trove_db_backup_role_arn" {
+  description = "Role of the trove-db cluster's service account for its backups."
+  value       = aws_iam_role.workload["trove-db-backup"].arn
+}
+
+output "keycloak_db_backup_role_arn" {
+  description = "Role of the keycloak-db cluster's service account for its backups."
+  value       = aws_iam_role.workload["keycloak-db-backup"].arn
+}
+
+output "artifact_backup_role_arn" {
+  description = "Role of the trove-artifact-backup service account that copies the artifacts."
+  value       = aws_iam_role.workload["artifact-backup"].arn
 }

@@ -18,8 +18,10 @@ data "aws_availability_zones" "available" {
 locals {
   vpc_cidr = "10.20.0.0/16"
   zones    = slice(sort(data.aws_availability_zones.available.names), 0, 2)
-  # Interface endpoints whose private addresses the serving network policy allows.
-  storage_endpoints = ["s3", "sts"]
+  # Interface endpoints whose private addresses the network policies allow:
+  # S3 and STS for the server and the backups, Secrets Manager for the
+  # artifact copy, which records the keyring version.
+  storage_endpoints = ["s3", "sts", "secretsmanager"]
 }
 
 resource "aws_vpc" "this" {
@@ -144,6 +146,7 @@ resource "aws_vpc_endpoint" "interface" {
   subnet_ids          = aws_subnet.private[*].id
   security_group_ids  = [aws_security_group.endpoints.id]
   private_dns_enabled = true
+  policy              = each.key == "s3" ? data.aws_iam_policy_document.s3_endpoint.json : null
 
   # S3 private DNS applies to all in-VPC traffic only with this setting cleared.
   dynamic "dns_options" {
@@ -156,8 +159,39 @@ resource "aws_vpc_endpoint" "interface" {
   tags = { Name = "${local.name}-${each.key}" }
 }
 
-# One endpoint interface per subnet; their addresses go into the serving
-# network policy.
+# With private DNS, requests in the VPC to the regional S3 names of this
+# region use this endpoint, the nodes' included. Its policy admits only the
+# deployment's buckets and the bucket from which nodes download the layers of
+# images in Amazon ECR, such as those of the EKS add-ons; a request to another
+# bucket fails with 403 AccessDenied. Other names leave through the NAT
+# gateway, so the limit holds for pods whose NetworkPolicies admit only the
+# endpoint addresses.
+data "aws_iam_policy_document" "s3_endpoint" {
+  statement {
+    sid       = "DeploymentBuckets"
+    actions   = ["s3:*"]
+    resources = flatten([for bucket in [aws_s3_bucket.artifacts, aws_s3_bucket.backups] : [bucket.arn, "${bucket.arn}/*"]])
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+  }
+
+  statement {
+    sid       = "ImageLayers"
+    actions   = ["s3:GetObject"]
+    resources = ["arn:aws:s3:::prod-${var.region}-starport-layer-bucket/*"]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+  }
+}
+
+# One endpoint interface per subnet; their addresses go into the network
+# policies.
 data "aws_network_interface" "storage_endpoint" {
   for_each = {
     for pair in setproduct(local.storage_endpoints, range(length(local.zones))) :

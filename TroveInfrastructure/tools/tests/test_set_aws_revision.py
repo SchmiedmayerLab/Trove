@@ -22,6 +22,7 @@ SCRIPT = ROOT / "tools/set_aws_revision.py"
 REVISION = "0123456789abcdef0123456789abcdef01234567"
 DIGESTS = {name: f"sha256:{digit * 64}" for name, digit in
            (("server", "1"), ("web", "2"), ("fhir-validator", "3"), ("document-extractor", "4"))}
+IDENTITY = "sha256:" + "7" * 64
 
 # Keeps the root Application in a JSON file. Standing in for the controller, a
 # spec patch starts an operation with the patched source when "start_on_spec" is
@@ -80,9 +81,10 @@ FAKE_KUBECTL = textwrap.dedent("""\
 ZERO = "sha256:" + "0" * 64
 
 
-def source(revision, digest=ZERO):
+def source(revision, digest=ZERO, identity=ZERO):
     annotations = {"troveplatform.org/revision": revision}
     annotations.update({f"troveplatform.org/{name}-digest": digest for name in DIGESTS})
+    annotations["troveplatform.org/fhir-validator-identity"] = identity
     return {"repoURL": "https://github.com/SchmiedmayerLab/Trove.git", "path": "TroveInfrastructure/argocd-apps/aws",
             "targetRevision": revision, "kustomize": {"patches": [{"patch": "site"}], "commonAnnotations": annotations}}
 
@@ -102,7 +104,8 @@ def root_calls(calls):
 
 
 def arguments(**overrides):
-    values = {"revision": REVISION, **{f"{name}-digest": value for name, value in DIGESTS.items()}, **overrides}
+    values = {"revision": REVISION, **{f"{name}-digest": value for name, value in DIGESTS.items()},
+              "fhir-validator-identity": IDENTITY, **overrides}
     return [item for name, value in values.items() for item in (f"--{name}", value)]
 
 
@@ -122,7 +125,7 @@ class SetRevisionTests(unittest.TestCase):
                                     env=environment, timeout=30)
             return result, [json.loads(line) for line in log.read_text().splitlines()]
 
-    def test_patches_only_the_revision_and_the_five_annotations_of_the_root(self):
+    def test_patches_only_the_revision_and_the_six_annotations_of_the_root(self):
         result, calls = self.run_script(*arguments())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"1111111111111111111111111111111111111111 -> {REVISION}", result.stdout)
@@ -136,7 +139,8 @@ class SetRevisionTests(unittest.TestCase):
         annotations = body["spec"]["source"]["kustomize"].pop("commonAnnotations")
         self.assertEqual(body, {"spec": {"source": {"targetRevision": REVISION, "kustomize": {}}}})
         self.assertEqual(annotations, {"troveplatform.org/revision": REVISION,
-                                       **{f"troveplatform.org/{name}-digest": value for name, value in DIGESTS.items()}})
+                                       **{f"troveplatform.org/{name}-digest": value for name, value in DIGESTS.items()},
+                                       "troveplatform.org/fhir-validator-identity": IDENTITY})
 
         # The overlay reads exactly these annotations.
         overlay = yaml.safe_load((ROOT / "argocd-apps/aws/kustomization.yaml").read_text())
@@ -173,7 +177,7 @@ class SetRevisionTests(unittest.TestCase):
         self.assertIn("Terminated the running operation", result.stdout)
 
         # A running sync of exactly the patched source is left alone.
-        wanted = source(REVISION, DIGESTS["server"])
+        wanted = source(REVISION, DIGESTS["server"], IDENTITY)
         wanted["kustomize"]["commonAnnotations"].update(
             {f"troveplatform.org/{name}-digest": value for name, value in DIGESTS.items()})
         result, calls = self.run_script(*arguments(), "--wait-seconds", "0", state={
@@ -182,7 +186,7 @@ class SetRevisionTests(unittest.TestCase):
         self.assertEqual([call[0] for call in root_calls(calls)], ["get", "patch", "get", "get"])
 
     def wanted(self):
-        source_ = source(REVISION)
+        source_ = source(REVISION, identity=IDENTITY)
         source_["kustomize"]["commonAnnotations"].update(
             {f"troveplatform.org/{name}-digest": value for name, value in DIGESTS.items()})
         return source_
@@ -311,8 +315,11 @@ class SetRevisionTests(unittest.TestCase):
                                                     ("fhir-validator", "validator", "fhir-validator"),
                                                     ("document-extractor", "authoring", "authoring-worker"))}
         evidence = {"schemaVersion": 1, "sourceRevision": REVISION, "run": "1", "attempt": "1",
-                    "tag": f"sha-{REVISION}-1-1", "validatorIdentity": "sha256:" + "7" * 64, "images": images}
+                    "tag": f"sha-{REVISION}-1-1", "validatorIdentity": IDENTITY, "images": images}
         for path, value in changes.items():
+            if path == "validatorIdentity":
+                evidence[path] = value
+                continue
             component, field = path.split(".")
             evidence["images"][component][field] = value
         path = Path(directory) / "candidate.json"
@@ -325,7 +332,8 @@ class SetRevisionTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             explicit, explicit_calls = self.run_script(*arguments())
             self.assertEqual(calls, explicit_calls)
-            for change in ({"validator.repository": "ghcr.io/example/validator"}, {"web.digest": "sha256:abc"}):
+            for change in ({"validator.repository": "ghcr.io/example/validator"}, {"web.digest": "sha256:abc"},
+                           {"validatorIdentity": ZERO}, {"validatorIdentity": None}):
                 with self.subTest(change=change):
                     result, calls = self.run_script("--candidate", self.candidate(directory, **change))
                     self.assertNotEqual(result.returncode, 0)
@@ -356,12 +364,19 @@ class SetRevisionTests(unittest.TestCase):
             ("web-digest", "sha1:" + "a" * 64),
             ("fhir-validator-digest", "sha256:" + "0" * 64),
             ("document-extractor-digest", "sha256:" + "A" * 64),
+            ("fhir-validator-identity", ZERO),
+            ("fhir-validator-identity", "7" * 64),
         ):
             with self.subTest(name=name, value=value):
                 result, calls = self.run_script(*arguments(**{name: value}))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(calls, [])
         result, calls = self.run_script("--revision", REVISION)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])
+        without_identity = arguments()[:-2]
+        self.assertEqual(arguments()[-2], "--fhir-validator-identity")
+        result, calls = self.run_script(*without_identity)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(calls, [])
 

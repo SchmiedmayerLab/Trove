@@ -264,11 +264,11 @@ validator assets, participant data or application credentials.
 
 The verifier owns a randomly named two-node cluster and explicit kubeconfig;
 it never uses the current kubectl context. It checks listener reachability before
-applying the rendered production policies, then requires two passing matrices of
+applying the rendered AWS policies, which extend the production policies, then requires two passing matrices of
 allowed and denied connections through both pod and Service addresses, including
 the dashboard's port-80-to-8080 translation. Cases include database separation,
-dashboard isolation, rejected plaintext identity routing and matching labels from
-another namespace. Fresh connections prevent existing sessions from hiding policy
+dashboard isolation, rejected plaintext identity routing, validator isolation and
+matching labels from another namespace. Fresh connections prevent existing sessions from hiding policy
 changes. The cluster is removed on success or failure and results remain locally.
 
 This verifies the local policy implementation and selected pod/Service paths, not
@@ -290,6 +290,8 @@ certificate authority or fall back to plaintext when trust is unavailable:
   Sharing this certificate avoids a second PKI, but gives ingress, Keycloak, API and dashboard access to its private key; restrict Secret access accordingly.
   The database operator never receives the serving key.
   The dashboard's ClusterIP Service still uses port 80; its connection to the container is HTTPS on port 8080, not plaintext HTTP.
+- On AWS, a private CA in the `trove` namespace signs the FHIR validator's certificate, and an init container joins its certificate with `trove-db-ca`'s `ca.crt` into the server's trust file at pod start.
+  The file changes only when the pod is recreated; see [AWS.md](AWS.md#fhir-validator-and-document-extractor).
 - The server and realm importer use the site's HTTPS `/auth` URL with certificate verification enabled.
   Their identity egress is restricted to the configured load-balancer addresses on port 443.
   Update those addresses together with the Traefik service configuration.

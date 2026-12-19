@@ -34,12 +34,18 @@ override_data {
       cert_manager_role_arn             = "arn:aws:iam::111122223333:role/trove-test-cert-manager"
       load_balancer_controller_role_arn = "arn:aws:iam::111122223333:role/trove-test-load-balancer-controller"
       artifact_bucket                   = "trove-test-artifacts-20260101"
+      backup_bucket                     = "trove-test-backups-20260101"
+      trove_db_backup_role_arn          = "arn:aws:iam::111122223333:role/trove-test-trove-db-backup"
+      keycloak_db_backup_role_arn       = "arn:aws:iam::111122223333:role/trove-test-keycloak-db-backup"
+      artifact_backup_role_arn          = "arn:aws:iam::111122223333:role/trove-test-artifact-backup"
       load_balancer_subnet_ids          = ["subnet-0aaaaaaaaaaaaaaaa", "subnet-0bbbbbbbbbbbbbbbb"]
       load_balancer_allocation_ids      = ["eipalloc-0aaaaaaaaaaaaaaaa", "eipalloc-0bbbbbbbbbbbbbbbb"]
       load_balancer_addresses           = ["16.0.0.10", "16.0.0.11"]
       kubernetes_service_ip             = "172.20.0.1"
       kubernetes_api_private_ips        = ["10.20.32.10", "10.20.64.10"]
       storage_endpoint_ips              = ["10.20.32.20", "10.20.32.21", "10.20.64.20", "10.20.64.21"]
+      secrets_manager_endpoint_ips      = ["10.20.32.30", "10.20.64.30"]
+      source_identity_keyring_secret    = "source-identity-keyring"
       tags                              = { Project = "Trove", Environment = "test" }
     }
   }
@@ -97,6 +103,9 @@ run "creates_the_root_with_the_site_values" {
         "{\"ipBlock\":{\"cidr\":\"172.20.0.1/32\"}},{\"ipBlock\":{\"cidr\":\"10.20.32.10/32\"}}",
         "{\"ipBlock\":{\"cidr\":\"16.0.0.11/32\"}}", "{\"ipBlock\":{\"cidr\":\"10.20.64.21/32\"}}",
         "{\"Environment\":\"test\",\"Project\":\"Trove\"}",
+        "s3://trove-test-backups-20260101/databases", "role/trove-test-trove-db-backup",
+        "role/trove-test-keycloak-db-backup", "role/trove-test-artifact-backup",
+        "{\"ipBlock\":{\"cidr\":\"10.20.64.30/32\"}}", "value: \"source-identity-keyring\"",
       ] : strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), value)
     ])
     error_message = "The root patches carry every site value."
