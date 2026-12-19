@@ -44,7 +44,7 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-crypto.git", from: "5.0.0"),
         .package(url: "https://github.com/apple/swift-certificates.git", from: "1.19.4"),
         .package(url: "https://github.com/weichsel/ZIPFoundation.git", from: "0.9.0"),
-        .package(url: "https://github.com/SchmiedmayerLab/Grove.git", revision: "b828e06601503cde68734dc10de50bf3d19ffb25"),
+        .package(url: "https://github.com/SchmiedmayerLab/Grove.git", revision: "d6c7346bcadfbf1b19158164b22cec5fc44119bc"),
         .package(url: "https://github.com/soto-project/soto.git", from: "7.0.0"),
         .package(url: "https://github.com/apple/FHIRModels.git", .upToNextMinor(from: "0.9.4"))
     ] + swiftLintPackage() + (testParticipantArchive ? [.package(path: "../TroveParticipant")] : []),

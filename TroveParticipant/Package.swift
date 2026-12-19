@@ -20,7 +20,7 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../TroveAPI"),
-        .package(url: "https://github.com/SchmiedmayerLab/Grove.git", revision: "b828e06601503cde68734dc10de50bf3d19ffb25"),
+        .package(url: "https://github.com/SchmiedmayerLab/Grove.git", revision: "d6c7346bcadfbf1b19158164b22cec5fc44119bc"),
         .package(url: "https://github.com/apple/FHIRModels.git", .upToNextMinor(from: "0.9.4")),
         .package(url: "https://github.com/apple/swift-crypto.git", exact: "5.1.2"),
         .package(url: "https://github.com/weichsel/ZIPFoundation.git", exact: "0.9.20")
