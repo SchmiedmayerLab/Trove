@@ -18,8 +18,10 @@ interface DevelopmentPreviewNoticeProps {
 }
 
 /**
- * Marks a development preview at the bottom of every page. It stays in view while the page scrolls
- * and takes its own space at the end, so it never hides the last content of a page.
+ * Marks a development preview at the bottom of every page. It is fixed to the bottom edge of the
+ * viewport, so Safari's bounce at the end of a page does not lift it off that edge, and its bottom
+ * padding includes the bottom safe-area inset that the browser reports. The app surface reserves
+ * its height, so it never hides the last content of a page. In print it follows the page.
  */
 export const DevelopmentPreviewNotice = ({
   enabled,
@@ -37,7 +39,8 @@ export const DevelopmentPreviewNotice = ({
         `${element.getBoundingClientRect().height}px`,
       );
     });
-    observer.observe(element);
+    // The border box includes the safe-area padding, which changes without the text wrapping.
+    observer.observe(element, { box: "border-box" });
     return () => {
       observer.disconnect();
       root.removeProperty(developmentPreviewHeight);
@@ -50,7 +53,7 @@ export const DevelopmentPreviewNotice = ({
       ref={noticeRef}
       aria-label="Development preview"
       data-testid="development-preview"
-      className="bg-inverted text-inverted-foreground sticky bottom-0 z-20 row-start-2 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 px-4 py-1.5 text-center text-sm"
+      className="bg-inverted text-inverted-foreground fixed inset-x-0 bottom-0 z-20 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 px-4 pt-1.5 pb-[calc(--spacing(1.5)+env(safe-area-inset-bottom))] text-center text-sm print:static print:row-start-2"
     >
       <FlaskConical aria-hidden="true" className="size-4 shrink-0" />
       <p>
