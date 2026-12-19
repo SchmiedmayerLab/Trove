@@ -140,6 +140,42 @@ extension DatabaseRuntimePrivilegesTests {
     }
 
     @Test
+    func runtimeManagesMembersAndStudyGrants() async throws {
+        try await Self.withRuntime { fixture in
+            let app = fixture.runtimeApp
+            try await configureServices(
+                for: app,
+                storageProvider: InMemoryObjectStorageProvider(),
+                validator: FHIRValidationClient(application: app),
+                sourceKeyring: TestApp.sourceKeyring(),
+                grantorAuthority: TeamFixtures.liveAccounts,
+                platformAdministration: TeamFixtures.platform
+            )
+            try await TeamFixtures.assign(["/Lab/admin"], to: "administrator")
+            try await TeamFixtures.assign(["/Lab/researcher", "/Lab/data-reader"], to: "member")
+            try await TeamFixtures.assign(["/Lab/researcher"], to: "investigator")
+            let operatorDatabase = fixture.operatorDatabase
+            let team = try await GroupFixtures.createGroup(on: operatorDatabase, name: "Lab").requireId()
+            let study = try await StudyFixtures.createStudy(on: operatorDatabase, groupId: team).requireId()
+            let member = try await TeamFixtures.membership(of: "member", in: team, on: operatorDatabase)
+            let investigator = try await TeamFixtures.membership(of: "investigator", in: team, on: operatorDatabase)
+            try await TeamFixtures.invite("member", identity: "member@example.com", to: team, on: operatorDatabase)
+            let groups = app.grove[GroupService.self]
+            try await AuthContext.$current.withValue(TeamFixtures.context("administrator")) {
+                _ = try await groups.listMembers(groupID: team, after: nil, limit: 50)
+                _ = try await groups.setMemberRole(groupID: team, membershipID: investigator, role: .admin)
+                let named = try await groups.grantStudyAccess(studyID: study, membershipID: investigator, kind: .principalInvestigator)
+                _ = try await groups.revokeStudyAccess(studyID: study, grantID: named.grant.id)
+                _ = try await groups.removeMember(groupID: team, membershipID: member)
+            }
+            #expect(try await StudyAccessRepository.active(study: study, on: operatorDatabase).isEmpty)
+            let actions = try await TeamFixtures.auditRows(on: operatorDatabase).map(\.action)
+            #expect(actions == ["team.member.role.changed", "team.invitation.revoked", "team.member.removed"])
+            #expect(try await TeamFixtures.studyAuditRows(on: operatorDatabase).count == 3)
+        }
+    }
+
+    @Test
     func runtimeDeletesADraftStudyWithItsGrants() async throws {
         try await Self.withRuntime { fixture in
             let sql = try #require(fixture.database as? any SQLDatabase)

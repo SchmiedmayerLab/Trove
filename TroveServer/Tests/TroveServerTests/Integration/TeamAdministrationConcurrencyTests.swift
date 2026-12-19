@@ -48,14 +48,26 @@ struct TeamAdministrationConcurrencyTests {
         return false
     }
 
-    private static func status(_ create: @Sendable () async throws -> Group) async -> Int {
+    private static func status<Value>(_ operation: @Sendable () async throws -> Value) async -> Int {
         do {
-            _ = try await create()
+            _ = try await operation()
             return 201
         } catch let error as ServerError {
             return error.status.code
         } catch {
             return 500
+        }
+    }
+
+    /// Runs the operations at the same time as `context` and returns the status of each: 201 for success.
+    private static func concurrently(as context: AuthContext, _ operations: [@Sendable () async throws -> Void]) async -> [Int] {
+        await withTaskGroup(of: Int.self) { tasks in
+            for operation in operations {
+                tasks.addTask {
+                    await Self.status { try await AuthContext.$current.withValue(context) { try await operation() } }
+                }
+            }
+            return await tasks.reduce(into: []) { $0.append($1) }.sorted()
         }
     }
 
@@ -115,6 +127,99 @@ struct TeamAdministrationConcurrencyTests {
                 try await app.grove[AuthorizationService.self].prepareTeamAdministration(groupID: team, platformOnly: true)
             }
             #expect(try await Self.authorize(platform, app: app).isPlatformAdministrator)
+        }
+    }
+
+    @Test
+    func concurrentRemovalsOfTheLastTwoAdministratorsLeaveOne() async throws {
+        try await TeamFixtures.withApp(repeatableReadDefault: true) { app in
+            try await TeamFixtures.assign(["/Lab/admin"], to: "first")
+            try await TeamFixtures.assign(["/Lab/admin"], to: "second")
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            let groups = app.grove[GroupService.self]
+            var removals: [@Sendable () async throws -> Void] = []
+            for subject in ["first", "second"] {
+                let membership = try await TeamFixtures.membership(of: subject, in: team, on: app.db)
+                removals.append { _ = try await groups.removeMember(groupID: team, membershipID: membership) }
+            }
+            #expect(await Self.concurrently(as: Self.platform, removals) == [201, 409])
+            let remaining = try await TeamMembershipRepository.activePage(group: team, after: nil, limit: 10, on: app.db)
+            #expect(remaining.map(\.role) == [.admin])
+            #expect(try await TeamFixtures.auditRows(on: app.db).map(\.action) == ["team.member.removed"])
+        }
+    }
+
+    @Test
+    func concurrentNamingOfPrincipalInvestigatorsLeavesOne() async throws {
+        try await TeamFixtures.withApp(repeatableReadDefault: true) { app in
+            try await TeamFixtures.assign(["/Lab/admin"], to: "administrator")
+            try await TeamFixtures.assign(["/Lab/researcher"], to: "first")
+            try await TeamFixtures.assign(["/Lab/researcher"], to: "second")
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: team).requireId()
+            let groups = app.grove[GroupService.self]
+            var namings: [@Sendable () async throws -> Void] = []
+            for subject in ["first", "second"] {
+                let membership = try await TeamFixtures.membership(of: subject, in: team, on: app.db)
+                namings.append { _ = try await groups.grantStudyAccess(studyID: study, membershipID: membership, kind: .principalInvestigator) }
+            }
+            #expect(await Self.concurrently(as: TeamFixtures.context("administrator"), namings) == [201, 201])
+            let active = try await StudyAccessRepository.active(study: study, on: app.db)
+            #expect(active.map(\.kind) == [.principalInvestigator])
+            let events = try await TeamFixtures.studyAuditRows(on: app.db).map(\.action).sorted()
+            #expect(events == ["study.access.granted", "study.access.granted", "study.access.revoked"])
+        }
+    }
+
+    @Test
+    func aGrantRacingTheRemovalOfItsMembershipLeavesNoActiveGrant() async throws {
+        try await TeamFixtures.withApp(repeatableReadDefault: true) { app in
+            try await TeamFixtures.assign(["/Lab/admin"], to: "administrator")
+            try await TeamFixtures.assign(["/Lab/researcher"], to: "member")
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: team).requireId()
+            let membership = try await TeamFixtures.membership(of: "member", in: team, on: app.db)
+            let groups = app.grove[GroupService.self]
+            let statuses = await Self.concurrently(as: TeamFixtures.context("administrator"), [
+                { _ = try await groups.grantStudyAccess(studyID: study, membershipID: membership, kind: .dataReader) },
+                { _ = try await groups.removeMember(groupID: team, membershipID: membership) }
+            ])
+            // The removal always succeeds; the grant succeeds when it comes first and is refused with 409 otherwise.
+            #expect(statuses == [201, 201] || statuses == [201, 409])
+            #expect(try await StudyAccessRepository.active(study: study, on: app.db).isEmpty)
+        }
+    }
+
+    /// Draft validation locks the study row and then inserts a row that references the team, which takes KEY SHARE on
+    /// the team row. A grant that holds the team row and waits for the study row must not block it.
+    @Test
+    func aGrantWaitingForTheStudyDoesNotBlockAStudyWriterThatReferencesTheTeam() async throws {
+        try await TeamFixtures.withApp(repeatableReadDefault: true) { app in
+            try await TeamFixtures.assign(["/Lab/admin"], to: "administrator")
+            try await TeamFixtures.assign(["/Lab/researcher"], to: "member")
+            let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: team).requireId()
+            let membership = try await TeamFixtures.membership(of: "member", in: team, on: app.db)
+            let groups = app.grove[GroupService.self]
+            let (waiting, blocked) = try await app.db.transaction { held -> (Task<Int, Never>, Bool) in
+                guard let sql = held as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+                try await sql.raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").run()
+                try await sql.raw("SELECT id FROM studies WHERE id = \(bind: study) FOR UPDATE").run()
+                let waiting = Task {
+                    await Self.status {
+                        try await AuthContext.$current.withValue(TeamFixtures.context("administrator")) {
+                            try await groups.grantStudyAccess(studyID: study, membershipID: membership, kind: .dataReader)
+                        }
+                    }
+                }
+                let blocked = try await Self.blocksAnotherTransaction(on: sql)
+                // The lock that a foreign-key check from this transaction takes on the team row.
+                try await sql.raw("SET LOCAL lock_timeout = '2s'").run()
+                try await sql.raw("SELECT id FROM groups WHERE id = \(bind: team) FOR KEY SHARE").run()
+                return (waiting, blocked)
+            }
+            #expect(blocked, "The grant waits for the study row")
+            #expect(await waiting.value == 201)
         }
     }
 }

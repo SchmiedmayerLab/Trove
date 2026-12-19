@@ -66,8 +66,11 @@ struct TeamMembershipSeed: Sendable {
                 outcome.teamCreated = true
                 try await record(.teamCreated, scope: .group(groupID: group), target: group, on: transaction)
             }
-            // Like every writer, lock the team row before reading or changing its memberships.
+            // Like every writer, lock the team row, then the study row, before reading or changing memberships and grants.
             guard try await TeamRows.lock(group, on: transaction) != nil else { throw ServerError.unexpectedError }
+            if let study {
+                try await TeamRows.lockStudy(study, on: transaction)
+            }
             let membership: UUID?
             (membership, outcome.membership) = try await grantMembership(group: group, member: member, role: role, now: now, sql: sql)
             guard let membership else {

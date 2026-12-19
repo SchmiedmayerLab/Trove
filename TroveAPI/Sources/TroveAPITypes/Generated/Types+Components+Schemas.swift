@@ -6854,6 +6854,246 @@ extension Components {
                 case nextAfterGroupId
             }
         }
+        /// A person as recorded at their last sign-in. Fields that were not recorded are omitted.
+        ///
+        /// - Remark: Generated from `#/components/schemas/Person`.
+        public struct Person: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/Person/displayName`.
+            public var displayName: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/Person/identity`.
+            public var identity: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/Person/email`.
+            public var email: Swift.String?
+            /// Creates a new `Person`.
+            ///
+            /// - Parameters:
+            ///   - displayName:
+            ///   - identity:
+            ///   - email:
+            public init(
+                displayName: Swift.String? = nil,
+                identity: Swift.String? = nil,
+                email: Swift.String? = nil
+            ) {
+                self.displayName = displayName
+                self.identity = identity
+                self.email = email
+            }
+            public enum CodingKeys: String, CodingKey {
+                case displayName
+                case identity
+                case email
+            }
+        }
+        /// A team membership.
+        ///
+        /// - Remark: Generated from `#/components/schemas/TeamMember`.
+        public struct TeamMember: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamMember/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/TeamMember/groupId`.
+            public var groupId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/TeamMember/role`.
+            public var role: Components.Schemas.TeamRole
+            /// - Remark: Generated from `#/components/schemas/TeamMember/person`.
+            public var person: Components.Schemas.Person
+            /// - Remark: Generated from `#/components/schemas/TeamMember/addedAt`.
+            public var addedAt: Foundation.Date
+            /// The invitation whose acceptance added the membership.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TeamMember/invitationId`.
+            public var invitationId: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/TeamMember/removedAt`.
+            public var removedAt: Foundation.Date?
+            /// Creates a new `TeamMember`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - groupId:
+            ///   - role:
+            ///   - person:
+            ///   - addedAt:
+            ///   - invitationId: The invitation whose acceptance added the membership.
+            ///   - removedAt:
+            public init(
+                id: Swift.String,
+                groupId: Swift.String,
+                role: Components.Schemas.TeamRole,
+                person: Components.Schemas.Person,
+                addedAt: Foundation.Date,
+                invitationId: Swift.String? = nil,
+                removedAt: Foundation.Date? = nil
+            ) {
+                self.id = id
+                self.groupId = groupId
+                self.role = role
+                self.person = person
+                self.addedAt = addedAt
+                self.invitationId = invitationId
+                self.removedAt = removedAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case groupId
+                case role
+                case person
+                case addedAt
+                case invitationId
+                case removedAt
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamMemberPage`.
+        public struct TeamMemberPage: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamMemberPage/members`.
+            public var members: [Components.Schemas.TeamMember]
+            /// Exclusive cursor for the next page. Omitted on the last page.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TeamMemberPage/nextAfter`.
+            public var nextAfter: Swift.String?
+            /// Creates a new `TeamMemberPage`.
+            ///
+            /// - Parameters:
+            ///   - members:
+            ///   - nextAfter: Exclusive cursor for the next page. Omitted on the last page.
+            public init(
+                members: [Components.Schemas.TeamMember],
+                nextAfter: Swift.String? = nil
+            ) {
+                self.members = members
+                self.nextAfter = nextAfter
+            }
+            public enum CodingKeys: String, CodingKey {
+                case members
+                case nextAfter
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamMemberRoleInput`.
+        public struct TeamMemberRoleInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamMemberRoleInput/role`.
+            public var role: Components.Schemas.TeamRole
+            /// Creates a new `TeamMemberRoleInput`.
+            ///
+            /// - Parameters:
+            ///   - role:
+            public init(role: Components.Schemas.TeamRole) {
+                self.role = role
+            }
+            public enum CodingKeys: String, CodingKey {
+                case role
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.role = try container.decode(
+                    Components.Schemas.TeamRole.self,
+                    forKey: .role
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "role"
+                ])
+            }
+        }
+        /// Access to one study held by one membership of the study's team.
+        ///
+        /// - Remark: Generated from `#/components/schemas/StudyAccessGrant`.
+        public struct StudyAccessGrant: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrant/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrant/studyId`.
+            public var studyId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrant/membershipId`.
+            public var membershipId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrant/kind`.
+            public var kind: Components.Schemas.StudyGrant
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrant/grantedAt`.
+            public var grantedAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrant/revokedAt`.
+            public var revokedAt: Foundation.Date?
+            /// Creates a new `StudyAccessGrant`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - studyId:
+            ///   - membershipId:
+            ///   - kind:
+            ///   - grantedAt:
+            ///   - revokedAt:
+            public init(
+                id: Swift.String,
+                studyId: Swift.String,
+                membershipId: Swift.String,
+                kind: Components.Schemas.StudyGrant,
+                grantedAt: Foundation.Date,
+                revokedAt: Foundation.Date? = nil
+            ) {
+                self.id = id
+                self.studyId = studyId
+                self.membershipId = membershipId
+                self.kind = kind
+                self.grantedAt = grantedAt
+                self.revokedAt = revokedAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case studyId
+                case membershipId
+                case kind
+                case grantedAt
+                case revokedAt
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StudyAccessGrantInput`.
+        public struct StudyAccessGrantInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrantInput/membershipId`.
+            public var membershipId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrantInput/kind`.
+            public var kind: Components.Schemas.StudyGrant
+            /// Creates a new `StudyAccessGrantInput`.
+            ///
+            /// - Parameters:
+            ///   - membershipId:
+            ///   - kind:
+            public init(
+                membershipId: Swift.String,
+                kind: Components.Schemas.StudyGrant
+            ) {
+                self.membershipId = membershipId
+                self.kind = kind
+            }
+            public enum CodingKeys: String, CodingKey {
+                case membershipId
+                case kind
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.membershipId = try container.decode(
+                    Swift.String.self,
+                    forKey: .membershipId
+                )
+                self.kind = try container.decode(
+                    Components.Schemas.StudyGrant.self,
+                    forKey: .kind
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "membershipId",
+                    "kind"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StudyAccessGrantList`.
+        public struct StudyAccessGrantList: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrantList/grants`.
+            public var grants: [Components.Schemas.StudyAccessGrant]
+            /// Creates a new `StudyAccessGrantList`.
+            ///
+            /// - Parameters:
+            ///   - grants:
+            public init(grants: [Components.Schemas.StudyAccessGrant]) {
+                self.grants = grants
+            }
+            public enum CodingKeys: String, CodingKey {
+                case grants
+            }
+        }
         /// Access to one study, granted to a member of the study's team and ended when that membership ends. `data-reader` reads the data collected in the study, and `audit-reader` reads the study's audit record. `principal-investigator` names the study's principal investigator; an export of the study needs both `data-reader` and `principal-investigator`.
         ///
         /// - Remark: Generated from `#/components/schemas/StudyGrant`.

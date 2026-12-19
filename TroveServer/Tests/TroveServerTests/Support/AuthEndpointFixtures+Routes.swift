@@ -41,6 +41,7 @@ extension AuthIntegrationTests {
             + PlatformInferenceCredentialHTTPTests.authRequests()
             + HostedAuthoringFlowTests.authRequests()
             + TeamAdministrationRouteTests.authRequests()
+            + TeamMemberRouteTests.authRequests()
         return Set(
             allEndpoints(.dummy)
                 .map {
