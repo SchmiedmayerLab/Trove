@@ -281,9 +281,12 @@ final class LDAPConnection {
 
     /// Sends an unbind without waiting and closes the session.
     func close() {
-        deadlineTask?.cancel()
         let unbind = ByteBuffer(bytes: LDAPMessage.unbindRequest(id: nextID))
-        let channel = channel
-        channel.writeAndFlush(unbind).whenComplete { _ in channel.close(promise: nil) }
+        let (channel, deadlineTask) = (channel, deadlineTask)
+        // The deadline stays until the channel closes, so a write that never completes still ends the session.
+        channel.writeAndFlush(unbind).whenComplete { _ in
+            channel.close(promise: nil)
+            deadlineTask?.cancel()
+        }
     }
 }

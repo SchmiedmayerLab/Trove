@@ -102,6 +102,8 @@ export const TeamInvitationIdentityField = ({
 
   const optionId = (index: number) => `${listId}-${index}`;
   const expanded = open && people.length > 0;
+  const searchNote =
+    open ? directorySearchNote(candidates.data?.directory) : undefined;
   // A highlight from an earlier list that is longer than the current one points at no option.
   const active =
     expanded && highlighted !== undefined && highlighted < people.length ?
@@ -194,9 +196,9 @@ export const TeamInvitationIdentityField = ({
       </ul>
       <p
         aria-live="polite"
-        className="text-text-secondary text-sm empty:hidden"
+        className={cn("text-text-secondary text-sm", !searchNote && "sr-only")}
       >
-        {open ? directorySearchNote(candidates.data?.directory) : undefined}
+        {searchNote ?? ""}
       </p>
       <DirectoryCheckStatus id={statusId} check={directoryCheck} />
     </div>
