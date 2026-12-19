@@ -619,10 +619,6 @@ SPDX-License-Identifier: MIT
     gap: calc(var(--spacing) * 6);
   }
 
-  .gap-10 {
-    gap: calc(var(--spacing) * 10);
-  }
-
   .gap-x-3 {
     column-gap: calc(var(--spacing) * 3);
   }
@@ -740,10 +736,6 @@ SPDX-License-Identifier: MIT
     padding: var(--container-padding);
   }
 
-  .p-4 {
-    padding: calc(var(--spacing) * 4);
-  }
-
   .px-2 {
     padding-inline: calc(var(--spacing) * 2);
   }
@@ -766,6 +758,10 @@ SPDX-License-Identifier: MIT
 
   .py-3 {
     padding-block: calc(var(--spacing) * 3);
+  }
+
+  .pt-8 {
+    padding-top: calc(var(--spacing) * 8);
   }
 
   .pb-4 {
@@ -997,6 +993,20 @@ SPDX-License-Identifier: MIT
 
   .aria-invalid\:border-destructive[aria-invalid="true"] {
     border-color: var(--color-fill-critical);
+  }
+
+  @media (min-width: 40rem) {
+    .sm\:justify-center {
+      justify-content: center;
+    }
+
+    .sm\:gap-10 {
+      gap: calc(var(--spacing) * 10);
+    }
+
+    .sm\:p-4 {
+      padding: calc(var(--spacing) * 4);
+    }
   }
 
   @media (pointer: coarse) {

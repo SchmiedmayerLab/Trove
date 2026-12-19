@@ -83,8 +83,9 @@ The layout of every sign-in page. It keeps the scripts and sections of Keycloak'
 
 <body class="${bodyClass}" data-page-id="login-${pageId}">
 <#-- The dashboard's app surface (src/routes/~__root.tsx in TroveWeb) with the layout of its sign-in page
-     (src/routes/~(auth)/~sign-in.tsx). -->
-<main class="bg-bg text-text flex-center relative min-h-svh flex-col gap-10 p-4">
+     (src/routes/~(auth)/~sign-in.tsx). On phones the page starts at the top with smaller gaps, so the fields
+     stay above the software keyboard, which covers the lower half of the screen. -->
+<main class="bg-bg text-text relative flex min-h-svh flex-col items-center justify-start gap-6 px-4 pt-8 pb-4 sm:justify-center sm:gap-10 sm:p-4">
     <#-- BrandIconGroup in FeaturedIconContainer. -->
     <div class="[--container-padding:--spacing(0.5)] [--container-radius:var(--radius-xl)] rounded-(--container-radius) p-(--container-padding) bg-surface size-12 border bg-clip-padding shadow" role="img" aria-label="${realm.displayName!realm.name}">
         <div class="size-full overflow-hidden rounded-[calc(var(--container-radius)-var(--container-padding))]">
