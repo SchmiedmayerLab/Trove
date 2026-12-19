@@ -25,6 +25,7 @@ import {
   highlightAfterKey,
   invitationIdentity,
   searchDelayMilliseconds,
+  suggestionLines,
 } from "@/lib/invitationIdentity";
 import {
   teamInvitationCandidatesQueryOptions,
@@ -167,32 +168,33 @@ export const TeamInvitationIdentityField = ({
         hidden={!expanded}
         className="bg-popover text-popover-foreground border-border-secondary absolute top-full z-50 mt-1 max-h-72 w-full overflow-y-auto rounded-md border p-1 shadow-md"
       >
-        {people.map((person, index) => (
-          <li
-            key={person.identity}
-            id={optionId(index)}
-            role="option"
-            aria-selected={index === active}
-            aria-label={candidateLabel(person)}
-            className={cn(
-              "flex cursor-default flex-col rounded-sm px-2 py-1.5 text-sm",
-              index === active && "bg-accent text-accent-foreground",
-            )}
-            // Keep the focus in the input so that the selection does not count as leaving the field.
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => select(person)}
-            onMouseEnter={() => setHighlighted(index)}
-          >
-            <span className="font-medium">
-              {person.displayName ?? person.identity}
-            </span>
-            <span className="text-text-secondary break-all">
-              {[person.displayName ? person.identity : undefined, person.email]
-                .filter(Boolean)
-                .join(", ")}
-            </span>
-          </li>
-        ))}
+        {people.map((person, index) => {
+          const lines = suggestionLines(person);
+          return (
+            <li
+              key={person.identity}
+              id={optionId(index)}
+              role="option"
+              aria-selected={index === active}
+              aria-label={candidateLabel(person)}
+              className={cn(
+                "flex cursor-default flex-col rounded-sm px-2 py-1.5 text-sm",
+                index === active && "bg-accent text-accent-foreground",
+              )}
+              // Keep the focus in the input so that the selection does not count as leaving the field.
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => select(person)}
+              onMouseEnter={() => setHighlighted(index)}
+            >
+              <span className="font-medium">{lines.primary}</span>
+              {lines.detail && (
+                <span className="text-text-secondary break-all">
+                  {lines.detail}
+                </span>
+              )}
+            </li>
+          );
+        })}
       </ul>
       <p
         aria-live="polite"
