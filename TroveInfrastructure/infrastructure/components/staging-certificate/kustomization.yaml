@@ -2,34 +2,38 @@
 # SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 # SPDX-License-Identifier: MIT
 
-# Issues the platform certificate from the Let's Encrypt staging endpoint, for
-# test rebuilds that should not use a production certificate. On AWS the site
-# value staging_certificate adds this component (AWS.md, Certificate Issuer).
-# It removes the restore and the save of ../../aws/certificate.yaml, so the
-# production certificate stored in Secrets Manager stays unchanged.
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 resources:
   - issuer.yaml
+  - certificate.yaml
 patches:
+  - patch: |
+      $patch: delete
+      apiVersion: cert-manager.io/v1
+      kind: ClusterIssuer
+      metadata:
+        name: letsencrypt-prod
   - target:
-      kind: Certificate
-      name: trove-main-tls-cert
+      kind: IngressRoute
+      name: (trove-ingress|auth-ingress)
     patch: |
       - op: replace
-        path: /spec/issuerRef/name
+        path: /metadata/annotations/cert-manager.io~1cluster-issuer
         value: letsencrypt-staging
+      - op: replace
+        path: /spec/tls/secretName
+        value: trove-rehearsal-tls-secret
   - patch: |
-      $patch: delete
-      apiVersion: external-secrets.io/v1
-      kind: ExternalSecret
+      apiVersion: apps/v1
+      kind: Deployment
       metadata:
-        name: trove-main-tls-restore
+        name: keycloak
         namespace: trove
-  - patch: |
-      $patch: delete
-      apiVersion: external-secrets.io/v1alpha1
-      kind: PushSecret
-      metadata:
-        name: trove-main-tls-save
-        namespace: trove
+      spec:
+        template:
+          spec:
+            volumes:
+              - name: https
+                secret:
+                  secretName: trove-rehearsal-tls-secret

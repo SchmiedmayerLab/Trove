@@ -29,13 +29,6 @@ locals {
   # are not managed here.
   inference_platform_namespace = "${local.name}-inference-platform"
 
-  # The issued platform certificate and key, which External Secrets saves and
-  # restores (infrastructure/aws/certificate.yaml). tools/write_aws_secrets.py
-  # creates the secret without a value and outside the OpenTofu state, so it
-  # remains after a destroy for the next deployment of this environment.
-  # Secrets Manager appends six random characters to the name in the ARN.
-  tls_certificate_secret = "arn:aws:secretsmanager:${var.region}:${local.account_id}:secret:tls-certificate-??????"
-
   # 0 deletes secrets at once, so the dev environment can be rebuilt the same day.
   secret_recovery_window_days = coalesce(var.secret_recovery_window_days, var.environment == "dev" ? 0 : 7)
 }
@@ -55,4 +48,27 @@ resource "aws_secretsmanager_secret" "deployment" {
 resource "aws_secretsmanager_secret" "inference_provider_key" {
   name                    = "inference-provider-key"
   recovery_window_in_days = local.secret_recovery_window_days
+}
+
+# Metadata only; the store and its values belong to the environment operator.
+data "aws_secretsmanager_secret" "certificate" {
+  count = var.environment == "tlsrehearsal" ? 0 : 1
+  arn   = var.certificate_secret_arn
+
+  lifecycle {
+    precondition {
+      condition     = can(regex("^arn:aws:secretsmanager:${var.region}:${local.account_id}:secret:tls-certificate-[A-Za-z0-9]{6}$", var.certificate_secret_arn))
+      error_message = "The certificate store must belong to the deployment account and region."
+    }
+
+    postcondition {
+      condition = (
+        self.arn == var.certificate_secret_arn &&
+        lookup(self.tags, "Environment", "") == var.environment &&
+        lookup(self.tags, "Hostname", "") == local.hostname &&
+        lookup(self.tags, "managed-by", "") == "external-secrets"
+      )
+      error_message = "The certificate store ARN, Environment, Hostname and managed-by metadata must match the deployment."
+    }
+  }
 }

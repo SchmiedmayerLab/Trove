@@ -10,6 +10,16 @@
 # ../aws state are mocked; nothing is created.
 
 mock_provider "aws" {
+  mock_data "aws_secretsmanager_secret" {
+    defaults = {
+      tags = {
+        Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:ready"
+        ServingBootstrap = "ready", managed-by = "external-secrets"
+      }
+    }
+  }
   mock_data "aws_eks_cluster" {
     defaults = { certificate_authority = [{ data = "Q0E=" }] }
   }
@@ -31,6 +41,8 @@ override_data {
       hosted_zone_id                    = "Z0123456789EXAMPLE"
       server_role_arn                   = "arn:aws:iam::111122223333:role/trove-test-server"
       secret_reader_identity            = "arn:aws:iam::111122223333:role/trove-test-secret-reader"
+      certificate_secret_arn            = "arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf"
+      certificate_publisher_role_arn    = "arn:aws:iam::111122223333:role/trove-test-certificate-publisher"
       cert_manager_role_arn             = "arn:aws:iam::111122223333:role/trove-test-cert-manager"
       load_balancer_controller_role_arn = "arn:aws:iam::111122223333:role/trove-test-load-balancer-controller"
       artifact_bucket                   = "trove-test-artifacts-20260101"
@@ -46,6 +58,7 @@ override_data {
       kubernetes_service_ip             = "172.20.0.1"
       kubernetes_api_private_ips        = ["10.20.32.10", "10.20.64.10"]
       storage_endpoint_ips              = ["10.20.32.20", "10.20.32.21", "10.20.64.20", "10.20.64.21"]
+      sts_endpoint_ips                  = ["10.20.32.21", "10.20.64.21"]
       secrets_manager_endpoint_ips      = ["10.20.32.30", "10.20.64.30"]
       source_identity_keyring_secret    = "source-identity-keyring"
       account_id                        = "111122223333"
@@ -57,10 +70,61 @@ override_data {
   }
 }
 
+override_data {
+  target = data.kubernetes_resource.certificate_candidate["root"]
+  values = { object = {
+    spec = {
+      source = {
+        repoURL        = "https://github.com/SchmiedmayerLab/Trove.git"
+        path           = "TroveInfrastructure/argocd-apps/aws"
+        targetRevision = "1111111111111111111111111111111111111111"
+        kustomize = { commonAnnotations = {
+          "troveplatform.org/revision"                  = "1111111111111111111111111111111111111111"
+          "troveplatform.org/server-digest"             = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          "troveplatform.org/web-digest"                = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          "troveplatform.org/fhir-validator-digest"     = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          "troveplatform.org/document-extractor-digest" = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          "troveplatform.org/fhir-validator-identity"   = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        } }
+      }
+    }
+    status = { sync = { status = "Synced", revision = "1111111111111111111111111111111111111111" } }
+  } }
+}
+
+override_data {
+  target = data.kubernetes_resource.certificate_candidate["infrastructure"]
+  values = { object = {
+    spec = { source = {
+      repoURL        = "https://github.com/SchmiedmayerLab/Trove.git"
+      path           = "TroveInfrastructure/infrastructure/aws-dev"
+      targetRevision = "1111111111111111111111111111111111111111"
+      kustomize      = { images = ["ghcr.io/schmiedmayerlab/trove-server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] }
+    } }
+    status = { sync = { status = "Synced", revision = "1111111111111111111111111111111111111111" } }
+  } }
+}
+
+override_data {
+  target = data.kubernetes_resource.certificate_candidate["publisher"]
+  values = { object = { spec = { suspend = true, jobTemplate = { spec = { template = { spec = {
+    serviceAccountName = "trove-certificate-publisher"
+    containers         = [{ image = "ghcr.io/schmiedmayerlab/trove-server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", command = ["./TroveServer", "publish-certificate"] }]
+  } } } } } } }
+}
+
 variables {
   state_bucket     = "trove-test-tofu-state-111122223333"
   region           = "eu-central-1"
   initial_revision = "1111111111111111111111111111111111111111"
+  certificate_candidate = {
+    revision                  = "1111111111111111111111111111111111111111"
+    server_digest             = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    web_digest                = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    fhir_validator_digest     = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    document_extractor_digest = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    fhir_validator_identity   = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  }
 }
 
 run "creates_the_root_with_the_site_values" {
@@ -101,7 +165,7 @@ run "creates_the_root_with_the_site_values" {
   assert {
     condition = alltrue([
       for value in [
-        "TroveInfrastructure/infrastructure/aws-dev", "TroveInfrastructure/apps/aws-dev",
+        "TroveInfrastructure/infrastructure/aws-dev", "TroveInfrastructure/apps/closed",
         "Host(`test.trove.example.net`) && PathPrefix(`/api`)", "Z0123456789EXAMPLE", "eu-central-1",
         "role/trove-test-server", "role/trove-test-secret-reader", "role/trove-test-cert-manager",
         "role/trove-test-load-balancer-controller", "trove-test-artifacts-20260101", "vpc-0a1b2c3d4e5f60718",
@@ -176,7 +240,7 @@ run "later_applies_change_only_the_site_values" {
 
   assert {
     condition = (
-      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "TroveInfrastructure/apps/aws\n") &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "TroveInfrastructure/infrastructure/aws\n") &&
       !strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "aws-dev")
     )
     error_message = "The patches follow the new overlay."
@@ -206,7 +270,7 @@ run "refuses_unknown_overlays" {
 run "local_accounts_without_an_identity_provider" {
   assert {
     condition = (
-      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "components: []") &&
+      terraform_data.site_values.input.apps_components == "[]" &&
       strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "value: {}") &&
       terraform_data.site_values.input.identity_provider_settings == "{}"
     )
@@ -246,24 +310,28 @@ run "production_certificate_by_default" {
   assert {
     condition = (
       !strcontains(terraform_data.site_values.input.infrastructure_components, "staging-certificate") &&
+      strcontains(terraform_data.site_values.input.infrastructure_components, "certificate-publication") &&
+      !strcontains(terraform_data.site_values.input.infrastructure_components, "certificate-issuance") &&
+      strcontains(terraform_data.site_values.input.infrastructure_components, "consumers-closed") &&
+      terraform_data.site_values.input.apps_overlay == "closed" &&
+      terraform_data.site_values.input.consumers_ready == "false" &&
+      terraform_data.site_values.input.certificate_publisher_suspended == "true" &&
+      length(data.kubernetes_resource.certificate_candidate) == 0 &&
+      length(data.aws_secretsmanager_secret.certificate) == 0 &&
       strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "components: []")
     )
-    error_message = "Without staging_certificate the root keeps the production issuer, the restore and the save of the certificate."
+    error_message = "Without an independently registered generation, the root leaves trusted issuance and publication disabled."
   }
 }
 
-run "staging_certificate_selects_the_staging_issuer" {
+run "refuses_the_test_issuer_on_a_trusted_cluster" {
+  command = plan
+
   variables {
     staging_certificate = true
   }
 
-  assert {
-    condition = (
-      jsondecode(terraform_data.site_values.input.infrastructure_components) == ["../components/staging-certificate"] &&
-      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "components: [\"../components/staging-certificate\"]")
-    )
-    error_message = "staging_certificate adds the staging certificate component to the infrastructure."
-  }
+  expect_failures = [terraform_data.site_values]
 }
 
 run "directory_reaches_the_server" {
@@ -278,7 +346,7 @@ run "directory_reaches_the_server" {
 
   assert {
     condition = (
-      jsondecode(terraform_data.site_values.input.infrastructure_components) == ["../components/directory"] &&
+      jsondecode(terraform_data.site_values.input.infrastructure_components) == ["../components/directory", "../components/certificate-publication", "../components/consumers-closed"] &&
       jsondecode(terraform_data.site_values.input.directory_settings).DIRECTORY_URL == "ldap://directory.example.edu:3389" &&
       jsondecode(terraform_data.site_values.input.directory_settings).DIRECTORY_BIND_PASSWORD_FILE == "/run/secrets/directory/password" &&
       jsondecode(terraform_data.site_values.input.directory_settings).DIRECTORY_RESULT_FIELDS == "name" &&
@@ -323,7 +391,9 @@ run "without_an_inference_provider" {
 
 run "inference_provider_reaches_the_server_and_the_operator" {
   variables {
-    initial_teams = [{ name = "Lab", administrators = ["jane@example.edu"] }]
+    certificate_generation    = "generation-1"
+    certificate_serving_ready = true
+    initial_teams             = [{ name = "Lab", administrators = ["jane@example.edu"] }]
     inference_provider = {
       base_url             = "https://gateway.example.edu/v1"
       model                = "gpt-example"
@@ -506,7 +576,7 @@ run "identity_provider_reaches_the_realm_import" {
 
   assert {
     condition = (
-      jsondecode(terraform_data.site_values.input.infrastructure_components) == ["../components/identity-provider"] &&
+      jsondecode(terraform_data.site_values.input.infrastructure_components) == ["../components/identity-provider", "../components/certificate-publication", "../components/consumers-closed"] &&
       terraform_data.site_values.input.identity_provider_settings == jsonencode(local.identity_provider_settings)
     )
     error_message = "With an identity provider the root adds the component and the realm settings."
@@ -553,3 +623,719 @@ run "identity_provider_reaches_the_realm_import" {
   }
 }
 
+
+run "registered_generation_activates_certificate_publication" {
+  variables {
+    certificate_generation = "generation-1"
+  }
+  assert {
+    condition = (
+      jsondecode(terraform_data.site_values.input.infrastructure_components) == ["../components/certificate-publication", "../components/certificate-issuance", "../components/consumers-closed"] &&
+      terraform_data.site_values.input.certificate_generation == "generation-1" &&
+      terraform_data.site_values.input.apps_overlay == "closed" &&
+      terraform_data.site_values.input.certificate_publisher_suspended == "true"
+    )
+    error_message = "Only an explicitly registered generation selects trusted publication."
+  }
+}
+
+run "missing_registration_refuses_activation" {
+  command = plan
+  variables {
+    certificate_generation = "generation-1"
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = { tags = { Environment = "test", Hostname = "test.trove.example.net" } }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate]
+}
+
+run "different_generation_refuses_activation" {
+  command = plan
+  variables {
+    certificate_generation = "generation-2"
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate]
+}
+
+# A registered empty target enables issuance and the publisher component only.
+# The independent operator remains responsible for gating consumer exposure.
+run "registered_empty_bootstrap_activates_publication" {
+  variables {
+    certificate_generation = "generation-1"
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = {
+      tags = {
+        Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:empty"
+        ServingBootstrap = "empty", managed-by = "external-secrets"
+      }
+    }
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate_at_activation[0]
+    values = {
+      tags = {
+        Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:empty"
+        ServingBootstrap = "empty", managed-by = "external-secrets"
+      }
+    }
+  }
+  assert {
+    condition = (
+      jsondecode(terraform_data.site_values.input.infrastructure_components) == ["../components/certificate-publication", "../components/certificate-issuance", "../components/consumers-closed"] &&
+      terraform_data.site_values.input.certificate_generation == "generation-1" &&
+      terraform_data.site_values.input.apps_overlay == "closed" &&
+      terraform_data.site_values.input.certificate_publisher_suspended == "true"
+    )
+    error_message = "An independently registered first-use generation selects the issuer and publisher."
+  }
+}
+
+run "missing_bootstrap_state_refuses_activation" {
+  command = plan
+  variables {
+    certificate_generation = "generation-1"
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = {
+      tags = {
+        Environment     = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
+        ClusterUID      = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:ready"
+        managed-by      = "external-secrets"
+      }
+    }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate]
+}
+
+run "invalid_bootstrap_state_refuses_activation" {
+  command = plan
+  variables {
+    certificate_generation = "generation-1"
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = {
+      tags = {
+        Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:ready"
+        ServingBootstrap = "unknown", managed-by = "external-secrets"
+      }
+    }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate]
+}
+
+run "extra_registration_tag_refuses_activation" {
+  command = plan
+  variables {
+    certificate_generation = "generation-1"
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = {
+      tags = {
+        Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:ready"
+        ServingBootstrap = "ready", managed-by = "external-secrets", unexpected = "extra"
+      }
+    }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate]
+}
+
+run "wrong_management_tag_refuses_activation" {
+  command = plan
+  variables {
+    certificate_generation = "generation-1"
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = {
+      tags = {
+        Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:empty"
+        ServingBootstrap = "empty", managed-by = "other"
+      }
+    }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate]
+}
+
+run "missing_bootstrap_intent_refuses_activation" {
+  command = plan
+  variables {
+    certificate_generation = "generation-1"
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = {
+      tags = {
+        Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        ServingBootstrap = "ready", managed-by = "external-secrets"
+      }
+    }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate]
+}
+
+run "pending_bootstrap_intent_refuses_activation" {
+  command = plan
+  variables {
+    certificate_generation = "generation-1"
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = {
+      tags = {
+        Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "pending:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        ServingBootstrap = "ready", managed-by = "external-secrets"
+      }
+    }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate]
+}
+
+run "wrong_generation_bootstrap_intent_refuses_activation" {
+  command = plan
+  variables {
+    certificate_generation = "generation-1"
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = {
+      tags = {
+        Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-2:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:ready"
+        ServingBootstrap = "ready", managed-by = "external-secrets"
+      }
+    }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate]
+}
+
+run "wrong_cluster_bootstrap_intent_refuses_activation" {
+  command = plan
+  variables {
+    certificate_generation = "generation-1"
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = {
+      tags = {
+        Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-1:cccccccc-cccc-cccc-cccc-cccccccccccc:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:ready"
+        ServingBootstrap = "ready", managed-by = "external-secrets"
+      }
+    }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate]
+}
+
+run "wrong_serving_bootstrap_intent_refuses_activation" {
+  command = plan
+  variables {
+    certificate_generation = "generation-1"
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = {
+      tags = {
+        Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:cccccccc-cccc-cccc-cccc-cccccccccccc:ready"
+        ServingBootstrap = "ready", managed-by = "external-secrets"
+      }
+    }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate]
+}
+
+run "verified_ready_generation_opens_consumers" {
+  variables {
+    certificate_generation    = "generation-1"
+    certificate_serving_ready = true
+  }
+  assert {
+    condition = (
+      terraform_data.site_values.input.apps_overlay == "aws-dev" &&
+      terraform_data.site_values.input.consumers_ready == "true" &&
+      terraform_data.site_values.input.certificate_publisher_suspended == "false" &&
+      jsondecode(terraform_data.site_values.input.infrastructure_components) == ["../components/certificate-publication", "../components/certificate-issuance"]
+    )
+    error_message = "Only a ready registration with a verified candidate opens consumer traffic and scheduled renewal."
+  }
+}
+
+run "missing_candidate_refuses_activation" {
+  command = plan
+  variables {
+    certificate_generation = "generation-1"
+    certificate_candidate  = null
+  }
+  expect_failures = [terraform_data.site_values]
+}
+
+run "stale_root_candidate_refuses_activation" {
+  command = apply
+  variables {
+    certificate_generation = "generation-1"
+  }
+  override_data {
+    target = data.kubernetes_resource.certificate_candidate["root"]
+    values = { object = { spec = { source = { targetRevision = "2222222222222222222222222222222222222222" } } } }
+  }
+  expect_failures = [terraform_data.site_values]
+}
+
+run "stale_publisher_image_refuses_activation" {
+  command = apply
+  variables {
+    certificate_generation = "generation-1"
+  }
+  override_data {
+    target = data.kubernetes_resource.certificate_candidate["publisher"]
+    values = { object = { spec = { jobTemplate = { spec = { template = { spec = {
+      serviceAccountName = "trove-certificate-publisher"
+      containers         = [{ image = "ghcr.io/schmiedmayerlab/trove-server@sha256:0000000000000000000000000000000000000000000000000000000000000000", command = ["./TroveServer", "publish-certificate"] }]
+    } } } } } } }
+  }
+  expect_failures = [terraform_data.site_values]
+}
+
+run "empty_registration_cannot_open_consumers" {
+  command = plan
+  variables {
+    certificate_generation    = "generation-1"
+    certificate_serving_ready = true
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = { tags = {
+      Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
+      ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+      BootstrapIntent  = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:empty"
+      ServingBootstrap = "empty", managed-by = "external-secrets"
+    } }
+  }
+  expect_failures = [terraform_data.site_values]
+}
+
+run "stale_non_server_digest_refuses_activation" {
+  command = apply
+  variables {
+    certificate_generation = "generation-1"
+  }
+  override_data {
+    target = data.kubernetes_resource.certificate_candidate["root"]
+    values = { object = {
+      spec = { source = {
+        repoURL        = "https://github.com/SchmiedmayerLab/Trove.git"
+        path           = "TroveInfrastructure/argocd-apps/aws"
+        targetRevision = "1111111111111111111111111111111111111111"
+        kustomize = { commonAnnotations = {
+          "troveplatform.org/revision"                  = "1111111111111111111111111111111111111111"
+          "troveplatform.org/server-digest"             = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          "troveplatform.org/web-digest"                = "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          "troveplatform.org/fhir-validator-digest"     = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          "troveplatform.org/document-extractor-digest" = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          "troveplatform.org/fhir-validator-identity"   = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        } }
+      } }
+      status = { sync = { status = "Synced", revision = "1111111111111111111111111111111111111111" } }
+    } }
+  }
+  expect_failures = [terraform_data.site_values]
+}
+
+run "placeholder_candidate_refuses_activation" {
+  command = plan
+  variables {
+    certificate_generation = "generation-1"
+    certificate_candidate = {
+      revision                  = "1111111111111111111111111111111111111111"
+      server_digest             = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      web_digest                = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      fhir_validator_digest     = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      document_extractor_digest = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      fhir_validator_identity   = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    }
+  }
+  expect_failures = [var.certificate_candidate]
+}
+
+run "ready_flag_without_generation_refuses_consumer_activation" {
+  command = plan
+  variables {
+    certificate_generation    = null
+    certificate_serving_ready = true
+  }
+  expect_failures = [terraform_data.site_values]
+}
+
+run "changed_bootstrap_after_plan_refuses_ready_apply" {
+  command = apply
+  variables {
+    certificate_generation    = "generation-1"
+    certificate_serving_ready = true
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate_at_activation[0]
+    values = {
+      tags = {
+        Environment      = "test"
+        Hostname         = "test.trove.example.net"
+        ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:empty"
+        ServingBootstrap = "empty"
+        managed-by       = "external-secrets"
+      }
+    }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate_at_activation]
+}
+
+run "extra_registration_tag_after_plan_refuses_ready_apply" {
+  command = apply
+  variables {
+    certificate_generation    = "generation-1"
+    certificate_serving_ready = true
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate_at_activation[0]
+    values = {
+      tags = {
+        Environment      = "test"
+        Hostname         = "test.trove.example.net"
+        ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:ready"
+        ServingBootstrap = "ready"
+        managed-by       = "external-secrets"
+        unexpected       = "extra"
+      }
+    }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate_at_activation]
+}
+
+run "missing_intent_after_plan_refuses_ready_apply" {
+  command = apply
+  variables {
+    certificate_generation    = "generation-1"
+    certificate_serving_ready = true
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate_at_activation[0]
+    values = {
+      tags = {
+        Environment      = "test"
+        Hostname         = "test.trove.example.net"
+        ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        ServingBootstrap = "ready"
+        managed-by       = "external-secrets"
+      }
+    }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate_at_activation]
+}
+
+run "changed_intent_after_plan_refuses_ready_apply" {
+  command = apply
+  variables {
+    certificate_generation    = "generation-1"
+    certificate_serving_ready = true
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate_at_activation[0]
+    values = {
+      tags = {
+        Environment      = "test"
+        Hostname         = "test.trove.example.net"
+        ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:ready:extra"
+        ServingBootstrap = "ready"
+        managed-by       = "external-secrets"
+      }
+    }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate_at_activation]
+}
+
+run "changed_cluster_uid_after_plan_refuses_ready_apply" {
+  command = apply
+  variables {
+    certificate_generation    = "generation-1"
+    certificate_serving_ready = true
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate_at_activation[0]
+    values = {
+      tags = {
+        Environment      = "test"
+        Hostname         = "test.trove.example.net"
+        ActiveGeneration = "generation-1"
+        ClusterUID       = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+        ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-1:cccccccc-cccc-cccc-cccc-cccccccccccc:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:ready"
+        ServingBootstrap = "ready"
+        managed-by       = "external-secrets"
+      }
+    }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate_at_activation]
+}
+
+run "changed_serving_uid_after_plan_refuses_ready_apply" {
+  command = apply
+  variables {
+    certificate_generation    = "generation-1"
+    certificate_serving_ready = true
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate_at_activation[0]
+    values = {
+      tags = {
+        Environment      = "test"
+        Hostname         = "test.trove.example.net"
+        ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        ServingSecretUID = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+        BootstrapIntent  = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:cccccccc-cccc-cccc-cccc-cccccccccccc:ready"
+        ServingBootstrap = "ready"
+        managed-by       = "external-secrets"
+      }
+    }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate_at_activation]
+}
+
+run "changed_generation_after_plan_refuses_ready_apply" {
+  command = apply
+  variables {
+    certificate_generation    = "generation-1"
+    certificate_serving_ready = true
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate_at_activation[0]
+    values = {
+      tags = {
+        Environment      = "test"
+        Hostname         = "test.trove.example.net"
+        ActiveGeneration = "generation-2"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-2:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:ready"
+        ServingBootstrap = "ready"
+        managed-by       = "external-secrets"
+      }
+    }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate_at_activation]
+}
+
+# Consecutive runs model the operator's transition with one persistent cluster.
+run "activation_sequence_closed" {
+  variables {
+    certificate_generation    = null
+    certificate_candidate     = null
+    certificate_serving_ready = false
+  }
+  assert {
+    condition = (
+      terraform_data.certificate_activation_refresh.input == null &&
+      terraform_data.site_values.input.consumers_ready == "false" &&
+      length(data.aws_secretsmanager_secret.certificate_at_activation) == 0 &&
+      length(data.kubernetes_resource.certificate_candidate) == 0
+    )
+    error_message = "The closed setup keeps its activation marker without trusted activation reads."
+  }
+}
+
+run "activation_sequence_issuance_plan" {
+  command = plan
+  variables {
+    certificate_generation    = "generation-1"
+    certificate_serving_ready = false
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = {
+      tags = {
+        Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:empty"
+        ServingBootstrap = "empty", managed-by = "external-secrets"
+      }
+    }
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate_at_activation[0]
+    values = {
+      tags = {
+        Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:empty"
+        ServingBootstrap = "empty", managed-by = "external-secrets"
+      }
+    }
+  }
+  assert {
+    condition = (
+      terraform_data.site_values.input.consumers_ready == "false" &&
+      terraform_data.site_values.input.certificate_publisher_suspended == "true" &&
+      strcontains(terraform_data.site_values.input.infrastructure_components, "certificate-issuance")
+    )
+    error_message = "Registered empty issuance keeps the consumer and renewal gates closed."
+  }
+}
+
+run "activation_sequence_issuance_apply" {
+  command = apply
+  variables {
+    certificate_generation    = "generation-1"
+    certificate_serving_ready = false
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = {
+      tags = {
+        Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:empty"
+        ServingBootstrap = "empty", managed-by = "external-secrets"
+      }
+    }
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate_at_activation[0]
+    values = {
+      tags = {
+        Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:empty"
+        ServingBootstrap = "empty", managed-by = "external-secrets"
+      }
+    }
+  }
+  assert {
+    condition = (
+      terraform_data.site_values.input.consumers_ready == "false" &&
+      terraform_data.site_values.input.certificate_publisher_suspended == "true" &&
+      strcontains(terraform_data.site_values.input.infrastructure_components, "certificate-issuance")
+    )
+    error_message = "Registered empty issuance keeps the consumer and renewal gates closed."
+  }
+  assert {
+    condition = (
+      terraform_data.certificate_activation_refresh.input != null &&
+      local.certificate_candidate_matches &&
+      data.aws_secretsmanager_secret.certificate_at_activation[0].tags.ActiveGeneration == "generation-1"
+    )
+    error_message = "The in-place activation update refreshes the candidate and registration during apply."
+  }
+}
+
+run "activation_sequence_ready_plan" {
+  command = plan
+  variables {
+    certificate_generation    = "generation-1"
+    certificate_serving_ready = true
+  }
+  assert {
+    condition = (
+      terraform_data.site_values.input.consumers_ready == "true" &&
+      terraform_data.site_values.input.certificate_publisher_suspended == "false"
+    )
+    error_message = "Verified ready registration opens the consumers and renewal."
+  }
+}
+
+run "activation_sequence_ready_apply" {
+  command = apply
+  variables {
+    certificate_generation    = "generation-1"
+    certificate_serving_ready = true
+  }
+  assert {
+    condition = (
+      terraform_data.site_values.input.consumers_ready == "true" &&
+      terraform_data.site_values.input.certificate_publisher_suspended == "false"
+    )
+    error_message = "Verified ready registration opens the consumers and renewal."
+  }
+  assert {
+    condition = (
+      terraform_data.certificate_activation_refresh.input != null &&
+      local.certificate_candidate_matches &&
+      data.aws_secretsmanager_secret.certificate_at_activation[0].tags.ActiveGeneration == "generation-1"
+    )
+    error_message = "The in-place activation update refreshes the candidate and registration during apply."
+  }
+}
+
+run "activation_sequence_ordinary_plan" {
+  command = plan
+  variables {
+    certificate_generation    = "generation-1"
+    certificate_serving_ready = true
+    team_invitation_domains   = ["example.edu"]
+  }
+  assert {
+    condition = (
+      terraform_data.site_values.input.consumers_ready == "true" &&
+      terraform_data.site_values.input.certificate_publisher_suspended == "false" &&
+      jsondecode(terraform_data.site_values.input.team_invitation_domains) == "example.edu"
+    )
+    error_message = "An ordinary site update retains the verified ready state."
+  }
+}
+
+run "activation_sequence_ordinary_apply" {
+  command = apply
+  variables {
+    certificate_generation    = "generation-1"
+    certificate_serving_ready = true
+    team_invitation_domains   = ["example.edu"]
+  }
+  assert {
+    condition = (
+      terraform_data.site_values.input.consumers_ready == "true" &&
+      terraform_data.site_values.input.certificate_publisher_suspended == "false" &&
+      jsondecode(terraform_data.site_values.input.team_invitation_domains) == "example.edu"
+    )
+    error_message = "An ordinary site update retains the verified ready state."
+  }
+  assert {
+    condition = (
+      terraform_data.certificate_activation_refresh.input != null &&
+      local.certificate_candidate_matches &&
+      data.aws_secretsmanager_secret.certificate_at_activation[0].tags.ActiveGeneration == "generation-1"
+    )
+    error_message = "The in-place activation update refreshes the candidate and registration during apply."
+  }
+}

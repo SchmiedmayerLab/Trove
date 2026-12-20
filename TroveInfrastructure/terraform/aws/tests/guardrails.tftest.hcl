@@ -13,6 +13,11 @@ mock_provider "aws" {
   mock_data "aws_caller_identity" {
     defaults = { account_id = "111122223333" }
   }
+  mock_data "aws_secretsmanager_secret" {
+    defaults = {
+      tags = { Environment = "dev", Hostname = "dev.trove.example.org", managed-by = "external-secrets" }
+    }
+  }
   mock_data "aws_availability_zones" {
     defaults = { names = ["us-west-2c", "us-west-2a", "us-west-2b"] }
   }
@@ -69,8 +74,9 @@ override_resource {
 }
 
 variables {
-  dns_zone_name     = "trove.example.org"
-  api_allowed_cidrs = ["198.51.100.0/24"]
+  certificate_secret_arn = "arn:aws:secretsmanager:us-west-2:111122223333:secret:tls-certificate-AbCdEf"
+  dns_zone_name          = "trove.example.org"
+  api_allowed_cidrs      = ["198.51.100.0/24"]
 }
 
 run "deploy_function" {
@@ -293,24 +299,24 @@ run "development" {
   assert {
     condition = jsondecode(aws_iam_role_policy.workload["secret-reader"].policy).Statement == [
       { Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [for secret in aws_secretsmanager_secret.deployment : secret.arn] },
-      {
-        Effect = "Allow",
-        Action = [
-          "secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret", "secretsmanager:PutSecretValue",
-          "secretsmanager:DeleteResourcePolicy",
-        ],
-        Resource = "arn:aws:secretsmanager:us-west-2:111122223333:secret:tls-certificate-??????",
-      },
     ]
-    error_message = "The secret reader may only read the deployment secrets, and read and save the platform certificate."
+    error_message = "The secret reader may only read the deployment secrets."
   }
 
   assert {
     condition = (
+      local.workloads["certificate-publisher"].service_account == "trove:trove-certificate-publisher" &&
+      aws_iam_role.workload["certificate-publisher"].permissions_boundary == local.permissions_boundary &&
+      jsondecode(aws_iam_role_policy.workload["certificate-publisher"].policy).Statement == [{
+        Effect = "Allow",
+        Action = ["secretsmanager:DescribeSecret", "secretsmanager:ListSecretVersionIds", "secretsmanager:GetSecretValue",
+        "secretsmanager:PutSecretValue", "secretsmanager:UpdateSecretVersionStage"],
+        Resource = var.certificate_secret_arn,
+      }] &&
       !contains(keys(aws_secretsmanager_secret.deployment), "tls-certificate") &&
-      alltrue([for name, policy in aws_iam_role_policy.workload : name == "secret-reader" || !strcontains(policy.policy, "tls-certificate")])
+      alltrue([for name, policy in aws_iam_role_policy.workload : name == "certificate-publisher" || !strcontains(policy.policy, "tls-certificate")])
     )
-    error_message = "OpenTofu does not manage the certificate secret, so a destroy keeps it, and only the secret reader may use it."
+    error_message = "The dedicated publisher may operate only on the explicit retained certificate ARN and cannot change store metadata."
   }
 
   assert {
@@ -582,10 +588,78 @@ run "production" {
   }
 }
 
+run "staging_keeps_trusted_tls_and_a_custom_hostname" {
+  variables {
+    environment = "staging"
+    hostname    = "preview.trove.example.org"
+  }
+
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = { tags = { Environment = "staging", Hostname = "preview.trove.example.org", managed-by = "external-secrets" } }
+  }
+
+  assert {
+    condition = (
+      !output.tls_rehearsal && output.hostname == "preview.trove.example.org" &&
+      jsondecode(aws_iam_role_policy.workload["certificate-publisher"].policy).Statement[0].Resource == var.certificate_secret_arn
+    )
+    error_message = "Trove staging uses the same persistent certificate path as development and production."
+  }
+}
+
+run "staging_refuses_the_rehearsal_hostname" {
+  command = plan
+
+  variables {
+    environment = "staging"
+    hostname    = "TLSREHEARSAL.trove.example.org."
+  }
+
+  expect_failures = [var.hostname]
+}
+
+run "tls_rehearsal_has_no_platform_certificate_access" {
+  variables {
+    environment            = "tlsrehearsal"
+    certificate_secret_arn = null
+  }
+
+  assert {
+    condition = (
+      output.tls_rehearsal && output.hostname == "tlsrehearsal.trove.example.org" &&
+      !contains(keys(aws_iam_role.workload), "certificate-publisher") &&
+      length(data.aws_secretsmanager_secret.certificate) == 0 &&
+      alltrue([for policy in aws_iam_role_policy.workload : !strcontains(policy.policy, "tls-certificate")]) &&
+      jsondecode(aws_iam_role_policy.workload["secret-reader"].policy).Statement == [
+        { Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [for secret in aws_secretsmanager_secret.deployment : secret.arn] },
+      ]
+    )
+    error_message = "The TLS rehearsal reads only deployment secrets and solves challenges on its own hostname."
+  }
+}
+
+run "tls_rehearsal_refuses_a_hostname_override" {
+  command = plan
+
+  variables {
+    environment            = "tlsrehearsal"
+    certificate_secret_arn = null
+    hostname               = "dev.trove.example.org"
+  }
+
+  expect_failures = [var.hostname]
+}
+
 run "other_environment" {
   variables {
     environment   = "test"
     dns_zone_name = "Trove.Example.org."
+  }
+
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = { tags = { Environment = "test", Hostname = "test.trove.example.org", managed-by = "external-secrets" } }
   }
 
   assert {
@@ -743,4 +817,63 @@ run "unknown_recovery_mode_is_invalid" {
     recovery_policy = { mode = "unknown", window_days = 14 }
   }
   expect_failures = [var.recovery_policy]
+}
+
+run "certificate_refuses_wildcard" {
+  command = plan
+  variables {
+    certificate_secret_arn = "arn:aws:secretsmanager:us-west-2:111122223333:secret:tls-certificate-??????"
+  }
+  expect_failures = [var.certificate_secret_arn]
+}
+
+run "certificate_refuses_wrong_account" {
+  command = plan
+  variables {
+    certificate_secret_arn = "arn:aws:secretsmanager:us-west-2:999999999999:secret:tls-certificate-AbCdEf"
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate]
+}
+
+run "certificate_refuses_wrong_metadata" {
+  command = plan
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = { tags = { Environment = "staging", Hostname = "dev.trove.example.org", managed-by = "external-secrets" } }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate]
+}
+
+run "certificate_refuses_wrong_region" {
+  command = plan
+  variables {
+    certificate_secret_arn = "arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf"
+  }
+  expect_failures = [var.certificate_secret_arn]
+}
+
+run "certificate_refuses_wrong_hostname" {
+  command = plan
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = { tags = { Environment = "dev", Hostname = "staging.trove.example.org", managed-by = "external-secrets" } }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate]
+}
+
+run "rehearsal_refuses_trusted_store_arn" {
+  command = plan
+  variables {
+    environment = "tlsrehearsal"
+  }
+  expect_failures = [var.certificate_secret_arn]
+}
+
+run "certificate_refuses_wrong_management_tag" {
+  command = plan
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = { tags = { Environment = "dev", Hostname = "dev.trove.example.org", managed-by = "other" } }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate]
 }

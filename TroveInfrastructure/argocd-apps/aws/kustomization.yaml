@@ -88,13 +88,20 @@ patches:
       - op: replace
         path: /metadata/annotations/argocd.argoproj.io~1sync-wave
         value: "2"
+      - op: add
+        path: /spec/source/kustomize
+        value:
+          components:
+            - ../components/consumers-closed
+          images:
+            - ghcr.io/schmiedmayerlab/trove-server@sha256:0000000000000000000000000000000000000000000000000000000000000000
   - target:
       kind: Application
       name: apps
     patch: |
       - op: replace
         path: /spec/source/path
-        value: TroveInfrastructure/apps/aws
+        value: TroveInfrastructure/apps/closed
       - op: replace
         path: /metadata/annotations/argocd.argoproj.io~1sync-wave
         value: "3"
@@ -155,6 +162,14 @@ replacements:
       - select:
           kind: Application
           name: apps
+        fieldPaths:
+          - spec.source.kustomize.images.0
+        options:
+          delimiter: "@"
+          index: 1
+      - select:
+          kind: Application
+          name: infrastructure
         fieldPaths:
           - spec.source.kustomize.images.0
         options:

@@ -94,6 +94,13 @@ variable "hostname" {
   description = "Deployment hostname in that zone. Defaults to <environment>.<dns_zone_name>."
   type        = string
   default     = null
+
+  validation {
+    condition = var.hostname == null ? true : (
+      var.environment != "tlsrehearsal" && !startswith(lower(var.hostname), "tlsrehearsal.")
+    )
+    error_message = "The disposable tlsrehearsal environment requires its default hostname. Other environments cannot use that hostname."
+  }
 }
 
 variable "secret_recovery_window_days" {
@@ -104,5 +111,18 @@ variable "secret_recovery_window_days" {
   validation {
     condition     = var.secret_recovery_window_days == null || try(var.secret_recovery_window_days == 0 || (var.secret_recovery_window_days >= 7 && var.secret_recovery_window_days <= 30), false)
     error_message = "The recovery window is 0 or 7 to 30 days."
+  }
+}
+
+variable "certificate_secret_arn" {
+  description = "Exact ARN of the independently provisioned TLS certificate store. Null only for tlsrehearsal."
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.environment == "tlsrehearsal" ? var.certificate_secret_arn == null : (
+      can(regex("^arn:aws:secretsmanager:${var.region}:[0-9]{12}:secret:tls-certificate-[A-Za-z0-9]{6}$", var.certificate_secret_arn))
+    )
+    error_message = "Trusted environments require an exact certificate store ARN in the configured region; tlsrehearsal must omit it."
   }
 }

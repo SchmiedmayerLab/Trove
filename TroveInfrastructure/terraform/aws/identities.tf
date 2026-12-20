@@ -11,7 +11,7 @@ locals {
 
   # Roles for Kubernetes service accounts. Each role trusts exactly one
   # service account through the cluster's OIDC provider.
-  workloads = {
+  workloads = merge({
     vpc-cni = {
       service_account = "kube-system:aws-node"
       managed         = ["AmazonEKS_CNI_Policy"]
@@ -60,7 +60,12 @@ locals {
       service_account = "trove:trove-database-operator"
       managed         = []
     }
-  }
+    }, var.environment == "tlsrehearsal" ? {} : {
+    certificate-publisher = {
+      service_account = "trove:trove-certificate-publisher"
+      managed         = []
+    }
+  })
 
   inference_platform_secrets = "arn:aws:secretsmanager:${var.region}:${local.account_id}:secret:${local.inference_platform_namespace}-*"
 
@@ -202,26 +207,14 @@ locals {
       ]
     })
 
-    # Reads the deployment secrets, and reads and saves the platform
-    # certificate. Saving checks the External Secrets tag, skips an unchanged
-    # value and removes a resource policy, of which the secret has none.
+    # External Secrets reads only the deployment's application credentials.
     secret-reader = jsonencode({
       Version = "2012-10-17"
-      Statement = [
-        {
-          Effect   = "Allow"
-          Action   = "secretsmanager:GetSecretValue"
-          Resource = sort([for secret in aws_secretsmanager_secret.deployment : secret.arn])
-        },
-        {
-          Effect = "Allow"
-          Action = [
-            "secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret", "secretsmanager:PutSecretValue",
-            "secretsmanager:DeleteResourcePolicy",
-          ]
-          Resource = local.tls_certificate_secret
-        },
-      ]
+      Statement = [{
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = sort([for secret in aws_secretsmanager_secret.deployment : secret.arn])
+      }]
     })
 
     # The DNS-01 validation record of the deployment hostname in the one
@@ -251,6 +244,19 @@ locals {
           }
         },
       ]
+    })
+    }, var.environment == "tlsrehearsal" ? {} : {
+    certificate-publisher = jsonencode({
+      Version = "2012-10-17"
+      Statement = [{
+        Effect = "Allow"
+        Action = [
+          "secretsmanager:DescribeSecret", "secretsmanager:ListSecretVersionIds",
+          "secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue",
+          "secretsmanager:UpdateSecretVersionStage",
+        ]
+        Resource = data.aws_secretsmanager_secret.certificate[0].arn
+      }]
     })
   })
 

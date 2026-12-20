@@ -67,7 +67,7 @@
                   value: "${hostname}"
             - target:
                 kind: Certificate
-                name: trove-main-tls-cert
+                name: trove-(main|rehearsal)-tls-cert
               patch: |
                 - op: replace
                   path: /spec/commonName
@@ -75,7 +75,48 @@
                 - op: replace
                   path: /spec/dnsNames
                   value: ["${hostname}"]
-            # letsencrypt-prod, and letsencrypt-staging with the staging certificate component.
+            # Targets exist only for a registered trusted certificate generation.
+            - target:
+                kind: ServiceAccount
+                name: trove-certificate-publisher
+              patch: |
+                - op: replace
+                  path: /metadata/annotations/eks.amazonaws.com~1role-arn
+                  value: "${certificate_publisher_role_arn}"
+            - target:
+                kind: CronJob
+                name: trove-certificate-publisher
+              patch: |
+                - op: replace
+                  path: /spec/suspend
+                  value: ${certificate_publisher_suspended}
+                - op: replace
+                  path: /spec/jobTemplate/spec/template/spec/containers/0/env
+                  value:
+                    - name: TROVE_ENVIRONMENT
+                      value: "${certificate_environment}"
+                    - name: TROVE_TLS_HOSTNAME
+                      value: "${hostname}"
+                    - name: TROVE_TLS_SECRET_ARN
+                      value: "${certificate_secret_arn}"
+                    - name: TROVE_TLS_ACTIVE_GENERATION
+                      value: "${certificate_generation}"
+                    - name: AWS_REGION
+                      value: "${region}"
+            - target:
+                kind: NetworkPolicy
+                name: allow-certificate-publisher-egress
+              patch: |
+                - op: replace
+                  path: /spec/egress/0/to
+                  value: ${api_peers}
+                - op: replace
+                  path: /spec/egress/1/to
+                  value: ${sts_peers}
+                - op: replace
+                  path: /spec/egress/2/to
+                  value: ${secrets_manager_peers}
+            # One issuer, selected for this environment.
             - target:
                 kind: ClusterIssuer
               patch: |
@@ -91,7 +132,10 @@
                 - op: replace
                   path: /spec/provider/aws/region
                   value: "${region}"
-            - patch: |
+            - target:
+                kind: Deployment
+                name: keycloak
+              patch: |
                 apiVersion: apps/v1
                 kind: Deployment
                 metadata:
@@ -105,7 +149,10 @@
                           env:
                             - name: KC_HOSTNAME
                               value: "https://${hostname}/auth"
-            - patch: |
+            - target:
+                kind: Job
+                name: keycloak-config-cli
+              patch: |
                 apiVersion: batch/v1
                 kind: Job
                 metadata:
@@ -247,7 +294,7 @@
       name: apps
     spec:
       source:
-        path: TroveInfrastructure/apps/${overlay}
+        path: TroveInfrastructure/apps/${apps_overlay}
         kustomize:
           # The inference provider component, when the site has a provider.
           components: ${apps_components}
@@ -296,7 +343,10 @@
                 - op: replace
                   path: /spec/egress/1/to
                   value: ${secrets_manager_peers}
-            - patch: |
+            - target:
+                kind: ServiceAccount
+                name: trove-server
+              patch: |
                 apiVersion: v1
                 kind: ServiceAccount
                 metadata:
@@ -312,7 +362,10 @@
                 - op: replace
                   path: /metadata/annotations/eks.amazonaws.com~1role-arn
                   value: "${artifact_cleanup_role_arn}"
-            - patch: |
+            - target:
+                kind: ConfigMap
+                name: trove-server-config
+              patch: |
                 apiVersion: v1
                 kind: ConfigMap
                 metadata:
@@ -329,12 +382,18 @@
                   TEAM_INVITATION_DOMAINS: ${team_invitation_domains}
                   INITIAL_TEAMS: ${initial_teams}
             # The directory lookup's settings; none without a directory.
-            - patch: |
+            - target:
+                kind: ConfigMap
+                name: trove-server-config
+              patch: |
                 {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "trove-server-config", "namespace": "trove"}, "data": ${directory_settings}}
             # The server reads trove-server-config and the inference route file at start; a changed invitation setting,
             # list of initial teams, route file or directory setting changes its pod template, so the Deployment replaces
             # the server pods.
-            - patch: |
+            - target:
+                kind: Deployment
+                name: trove-server
+              patch: |
                 apiVersion: apps/v1
                 kind: Deployment
                 metadata:
@@ -349,7 +408,10 @@
                         troveplatform.org/initial-teams-digest: "${initial_teams_digest}"
                         troveplatform.org/inference-routes-digest: "${inference_routes_digest}"
                         troveplatform.org/directory-digest: "${directory_settings_digest}"
-            - patch: |
+            - target:
+                kind: ConfigMap
+                name: trove-web-config
+              patch: |
                 apiVersion: v1
                 kind: ConfigMap
                 metadata:
@@ -365,7 +427,10 @@
     - op: add
       path: /spec/sources/0/helm/valuesObject
       value:
+        deployment:
+          enabled: ${consumers_ready}
         service:
+          enabled: ${consumers_ready}
           annotations:
             service.beta.kubernetes.io/aws-load-balancer-subnets: "${load_balancer_subnets}"
             service.beta.kubernetes.io/aws-load-balancer-eip-allocations: "${load_balancer_allocations}"

@@ -65,6 +65,11 @@ output "storage_endpoint_ips" {
   value       = sort([for key, interface in data.aws_network_interface.storage_endpoint : interface.private_ip if !startswith(key, "secretsmanager-")])
 }
 
+output "sts_endpoint_ips" {
+  description = "Private addresses of the regional STS interface endpoint."
+  value       = sort([for key, interface in data.aws_network_interface.storage_endpoint : interface.private_ip if startswith(key, "sts-")])
+}
+
 output "secrets_manager_endpoint_ips" {
   description = "Private addresses of the Secrets Manager interface endpoint."
   value       = sort([for key, interface in data.aws_network_interface.storage_endpoint : interface.private_ip if startswith(key, "secretsmanager-")])
@@ -88,6 +93,12 @@ output "load_balancer_allocation_ids" {
 output "load_balancer_controller_role_arn" {
   description = "Role of the AWS Load Balancer Controller service account."
   value       = aws_iam_role.workload["load-balancer-controller"].arn
+}
+
+output "tls_rehearsal" {
+  description = "The disposable TLS rehearsal has no trusted certificate publisher or store access."
+  value       = var.environment == "tlsrehearsal"
+  depends_on  = [aws_iam_role_policy.workload]
 }
 
 output "hostname" {
@@ -188,4 +199,15 @@ output "inference_platform_namespace" {
 output "secret_recovery_window_days" {
   description = "Recovery window of deleted secrets in days; 0 deletes them at once. The removal of platform credentials uses it."
   value       = local.secret_recovery_window_days
+}
+
+output "certificate_secret_arn" {
+  description = "Exact independently provisioned certificate store ARN, absent in tlsrehearsal."
+  value       = one(data.aws_secretsmanager_secret.certificate[*].arn)
+}
+
+output "certificate_publisher_role_arn" {
+  description = "Role of the trusted certificate publisher service account, absent in tlsrehearsal."
+  value       = try(aws_iam_role.workload["certificate-publisher"].arn, null)
+  depends_on  = [aws_iam_role_policy.workload]
 }
