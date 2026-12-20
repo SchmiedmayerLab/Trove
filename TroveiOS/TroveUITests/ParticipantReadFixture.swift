@@ -11,25 +11,53 @@ import Network
 import XCTest
 
 
-/// Holds the app's profile GETs and forwards successful reads to the seeded local API.
+/// Forwards selected participant GETs to the seeded local API and stages one controlled response.
 @MainActor
-final class ProfileRetryFixture {
+final class ParticipantReadFixture {
+    enum Scenario {
+        case profileRetry
+        case unsupportedRevision
+    }
+
     private static let profilePath = "/api/v0/participant/profile"
-    private static let browsePaths = ["/api/v0/participant/studies", "/api/v0/participant/enrollments"]
+    private static let studiesPath = "/api/v0/participant/studies"
+    private static let enrollmentsPath = "/api/v0/participant/enrollments"
 
     private let listener: NWListener
+    private let scenario: Scenario
     private var nextProfileLoad: XCTestExpectation?
     private var nextStudyList: XCTestExpectation?
+    private var nextEnrollmentList: XCTestExpectation?
+    private var nextRevisionOffer: XCTestExpectation?
     private var pendingProfile: (URLRequest, NWConnection)?
 
-    init() throws {
+    init(scenario: Scenario = .profileRetry) throws {
+        self.scenario = scenario
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
     }
 
+    private static func isRevisionOfferPath(_ path: String) -> Bool {
+        let parts = path.split(separator: "/")
+        return parts.count == 6 && parts.prefix(4).elementsEqual(["api", "v0", "participant", "enrollments"])
+            && UUID(uuidString: String(parts[4])) != nil && parts[5] == "revision-offers"
+    }
+
+    private static func incompatibleRevisionOffer(_ body: Data) throws -> Data {
+        guard var offer = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+              offer["offeredRevision"] as? Int == 2, offer["reconsentRequired"] as? Bool == true,
+              offer["eligibility"] as? String == "eligible",
+              var capabilities = offer["capabilities"] as? [String: Any] else {
+            throw URLError(.badServerResponse)
+        }
+        capabilities["executionCapability"] = "grove-questionnaire-core-v99"
+        offer["capabilities"] = capabilities
+        return try JSONSerialization.data(withJSONObject: offer)
+    }
+
     func start() async throws -> String {
-        let ready = XCTestExpectation(description: "The loopback profile fixture is listening")
+        let ready = XCTestExpectation(description: "The loopback participant fixture is listening")
         listener.stateUpdateHandler = { state in
             if case .ready = state { ready.fulfill() }
         }
@@ -68,6 +96,18 @@ final class ProfileRetryFixture {
         return requested
     }
 
+    func expectEnrollmentList() -> XCTestExpectation {
+        let requested = XCTestExpectation(description: "The app received its current enrollments")
+        nextEnrollmentList = requested
+        return requested
+    }
+
+    func expectRevisionOffer() -> XCTestExpectation {
+        let requested = XCTestExpectation(description: "The app received the incompatible revision offer")
+        nextRevisionOffer = requested
+        return requested
+    }
+
     func finishProfileLoad(recover: Bool) async throws {
         let (request, connection) = try XCTUnwrap(pendingProfile)
         pendingProfile = nil
@@ -103,12 +143,16 @@ final class ProfileRetryFixture {
         let requestLine = lines.first?.split(separator: " ")
         guard let requestLine, requestLine.count == 3, requestLine[0] == "GET",
               let target = URLComponents(string: String(requestLine[1])), target.scheme == nil, target.host == nil,
-              ([Self.profilePath] + Self.browsePaths).contains(target.path),
               var upstream = URLComponents(string: "http://127.0.0.1:8080") else {
             await respond(404, to: connection)
             return
         }
         let path = target.path
+        let revisionOffer = scenario == .unsupportedRevision && Self.isRevisionOfferPath(path)
+        guard [Self.profilePath, Self.studiesPath, Self.enrollmentsPath].contains(path) || revisionOffer else {
+            await respond(404, to: connection)
+            return
+        }
         upstream.path = path
         upstream.percentEncodedQuery = target.percentEncodedQuery
         guard let upstreamURL = upstream.url else {
@@ -119,7 +163,7 @@ final class ProfileRetryFixture {
         if let authorization = lines.first(where: { $0.lowercased().hasPrefix("authorization: ") }) {
             request.setValue(String(authorization.dropFirst("authorization: ".count)), forHTTPHeaderField: "Authorization")
         }
-        if path == Self.profilePath {
+        if path == Self.profilePath && scenario == .profileRetry {
             guard let requested = nextProfileLoad else {
                 await respond(503, to: connection)
                 return
@@ -128,19 +172,40 @@ final class ProfileRetryFixture {
             pendingProfile = (request, connection)
             requested.fulfill()
         } else {
-            let status = await forwardRead(request, to: connection)
-            if path == Self.browsePaths[0], let requested = nextStudyList {
+            let status = await forwardRead(request, to: connection, unsupportedOffer: revisionOffer)
+            if path == Self.studiesPath, let requested = nextStudyList {
                 nextStudyList = nil
                 XCTAssertEqual(status, 200, "The real API must return the seeded study list.")
+                requested.fulfill()
+            }
+            if path == Self.enrollmentsPath, let requested = nextEnrollmentList {
+                nextEnrollmentList = nil
+                XCTAssertEqual(status, 200, "The real API must return the seeded enrollment list.")
+                requested.fulfill()
+            }
+            if revisionOffer && status == 200, let requested = nextRevisionOffer {
+                nextRevisionOffer = nil
                 requested.fulfill()
             }
         }
     }
 
-    private func forwardRead(_ request: URLRequest, to connection: NWConnection) async -> Int {
+    private func forwardRead(
+        _ request: URLRequest, to connection: NWConnection, unsupportedOffer: Bool = false
+    ) async -> Int {
         let result = try? await URLSession.shared.data(for: request)
         let status = (result?.1 as? HTTPURLResponse)?.statusCode ?? 502
-        await respond(status, to: connection, body: status == 200 ? result?.0 ?? Data() : Data())
+        var body = status == 200 ? result?.0 ?? Data() : Data()
+        if status == 200 && unsupportedOffer {
+            do {
+                body = try Self.incompatibleRevisionOffer(body)
+            } catch {
+                XCTFail("Expected the seeded, eligible second revision before changing its advertised capability.")
+                await respond(502, to: connection)
+                return 502
+            }
+        }
+        await respond(status, to: connection, body: body)
         return status
     }
 
