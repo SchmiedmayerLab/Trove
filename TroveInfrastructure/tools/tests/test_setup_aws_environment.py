@@ -354,6 +354,13 @@ class SetupTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
+        # Commands must exercise the isolated wrapper environment, never the
+        # invoking shell's AWS profile, configuration or credentials.
+        self.enterContext(patch.dict(os.environ, {
+            "TROVE_ENVIRONMENT": "dev", "AWS_REGION": REGION, "AWS_DEFAULT_REGION": REGION,
+            "AWS_CONFIG_FILE": os.devnull, "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
+            "AWS_SESSION_TOKEN": "mock",
+        }, clear=True))
         def start_patch(target, attribute, **options):
             patcher = patch.object(target, attribute, **options)
             patcher.start()
@@ -540,6 +547,14 @@ class SetupTests(unittest.TestCase):
         with self.assertRaisesRegex(operator.Stop, "credential versions changed"):
             self.setup.apply("credentials", self.record, self.approval())
         self.assertFalse((self.record / "apply-started").exists())
+
+    def test_commands_refuse_unexpected_aws_environment_override(self):
+        commands = operator.Commands(self.environment)
+        self.assertEqual(commands.env["AWS_CONFIG_FILE"], os.devnull)
+        self.assertEqual(commands.env["AWS_SHARED_CREDENTIALS_FILE"], os.devnull)
+        with patch.dict(os.environ, {"AWS_PROFILE": "synthetic-unexpected-profile"}):
+            with self.assertRaisesRegex(operator.Stop, "Unexpected AWS environment override"):
+                operator.Commands(self.environment)
 
     def test_cluster_verifier_uses_both_initialized_backends(self):
         commands = operator.Commands(self.environment)

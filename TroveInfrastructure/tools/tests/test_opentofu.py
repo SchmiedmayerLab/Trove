@@ -177,6 +177,10 @@ class OpenTofuContractTests(unittest.TestCase):
 
     def test_aws_cluster_run_overrides_do_not_shadow_shared_mocks(self):
         intentional = {
+            # This negative run replaces the shared test environment with an
+            # independently applied bounded dev archive generation, distinct
+            # from the requested generation.
+            "archive_generation_requires_independently_applied_matching_state": {"data.terraform_remote_state.infrastructure"},
             "stale_root_candidate_refuses_activation": {'data.kubernetes_resource.certificate_candidate["root"]'},
             "stale_publisher_image_refuses_activation": {'data.kubernetes_resource.certificate_candidate["publisher"]'},
             "stale_publisher_service_account_refuses_activation": {'data.kubernetes_resource.certificate_candidate["service_account"]'},
@@ -193,6 +197,13 @@ class OpenTofuContractTests(unittest.TestCase):
                 expected = intentional.get(run.group(1), set()) if path.name == "root.tftest.hcl" else set()
                 with self.subTest(fixture=path.name, run=run.group(1)):
                     self.assertEqual(shared & local, expected)
+                    if path.name == "root.tftest.hcl" and run.group(1) == "archive_generation_requires_independently_applied_matching_state":
+                        fixture = text[run.start():end]
+                        requested, applied = re.findall(r'archive_generation\s*=\s*"([0-9a-f-]+)"', fixture)
+                        self.assertNotEqual(requested, applied)
+                        self.assertRegex(fixture, r'recovery_policy\s*=\s*\{ mode = "bounded", window_days = [1-9][0-9]* \}')
+                        self.assertRegex(fixture, r'tags\s*=\s*\{ Project = "Trove", Environment = "dev" \}')
+                        self.assertIn("expect_failures = [terraform_data.site_values]", fixture)
 
     def test_aws_guardrail_tests_use_isolated_harness(self):
         workflow = (ROOT.parent / ".github/workflows/infrastructure.yml").read_text()

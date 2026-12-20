@@ -918,7 +918,7 @@ class DeploymentContractTests(unittest.TestCase):
                         # Before the plugin patch, the new server name is lost, as AWS.md warns.
                         self.assertIsNone(server)
                         continue
-                    # Appended last, as AWS.md says, the cluster recovers and archives under the new name.
+                    # Following the base plugin patch preserves the reviewed recovery configuration.
                     self.assertEqual(server, expected)
                     self.assertNotEqual(server, cluster)
                     self.assertTrue(server.startswith(cluster))
@@ -926,7 +926,9 @@ class DeploymentContractTests(unittest.TestCase):
                     origin, = spec["externalClusters"]
                     self.assertEqual(origin["plugin"]["parameters"], {"barmanObjectName": "trove-backup", "serverName": cluster})
                     self.assertTrue(spec["plugins"][0]["isWALArchiver"])
-        self.assertIn("as the last entry of `patches`", section)
+        self.assertIn("The archive patch must follow the base plugin patch.", section)
+        self.assertIn("requires an independently verified version-aware restore, a stopped predecessor and an approved new archive binding.", section)
+        self.assertIn("Ordinary cluster setup and candidate deployment remain blocked while the runtime is fenced.", section)
 
     def test_aws_backs_up_both_databases_and_the_artifacts_to_the_backup_bucket(self):
         infrastructure = self.rendered["infrastructure", "aws"]
