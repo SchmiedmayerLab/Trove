@@ -104,8 +104,12 @@ extension CreateRecoveryGates {
         """,
         """
         CREATE TABLE public.recovery_scopes (
-            is_study boolean NOT NULL, scope_id uuid NOT NULL, team_id uuid NOT NULL,
-            PRIMARY KEY (is_study, scope_id), CHECK (is_study OR team_id = scope_id)
+            scope_kind smallint NOT NULL, scope_id uuid NOT NULL, team_id uuid NOT NULL,
+            PRIMARY KEY (scope_kind, scope_id), CHECK (scope_kind BETWEEN 0 AND 2),
+            CHECK (scope_kind <> 0 OR team_id = scope_id),
+            study_id uuid, participant_id uuid,
+            CHECK ((scope_kind = 2) = (study_id IS NOT NULL AND participant_id IS NOT NULL)),
+            UNIQUE (study_id, participant_id)
         )
         """,
         """
@@ -137,12 +141,12 @@ extension CreateRecoveryGates {
         """,
         """
         CREATE TABLE public.recovery_pending (
-            operation_id uuid REFERENCES public.recovery_operations, is_study boolean, scope_id uuid,
-            writing boolean NOT NULL, PRIMARY KEY (operation_id, is_study, scope_id),
-            FOREIGN KEY (is_study, scope_id) REFERENCES public.recovery_scopes
+            operation_id uuid REFERENCES public.recovery_operations, scope_kind smallint, scope_id uuid,
+            writing boolean NOT NULL, PRIMARY KEY (operation_id, scope_kind, scope_id),
+            FOREIGN KEY (scope_kind, scope_id) REFERENCES public.recovery_scopes
         )
         """,
-        "CREATE INDEX recovery_pending_scope ON public.recovery_pending (is_study, scope_id, writing)"
+        "CREATE INDEX recovery_pending_scope ON public.recovery_pending (scope_kind, scope_id, writing)"
     ]
 
     private static let inactive: SQLQueryString = """
@@ -209,21 +213,29 @@ extension CreateRecoveryGates {
             IF action IS NULL OR keys IS NULL OR jsonb_array_length(keys) = 0 THEN RETURN 'invalid'; END IF;
 
             FOR k IN
-                SELECT team, study IS NOT NULL AS child, coalesce(study, team) AS id, writing
-                FROM jsonb_to_recordset(keys) AS s(team uuid, study uuid, writing boolean)
-                ORDER BY child, id
+                SELECT *, CASE WHEN enrollment IS NOT NULL THEN 2 WHEN study IS NOT NULL THEN 1 ELSE 0 END AS kind,
+                    coalesce(enrollment, study, team) AS id
+                FROM jsonb_to_recordset(keys) AS s(team uuid, study uuid, participant uuid, enrollment uuid, writing boolean)
+                ORDER BY kind, id
             LOOP
-                IF k.team IS NULL OR k.writing IS NULL OR (k.child AND NOT EXISTS (
+                IF k.team IS NULL OR k.writing IS NULL OR (k.enrollment IS NULL) <> (k.participant IS NULL)
+                    OR (k.kind = 2 AND (k.study IS NULL OR NOT EXISTS (
+                        SELECT FROM jsonb_to_recordset(keys) AS parent(team uuid, study uuid, enrollment uuid)
+                        WHERE parent.team = k.team AND parent.study = k.study AND parent.enrollment IS NULL
+                    ))) OR (k.kind > 0 AND NOT EXISTS (
                     SELECT FROM jsonb_to_recordset(keys) AS parent(team uuid, study uuid)
                     WHERE parent.team = k.team AND parent.study IS NULL
                 )) THEN RETURN 'invalid'; END IF;
-                INSERT INTO public.recovery_scopes VALUES (k.child, k.id, k.team) ON CONFLICT DO NOTHING;
+                INSERT INTO public.recovery_scopes VALUES
+                    (k.kind, k.id, k.team, CASE WHEN k.kind = 2 THEN k.study END, k.participant) ON CONFLICT DO NOTHING;
                 IF k.writing THEN
                     PERFORM 1 FROM public.recovery_scopes
-                        WHERE is_study = k.child AND scope_id = k.id AND team_id = k.team FOR UPDATE;
+                        WHERE scope_kind = k.kind AND scope_id = k.id AND team_id = k.team
+                            AND (k.kind <> 2 OR (study_id = k.study AND participant_id = k.participant)) FOR UPDATE;
                 ELSE
                     PERFORM 1 FROM public.recovery_scopes
-                        WHERE is_study = k.child AND scope_id = k.id AND team_id = k.team FOR SHARE;
+                        WHERE scope_kind = k.kind AND scope_id = k.id AND team_id = k.team
+                            AND (k.kind <> 2 OR (study_id = k.study AND participant_id = k.participant)) FOR SHARE;
                 END IF;
                 IF NOT FOUND THEN RETURN 'invalid'; END IF;
             END LOOP;
@@ -239,8 +251,9 @@ extension CreateRecoveryGates {
                        IS DISTINCT FROM (env, dataset, writer, payload, keys) THEN RETURN 'mismatch'; END IF;
                     IF NOT prior.sealed AND (
                         SELECT count(*) FROM public.recovery_pending p
-                        JOIN jsonb_to_recordset(keys) AS s(team uuid, study uuid, writing boolean)
-                            ON p.is_study = (s.study IS NOT NULL) AND p.scope_id = coalesce(s.study, s.team)
+                        JOIN jsonb_to_recordset(keys) AS s(team uuid, study uuid, participant uuid, enrollment uuid, writing boolean)
+                            ON p.scope_kind = CASE WHEN s.enrollment IS NOT NULL THEN 2 WHEN s.study IS NOT NULL THEN 1 ELSE 0 END
+                            AND p.scope_id = coalesce(s.enrollment, s.study, s.team)
                             AND p.writing = s.writing
                         WHERE p.operation_id = op
                     ) <> jsonb_array_length(keys) THEN RETURN 'mismatch'; END IF;
@@ -261,18 +274,26 @@ extension CreateRecoveryGates {
             END IF;
 
             IF EXISTS (
-                SELECT FROM jsonb_to_recordset(keys) AS s(team uuid, study uuid, writing boolean)
-                JOIN public.recovery_pending p ON p.is_study = (s.study IS NOT NULL)
-                    AND p.scope_id = coalesce(s.study, s.team)
+                SELECT FROM jsonb_to_recordset(keys) AS s(team uuid, study uuid, participant uuid, enrollment uuid, writing boolean)
+                JOIN public.recovery_pending p ON p.scope_kind = CASE WHEN s.enrollment IS NOT NULL THEN 2 WHEN s.study IS NOT NULL THEN 1 ELSE 0 END
+                    AND p.scope_id = coalesce(s.enrollment, s.study, s.team)
                 WHERE (p.writing OR s.writing) AND p.operation_id IS DISTINCT FROM op
             ) THEN RETURN 'pending'; END IF;
 
             -- Study ownership cannot change in place or be recreated. Domain key-share locks are acquired only at
             -- finalization, after the business callback has taken its own domain locks in order.
-            FOR k IN SELECT * FROM jsonb_to_recordset(keys) AS s(team uuid, study uuid, writing boolean)
-                ORDER BY study IS NOT NULL, coalesce(study, team)
+            FOR k IN SELECT * FROM jsonb_to_recordset(keys) AS s(team uuid, study uuid, participant uuid, enrollment uuid, writing boolean)
+                ORDER BY enrollment IS NOT NULL, study IS NOT NULL, coalesce(enrollment, study, team)
             LOOP
-                IF k.study IS NULL THEN
+                IF k.enrollment IS NOT NULL THEN
+                    IF action IN ('finish_effect', 'finish_register', 'decide', 'decide_missing', 'decide_deleted') THEN
+                        PERFORM 1 FROM public.enrollments WHERE id = k.enrollment AND study_id = k.study
+                            AND participant_id = k.participant FOR SHARE NOWAIT;
+                    ELSE
+                        PERFORM 1 FROM public.enrollments WHERE id = k.enrollment AND study_id = k.study
+                            AND participant_id = k.participant;
+                    END IF;
+                ELSIF k.study IS NULL THEN
                     IF action IN ('finish_effect', 'finish_register', 'decide', 'decide_missing', 'decide_deleted') THEN
                         PERFORM 1 FROM public.groups WHERE id = k.team FOR KEY SHARE NOWAIT;
                     ELSE
@@ -303,8 +324,9 @@ extension CreateRecoveryGates {
                     VALUES (op, env, dataset, writer, payload, keys) ON CONFLICT DO NOTHING;
                 IF NOT FOUND THEN RETURN 'mismatch'; END IF;
                 INSERT INTO public.recovery_pending
-                    SELECT op, study IS NOT NULL, coalesce(study, team), writing
-                    FROM jsonb_to_recordset(keys) AS s(team uuid, study uuid, writing boolean);
+                    SELECT op, CASE WHEN enrollment IS NOT NULL THEN 2 WHEN study IS NOT NULL THEN 1 ELSE 0 END,
+                        coalesce(enrollment, study, team), writing
+                    FROM jsonb_to_recordset(keys) AS s(team uuid, study uuid, participant uuid, enrollment uuid, writing boolean);
             ELSIF action IN ('decide', 'decide_missing', 'decide_deleted') AND result_bytes IS NOT NULL THEN
                 UPDATE public.recovery_operations SET outbox = result_bytes WHERE operation_id = op;
             ELSIF action NOT IN ('effect', 'finish_effect', 'finish_register', 'claim', 'claim_missing') THEN RETURN 'invalid';
@@ -380,7 +402,7 @@ extension CreateRecoveryGates {
                 END IF;
             ELSE
                 -- A previously gated identity remains bound to its original owner after deletion.
-                IF EXISTS (SELECT FROM public.recovery_scopes WHERE is_study AND scope_id = NEW.id AND team_id <> NEW.group_id) THEN
+                IF EXISTS (SELECT FROM public.recovery_scopes WHERE scope_kind = 1 AND scope_id = NEW.id AND team_id <> NEW.group_id) THEN
                     RAISE EXCEPTION 'Study identity belongs to another team' USING ERRCODE = '23514';
                 END IF;
                 -- The claim outlives the study. A claimed UUID without a study row is permanently retired.

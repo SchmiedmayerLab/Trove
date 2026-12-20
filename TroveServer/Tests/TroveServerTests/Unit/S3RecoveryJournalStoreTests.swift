@@ -423,12 +423,12 @@ extension S3RecoveryJournalStoreTests {
             studyID: UUID(), grantID: UUID(), kind: .dataReader, effectiveAtMicroseconds: 100, auditID: UUID()
         )
         let operation = RecoveryMembershipOperation(
-            action: original.operation.action,
-            teamID: original.operation.teamID,
-            membershipID: original.operation.membershipID,
-            principalID: original.operation.principalID,
-            predecessorRole: original.operation.predecessorRole,
-            predecessorVersion: original.operation.predecessorVersion,
+            action: try original.operation.membership.action,
+            teamID: try original.operation.membership.teamID,
+            membershipID: try original.operation.membership.membershipID,
+            principalID: try original.operation.membership.principalID,
+            predecessorRole: try original.operation.membership.predecessorRole,
+            predecessorVersion: try original.operation.membership.predecessorVersion,
             invitationIDs: [invitation.invitationID],
             grantIDs: [grant.grantID]
         )

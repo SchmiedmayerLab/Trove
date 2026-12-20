@@ -417,12 +417,12 @@ extension RecoveryJournalTests {
             .init(studyID: anotherStudy, grantID: UUID(), kind: .studyEditor, effectiveAtMicroseconds: 103, auditID: UUID())
         ]
         let operation = RecoveryMembershipOperation(
-            action: original.operation.action,
+            action: try original.operation.membership.action,
             teamID: team,
-            membershipID: original.operation.membershipID,
-            principalID: original.operation.principalID,
-            predecessorRole: original.operation.predecessorRole,
-            predecessorVersion: original.operation.predecessorVersion,
+            membershipID: try original.operation.membership.membershipID,
+            principalID: try original.operation.membership.principalID,
+            predecessorRole: try original.operation.membership.predecessorRole,
+            predecessorVersion: try original.operation.membership.predecessorVersion,
             invitationIDs: invitations.map(\.invitationID),
             grantIDs: grants.map(\.grantID)
         )

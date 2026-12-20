@@ -136,7 +136,7 @@ extension GroupService {
         let membershipID = request.membershipID
         if let pending = try await gates.pendingMembership(in: access.groupID), !pending.sealed {
             // A retry may reconcile only its own operation binding, and the caller must still administer this team.
-            guard pending.operation.request.membershipID == membershipID, pending.operation.request.action == action else {
+            guard case .membership(let bound) = pending.operation.request, bound.membershipID == membershipID, bound.action == action else {
                 throw RecoveryGateError.pending
             }
             try await gates.transaction { transaction, _ in
@@ -144,7 +144,7 @@ extension GroupService {
                     access, on: transaction, isolationEstablished: true
                 )
                 if action == .demoteAdministrator {
-                    guard request.expectedVersion == Int64(exactly: pending.operation.request.predecessorVersion) else {
+                    guard request.expectedVersion == Int64(exactly: bound.predecessorVersion) else {
                         throw ServerError.preconditionFailed("The membership changed")
                     }
                     guard let member = try await TeamMembershipRepository.find(membershipID, in: access.groupID, on: transaction) else {
@@ -221,7 +221,7 @@ extension GroupService {
         result: RecoveryJournalResult
     ) async throws -> TeamMemberRecord {
         guard case .restricted(let effect) = result.outcome else { throw RecoveryGateError.mismatch }
-        let response = try await runtime.seal(result, reservation: reservation) { transaction in
+        let response: TeamMemberRecord? = try await runtime.seal(result, reservation: reservation) { transaction in
             let administration = try await self.authorizationService.authorizeTeamAdministration(
                 access, on: transaction, isolationEstablished: true
             )
@@ -243,9 +243,10 @@ extension GroupService {
         _ reservation: RecoveryJournalReservation, access: TeamAdministrationAccess, runtime: RecoveryMembershipRuntime
     ) async throws -> (RecoveryJournalResult, TeamMemberRecord?) {
         let operation = try RecoveryGateOperation(reservation)
-        let action = operation.request.action
-        let membershipID = operation.request.membershipID
-        guard let version = Int64(exactly: operation.request.predecessorVersion) else { throw RecoveryGateError.invalid }
+        let bound = try operation.request.membership
+        let action = bound.action
+        let membershipID = bound.membershipID
+        guard let version = Int64(exactly: bound.predecessorVersion) else { throw RecoveryGateError.invalid }
         let request = MembershipRequest(action: action, membershipID: membershipID, operationID: operation.id, expectedVersion: version)
         return try await runtime.gates.decideMembership(reservation) { transaction in
             do {
@@ -266,8 +267,8 @@ extension GroupService {
                 }
                 let outcome = try mutation.restriction(action)
                 guard case .restricted(let effect) = outcome,
-                      effect.invitations.map(\.invitationID) == operation.request.invitationIDs,
-                      effect.grants.map(\.grantID) == operation.request.grantIDs,
+                      effect.invitations.map(\.invitationID) == bound.invitationIDs,
+                      effect.grants.map(\.grantID) == bound.grantIDs,
                       effect.grants.allSatisfy({ operation.scopes.write.contains(.study(team: access.groupID, study: $0.studyID)) }) else {
                     // Expiration or another closure change invalidated this exact request. The gate rolls back
                     // the callback's writes and records an empty rejected result.

@@ -51,8 +51,17 @@ final class ConsentRepository: Module, Sendable {
             .first()
     }
 
-    /// Lock before checking command receipts: a completed command remains replayable after withdrawal.
+    /// Ordinary enrollment operations must pass the pending restriction check.
     func lockEnrollment(id: UUID, on transaction: any Database) async throws -> Enrollment {
+        let enrollment = try await lockForWithdrawal(id: id, on: transaction)
+        guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        try await RecoveryWithdrawal.requireAvailable([id], on: sql)
+        return enrollment
+    }
+
+    /// Physical lock only. Withdrawal, fenced restore and historical receipt lookup use this
+    /// boundary. New consent commands must still pass the pending restriction check.
+    func lockForWithdrawal(id: UUID, on transaction: any Database) async throws -> Enrollment {
         guard transaction.inTransaction, let sql = transaction as? any SQLDatabase else {
             throw ServerError.internalServerError("Enrollment changes require a SQL transaction")
         }
@@ -81,6 +90,7 @@ final class ConsentRepository: Module, Sendable {
         guard let enrollment = try await Enrollment.find(id, on: transaction) else {
             throw ServerError.notFound("Enrollment not found")
         }
+        try await RecoveryWithdrawal.requireAvailable([id], on: sql)
         return enrollment
     }
 

@@ -249,6 +249,7 @@ struct TaskOccurrenceStore {
 extension TaskOccurrenceStore {
     func reconcile(now: Date, adoptingRevision: Bool = false) async throws -> Int64 {
         if let base = enrollment.taskClosureBase {
+            guard (0...Int64.max / 2).contains(base) else { throw ServerError.unexpectedError }
             return base * 2
         }
         var version = try await watermark()
@@ -302,9 +303,12 @@ extension TaskOccurrenceStore {
         guard version <= Int64.max / 2 else { throw ServerError.unexpectedError }
         enrollment.taskClosureBase = version
         try await sql.raw("UPDATE enrollments SET task_closure_base = \(bind: version) WHERE id = \(bind: enrollmentID)").run()
+        let effective: SQLQueryString = enrollment.withdrawnAt == nil
+            ? "\(bind: now)"
+            : "(SELECT withdrawn_at FROM enrollments WHERE id = \(bind: enrollmentID))"
         try await sql.raw(
             """
-            UPDATE task_occurrences SET invalidated_at = \(bind: now)
+            UPDATE task_occurrences SET invalidated_at = \(effective)
             WHERE enrollment_id = \(bind: enrollmentID) AND invalidated_at IS NULL
             """
         )

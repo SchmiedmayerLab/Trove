@@ -66,12 +66,15 @@ struct RecoveryMembershipRuntime: Sendable {
     }
 
     /// Only exact readback of committed outbox bytes may reopen the scope.
-    @discardableResult
-    func seal(
+    func seal(_ result: RecoveryJournalResult, reservation: RecoveryJournalReservation) async throws {
+        let _: Void? = try await seal(result, reservation: reservation, response: nil)
+    }
+
+    func seal<Value: Sendable>(
         _ result: RecoveryJournalResult,
         reservation: RecoveryJournalReservation,
-        response: (@Sendable (any Database) async throws -> TeamMemberRecord)? = nil
-    ) async throws -> TeamMemberRecord? {
+        response: (@Sendable (any Database) async throws -> Value)?
+    ) async throws -> Value? {
         try await journal.seal(result, for: reservation)
         guard let verified = try await journal.readResult(for: reservation), verified == result else {
             throw RecoveryJournalError.writeUnconfirmed

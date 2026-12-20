@@ -33,17 +33,10 @@ extension ConsentService {
 
     /// Reads the offer without changing the enrollment, its assignments or its collection plan.
     func revisionOffer(enrollmentID: UUID) async throws -> Components.Schemas.RevisionOffer {
-        let owned = try await authorizationService.checkParticipantHasEnrollmentAccess(id: enrollmentID)
-        return try await repository.database.transaction { transaction in
-            // The state tag belongs to the enrollment read here; a consent sent with a stale tag fails with 412.
-            guard let enrollment = try await Enrollment.find(enrollmentID, on: transaction),
-                enrollment.$participant.id == owned.$participant.id
-            else {
-                throw ServerError.notFound("Enrollment not found")
-            }
+        try await withReviewEnrollment(enrollmentID) { enrollment, transaction in
             let offer = try await self.adoptedRevision(for: enrollment, id: enrollmentID, on: transaction)
             let active = enrollment.withdrawnAt == nil && (enrollment.endsAt.map { Date() < $0 } ?? true)
-            let lifecycle = try await StudyLifecycle.current(studyID: enrollment.$study.id, on: transaction, lock: nil)
+            let lifecycle = try await StudyLifecycle.current(studyID: enrollment.$study.id, on: transaction)
             guard active, lifecycle.collectsData else {
                 return offer
             }

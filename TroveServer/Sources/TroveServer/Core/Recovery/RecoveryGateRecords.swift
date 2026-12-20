@@ -14,11 +14,11 @@ enum RecoveryGateError: Error, Equatable {
 }
 
 
-/// Bind the exact canonical membership request and closure before assigning the journal slot.
+/// Bind the exact canonical restriction request and closure before assigning the journal slot.
 /// The reservation envelope adds the writer, operation ID, scope sets and sequence.
 struct RecoveryGateOperation: Equatable, Sendable {
     let id: UUID
-    let request: RecoveryMembershipOperation
+    let request: RecoveryRestriction
     let scopes: RecoveryGateScopes
 
     var requestBytes: Data {
@@ -26,8 +26,11 @@ struct RecoveryGateOperation: Equatable, Sendable {
     }
 
     init(id: UUID, request: RecoveryMembershipOperation, scopes: RecoveryGateScopes) throws {
-        try request.validate()
-        try scopes.journal.validate(team: request.teamID)
+        try self.init(id: id, request: .membership(request), scopes: scopes)
+    }
+
+    init(id: UUID, request: RecoveryRestriction, scopes: RecoveryGateScopes) throws {
+        try request.validate(scopes.journal)
         self.id = id
         self.request = request
         self.scopes = scopes
@@ -61,10 +64,15 @@ struct RecoveryGateScopes: Equatable, Sendable {
     private struct Row: Codable, Equatable {
         let team: UUID
         let study: UUID?
+        var participant: UUID?
+        var enrollment: UUID?
         let writing: Bool
 
         var key: Key {
-            study.map { .study(team: team, study: $0) } ?? .team(team)
+            if let study, let participant, let enrollment {
+                return .enrollment(team: team, study: study, participant: participant, enrollment: enrollment)
+            }
+            return study.map { .study(team: team, study: $0) } ?? .team(team)
         }
     }
 
@@ -76,10 +84,18 @@ struct RecoveryGateScopes: Equatable, Sendable {
         let entries: [Row] = keys.map { key in
             switch key {
             case .team(let team): Row(team: team, study: nil, writing: write.contains(key))
+            case let .enrollment(team, study, participant, enrollment):
+                Row(team: team, study: study, participant: participant, enrollment: enrollment, writing: write.contains(key))
             case let .study(team, study): Row(team: team, study: study, writing: write.contains(key))
             }
         }
         return entries.sorted {
+            if ($0.enrollment == nil) != ($1.enrollment == nil) {
+                return $0.enrollment == nil
+            }
+            if let lhs = $0.enrollment, let rhs = $1.enrollment {
+                return lhs.uuidString < rhs.uuidString
+            }
             if ($0.study == nil) != ($1.study == nil) {
                 return $0.study == nil
             }
@@ -98,6 +114,11 @@ struct RecoveryGateScopes: Equatable, Sendable {
     /// Map the resulting sets to journal read/write keys. PostgreSQL locks all teams before all studies.
     init(read: Set<Key> = [], write: Set<Key> = []) throws {
         var all = read.union(write)
+        var ids = Set<UUID>()
+        for case let .enrollment(team, study, _, enrollment) in all {
+            guard ids.insert(enrollment).inserted else { throw RecoveryGateError.invalid }
+            all.insert(.study(team: team, study: study))
+        }
         var parents: [UUID: UUID] = [:]
         for case let .study(team, study) in all {
             guard parents.updateValue(team, forKey: study) == nil else { throw RecoveryGateError.invalid }

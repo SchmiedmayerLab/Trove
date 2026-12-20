@@ -290,7 +290,7 @@ func configureServices( // swiftlint:disable:this function_body_length
         ClinicalEventService(database: app.db(.psql), validator: validator, recordings: recordings, limits: collectionCapacity.admission)
         PublishedStudyService()
         EnrollmentService()
-        ParticipantEnrollmentService()
+        ParticipantEnrollmentService(recovery: membershipRecovery)
         ConsentService()
         RefreshNotificationService(database: app.db(.psql), transport: refreshNotifications, logger: app.logger, schedule: scheduleRefresh)
 

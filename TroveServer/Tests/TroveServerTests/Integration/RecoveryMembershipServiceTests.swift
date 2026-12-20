@@ -12,7 +12,7 @@ import VaporTesting
 
 @Suite(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil, "Requires isolated PostgreSQL"))
 struct RecoveryMembershipServiceTests {
-    private actor Store: RecoveryJournalStore {
+    actor Store: RecoveryJournalStore {
         let inner = JournalTestStore()
         private var refusedPrefix: String?
         private var loseResultReadback = false
@@ -141,9 +141,9 @@ struct RecoveryMembershipServiceTests {
                 return
             }
             #expect(!pending.sealed)
-            #expect(pending.operation.request.membershipID == member)
-            #expect(pending.operation.request.principalID == setup.principal)
-            #expect(pending.operation.request.predecessorVersion == 1)
+            #expect(try pending.operation.request.membership.membershipID == member)
+            #expect(try pending.operation.request.membership.principalID == setup.principal)
+            #expect(try pending.operation.request.membership.predecessorVersion == 1)
             #expect(effect.resultingVersion == 2)
             #expect(Set(effect.invitations.map(\.invitationID)) == [invited, created])
             #expect(Set(effect.grants.map(\.grantID)) == Set(grants.map(\.id)))
@@ -235,8 +235,8 @@ struct RecoveryMembershipServiceTests {
             #expect(fresh.status == .ok)
             let history = try await journal.history(minimumTip: 2)
             #expect(history.sealedPrefix == 2)
-            #expect(history.entries[1].reservation.operation.predecessorVersion == 3)
-            #expect(history.entries[1].reservation.operation.membershipID == member)
+            #expect(try history.entries[1].reservation.operation.membership.predecessorVersion == 3)
+            #expect(try history.entries[1].reservation.operation.membership.membershipID == member)
             #expect(history.entries[1].reservation.operationID != pending.operation.id)
             #expect(try await TeamMembershipRepository.find(member, in: team, on: app.db)?.version == 4)
         }
@@ -253,7 +253,7 @@ struct RecoveryMembershipServiceTests {
             await setup.store.refuse("reservations")
             #expect(try await TeamMemberTests.setRole(.researcher, of: member, in: team, token: admin, app: app).status == .serviceUnavailable)
             let pending = try #require(try await gates.pendingMembership(in: team))
-            #expect(pending.operation.request.invitationIDs.isEmpty)
+            #expect(try pending.operation.request.membership.invitationIDs.isEmpty)
 
             // Simulate dependency drift outside the covered group entry points while the reservation is unresolved.
             let invitation = try await Self.createdInvitation(in: team, on: app.db)
@@ -268,7 +268,7 @@ struct RecoveryMembershipServiceTests {
             #expect(try await TeamMemberTests.setRole(.researcher, of: member, in: team, token: admin, app: app).status == .ok)
             let history = try await journal.history(minimumTip: 2)
             #expect(history.sealedPrefix == 2)
-            #expect(history.entries[1].reservation.operation.invitationIDs == [invitation])
+            #expect(try history.entries[1].reservation.operation.membership.invitationIDs == [invitation])
             #expect(try await TeamMembershipRepository.find(member, in: team, on: app.db)?.role == .researcher)
             #expect(try await TeamInvitationRepository.find(invitation, in: team, on: app.db)?.revokedAt != nil)
         }
