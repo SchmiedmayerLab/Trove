@@ -28,6 +28,18 @@ extension InferenceServingConfiguration {
             guard partition == secret.partition else { throw Failure.invalidConfiguration }
         }
 
+        private static func isValidPlatformNamespace(_ namespace: String) -> Bool {
+            // Leave space for the separator and the lowercase credential UUID in the 96-byte vault name.
+            namespace.hasSuffix("-platform") && namespace.utf8.first != 45 && namespace.utf8.count <= 59
+        }
+
+        static func platformSecretName(namespace: String, credentialID: UUID) throws -> String {
+            guard isValidPlatformNamespace(namespace), ManagedCredentialVault.Resource.validAWSSegment(namespace) else {
+                throw Failure.invalidConfiguration
+            }
+            return "\(namespace)-\(credentialID.uuidString.lowercased())"
+        }
+
         func overlaps(_ other: Self) -> Bool {
             partition == other.partition && region == other.region && accountID == other.accountID
                 && (secretNamespace == other.secretNamespace || secretNamespace.hasPrefix(other.secretNamespace + "-")
@@ -35,11 +47,7 @@ extension InferenceServingConfiguration {
         }
 
         func validatePlatformNamespace() throws {
-            // Leave space for the separator and the lowercase credential UUID in the 96-byte vault name.
-            guard secretNamespace.hasSuffix("-platform"),
-                  secretNamespace.utf8.first != 45, secretNamespace.utf8.count <= 59 else {
-                throw Failure.invalidConfiguration
-            }
+            guard Self.isValidPlatformNamespace(secretNamespace) else { throw Failure.invalidConfiguration }
         }
 
         func validateTeamNamespace() throws {
@@ -57,7 +65,7 @@ extension InferenceServingConfiguration {
             try validatePlatformNamespace()
             try validateWorkload(in: environment)
             return { credentialID in
-                let name = "\(secretNamespace)-\(credentialID.uuidString.lowercased())"
+                let name = try Self.platformSecretName(namespace: secretNamespace, credentialID: credentialID)
                 let secret = try ManagedCredentialVault.AWSSecret(region: region, name: name, accountID: accountID)
                 return .awsVault(secret: secret, encryption: encryption, httpClient: client)
             }

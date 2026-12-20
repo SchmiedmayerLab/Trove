@@ -1027,6 +1027,37 @@ A restore needs the version of the `source-identity-keyring` secret that holds t
 The keyring is not append-only: it holds one to eight keys, and `rewrap` seals an envelope again under the current key, after which an older key can be removed ([`SourceIdentityKeyring.swift`](../TroveServer/Sources/TroveServer/Modules/Source/SourceIdentityKeyring.swift), `init` and `rewrap`).
 The artifact copy job therefore records, daily before it copies, the secret's version IDs and their staging labels, never its value, from `secretsmanager:DescribeSecret` on that one secret.
 For a restore to a point in time, independently establish the exact keyring versions and required key identifiers from the recovered data. A timestamped version record is supporting evidence. Verify the required versions are retained and can decrypt the recovered envelopes.
+The internal native source verifier, `SourceIdentityKeyStore.verifyRetainedEnvelopes`,
+reads the entire recovered source binding, identity and append-only envelope ledger,
+including revoked sources. It requires a fenced read-only repeatable-read PostgreSQL
+snapshot with row security disabled, persistent public tables without row-level
+security or inheritance, the exact effective schema order `pg_catalog, public`, a statement timeout of at most 15 seconds, a lock timeout of at most
+2 seconds and a transaction timeout of at most 30 seconds. It refuses RLS-enabled
+relations even when the operator would bypass the policy. The caller must supply
+the independently verified protected keyring for each required key ID.
+It authenticates each original context and compares the decrypted key's SHA-256
+with its immutable identity commitment. It returns aggregate counts without
+rewrapping, exposing keys or changing source state. Missing identities, missing
+historical encryption keys, inconsistent sequence history and invalid envelopes
+block verification. The reader bounds projected context and envelope fields before
+materialization and refuses more than 10,000 source identities or 80,000 envelopes.
+
+`RecoveryCredentialVerification` provides per-version native proof for retained
+team inference credentials and active or retired platform inference credentials.
+The caller supplies the independently verified immutable provider reference,
+sealed bytes and the corresponding protected encryption keyring. The reader
+matches the recovered credential ledger and derives the exact AWS secret name from
+the native team or platform owner binding. It authenticates the original native context,
+checks credential validity and, for platform versions, authenticates the recorded
+rotation request tag and predecessor. It returns only an authenticated version
+count. Pending platform credentials and other integration adapters require separate
+native recovery verification. Independent custody evidence must bind the AWS account,
+region and configured deployment namespace, and the provider and keyring versions.
+The external version inventory, protected secret retrieval and keyring custody,
+and binding these per-version results to the complete
+required credential inventory remain separate recovery requirements. These
+primitives do not establish activation authority or grant access.
+
 Secrets Manager can remove a version without a staging label. Preserve independently verified retention pins for every required version until all dependent recovery points have been retired.
 
 The keyring is not copied to the backup bucket.
