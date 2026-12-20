@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 # SPDX-License-Identifier: MIT
 
-# Moves the server, validator and authoring worker runtimes to the current Wolfi base and validator packages
+# Moves the server, web, validator and authoring worker runtimes to the current Wolfi base and validator packages
 # and keeps one maintenance pull request open with the result. Its checks, including the
 # Dev Stack image builds and scans, are dispatched on the pull request branch, because
 # events from the workflow token do not start pull request workflows.
@@ -169,13 +169,15 @@ jobs:
             runtime="$(gh api "repos/$REPOSITORY/git/blobs" -f encoding=base64 -f content="$(base64 -w0 TroveInfrastructure/validator/runtime/Dockerfile)" --jq .sha)"
             manifest="$(gh api "repos/$REPOSITORY/git/blobs" -f encoding=base64 -f content="$(base64 -w0 TroveInfrastructure/validator/manifest.json)" --jq .sha)"
             authoring="$(gh api "repos/$REPOSITORY/git/blobs" -f encoding=base64 -f content="$(base64 -w0 TroveInfrastructure/authoring/Dockerfile)" --jq .sha)"
-            for value in "$base" "$server" "$runtime" "$manifest" "$authoring"; do [[ "$value" =~ ^[0-9a-f]{40}$ ]]; done
-            tree="$(jq -n --arg base "$base" --arg server "$server" --arg runtime "$runtime" --arg manifest "$manifest" --arg authoring "$authoring" '{
+            web="$(gh api "repos/$REPOSITORY/git/blobs" -f encoding=base64 -f content="$(base64 -w0 TroveWeb/Dockerfile)" --jq .sha)"
+            for value in "$base" "$server" "$runtime" "$manifest" "$authoring" "$web"; do [[ "$value" =~ ^[0-9a-f]{40}$ ]]; done
+            tree="$(jq -n --arg base "$base" --arg server "$server" --arg runtime "$runtime" --arg manifest "$manifest" --arg authoring "$authoring" --arg web "$web" '{
                 base_tree: $base, tree: [
                   { path: "TroveServer/Dockerfile", mode: "100644", type: "blob", sha: $server },
                   { path: "TroveInfrastructure/validator/runtime/Dockerfile", mode: "100644", type: "blob", sha: $runtime },
                   { path: "TroveInfrastructure/validator/manifest.json", mode: "100644", type: "blob", sha: $manifest },
-                  { path: "TroveInfrastructure/authoring/Dockerfile", mode: "100644", type: "blob", sha: $authoring }
+                  { path: "TroveInfrastructure/authoring/Dockerfile", mode: "100644", type: "blob", sha: $authoring },
+                  { path: "TroveWeb/Dockerfile", mode: "100644", type: "blob", sha: $web }
                 ] }' | gh api "repos/$REPOSITORY/git/trees" --input - --jq .sha)"
             [[ "$tree" =~ ^[0-9a-f]{40}$ ]]
             commit="$(jq -n --arg tree "$tree" --arg parent "$BASE_SHA" --rawfile changes "$RUNNER_TEMP/changes.md" \
