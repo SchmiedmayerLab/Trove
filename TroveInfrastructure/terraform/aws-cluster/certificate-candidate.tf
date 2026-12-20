@@ -12,9 +12,10 @@ locals {
   # publisher that Argo CD has rendered into the cluster.
   certificate_candidate_required = local.certificate_active && var.certificate_candidate != null
   certificate_candidate_sources = {
-    root           = { api_version = "argoproj.io/v1alpha1", kind = "Application", namespace = "argocd", name = "root-aws" }
-    infrastructure = { api_version = "argoproj.io/v1alpha1", kind = "Application", namespace = "argocd", name = "infrastructure" }
-    publisher      = { api_version = "batch/v1", kind = "CronJob", namespace = "trove", name = "trove-certificate-publisher" }
+    root            = { api_version = "argoproj.io/v1alpha1", kind = "Application", namespace = "argocd", name = "root-aws" }
+    infrastructure  = { api_version = "argoproj.io/v1alpha1", kind = "Application", namespace = "argocd", name = "infrastructure" }
+    publisher       = { api_version = "batch/v1", kind = "CronJob", namespace = "trove", name = "trove-certificate-publisher" }
+    service_account = { api_version = "v1", kind = "ServiceAccount", namespace = "trove", name = "trove-certificate-publisher" }
   }
 
   certificate_candidate_annotations = var.certificate_candidate == null ? {} : {
@@ -27,9 +28,10 @@ locals {
   }
   certificate_candidate_image = var.certificate_candidate == null ? "" : "ghcr.io/schmiedmayerlab/trove-server@${var.certificate_candidate.server_digest}"
 
-  certificate_root           = try(data.kubernetes_resource.certificate_candidate["root"].object, null)
-  certificate_infrastructure = try(data.kubernetes_resource.certificate_candidate["infrastructure"].object, null)
-  certificate_publisher      = try(data.kubernetes_resource.certificate_candidate["publisher"].object, null)
+  certificate_root            = try(data.kubernetes_resource.certificate_candidate["root"].object, null)
+  certificate_infrastructure  = try(data.kubernetes_resource.certificate_candidate["infrastructure"].object, null)
+  certificate_publisher       = try(data.kubernetes_resource.certificate_candidate["publisher"].object, null)
+  certificate_service_account = try(data.kubernetes_resource.certificate_candidate["service_account"].object, null)
   certificate_candidate_matches = local.certificate_candidate_required ? try(
     local.certificate_root.spec.source.repoURL == local.root.spec.source.repoURL &&
     local.certificate_root.spec.source.path == local.root.spec.source.path &&
@@ -45,6 +47,12 @@ locals {
     local.certificate_infrastructure.status.sync.status == "Synced" &&
     local.certificate_infrastructure.status.sync.revision == var.certificate_candidate.revision &&
     tolist(local.certificate_infrastructure.spec.source.kustomize.images) == tolist([local.certificate_candidate_image]) &&
+    local.certificate_service_account.apiVersion == "v1" &&
+    local.certificate_service_account.kind == "ServiceAccount" &&
+    local.certificate_service_account.metadata.namespace == "trove" &&
+    local.certificate_service_account.metadata.name == "trove-certificate-publisher" &&
+    try(local.certificate_service_account.metadata.deletionTimestamp, null) == null &&
+    local.certificate_service_account.metadata.annotations["eks.amazonaws.com/role-arn"] == local.certificate_role_arn &&
     local.certificate_publisher.spec.jobTemplate.spec.template.spec.serviceAccountName == "trove-certificate-publisher" &&
     length(local.certificate_publisher.spec.jobTemplate.spec.template.spec.containers) == 1 &&
     local.certificate_publisher.spec.jobTemplate.spec.template.spec.containers[0].image == local.certificate_candidate_image &&

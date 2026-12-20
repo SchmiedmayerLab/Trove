@@ -16,7 +16,8 @@ mock_provider "aws" {
   }
   mock_data "aws_secretsmanager_secret" {
     defaults = {
-      tags = { Environment = "dev", Hostname = "dev.trove.example.org", managed-by = "external-secrets" }
+      tags   = { Environment = "dev", Hostname = "dev.trove.example.org", managed-by = "external-secrets" }
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:us-west-2:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-dev-deployer\"}}}]}"
     }
   }
   mock_data "aws_availability_zones" {
@@ -85,9 +86,10 @@ override_resource {
 }
 
 variables {
-  certificate_secret_arn = "arn:aws:secretsmanager:us-west-2:111122223333:secret:tls-certificate-AbCdEf"
-  dns_zone_name          = "trove.example.org"
-  api_allowed_cidrs      = ["198.51.100.0/24"]
+  certificate_secret_arn           = "arn:aws:secretsmanager:us-west-2:111122223333:secret:tls-certificate-AbCdEf"
+  certificate_publisher_generation = "generation-1"
+  dns_zone_name                    = "trove.example.org"
+  api_allowed_cidrs                = ["198.51.100.0/24"]
 }
 
 # Plan other environments before the dev fixture creates synthetic state.
@@ -432,11 +434,23 @@ run "development" {
     condition = (
       local.workloads["certificate-publisher"].service_account == "trove:trove-certificate-publisher" &&
       aws_iam_role.workload["certificate-publisher"].permissions_boundary == local.permissions_boundary &&
+      aws_iam_role.workload["certificate-publisher"].name == "trove-dev-certpub-${substr(sha256("generation-1:oidc.eks.us-west-2.amazonaws.com/id/EXAMPLE"), 0, 32)}" &&
       jsondecode(aws_iam_role_policy.workload["certificate-publisher"].policy).Statement == [{
         Effect = "Allow",
         Action = ["secretsmanager:DescribeSecret", "secretsmanager:ListSecretVersionIds", "secretsmanager:GetSecretValue",
         "secretsmanager:PutSecretValue", "secretsmanager:UpdateSecretVersionStage"],
         Resource = var.certificate_secret_arn,
+        Condition = {
+          StringEquals = {
+            "aws:ResourceTag/Environment"      = "dev"
+            "aws:ResourceTag/Hostname"         = "dev.trove.example.org"
+            "aws:ResourceTag/managed-by"       = "external-secrets"
+            "aws:ResourceTag/ActiveGeneration" = "generation-1"
+          }
+          StringLike = {
+            "aws:ResourceTag/BootstrapIntent" = ["registered:generation-1:*:empty", "registered:generation-1:*:ready"]
+          }
+        }
       }] &&
       !contains(keys(aws_secretsmanager_secret.deployment), "tls-certificate") &&
       alltrue([for name, policy in aws_iam_role_policy.workload : name == "certificate-publisher" || !strcontains(policy.policy, "tls-certificate")])
@@ -983,8 +997,9 @@ run "staging_refuses_the_rehearsal_hostname" {
 run "tls_rehearsal_has_no_platform_certificate_access" {
   command = plan
   variables {
-    environment            = "tlsrehearsal"
-    certificate_secret_arn = null
+    environment                      = "tlsrehearsal"
+    certificate_secret_arn           = null
+    certificate_publisher_generation = null
   }
 
   assert {
@@ -1005,9 +1020,10 @@ run "tls_rehearsal_refuses_a_hostname_override" {
   command = plan
 
   variables {
-    environment            = "tlsrehearsal"
-    certificate_secret_arn = null
-    hostname               = "dev.trove.example.org"
+    environment                      = "tlsrehearsal"
+    certificate_secret_arn           = null
+    certificate_publisher_generation = null
+    hostname                         = "dev.trove.example.org"
   }
 
   expect_failures = [var.hostname]
@@ -1169,7 +1185,8 @@ run "certificate_refuses_wrong_hostname" {
 run "rehearsal_refuses_trusted_store_arn" {
   command = plan
   variables {
-    environment = "tlsrehearsal"
+    environment                      = "tlsrehearsal"
+    certificate_publisher_generation = null
   }
   expect_failures = [var.certificate_secret_arn]
 }
@@ -1555,4 +1572,21 @@ run "runtime_reopen_after_qualification" {
     )
     error_message = "Opening a qualified runtime restores the original DNS record, deployment access and backup write exceptions without changing persistent buckets."
   }
+}
+
+run "trusted_runtime_requires_a_publisher_generation" {
+  command = plan
+  variables {
+    certificate_publisher_generation = null
+  }
+  expect_failures = [var.certificate_publisher_generation]
+}
+
+run "rehearsal_refuses_a_publisher_generation" {
+  command = plan
+  variables {
+    environment            = "tlsrehearsal"
+    certificate_secret_arn = null
+  }
+  expect_failures = [var.certificate_publisher_generation]
 }

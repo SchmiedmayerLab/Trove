@@ -18,6 +18,12 @@ import stat
 import subprocess
 import sys
 
+# The operator uses Python isolated mode. Load only the checked-out sibling
+# module, without inheriting PYTHONPATH or the caller's working directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from certificate_publisher_identity import (GENERATION_PATTERN, ROLE_ID_PATTERN, issuer_name, publisher_policy,
+                                            publisher_role_name, publisher_trust, retained_policy, verify_identity, verify_retained_policy)
+
 
 PERSISTENT_RESOURCES = {
     f"{kind}.{name}"
@@ -106,9 +112,11 @@ CERTIFICATE_CLUSTER_INSTANCES = {
 }
 CERTIFICATE_CLUSTER_DATA = {
     "data.aws_secretsmanager_secret.certificate[0]", "data.aws_secretsmanager_secret.certificate_at_activation[0]",
+    "data.aws_iam_role.certificate_at_activation[0]",
     'data.kubernetes_resource.certificate_candidate["root"]',
     'data.kubernetes_resource.certificate_candidate["infrastructure"]',
     'data.kubernetes_resource.certificate_candidate["publisher"]',
+    'data.kubernetes_resource.certificate_candidate["service_account"]',
 }
 
 
@@ -127,10 +135,13 @@ def certificate_persistence_enabled(plan):
     # The pre-wiring configuration has no certificate store input or publisher.
     # Once that input is declared, trusted environments require the exact ARN.
     if "certificate_secret_arn" not in variables:
+        if "certificate_publisher_generation" in variables:
+            raise ValueError("Certificate publisher generation requires an exact environment store.")
         return False
     arn = variables["certificate_secret_arn"]["value"]
+    generation = variables.get("certificate_publisher_generation", {}).get("value")
     if variables["environment"]["value"] == "tlsrehearsal":
-        if arn is not None:
+        if arn is not None or generation is not None:
             raise ValueError("Certificate publisher setup must be absent in TLS rehearsal.")
         return False
     region = variables["region"]["value"]
@@ -138,7 +149,79 @@ def certificate_persistence_enabled(plan):
     if not isinstance(arn, str) or not re.fullmatch(
             rf"arn:aws:secretsmanager:{re.escape(region)}:{re.escape(account)}:secret:tls-certificate-[A-Za-z0-9]{{6}}", arn):
         raise ValueError("Certificate publisher setup requires the exact environment certificate store ARN.")
+    if not isinstance(generation, str) or not re.fullmatch(GENERATION_PATTERN, generation) or generation.lower() == "disabled":
+        raise ValueError("Certificate publisher setup requires an independently allocated generation.")
     return True
+
+
+def verify_certificate_publisher_plan(plan, planned, prior, changes, *, enabled):
+    outputs = plan["planned_values"]["outputs"]
+    generation = plan["variables"]["certificate_publisher_generation"]["value"]
+    if outputs.get("certificate_publisher_generation", {}).get("value") != generation:
+        raise ValueError("The planned publisher generation does not match the independently allocated generation.")
+    store_address = "data.aws_secretsmanager_secret.certificate[0]"
+    environment = plan["variables"]["environment"]["value"]
+    arn = plan["variables"]["certificate_secret_arn"]["value"]
+    store = with_known_data(plan, planned).get(store_address, {}).get("values", {})
+    if (changes.get(store_address, {}).get("actions", ["no-op"]) != ["no-op"]
+            or store.get("arn") != arn or not isinstance(store.get("tags"), dict)):
+        raise ValueError("The exact certificate store metadata must be known during planning.")
+    store_policy = json.loads(store.get("policy") or "null")
+    closed = retained_policy(arn, environment)
+    role_address = 'aws_iam_role.workload["certificate-publisher"]'
+    applied_role_id = plan["output_changes"].get("certificate_publisher_role_id", {}).get("before")
+    if not enabled:
+        if store_policy != closed:
+            raise ValueError("Runtime removal requires the independent provisioning-only certificate fence.")
+        if role_address in prior:
+            identity = prior[role_address]["values"]
+            change = changes.get(role_address, {})
+            if (not re.fullmatch(ROLE_ID_PATTERN, applied_role_id or "") or identity.get("unique_id") != applied_role_id
+                    or change.get("actions") != ["delete"] or change.get("before") != identity):
+                raise ValueError("Removing an existing publisher identity requires separate fenced reconciliation.")
+        elif applied_role_id is not None or role_address in changes:
+            raise ValueError("Removing an existing publisher identity requires separate fenced reconciliation.")
+        return
+    policy_address = 'aws_iam_role_policy.workload["certificate-publisher"]'
+    identity = planned[role_address]["values"]
+    policy = planned[policy_address]["values"]
+    hostname = outputs["hostname"]["value"]
+    try:
+        if json.loads(policy["policy"]) != publisher_policy(arn, environment, hostname, generation):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("The planned certificate publisher policy differs from its exact generation and store.") from None
+    # A new EKS issuer and role ID are assigned on apply. An existing runtime
+    # must retain the exact identity; a newly created role is verified at bootstrap.
+    # prior_state is refreshed, so only output_changes.before identifies the
+    # role recorded by the last apply. A missing or different ID needs reconciliation.
+    if role_address not in prior:
+        if (applied_role_id is not None or changes.get(role_address, {}).get("actions") != ["create"]
+                or changes[role_address].get("before") is not None):
+            raise ValueError("Changing an existing publisher identity requires separate fenced reconciliation.")
+        if store_policy != closed:
+            raise ValueError("A new publisher requires the independently retained provisioning-only certificate fence.")
+        if store["tags"].get("ActiveGeneration") == generation:
+            raise ValueError("A new publisher cannot reuse the already registered generation.")
+    else:
+        if (changes.get(role_address, {}).get("actions", ["no-op"]) != ["no-op"]
+                or identity != prior[role_address]["values"]
+                or not applied_role_id or identity.get("unique_id") != applied_role_id):
+            raise ValueError("Changing an existing publisher identity requires separate fenced reconciliation.")
+        issuer = issuer_name(plan["variables"]["region"]["value"],
+                             planned["aws_eks_cluster.this"]["values"]["identity"][0]["oidc"][0]["issuer"])
+        name = publisher_role_name(environment, generation, issuer)
+        account = arn.split(":")[4]
+        role_id = identity.get("unique_id")
+        if (identity.get("name") != name or not re.fullmatch(ROLE_ID_PATTERN, role_id or "")
+                or identity.get("permissions_boundary") != f"arn:aws:iam::{account}:policy/trove-{environment}-boundary"
+                or policy.get("role") != name or policy.get("name") != "certificate-publisher"
+                or identity.get("arn") != f"arn:aws:iam::{account}:role/{name}"
+                or json.loads(identity.get("assume_role_policy") or "null") != publisher_trust(account, issuer)
+                or outputs.get("certificate_publisher_role_arn", {}).get("value") != identity.get("arn")
+                or outputs.get("certificate_publisher_role_id", {}).get("value") != role_id
+                or store_policy not in (closed, retained_policy(arn, environment, role_id))):
+            raise ValueError("The existing certificate publisher does not match the generation and EKS issuer.")
 
 
 def root_resources(values, *, inference=False):
@@ -555,6 +638,8 @@ def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_polic
         raise ValueError("Certificate publisher resources must be absent when persistent certificate setup is disabled.")
     if certificate_enabled and flags["runtime_enabled"] and not CERTIFICATE_RUNTIME <= managed_addresses(planned):
         raise ValueError("The enabled runtime requires the complete expected runtime certificate publisher inventory.")
+    if certificate_enabled:
+        verify_certificate_publisher_plan(plan, planned, prior, by_address, enabled=flags["runtime_enabled"])
     # OpenTofu 1.13.9 omits resource_changes for a saved refresh-only plan;
     # ordinary AWS plans include no-op entries for the protected inventory.
     refresh_only = not resource_changes
@@ -703,6 +788,7 @@ def file_digest(path):
 def configuration_digest(directory):
     files = {path for pattern in ("*.tf", "*.tf.json", "*.tofu", "*.tofu.json", "*.tftpl")
              for path in directory.glob(pattern)} | {directory / ".terraform.lock.hcl"}
+    files |= {directory / "../../tools" / name for name in ("verify_aws_runtime_plan.py", "certificate_publisher_identity.py")}
     if directory.name == "aws":
         files |= {directory / "../../tools" / name for name in ("deploy_function.py", "set_aws_revision.py")}
     else:
@@ -1052,6 +1138,12 @@ def live_fence_evidence(outputs, identity, environment, *, expected_policies=Non
         raise ValueError("Removal requires the applied infrastructure fence in the provisioning environment.")
     aws = ["aws", "--region", identity["region"], "--output", "json"]
     evidence = {}
+    if outputs.get("certificate_secret_arn") is not None:
+        arn = outputs["certificate_secret_arn"]
+        if not re.fullmatch(rf"arn:aws:secretsmanager:{re.escape(identity['region'])}:{identity['account']}:secret:tls-certificate-[A-Za-z0-9]{{6}}", arn):
+            raise ValueError("The retained certificate store does not match the provisioning account and region.")
+        verify_retained_policy(lambda *args: command_json(aws + list(args)), arn=arn, environment=environment, role_id=None)
+        evidence["certificate"] = {"arn": arn, "policy_sha256": digest_json(retained_policy(arn, environment))}
     bucket_names = [outputs.get(output) for output in PERSISTENT_BUCKETS.values()]
     if any(not isinstance(bucket, str) or not bucket for bucket in bucket_names) or len(set(bucket_names)) != len(bucket_names):
         raise ValueError("Removal requires three distinct applied persistent bucket identities.")
@@ -1099,6 +1191,32 @@ def peer_environment(data_dir):
     return dict(os.environ, TF_DATA_DIR=data_dir)
 
 
+def publisher_creation_evidence(plan, binding, environment):
+    if not certificate_persistence_enabled(plan) or not plan["variables"]["runtime_enabled"]["value"]:
+        return None
+    role_address = 'aws_iam_role.workload["certificate-publisher"]'
+    if not any(resource["address"] == role_address and resource["change"]["actions"] == ["create"]
+               for resource in plan.get("resource_changes", [])):
+        return None
+    arn = plan["variables"]["certificate_secret_arn"]["value"]
+    generation = plan["variables"]["certificate_publisher_generation"]["value"]
+    store = with_known_data(plan, root_resources(plan["planned_values"]))["data.aws_secretsmanager_secret.certificate[0]"]["values"]
+    aws = ["aws", "--region", binding["identity"]["region"], "--output", "json"]
+    info = command_json(aws + ["secretsmanager", "describe-secret", "--secret-id", arn])
+    tags = info["Tags"]
+    live_tags = {tag["Key"]: tag["Value"] for tag in tags}
+    active_generation = live_tags.get("ActiveGeneration")
+    if (info.get("ARN") != arn or info.get("Name") != "tls-certificate" or "DeletedDate" in info
+            or info.get("RotationEnabled", False) is not False or len(live_tags) != len(tags)
+            or active_generation == generation
+            or active_generation != store["tags"].get("ActiveGeneration")
+            or ("ActiveGeneration" in live_tags and not isinstance(active_generation, str))):
+        raise ValueError("The live certificate store generation differs from the reviewed publisher creation plan.")
+    verify_retained_policy(lambda *args: command_json(aws + list(args)), arn=arn, environment=environment, role_id=None)
+    return {"arn": arn, "active_generation": active_generation,
+            "policy_sha256": digest_json(retained_policy(arn, environment))}
+
+
 def runtime_removal_evidence(plan, directory, binding, environment, *, cluster_data_dir=None):
     if plan["variables"]["runtime_enabled"]["value"]:
         if cluster_data_dir is not None:
@@ -1114,6 +1232,12 @@ def runtime_removal_evidence(plan, directory, binding, environment, *, cluster_d
     names = ["runtime_enabled", "runtime_access_fenced"]
     if outputs.get("runtime_enabled") is True:
         names += ["hostname", "hosted_zone_id", "cluster_name"]
+    if certificate_persistence_enabled(plan):
+        if outputs.get("certificate_secret_arn") != plan["variables"]["certificate_secret_arn"]["value"]:
+            raise ValueError("The applied certificate store differs from the reviewed removal plan.")
+        names += ["certificate_secret_arn", "certificate_publisher_generation"]
+        if outputs.get("runtime_enabled"):
+            names += ["certificate_publisher_role_arn", "certificate_publisher_role_id"]
     for name in names:
         if name not in changes or changes[name].get("before") != outputs.get(name):
             raise ValueError("The applied runtime access identities differ from the reviewed removal plan.")
@@ -1123,11 +1247,49 @@ def runtime_removal_evidence(plan, directory, binding, environment, *, cluster_d
         values = resources[f"aws_s3_bucket_policy.{name}"]["values"]
         policies[name] = (values["bucket"], json.loads(values["policy"]))
     fence = live_fence_evidence(outputs, binding["identity"], environment, expected_policies=policies)
+    if certificate_persistence_enabled(plan) and outputs.get("runtime_enabled"):
+        fence["publisher"] = publisher_removal_identity(plan, outputs, binding["identity"])
     cluster = directory.parent / "aws-cluster"
     cluster_env = peer_environment(cluster_data_dir)
     cluster_backend = backend_binding(cluster, binding["identity"], environment, env=cluster_env)
     return {"state_lineage": lineage, "state_serial": serial, "fence": fence,
             "cluster": cluster_state_evidence(cluster, binding["backend"], cluster_backend, env=cluster_env)}
+
+
+def publisher_removal_identity(plan, outputs, identity):
+    role_address = 'aws_iam_role.workload["certificate-publisher"]'
+    prior = root_resources((plan.get("prior_state") or {}).get("values", {}))
+    role = prior.get(role_address, {}).get("values", {})
+    name, role_id, arn = role.get("name"), role.get("unique_id"), role.get("arn")
+    if (not isinstance(name, str) or not name or not re.fullmatch(ROLE_ID_PATTERN, role_id or "")
+            or arn != f"arn:aws:iam::{identity['account']}:role/{name}"
+            or (arn, role_id) != (outputs.get("certificate_publisher_role_arn"), outputs.get("certificate_publisher_role_id"))):
+        raise ValueError("The applied certificate publisher differs from the reviewed removal identity.")
+    live = command_json(["aws", "--region", identity["region"], "--output", "json", "iam", "get-role", "--role-name", name])["Role"]
+    if (live.get("RoleName"), live.get("RoleId"), live.get("Arn")) != (name, role_id, arn):
+        raise ValueError("The live certificate publisher differs from the reviewed removal identity.")
+    return {"arn": arn, "role_id": role_id}
+
+
+def cluster_publisher_evidence(outputs, identity, environment, generation):
+    if environment == "tlsrehearsal" or outputs.get("certificate_publisher_generation") != generation:
+        raise ValueError("The cluster candidate does not use the applied trusted publisher generation.")
+    aws = ["aws", "--region", identity["region"], "--output", "json"]
+
+    def read(*arguments):
+        return command_json(aws + list(arguments))
+
+    cluster = read("eks", "describe-cluster", "--name", outputs["cluster_name"])["cluster"]
+    expected = f"arn:aws:eks:{identity['region']}:{identity['account']}:cluster/{outputs['cluster_name']}"
+    if cluster.get("arn") != expected or cluster.get("endpoint") != outputs["cluster_endpoint"]:
+        raise ValueError("The live EKS issuer does not belong to the applied infrastructure.")
+    issuer = issuer_name(identity["region"], cluster["identity"]["oidc"]["issuer"])
+    role_id = outputs["certificate_publisher_role_id"]
+    arn = verify_identity(read, arn=outputs["certificate_secret_arn"], environment=environment,
+                          hostname=outputs["hostname"], generation=generation, issuer=issuer, role_id=role_id)
+    if arn != outputs["certificate_publisher_role_arn"]:
+        raise ValueError("The live publisher identity differs from the applied infrastructure.")
+    return {"generation": generation, "role_id": role_id, "arn": arn, "issuer": issuer}
 
 
 def verify_cluster_plan(plan, directory, binding, environment, *, teardown, infrastructure_data_dir=None, bootstrap_targets=()):
@@ -1191,6 +1353,19 @@ def verify_cluster_plan(plan, directory, binding, environment, *, teardown, infr
         raise ValueError("Current infrastructure is fenced. Cluster installation and updates are blocked.")
     if state["outputs"] != outputs:
         raise ValueError("Current infrastructure outputs differ from the reviewed cluster plan. Create and review a new plan.")
+    if certificate_wiring and environment != "tlsrehearsal":
+        arn = outputs.get("certificate_secret_arn")
+        if not isinstance(arn, str) or not re.fullmatch(
+                rf"arn:aws:secretsmanager:{re.escape(identity['region'])}:{identity['account']}:secret:tls-certificate-[A-Za-z0-9]{{6}}", arn):
+            raise ValueError("The trusted cluster plan requires the independently retained certificate store.")
+    if certificate_wiring and environment == "tlsrehearsal" and any(
+            outputs.get(name) is not None for name in ("certificate_secret_arn", "certificate_publisher_role_arn",
+                                                        "certificate_publisher_role_id", "certificate_publisher_generation")):
+        raise ValueError("TLS rehearsal cannot have a trusted publisher identity or store.")
+    publisher = None
+    generation = variables.get("certificate_generation", {}).get("value")
+    if certificate_wiring and not teardown and generation is not None:
+        publisher = cluster_publisher_evidence(outputs, identity, environment, generation)
     managed = [resource for resource in changes if resource["mode"] == "managed"]
     if bootstrap_targets and any(resource["address"] not in bootstrap_targets and resource["change"]["actions"] != ["no-op"]
                                  for resource in managed + [item for item in drift if item["mode"] == "managed"]):
@@ -1217,7 +1392,7 @@ def verify_cluster_plan(plan, directory, binding, environment, *, teardown, infr
              for resource in managed + [resource for resource in drift if resource["mode"] == "managed"]):
         raise ValueError("Ordinary cluster setup cannot remove, replace or adopt managed resources.")
     return {"backend": backend, "state_lineage": lineage, "state_serial": serial, "outputs_sha256": digest_json(outputs),
-            "interrupted_bootstrap": bootstrap,
+            "interrupted_bootstrap": bootstrap, "publisher": publisher,
             "fence": live_fence_evidence(outputs, identity, environment) if teardown else None,
             "journal": live_journal_evidence(outputs, identity, environment) if not teardown else None}
 
@@ -1329,6 +1504,7 @@ def operator_plan_locked(args, directory, plan_file):
             record["journal"] = {"post_creation_readback_required": True}
         elif record["removal_fence"] is None:
             record["journal"] = runtime_journal_evidence(plan, directory, binding, environment)
+        record["publisher_creation_fence"] = publisher_creation_evidence(plan, binding, environment)
     record["planned_variables_sha256"] = digest_json(plan["variables"])
     if (file_digest(plan_file) != record["plan_sha256"] or configuration_digest(directory) != record["configuration_sha256"] or
             variable_inputs(directory, explicit) != inputs or operator_binding(directory, environment) != binding):
@@ -1360,6 +1536,8 @@ def operator_plan_locked(args, directory, plan_file):
     if not cluster and not journal_creation and record["removal_fence"] is None and (
             runtime_journal_evidence(plan, directory, binding, environment) != record["journal"]):
         raise ValueError("The recovery journal changed immediately before runtime apply.")
+    if not cluster and publisher_creation_evidence(plan, binding, environment) != record["publisher_creation_fence"]:
+        raise ValueError("The live certificate store fence changed immediately before publisher creation.")
     print("AWS saved plan and receipt verified.", flush=True)
     options = ["-input=false", "-lock-timeout=60s"] if args.approved_receipt_sha256 is not None else []
     status = subprocess.run(tofu + ["apply", *options, str(plan_file)]).returncode

@@ -421,7 +421,7 @@ def consumers(e, get, routes, jobs, pods, crons, ready):
                             for ref in pod["metadata"].get("ownerReferences", []))), "Unexpected consumer Pod remains.")
 
 
-def publisher(e, spec, generation, first_use=False, live=False, *, staged=True):
+def publisher(e, spec, generation, first_use=False, live=False, *, staged=True, role_arn=None):
     containers = spec["containers"]
     require(spec["serviceAccountName"] == PUBLISHER and spec["restartPolicy"] == "Never" and
             not spec.get("initContainers") and not spec.get("ephemeralContainers") and len(containers) == 1,
@@ -441,7 +441,8 @@ def publisher(e, spec, generation, first_use=False, live=False, *, staged=True):
                 "AWS_REGION": e.region}
     env = container["env"]
     if live:
-        expected.update(AWS_ROLE_ARN=f"arn:aws:iam::{e.account}:role/{e.cluster}-certificate-publisher",
+        require(setup.text_value(role_arn), "Missing verified publisher role ARN.")
+        expected.update(AWS_ROLE_ARN=role_arn,
                         AWS_WEB_IDENTITY_TOKEN_FILE="/var/run/secrets/eks.amazonaws.com/serviceaccount/token")
         for key, value in (("AWS_STS_REGIONAL_ENDPOINTS", "regional"), ("AWS_DEFAULT_REGION", e.region)):
             if any(entry["name"] == key for entry in env):
@@ -487,7 +488,7 @@ def completed_publication(e, job, pod):
             "First-use Pod did not run the published server image.")
 
 
-def publication(e, stage, phase, staged, issuing, ready, crons, jobs, pods, *, closed_root=False, first_use_job_uid=None):
+def publication(e, stage, phase, staged, issuing, ready, crons, jobs, pods, *, role_arn, closed_root=False, first_use_job_uid=None):
     cron = crons.get(PUBLISHER)
     if cron:
         require(cron["spec"]["suspend"] is not ready and not cron.get("status", {}).get("active"),
@@ -520,7 +521,7 @@ def publication(e, stage, phase, staged, issuing, ready, crons, jobs, pods, *, c
             if pod["spec"].get("serviceAccountName") == PUBLISHER:
                 first = e.certificate["source"] == "first-use" and owner(
                     pod, "Job", e.certificate["first_use_job"], e.certificate.get("first_use_job_uid"))
-                publisher(e, pod["spec"], generation, first_use=first, live=True)
+                publisher(e, pod["spec"], generation, first_use=first, live=True, role_arn=role_arn)
     if e.certificate["source"] != "first-use":
         require(stage in ACTIVATION, "Retained certificates do not use first-use Jobs.")
         return
@@ -542,7 +543,7 @@ def publication(e, stage, phase, staged, issuing, ready, crons, jobs, pods, *, c
     require(len(children) == 1 or submitted and not children, "Ambiguous first-use Pod inventory.")
     if children:
         pod = pods.pop(children[0])
-        publisher(e, pod["spec"], generation, first_use=True, live=True)
+        publisher(e, pod["spec"], generation, first_use=True, live=True, role_arn=role_arn)
         if not submitted:
             completed_publication(e, job, pod)
             return pod["metadata"]["uid"]
@@ -693,8 +694,13 @@ def cluster_evidence(operator, path, state, store, stage, phase, *, first_use_jo
     crons = get("batch/v1", "CronJob", "cronjobs")
     jobs = get("batch/v1", "Job", "jobs")
     pods = get("v1", "Pod", "pods")
+    if staged:
+        operator.publisher_account(path)
+    if issuing:
+        operator.check_active_policy()
     pod_uid = publication(operator.e, stage, phase, staged, issuing, ready, crons, jobs, pods,
-                          closed_root={"root-aws", "infrastructure"} <= apps.keys(), first_use_job_uid=first_use_job_uid)
+                          role_arn=operator.publisher["arn"], closed_root={"root-aws", "infrastructure"} <= apps.keys(),
+                          first_use_job_uid=first_use_job_uid)
     consumers(operator.e, get, routes, jobs, pods, crons, ready)
     targets(operator, path, store, stage, phase, certificates, issuing, pod_uid, legacy=migration)
     result = {"cluster_uid": uid, "consumer_gate": "ready" if ready else "closed"}

@@ -16,7 +16,24 @@ locals {
   recovery_mode          = try(coalesce(local.recovery_policy.mode, "invalid"), "invalid")
   infrastructure_overlay = local.recovery_mode == "disposable" ? "${var.overlay}-disposable" : var.overlay
 
-  certificate_active = !var.staging_certificate && var.certificate_generation != null
+  certificate_active      = !var.staging_certificate && var.certificate_generation != null
+  certificate_oidc_issuer = local.certificate_active ? try(trimprefix(data.aws_eks_cluster.this.identity[0].oidc[0].issuer, "https://"), "") : ""
+  certificate_role_name   = local.certificate_active ? "${local.infrastructure.cluster_name}-certpub-${substr(sha256("${var.certificate_generation}:${local.certificate_oidc_issuer}"), 0, 32)}" : ""
+  certificate_role_arn    = local.certificate_active ? "arn:aws:iam::${local.infrastructure.account_id}:role/${local.certificate_role_name}" : ""
+  certificate_fence = local.certificate_active ? jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "FenceCertificateStore"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "secretsmanager:*"
+      Resource  = local.infrastructure.certificate_secret_arn
+      Condition = {
+        ArnNotEquals  = { "aws:PrincipalArn" = "arn:aws:iam::${local.infrastructure.account_id}:role/${local.infrastructure.cluster_name}-deployer" }
+        StringNotLike = { "aws:userid" = "${try(coalesce(local.infrastructure.certificate_publisher_role_id, "invalid"), "invalid")}:*" }
+      }
+    }]
+  }) : ""
   consumers_ready = var.staging_certificate || (local.certificate_active && var.certificate_serving_ready && try(
     data.aws_secretsmanager_secret.certificate[0].tags.ServingBootstrap == "ready", false
   ))
@@ -163,6 +180,7 @@ data "aws_secretsmanager_secret" "certificate_at_activation" {
         self.arn == data.aws_secretsmanager_secret.certificate[0].arn &&
         length(self.tags) == 8 &&
         self.tags == data.aws_secretsmanager_secret.certificate[0].tags &&
+        try(jsondecode(self.policy) == jsondecode(local.certificate_fence), false) &&
         lookup(self.tags, "ActiveGeneration", "") == var.certificate_generation &&
         lookup(self.tags, "BootstrapIntent", "") == "registered:${var.certificate_generation}:${lookup(self.tags, "ClusterUID", "")}:${lookup(self.tags, "ServingSecretUID", "")}:${lookup(self.tags, "ServingBootstrap", "")}" &&
         (!var.certificate_serving_ready || lookup(self.tags, "ServingBootstrap", "") == "ready")
@@ -172,12 +190,43 @@ data "aws_secretsmanager_secret" "certificate_at_activation" {
   }
 }
 
+# The retained store authorizes an immutable role ID, so an IAM role recreated
+# under the same name cannot silently satisfy the activation check.
+data "aws_iam_role" "certificate_at_activation" {
+  count = local.certificate_candidate_required ? 1 : 0
+  name  = local.certificate_role_name
+
+  depends_on = [terraform_data.certificate_activation, terraform_data.certificate_activation_refresh]
+
+  lifecycle {
+    postcondition {
+      condition = (
+        self.arn == local.certificate_role_arn &&
+        self.unique_id == local.infrastructure.certificate_publisher_role_id &&
+        try(jsondecode(self.assume_role_policy) == jsondecode(jsonencode({
+          Version = "2012-10-17"
+          Statement = [{
+            Effect    = "Allow"
+            Action    = "sts:AssumeRoleWithWebIdentity"
+            Principal = { Federated = "arn:aws:iam::${local.infrastructure.account_id}:oidc-provider/${local.certificate_oidc_issuer}" }
+            Condition = { StringEquals = {
+              "${local.certificate_oidc_issuer}:sub" = "system:serviceaccount:trove:trove-certificate-publisher"
+              "${local.certificate_oidc_issuer}:aud" = "sts.amazonaws.com"
+            } }
+          }]
+        })), false)
+      )
+      error_message = "The live IAM publisher identity differs from the retained fence and infrastructure output."
+    }
+  }
+}
+
 # The values are inserted into YAML without quoting, so each one must stay
 # within the characters its kind of value uses.
 resource "terraform_data" "site_values" {
   input = local.site_values
 
-  depends_on = [data.aws_secretsmanager_secret.certificate_at_activation]
+  depends_on = [data.aws_secretsmanager_secret.certificate_at_activation, data.aws_iam_role.certificate_at_activation]
 
   lifecycle {
     precondition {
@@ -222,7 +271,11 @@ resource "terraform_data" "site_values" {
         !var.staging_certificate &&
         data.aws_secretsmanager_secret.certificate[0].arn == local.infrastructure.certificate_secret_arn &&
         length(local.infrastructure.sts_endpoint_ips) > 0 &&
-        local.infrastructure.certificate_publisher_role_arn == "arn:aws:iam::${local.infrastructure.account_id}:role/${local.infrastructure.cluster_name}-certificate-publisher",
+        can(regex("^oidc\\.eks\\.${var.region}\\.amazonaws\\.com/id/[A-Za-z0-9]+$", local.certificate_oidc_issuer)) &&
+        local.infrastructure.certificate_publisher_generation == var.certificate_generation &&
+        local.infrastructure.certificate_publisher_role_arn == local.certificate_role_arn &&
+        can(regex("^AROA[A-Z0-9]{17}$", local.infrastructure.certificate_publisher_role_id)) &&
+        jsondecode(data.aws_secretsmanager_secret.certificate[0].policy) == jsondecode(local.certificate_fence),
         false
       )
       error_message = "Certificate activation requires the registered store, its dedicated workload role and regional STS endpoint addresses."

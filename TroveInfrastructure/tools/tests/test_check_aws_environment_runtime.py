@@ -72,6 +72,7 @@ class RuntimeTests(unittest.TestCase):
         self.operator = setup.Setup(self.e, self.commands)
         self.operator.checked_tool = Mock(side_effect=lambda name: setup.TOOLS / name)
         self.plan_changes = {}
+        self.service_account = fixtures.publisher_account()
         self.fake.state_versions["aws-cluster"] = None
         self.resources = []
         self.objects = {}
@@ -97,11 +98,13 @@ class RuntimeTests(unittest.TestCase):
         if args[:3] == (sys.executable, "-B", str(setup.TOOLS / "bootstrap_aws_certificate.py")):
             self.assertEqual(args[3], "plan")
             self.assertNotIn("--approve", args)
+            self.assertEqual(args[args.index("--publisher-role-id") + 1], fixtures.ROLE_ID)
             tags = self.fake.certificate_tags
             registration = {key: tags[key] for key in ("ActiveGeneration", "ClusterUID", "ServingSecretUID", "ServingBootstrap")
                             if key in tags}
             result = {**{key: self.e.data[key] for key in runtime.SITE}, "plan_sha256": "c"*64,
                       "arn": fixtures.CERT_ARN, "generation": self.e.certificate["generation"], "cluster_uid": fixtures.CLUSTER_UID,
+                      "publisher_role_id": fixtures.ROLE_ID, "publisher_role_arn": fixtures.ROLE_ARN,
                       "registration": registration, "intent": tags.get("BootstrapIntent"), "version": self.fake.certificate_version,
                       "fingerprint": self.e.certificate.get("leaf_sha256"),
                       runtime.SERVING: {"uid": fixtures.SERVING_UID, "resource_version": "31"} if registration else None,
@@ -142,6 +145,9 @@ class RuntimeTests(unittest.TestCase):
                         "ingressroutes": "IngressRoute", "cronjobs": "CronJob"}.get(plural, plural[:-1].title())
                 return setup.encode({"apiVersion": api, "kind": kind + "List", "metadata": {},
                                      "items": self.objects.get(plural, [])})
+            if args[4] == "serviceaccount":
+                self.assertEqual(args[5], runtime.PUBLISHER)
+                return setup.encode(self.service_account)
             if args[4] == "secret":
                 output = args[args.index("-o") + 1]
                 if output == "jsonpath={.metadata.uid}":
@@ -549,6 +555,7 @@ class RuntimeTests(unittest.TestCase):
                 plan.assert_called_with("certificate-registration", self.config)
                 plan.reset_mock()
                 for change in ({"fingerprint": "1"*64}, {"registration": {}},
+                               {"publisher_role_id": None}, {"publisher_role_arn": fixtures.ROLE_ARN + "-old"},
                                {runtime.SERVING: {"uid": ISSUED_UID, "resource_version": "31"}}):
                     with patch.dict(self.plan_changes, change), self.assertRaises(setup.Stop):
                         self.observe(stage, phase)
@@ -656,7 +663,7 @@ class RuntimeTests(unittest.TestCase):
     def live_publisher(self, job):
         spec = deepcopy(job["spec"]["template"]["spec"])
         spec["containers"][0]["env"].extend([
-            {"name": "AWS_ROLE_ARN", "value": f"arn:aws:iam::{fixtures.ACCOUNT}:role/trove-dev-certificate-publisher"},
+            {"name": "AWS_ROLE_ARN", "value": fixtures.ROLE_ARN},
             {"name": "AWS_WEB_IDENTITY_TOKEN_FILE", "value": "/var/run/secrets/eks.amazonaws.com/serviceaccount/token"}])
         pod = item("publisher", spec=spec)
         pod["metadata"].update(uid=POD_UID, ownerReferences=[{"controller": True, "uid": JOB_UID, "kind": "Job",
@@ -683,6 +690,25 @@ class RuntimeTests(unittest.TestCase):
                 with self.subTest(key=entry["name"]), patch.dict(container, {"env": values}), self.assertRaises(setup.Stop):
                     self.observe("certificate-first-use", "verify", JOB_UID)
 
+    def test_observer_rejects_stale_state_policy_and_previous_fixed_publisher_role(self):
+        pod = self.live_publisher(self.first_use())
+        self.objects["pods"] = [pod]
+        for key, stale in (("role_id", "AROA" + "2" * 17), ("generation", "old"), ("role_arn", None)):
+            with self.subTest(key=key), patch.dict(self.fake.values, {"certificate_publisher_" + key: stale}):
+                with self.assertRaisesRegex(setup.Stop, "publisher"):
+                    self.observe("certificate-first-use", "verify", JOB_UID)
+        for stale in ({"uid": None}, {"resourceVersion": ""}, {"annotations": {"eks.amazonaws.com/role-arn": "old"}}):
+            with patch.dict(self.service_account["metadata"], stale), self.assertRaisesRegex(setup.Stop, "ServiceAccount"):
+                self.observe("certificate-first-use", "verify", JOB_UID)
+        with patch.object(setup.publisher, "verify_retained_policy", side_effect=ValueError):
+            with self.assertRaisesRegex(setup.Stop, "active certificate store policy"):
+                self.observe("certificate-first-use", "verify", JOB_UID)
+        env = pod["spec"]["containers"][0]["env"]
+        role = next(entry for entry in env if entry["name"] == "AWS_ROLE_ARN")
+        role["value"] = f"arn:aws:iam::{fixtures.ACCOUNT}:role/trove-dev-certificate-publisher"
+        with self.assertRaisesRegex(setup.Stop, "authorized template"):
+            self.observe("certificate-first-use", "verify", JOB_UID)
+
     def test_completed_scheduled_publisher_also_requires_exact_irsa(self):
         self.retained(issuing=True)
         spec = deepcopy(self.publisher)
@@ -691,10 +717,10 @@ class RuntimeTests(unittest.TestCase):
         cron = self.objects["cronjobs"][0]
         cron["spec"]["suspend"] = False
         args = (self.e, "deployment", "prepare", True, True, True, {runtime.PUBLISHER: cron}, {}, {"scheduled": pod})
-        runtime.publication(*args)
+        runtime.publication(*args, role_arn=fixtures.ROLE_ARN)
         pod["spec"]["containers"][0]["env"][-1]["value"] = "/wrong/token"
         with self.assertRaisesRegex(setup.Stop, "authorized template"):
-            runtime.publication(*args)
+            runtime.publication(*args, role_arn=fixtures.ROLE_ARN)
 
     def test_publication_job_and_published_platform(self):
         job = self.first_use()

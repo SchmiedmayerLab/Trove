@@ -300,7 +300,41 @@ class CertificateTests(unittest.TestCase):
                                  [("namespace", "kube-system"), ("certificate", "trove-main-tls-cert")])
                 self.assertEqual(self.client.events, [])
 
+    def test_registered_publisher_verification_pins_immutable_role(self):
+        import certificate_publisher_identity as identity
+        role_id = "AROA" + "1" * 17
+        issuer = "oidc.eks.us-west-2.amazonaws.com/id/EXAMPLE"
+        name = identity.publisher_role_name("dev", "dev-1", issuer)
+        role = {
+            "Arn": f"arn:aws:iam::111122223333:role/{name}", "RoleName": name, "RoleId": role_id, "Path": "/",
+            "AssumeRolePolicyDocument": identity.publisher_trust("111122223333", issuer),
+            "PermissionsBoundary": {"PermissionsBoundaryArn": "arn:aws:iam::111122223333:policy/trove-dev-boundary"},
+        }
+        cluster = {"name": "trove-dev", "status": "ACTIVE", "arn": "arn:aws:eks:us-west-2:111122223333:cluster/trove-dev",
+                   "identity": {"oidc": {"issuer": "https://" + issuer}}}
+        resource_policy = {"ARN": ARN, "Name": "tls-certificate",
+                           "ResourcePolicy": json.dumps(identity.retained_policy(ARN, "dev", role_id))}
+        replies = [{"cluster": cluster}, {"Role": role},
+                   {"PolicyNames": ["certificate-publisher"], "IsTruncated": False},
+                   {"AttachedPolicies": [], "IsTruncated": False},
+                   {"RoleName": name, "PolicyName": "certificate-publisher",
+                    "PolicyDocument": identity.publisher_policy(ARN, "dev", HOST, "dev-1")},
+                   resource_policy]
+        registration = {"ActiveGeneration": "dev-1"}
+        with patch.object(check.Reader, "_read", side_effect=replies) as read:
+            reader = SimpleNamespace(_read=read)
+            check.verify_publisher(reader, self.store, registration, role_id)
+            self.assertEqual(read.call_count, len(replies))
+        with patch.object(check.Reader, "_read", side_effect=replies) as read:
+            with self.assertRaisesRegex(Refused, "immutable"):
+                check.verify_publisher(SimpleNamespace(_read=read), self.store, registration, None)
+            read.assert_not_called()
+        with patch.dict(role, {"RoleId": "AROA" + "2" * 17}), patch.object(check.Reader, "_read", side_effect=replies) as read:
+            with self.assertRaisesRegex(Refused, "identity"):
+                check.verify_publisher(SimpleNamespace(_read=read), self.store, registration, role_id)
+
     def registered_verification(self):
+        self.enterContext(patch.object(check, "verify_publisher"))
         cluster = "00000001-1234-1234-1234-123456789012"
         target = "00000002-1234-1234-1234-123456789012"
         registration = dict(ActiveGeneration="dev-1", ClusterUID=cluster, ServingSecretUID=target, ServingBootstrap="ready")

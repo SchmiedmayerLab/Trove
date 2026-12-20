@@ -20,6 +20,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import prepare_certificate_first_use
 import setup_aws_environment as operator
 
 
@@ -31,6 +32,10 @@ HOST = "dev.example.test"
 CLUSTER_UID = "12345678-1234-1234-1234-123456789abc"
 SERVING_UID = "abcdefab-1234-1234-1234-123456789abc"
 CERT_ARN = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:tls-certificate-ABC123"
+ISSUER = f"oidc.eks.{REGION}.amazonaws.com/id/EXAMPLE"
+ROLE_ID = "AROA" + "1" * 17
+ROLE_NAME = operator.publisher.publisher_role_name("dev", "generation-example", ISSUER)
+ROLE_ARN = f"arn:aws:iam::{ACCOUNT}:role/{ROLE_NAME}"
 CERT_VERSION = "c" * 32
 CERT_FINGERPRINT = "f" * 64
 ZONE = "ZTEST"
@@ -38,6 +43,13 @@ NS = ["ns1.example.test", "ns2.example.test"]
 VALIDATOR = "sha256:" + operator.sha(b"manifest")
 ARCHIVE = b"reviewed lambda archive"
 DIGEST = "sha256:" + "3" * 64
+
+
+def publisher_account():
+    return {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": {
+        "name": "trove-certificate-publisher", "namespace": "trove",
+        "uid": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "resourceVersion": "123",
+        "annotations": {"eks.amazonaws.com/role-arn": ROLE_ARN}}}
 
 
 def candidate():
@@ -148,7 +160,8 @@ class FakeCommands:
         self.versions = {name: None for name in operator.write_aws_secrets.NAMES}
         self.values = {"account_id": ACCOUNT, "region": REGION, "hostname": HOST, "cluster_name": environment.cluster,
                        "hosted_zone_id": ZONE, "tags": {"Environment": environment.name},
-                       "certificate_secret_arn": CERT_ARN,
+                       "certificate_secret_arn": CERT_ARN, "certificate_publisher_generation": "generation-example",
+                       "certificate_publisher_role_arn": ROLE_ARN, "certificate_publisher_role_id": ROLE_ID,
                        "runtime_enabled": True, "runtime_access_fenced": False,
                        "cluster_endpoint": "https://api.example.test",
                        "kubernetes_api_private_ips": ["192.0.2.2"], "storage_endpoint_ips": ["192.0.2.3"],
@@ -164,6 +177,19 @@ class FakeCommands:
         operation = args[1]
         if operation == "get-caller-identity":
             return {"Account": self.account, "Arn": f"arn:aws:sts::{self.account}:assumed-role/{self.e.role}/operator"}
+        if operation == "get-resource-policy":
+            return {"ARN": CERT_ARN, "Name": "tls-certificate",
+                    "ResourcePolicy": json.dumps(operator.publisher.retained_policy(CERT_ARN, "dev", ROLE_ID))}
+        if args[0] == "iam" and ROLE_NAME in args:
+            return {
+                "get-role": {"Role": {"RoleId": ROLE_ID, "RoleName": ROLE_NAME, "Arn": ROLE_ARN, "Path": "/",
+                    "PermissionsBoundary": {"PermissionsBoundaryArn": f"arn:aws:iam::{ACCOUNT}:policy/trove-dev-boundary"},
+                    "AssumeRolePolicyDocument": operator.publisher.publisher_trust(ACCOUNT, ISSUER)}},
+                "list-role-policies": {"PolicyNames": ["certificate-publisher"], "IsTruncated": False},
+                "list-attached-role-policies": {"AttachedPolicies": [], "IsTruncated": False},
+                "get-role-policy": {"RoleName": ROLE_NAME, "PolicyName": "certificate-publisher",
+                    "PolicyDocument": operator.publisher.publisher_policy(CERT_ARN, "dev", HOST, "generation-example")},
+            }[operation]
         if operation == "list-attached-role-policies":
             return {"AttachedPolicies": [{"PolicyName": name} for name in (self.e.role, f"{self.e.cluster}-boundary")]}
         if operation == "list-clusters":
@@ -218,6 +244,7 @@ class FakeCommands:
             return {}
         if operation == "describe-cluster":
             return {"cluster": {"arn": f"arn:aws:eks:{REGION}:{ACCOUNT}:cluster/{self.e.cluster}",
+                                "identity": {"oidc": {"issuer": "https://" + ISSUER}},
                                 "endpoint": self.values["cluster_endpoint"], "status": "ACTIVE", "createdAt": self.cluster_created_at,
                                 "certificateAuthority": {"data": "mock-ca"},
                                 "resourcesVpcConfig": {"endpointPrivateAccess": True,
@@ -1257,6 +1284,38 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(active["certificate_candidate"], issued["certificate_candidate"])
         self.assertTrue(active["certificate_serving_ready"])
 
+    def test_publisher_generation_and_live_identity_must_match_applied_outputs(self):
+        self.assertEqual(self.environment.variables("aws", "infrastructure")["certificate_publisher_generation"],
+                         self.environment.certificate["generation"])
+        for key, stale in (("generation", "previous"), ("role_id", "AROA" + "2" * 17),
+                           ("role_arn", ROLE_ARN + "-other")):
+            for value in (None, stale):
+                with self.subTest(key=key, value=value), patch.dict(self.c.values, {"certificate_publisher_" + key: value}):
+                    with self.assertRaisesRegex(operator.Stop, "publisher"):
+                        self.setup.prerequisites("certificate-registration")
+        self.assertFalse(any(call[0] == "kubectl" for call in self.c.calls))
+
+    def test_registered_verification_uses_pinned_role_only_for_the_registered_target(self):
+        self.data["certificate"].pop("first_use_job")
+        self.data["certificate"].update(source="retained", current_version=CERT_VERSION, leaf_sha256=CERT_FINGERPRINT)
+        self.configure()
+        self.verify_certificate_patch.stop()
+        self.c.certificate_version = CERT_VERSION
+        with patch.object(self.setup, "checked_tool", return_value=self.root / "verify_aws_certificate.py"):
+            with self.assertRaisesRegex(operator.Stop, "current infrastructure publisher"):
+                self.setup.verify_certificate(self.root / "unbound")
+            kubeconfig = self.setup.kubeconfig(self.c.values)
+            with patch.object(self.c, "run", side_effect=[
+                    f"Stored certificate, version {CERT_VERSION}, leaf SHA-256 {CERT_FINGERPRINT}".encode(),
+                    f"Matching stored and serving certificates, version {CERT_VERSION}, leaf SHA-256 {CERT_FINGERPRINT}".encode()
+            ]) as run:
+                self.setup.verify_certificate()
+                self.setup.verify_certificate(kubeconfig)
+            stored, registered = [call.args for call in run.call_args_list]
+            self.assertIn("--stored-only", stored)
+            self.assertNotIn("--publisher-role-id", stored)
+            self.assertEqual(registered[registered.index("--publisher-role-id") + 1], ROLE_ID)
+
     def test_outputs_require_exact_certificate_store_arn(self):
         for arn in (None, CERT_ARN.removesuffix("ABC123") + "XYZ456"):
             with self.subTest(arn=arn):
@@ -1389,6 +1448,7 @@ class SetupTests(unittest.TestCase):
                                        BootstrapIntent=f"registered:{self.environment.certificate['generation']}:{CLUSTER_UID}:{SERVING_UID}:empty")
         kubeconfig = self.setup.kubeconfig(self.c.values)
         arguments = self.setup.bootstrap_arguments("certificate-registration", kubeconfig)
+        self.assertEqual(arguments[arguments.index("--publisher-role-id") + 1], ROLE_ID)
         self.assertIn("--first-use", arguments)
         self.assertNotIn("--trust-roots", arguments)
         self.assertEqual(self.setup.certificate_registration(kubeconfig)["tags"]["ServingBootstrap"], "empty")
@@ -1403,6 +1463,7 @@ class SetupTests(unittest.TestCase):
     def bootstrap_result(self, **extra):
         return {"plan_sha256": "a" * 64, "account": ACCOUNT, "environment": "dev", "region": REGION,
                 "hostname": HOST, "arn": CERT_ARN, "generation": self.environment.certificate["generation"],
+                "publisher_role_id": ROLE_ID, "publisher_role_arn": ROLE_ARN,
                 "cluster_uid": CLUSTER_UID, "version": self.environment.certificate.get("current_version"),
                 "fingerprint": self.environment.certificate.get("leaf_sha256"), **extra}
 
@@ -1461,6 +1522,7 @@ class SetupTests(unittest.TestCase):
                 return operator.encode(live_certificate) if live_certificate else b""
             if str(self.root / "verify_aws_certificate.py") in args:
                 self.assertIn("--legacy-migration", args)
+                self.assertNotIn("--publisher-role-id", args)
                 self.assertEqual(args[args.index("--cluster-uid") + 1], CLUSTER_UID)
                 if live_certificate is None or not pair_matches or self.c.certificate_tags.get("BootstrapIntent"):
                     raise operator.Stop("Legacy verifier requires a live Certificate and unregistered matching pair.")
@@ -1599,7 +1661,7 @@ class SetupTests(unittest.TestCase):
         certificate.pop("first_use_job")
         seed = {"environment": "dev", "account": ACCOUNT, "region": REGION, "hostname": HOST, "arn": CERT_ARN,
                 "generation": certificate["generation"], "cluster_uid": CLUSTER_UID, "version": CERT_VERSION,
-                "fingerprint": CERT_FINGERPRINT}
+                "fingerprint": CERT_FINGERPRINT, "publisher_role_id": ROLE_ID}
         approved_import = dict(seed, authorization="register-retained-unregistered-certificate")
         certificate.update(source="retained", current_version=CERT_VERSION, leaf_sha256=CERT_FINGERPRINT,
                            retained_authorization=evidence_file(self.root, "retained.json", approved_import))
@@ -1619,6 +1681,7 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(args[args.index("--resume-intent") + 1], self.c.certificate_tags["BootstrapIntent"])
             self.assertEqual(args[args.index("--version") + 1], CERT_VERSION)
             self.assertEqual(args[args.index("--fingerprint") + 1], CERT_FINGERPRINT)
+            self.assertEqual(args[args.index("--publisher-role-id") + 1], ROLE_ID)
             authorization, digest = self.environment.evidence("retained_authorization")
             self.assertEqual(args[args.index("--retained-authorization") + 1], str(authorization))
             self.assertEqual(args[args.index("--retained-authorization-sha256") + 1], digest)
@@ -1739,15 +1802,19 @@ class SetupTests(unittest.TestCase):
 
     def first_use_fixture(self):
         name = self.environment.certificate["first_use_job"]
-        manifest = {"kind": "Job", "metadata": {"name": name, "namespace": "trove"}, "spec": {"template": {"spec": {
+        manifest = {"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": name, "namespace": "trove"},
+                    "spec": {"backoffLimit": 0, "template": {"spec": {
             "serviceAccountName": "trove-certificate-publisher", "restartPolicy": "Never", "containers": [{
                 "image": f"{operator.set_aws_revision.CANDIDATE['server'][1]}@{self.environment.digests['server']}",
+                "name": "publish-certificate", "imagePullPolicy": "Always",
                 "command": ["./TroveServer", "publish-certificate"], "args": ["--first-use"],
                 "env": [{"name": key, "value": value} for key, value in {"TROVE_ENVIRONMENT": "dev",
                     "TROVE_TLS_HOSTNAME": HOST, "TROVE_TLS_SECRET_ARN": CERT_ARN, "TROVE_TLS_ACTIVE_GENERATION": "generation-example",
                     "AWS_REGION": REGION}.items()]}]}}}}
-        cron = {"metadata": {"uid": "publisher"}, "spec": {"jobTemplate": {"spec": {
-            "template": copy.deepcopy(manifest["spec"]["template"])}}}}
+        cron = {"apiVersion": "batch/v1", "kind": "CronJob",
+                "metadata": {"namespace": "trove", "name": "trove-certificate-publisher", "uid": "publisher"},
+                "spec": {"suspend": True, "jobTemplate": {"spec": copy.deepcopy(manifest["spec"])}}}
+        del cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["args"]
         jobs = {"apiVersion": "batch/v1", "kind": "JobList", "metadata": {}, "items": []}
         pods = {"apiVersion": "v1", "kind": "PodList", "metadata": {}, "items": []}
         return manifest, cron, jobs, pods
@@ -1756,30 +1823,41 @@ class SetupTests(unittest.TestCase):
         manifest, cron, jobs, pods = self.first_use_fixture()
         fake_tool = self.root / "prepare_certificate_first_use.py"
         kubeconfig = self.setup.kubeconfig(self.c.values)
+        self.certificate_registration_fixture()
+        account = publisher_account()
         passed = []
         def helper(*args):
+            account_path = Path(args[args.index("--service-account") + 1])
+            self.assertEqual(json.loads(account_path.read_bytes()), account)
+            self.assertEqual(args[args.index("--publisher-role-arn") + 1], ROLE_ARN)
             job_path = Path(args[args.index("--jobs") + 1])
             pod_path = Path(args[args.index("--pods") + 1])
             self.assertEqual(json.loads(job_path.read_bytes()), jobs)
             self.assertEqual(json.loads(pod_path.read_bytes()), pods)
-            passed.append((job_path, pod_path))
-            return operator.encode(manifest)
+            passed.append((job_path, pod_path, account_path))
+            with patch.object(sys, "argv", list(args[2:])), contextlib.redirect_stdout(io.StringIO()) as stdout:
+                prepare_certificate_first_use.main()
+            return stdout.getvalue().encode()
         def run(*args, **kwargs):
             if "job" in args:
                 return b""
             if "cronjob" in args:
                 return operator.encode(cron)
+            if "serviceaccount" in args:
+                return operator.encode(account)
+            if "secret" in args or "namespace" in args:
+                return FakeCommands.run(self.c, *args, **kwargs)
             if args[-1] == "/apis/batch/v1/namespaces/trove/jobs":
                 return operator.encode(jobs)
             if args[-1] == "/api/v1/namespaces/trove/pods":
                 return operator.encode(pods)
             return helper(*args)
         with patch.object(self.setup, "checked_tool", return_value=fake_tool), patch.object(self.c, "run", side_effect=run) as calls:
-            self.assertEqual(self.setup.first_use_manifest(kubeconfig, self.record), manifest)
+            self.assertEqual(self.setup.first_use_manifest(kubeconfig, self.record), (manifest, operator.sha(operator.encode(account))))
             # An unrelated Job can change between review and apply without changing the manifest.
             jobs["items"].append({"metadata": {"namespace": "trove", "name": "unrelated"},
                                   "spec": {"template": {"spec": {"containers": []}}}})
-            self.assertEqual(self.setup.first_use_manifest(kubeconfig, self.record), manifest)
+            self.assertEqual(self.setup.first_use_manifest(kubeconfig, self.record), (manifest, operator.sha(operator.encode(account))))
         args = calls.call_args.args
         for flag, expected in (("--environment", "dev"), ("--hostname", HOST), ("--arn", CERT_ARN), ("--region", REGION)):
             self.assertEqual(args[args.index(flag) + 1], expected)
@@ -1840,13 +1918,22 @@ class SetupTests(unittest.TestCase):
         changed = copy.deepcopy(manifest)
         changed["metadata"]["name"] = "different-job"
         def prepare(_kubeconfig, record):
-            return changed if (record / "apply-started").exists() else manifest
+            return (changed if (record / "apply-started").exists() else manifest), "a" * 64
         with patch.object(self.setup, "first_use_manifest", side_effect=prepare) as regenerate:
             self.setup.plan("certificate-first-use", self.record)
             with self.assertRaisesRegex(operator.Stop, "Fresh publication inventory or Job manifest changed"):
                 self.setup.apply("certificate-first-use", self.record, self.approval())
         self.assertEqual(regenerate.call_count, 2)
         self.assertTrue((self.record / "apply-started").exists())
+        self.assertFalse(any(call[0] == "kubectl" and "create" in call for call in self.c.calls))
+
+    def test_first_use_refuses_replaced_service_account_even_with_the_same_manifest(self):
+        self.certificate_registration_fixture()
+        manifest, _, _, _ = self.first_use_fixture()
+        with patch.object(self.setup, "first_use_manifest", side_effect=[(manifest, "a"*64), (manifest, "b"*64)]):
+            self.setup.plan("certificate-first-use", self.record)
+            with self.assertRaisesRegex(operator.Stop, "ServiceAccount changed"):
+                self.setup.apply("certificate-first-use", self.record, self.approval())
         self.assertFalse(any(call[0] == "kubectl" and "create" in call for call in self.c.calls))
 
     def test_first_use_submission_passes_created_job_uid_to_verifier_and_receipt(self):
@@ -1861,7 +1948,7 @@ class SetupTests(unittest.TestCase):
                 return operator.encode({"metadata": {"namespace": "trove", "name": name, "uid": submitted_uid}})
             return run(*args, **kwargs)
 
-        with patch.object(self.setup, "first_use_manifest", return_value=manifest), \
+        with patch.object(self.setup, "first_use_manifest", return_value=(manifest, "a" * 64)), \
                 patch.object(self.c, "run", side_effect=submit):
             self.setup.plan("certificate-first-use", self.record)
             self.setup.apply("certificate-first-use", self.record, self.approval())

@@ -119,7 +119,9 @@ class OpenTofuContractTests(unittest.TestCase):
         for role in roles:
             self.assertIn("permissions_boundary = local.permissions_boundary", role)
             if "local.workload_role_names" in role:
-                self.assertRegex(role, r'name\s+= local\.workload_role_names\[each\.key\]')
+                self.assertIn('name = each.key == "certificate-publisher" ? (', role)
+                self.assertIn('sha256("${var.certificate_publisher_generation}:${local.oidc_issuer}")', role)
+                self.assertIn(') : local.workload_role_names[each.key]', role)
                 self.assertRegex(role, r'path\s+= "/"')
             else:
                 self.assertRegex(role, r'name\s+= "\$\{local\.name\}-')
@@ -177,6 +179,7 @@ class OpenTofuContractTests(unittest.TestCase):
         intentional = {
             "stale_root_candidate_refuses_activation": {'data.kubernetes_resource.certificate_candidate["root"]'},
             "stale_publisher_image_refuses_activation": {'data.kubernetes_resource.certificate_candidate["publisher"]'},
+            "stale_publisher_service_account_refuses_activation": {'data.kubernetes_resource.certificate_candidate["service_account"]'},
             "stale_non_server_digest_refuses_activation": {'data.kubernetes_resource.certificate_candidate["root"]'},
         }
         for path in (TERRAFORM / "aws-cluster/tests").glob("*.tftest.hcl"):

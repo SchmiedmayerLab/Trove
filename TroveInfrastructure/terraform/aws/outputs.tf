@@ -207,7 +207,7 @@ output "certificate_secret_arn" {
 }
 
 output "certificate_publisher_role_arn" {
-  description = "Role of the trusted certificate publisher service account, absent in tlsrehearsal."
+  description = "Generation-specific role of the trusted certificate publisher service account, absent in tlsrehearsal and while the runtime is off."
   value       = try(aws_iam_role.workload["certificate-publisher"].arn, null)
   depends_on  = [aws_iam_role_policy.workload]
 }
@@ -215,6 +215,16 @@ output "certificate_publisher_role_arn" {
 output "recovery_journal_bucket" {
   description = "Persistent bucket for independent restriction history."
   value       = aws_s3_bucket.recovery_journal.id
+}
+
+output "certificate_publisher_role_id" {
+  description = "Immutable IAM role ID used by the retained store policy. A recreated role has a different ID."
+  value       = try(aws_iam_role.workload["certificate-publisher"].unique_id, null)
+}
+
+output "certificate_publisher_generation" {
+  description = "Independently allocated generation bound to the publisher role."
+  value       = var.certificate_publisher_generation
 }
 
 output "runtime_enabled" {
@@ -230,6 +240,23 @@ output "runtime_enabled" {
       false
     )
     error_message = "Before disabling the runtime, apply and verify the artifact, backup and recovery journal bucket fences with the runtime still enabled."
+  }
+
+  precondition {
+    condition = var.runtime_enabled || var.environment == "tlsrehearsal" ? true : try(
+      jsondecode(data.aws_secretsmanager_secret.certificate[0].policy) == jsondecode(jsonencode({
+        Version = "2012-10-17"
+        Statement = [{
+          Sid       = "FenceCertificateStore"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "secretsmanager:*"
+          Resource  = var.certificate_secret_arn
+          Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.provisioning_role_arn } }
+        }]
+      })), false
+    )
+    error_message = "Before disabling the runtime, verify the retained certificate store has its provisioning-only fence."
   }
 }
 

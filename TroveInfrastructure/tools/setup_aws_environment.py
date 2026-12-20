@@ -29,6 +29,7 @@ import time
 from urllib.parse import urlsplit
 import uuid
 
+import certificate_publisher_identity as publisher
 import set_aws_revision
 import verify_aws_runtime_plan
 import write_aws_secrets
@@ -463,7 +464,8 @@ class Environment:
         if root == "aws":
             return dict(environment=self.name, region=self.region, dns_zone_name=d["dns_zone"],
                         hostname=d["hostname"], api_access=d["api_access"], api_allowed_cidrs=d["api_allowed_cidrs"],
-                        certificate_secret_arn=self.certificate["secret_arn"], recovery_policy=d["recovery_policy"],
+                        certificate_secret_arn=self.certificate["secret_arn"],
+                        certificate_publisher_generation=self.certificate["generation"], recovery_policy=d["recovery_policy"],
                         **d["runtime_lifecycle"])
         return dict(region=self.region, state_bucket=self.bucket, infrastructure_state_key=STATE_KEYS["aws"],
                     initial_revision=self.revision, kubernetes_api_url="https://127.0.0.1:8443" if self.private_api else None,
@@ -874,6 +876,7 @@ class Setup:
         self.e = environment
         self.c = commands
         self.resume_intent = resume_intent
+        self.publisher = None
 
     def source(self):
         e, c = self.e, self.c
@@ -967,6 +970,36 @@ class Setup:
                     "Refresh infrastructure outputs before cluster bootstrap.")
         return values
 
+    def bind_publisher(self, values, cluster):
+        e = self.e
+        generation = e.certificate["generation"]
+        role_id = values.get("certificate_publisher_role_id")
+        require(values.get("certificate_secret_arn") == e.certificate["secret_arn"] and
+                values.get("certificate_publisher_generation") == generation and
+                matches(role_id, publisher.ROLE_ID_PATTERN), "Missing or stale publisher generation or role ID.")
+        try:
+            issuer = publisher.issuer_name(e.region, cluster["identity"]["oidc"]["issuer"])
+            arn = publisher.verify_identity(self.c.aws, arn=e.certificate["secret_arn"], environment=e.name,
+                                            hostname=e.data["hostname"], generation=generation, issuer=issuer, role_id=role_id)
+        except (KeyError, TypeError, ValueError):
+            raise Stop("The live publisher identity, trust or permissions differ from infrastructure.") from None
+        pin = {"generation": generation, "role_id": role_id, "arn": arn}
+        require(values.get("certificate_publisher_role_arn") == arn and self.publisher in (None, pin),
+                "The infrastructure publisher ARN or pinned identity changed.")
+        self.publisher = pin
+
+    def publisher_id(self):
+        require(self.publisher and self.publisher["generation"] == self.e.certificate["generation"],
+                "Verify the current infrastructure publisher before certificate operations.")
+        return self.publisher["role_id"]
+
+    def check_active_policy(self):
+        try:
+            publisher.verify_retained_policy(self.c.aws, arn=self.e.certificate["secret_arn"],
+                                             environment=self.e.name, role_id=self.publisher_id())
+        except (KeyError, TypeError, ValueError):
+            raise Stop("The active certificate store policy differs from the pinned publisher.") from None
+
     def cluster_endpoint(self, values):
         e = self.e
         cluster = self.c.aws("eks", "describe-cluster", "--name", e.cluster)["cluster"]
@@ -981,6 +1014,7 @@ class Setup:
                     "EKS public API CIDRs differ from the descriptor.")
         endpoint = cluster["endpoint"]
         require(matches(endpoint, r"https://[A-Za-z0-9.-]+"), "Unexpected EKS endpoint.")
+        self.bind_publisher(values, cluster)
         return cluster
 
     def kubeconfig(self, values, *, check=True):
@@ -1164,7 +1198,7 @@ class Setup:
             if values is not None:
                 require(states["aws"] is not None, "Infrastructure outputs have no current state object.")
                 cluster = self.cluster_endpoint(values)
-                evidence["infrastructure"] = {"outputs_sha256": sha(encode(values)),
+                evidence["infrastructure"] = {"outputs_sha256": sha(encode(values)), "publisher": self.publisher,
                     "cluster": {"arn": cluster["arn"], "endpoint": cluster["endpoint"],
                                 "created_at": cluster["createdAt"],
                                 "ca_sha256": sha(cluster["certificateAuthority"]["data"].encode())}}
@@ -1527,6 +1561,8 @@ class Setup:
                         certificate["legacy_serving_secret_uid"] == self.serving_uid(kubeconfig),
                         "Legacy migration cluster or serving Secret UID differs.")
                 args.extend(("--legacy-migration", "--cluster-uid", uid))
+            else:
+                args.extend(("--publisher-role-id", self.publisher_id()))
         else:
             args.append("--stored-only")
         result = self.c.run(sys.executable, "-B", str(tool), *args, env=env).decode().strip()
@@ -1721,6 +1757,7 @@ class Setup:
                     "Pending bootstrap intent differs from its original certificate source or stage.")
         args = ["--environment", self.e.name, "--account", self.e.account, "--region", self.e.region,
                 "--hostname", self.e.data["hostname"], "--arn", certificate["secret_arn"],
+                "--publisher-role-id", self.publisher_id(),
                 "--generation", certificate["generation"], "--cluster-uid", self.cluster_uid(kubeconfig),
                 "--kubeconfig", str(kubeconfig)]
         if self.resume_intent:
@@ -1770,6 +1807,8 @@ class Setup:
                 result.get("account") == self.e.account and result.get("environment") == self.e.name and
                 result.get("region") == self.e.region and result.get("hostname") == self.e.data["hostname"] and
                 result.get("arn") == self.e.certificate["secret_arn"] and result.get("generation") == self.e.certificate["generation"] and
+                result.get("publisher_role_id") == self.publisher_id() and
+                result.get("publisher_role_arn") == self.publisher["arn"] and
                 result.get("cluster_uid") == cluster_uid and
                 result.get("version") == (None if "--first-use" in args else self.e.certificate["current_version"]) and
                 result.get("fingerprint") == (None if "--first-use" in args else self.e.certificate["leaf_sha256"]),
@@ -1815,6 +1854,18 @@ class Setup:
                 "Reconcile all existing certificate publication attempts before first use.")
         return jobs, pods
 
+    def publisher_account(self, kubeconfig):
+        name = "trove-certificate-publisher"
+        account = read_object(self.c.run("kubectl", "--kubeconfig", str(kubeconfig), "get", "serviceaccount",
+                                         name, "-n", "trove", "-o", "json"))
+        metadata = account.get("metadata", {})
+        require(self.publisher and account.get("apiVersion") == "v1" and account.get("kind") == "ServiceAccount" and
+                metadata.get("namespace") == "trove" and metadata.get("name") == name and not metadata.get("deletionTimestamp") and
+                matches(metadata.get("uid"), UID) and matches(metadata.get("resourceVersion"), r"[0-9]+") and
+                metadata.get("annotations", {}).get("eks.amazonaws.com/role-arn") == self.publisher["arn"],
+                "Missing or stale publisher ServiceAccount identity, version or role.")
+        return account
+
     def first_use_manifest(self, kubeconfig, record):
         name = self.e.certificate["first_use_job"]
         require(self.e.certificate["source"] == "first-use" and self.certificate_state()["current"] is None,
@@ -1839,15 +1890,21 @@ class Setup:
                 all(set(entry) == {"name", "value"} for entry in containers[0]["env"]) and
                 {entry["name"]: entry["value"] for entry in containers[0]["env"]} == expected_env,
                 "The staged publisher has unexpected environment inputs.")
+        self.check_issuance_source("certificate-first-use", self.certificate_registration(kubeconfig))
+        self.cluster_endpoint(self.outputs())
+        self.check_active_policy()
+        account = self.publisher_account(kubeconfig)
         jobs, pods = self.publisher_inventory(kubeconfig)
         tool = self.checked_tool("prepare_certificate_first_use.py")
         # Raw namespace inventory can include unrelated workload configuration.
         # Pass it privately to the reviewed helper, never to the review record or stdout.
         with tempfile.TemporaryDirectory(prefix="publisher-inventory-", dir=record) as directory:
             snapshot, jobs_path, pods_path = (Path(directory) / name for name in ("cronjob.json", "jobs.json", "pods.json"))
-            for path, content in ((snapshot, cron), (jobs_path, jobs), (pods_path, pods)):
+            account_path = Path(directory) / "service-account.json"
+            for path, content in ((snapshot, cron), (jobs_path, jobs), (pods_path, pods), (account_path, account)):
                 exclusive_file(path, encode(content))
             manifest = read_object(self.c.run(sys.executable, "-B", str(tool), "--cronjob", str(snapshot),
+                                             "--service-account", str(account_path), "--publisher-role-arn", self.publisher["arn"],
                                              "--jobs", str(jobs_path), "--pods", str(pods_path),
                                              "--candidate", str(self.e.candidate_path), "--generation", self.e.certificate["generation"],
                                              "--environment", self.e.name, "--hostname", self.e.data["hostname"],
@@ -1863,7 +1920,7 @@ class Setup:
                 "First-use manifest differs from the authorized publisher Job.")
         require(all([entry.get("value") for entry in containers[0]["env"] if entry.get("name") == key] == [value]
                     for key, value in expected_env.items()), "First-use publisher environment differs from reviewed registration.")
-        return manifest
+        return manifest, sha(encode(account))
 
     def prerequisites(self, stage):
         self.runtime_evidence = None
@@ -1973,7 +2030,7 @@ class Setup:
             metadata["bootstrap_approval"] = prepared["plan_sha256"]
             review = encode(prepared)
         elif stage == "certificate-first-use":
-            manifest = self.first_use_manifest(before, record)
+            manifest, metadata["service_account_sha256"] = self.first_use_manifest(before, record)
             review = encode(manifest)
             exclusive_file(record / "first-use-job.json", review)
         elif stage == "external-credentials":
@@ -2137,7 +2194,8 @@ class Setup:
                     "The independent bootstrap transition is incomplete; reconcile before activation.")
             self.runtime_check(stage, before, phase="verify")
         elif stage == "certificate-first-use":
-            manifest = self.first_use_manifest(before, record)
+            manifest, account_sha = self.first_use_manifest(before, record)
+            require(account_sha == metadata["service_account_sha256"], "Publisher ServiceAccount changed since review.")
             require(encode(manifest) == (record / "first-use-job.json").read_bytes() == (record / "review.txt").read_bytes(),
                     "Fresh publication inventory or Job manifest changed; plan again.")
             result = read_object(self.c.run("kubectl", "--kubeconfig", str(before), "create",
