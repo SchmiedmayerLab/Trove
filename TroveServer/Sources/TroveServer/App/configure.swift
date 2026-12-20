@@ -247,7 +247,7 @@ func configureServices( // swiftlint:disable:this function_body_length
     let accountAttributes = try AccountAttributeSettings.configured()
     let taskAssignment = try taskAssignmentSettings ?? TaskAssignmentSettings(days: Environment.get("TASK_ASSIGNMENT_HORIZON_DAYS"))
     let storage = ObjectStorageService(provider: storageProvider)
-    let recordings = RecordingTransferService(database: app.db(.psql), storage: storage, limits: recordingLimits)
+    let recordings = RecordingTransferService(database: app.db(.psql), storage: storage, limits: recordingLimits, recovery: membershipRecovery)
     let downloads = try RecordingDownloadService(storage: storage, maximumByteCount: recordingDownloadByteLimit)
     let (authorization, invites) = try (configuredAuthorization(keycloak, grantorAuthority, platformAdministration), teamInvitations ?? .configured())
     let studies = StudyRepository(database: app.db(.psql))

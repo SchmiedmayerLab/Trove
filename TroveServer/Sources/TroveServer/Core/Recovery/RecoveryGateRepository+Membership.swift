@@ -20,6 +20,10 @@ extension RecoveryGateRepository {
         try await pending(kind: 2, scope: enrollment)
     }
 
+    func pendingArtifact(_ id: UUID) async throws -> RecoveryGateRecord? {
+        try await pending(kind: 6, scope: id)
+    }
+
     private func pending(kind: Int, scope: UUID) async throws -> RecoveryGateRecord? {
         let id = try await transaction { _, sql in
             try await sql.raw("""

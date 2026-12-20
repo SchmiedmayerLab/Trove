@@ -33,6 +33,16 @@ struct RecoveryMembershipReplay: Sendable {
               !revoked.contains(replacement.grantID) else { throw RecoveryJournalError.invalidRecord }
     }
 
+    private static func verifyArtifactResult(
+        _ result: RecoveryJournalResult, operation: RecoveryRestriction, retired: inout Set<UUID>, audits: inout Set<UUID>
+    ) throws {
+        if case .artifactDiscarded(let effect) = result.outcome {
+            guard let id = result.retiredArtifactID(in: operation), retired.insert(id).inserted, audits.insert(effect.auditID).inserted else {
+                throw RecoveryJournalError.invalidRecord
+            }
+        }
+    }
+
     func replay(sealedCut: UInt64, resultDigests: [Data]) async throws {
         let history = try await verify(sealedCut: sealedCut, resultDigests: resultDigests)
         try await gates.transaction { transaction, sql in
@@ -48,17 +58,24 @@ struct RecoveryMembershipReplay: Sendable {
                     lastReceipted[id] = result.sequence
                 }
                 try await receipt(entry.reservation, result, insert: false, on: sql)
+                if result.sequence <= sealedCut, case .artifactDiscard(let request) = entry.reservation.operation,
+                   case .artifactDiscarded(let effect) = result.outcome {
+                    try await request.replay(effect, apply: false, on: transaction)
+                }
             }
             for entry in history.entries.dropFirst(Int(sealedCut)) {
                 try Task.checkCancellation()
                 guard let result = entry.result else { throw RecoveryGateError.pending }
                 let insert = result.sequence > prefix
                 let operation = entry.reservation.operation
+                if insert, case .artifactDiscarded = result.outcome {
+                    try await receipt(entry.reservation, result, insert: true, on: sql)
+                }
                 try await applyRestriction(
                     operation, result: result, state: .init(apply: insert, lastReceipted: lastReceipted, omitted: omitted), on: transaction
                 )
                 try await updateOmissions(operation, result: result, omitted: &omitted, on: transaction)
-                if insert {
+                if insert, result.retiredArtifactID(in: operation) == nil {
                     try await receipt(entry.reservation, result, insert: true, on: sql)
                 }
             }
@@ -98,6 +115,9 @@ struct RecoveryMembershipReplay: Sendable {
         case .studyGrantRevoked(let effect):
             guard case .studyGrant(let request) = operation else { throw RecoveryGateError.invalid }
             try await replayStudyGrant(request, effect, apply: state.apply, omitted: state.omitted[request.grantID], on: transaction)
+        case .artifactDiscarded(let effect):
+            guard case .artifactDiscard(let request) = operation else { throw RecoveryGateError.invalid }
+            try await request.replay(effect, apply: state.apply, on: transaction)
         case .rejected, .unchanged:
             break
         }
@@ -112,11 +132,13 @@ struct RecoveryMembershipReplay: Sendable {
         var withdrawn = Set<UUID>()
         var revokedGrants = Set<UUID>()
         var successors = Set<UUID>()
+        var retiredArtifacts = Set<UUID>()
         for (entry, digest) in zip(history.entries, resultDigests) {
             guard let result = entry.result, try RecoveryJournalEncoding.digest(RecoveryJournalEncoding.encode(result)) == digest else {
                 throw RecoveryJournalError.conflictingBytes
             }
             try entry.reservation.operation.requireResultCapacity()
+            try Self.verifyArtifactResult(result, operation: entry.reservation.operation, retired: &retiredArtifacts, audits: &audits)
             if case .withdrawn(let effect) = result.outcome {
                 guard case .withdrawal(let request) = entry.reservation.operation,
                       withdrawn.insert(request.enrollmentID).inserted, audits.insert(effect.auditID).inserted else {
@@ -155,7 +177,7 @@ struct RecoveryMembershipReplay: Sendable {
         guard pending == nil,
               let count = try await sql.raw("""
                   SELECT count(*) AS total FROM public.recovery_operations
-                  HAVING count(*) FILTER (WHERE NOT sealed OR attempt_id IS NOT NULL) = 0
+                  HAVING count(*) FILTER (WHERE NOT sealed OR attempt_id IS NOT NULL OR cleanup_dispatch_id IS NOT NULL) = 0
                   """)
                   .first(decodingColumn: "total", as: Int64.self) else { throw RecoveryGateError.pending }
         return UInt64(count)
@@ -171,13 +193,14 @@ struct RecoveryMembershipReplay: Sendable {
         let slot = Int64(reservation.sequence)
         let digest = result.reservationDigest
         let bytes = try RecoveryJournalEncoding.encode(result)
+        let retired = result.retiredArtifactID(in: reservation.operation)
         if insert {
             try await sql.raw("""
                 INSERT INTO public.recovery_operations (operation_id, environment_id, generation, epoch, request, scopes,
-                    candidate, reservation, winner, outbox, sealed)
+                    candidate, reservation, winner, outbox, sealed, retired_artifact_id)
                 VALUES (\(bind: operation.id), \(bind: binding.environmentID), \(bind: binding.datasetGeneration), \(bind: epoch),
                     \(bind: operation.requestBytes), \(bind: operation.scopes.json)::text::jsonb, \(bind: slot),
-                    \(bind: digest), \(bind: digest), \(bind: bytes), true)
+                    \(bind: digest), \(bind: digest), \(bind: bytes), true, \(bind: retired))
                 """)
                 .run()
         }
@@ -186,7 +209,8 @@ struct RecoveryMembershipReplay: Sendable {
                 AND environment_id = \(bind: binding.environmentID) AND generation = \(bind: binding.datasetGeneration)
                 AND epoch = \(bind: epoch) AND candidate = \(bind: slot) AND request = \(bind: operation.requestBytes)
                 AND scopes = \(bind: operation.scopes.json)::text::jsonb AND reservation = \(bind: digest)
-                AND winner = reservation AND outbox = \(bind: bytes) AND sealed AND attempt_id IS NULL
+                AND winner = reservation AND outbox = \(bind: bytes) AND sealed AND attempt_id IS NULL AND cleanup_dispatch_id IS NULL
+                AND retired_artifact_id IS NOT DISTINCT FROM \(bind: retired)
             """)
             .all().count == 1 else { throw RecoveryGateError.mismatch }
     }

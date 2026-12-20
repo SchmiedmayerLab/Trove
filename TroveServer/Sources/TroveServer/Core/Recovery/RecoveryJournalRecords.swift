@@ -171,6 +171,7 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
         case restricted(RecoveryMembershipEffect)
         case withdrawn(RecoveryWithdrawalEffect)
         case studyGrantRevoked(RecoveryStudyGrantEffect)
+        case artifactDiscarded(RecoveryArtifactDiscardEffect)
     }
 
     let schemaVersion: UInt64
@@ -209,6 +210,9 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
             guard case .studyGrant(let request) = reservation.operation else { throw RecoveryJournalError.invalidRecord }
             try effect.validate(request)
         }
+        if case .artifactDiscarded = outcome {
+            guard case .artifactDiscard = reservation.operation else { throw RecoveryJournalError.invalidRecord }
+        }
         if case .withdrawn(let effect) = outcome {
             guard case .withdrawal(let request) = reservation.operation,
                   effect.resultingVersion == request.predecessorVersion + 1,
@@ -218,11 +222,19 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
         }
     }
 
+    func retiredArtifactID(in operation: RecoveryRestriction) -> UUID? {
+        guard case .artifactDiscarded = outcome, case .artifactDiscard(let request) = operation else {
+            return nil
+        }
+        return request.artifactID
+    }
+
     func validateEnvelope() throws {
         guard schemaVersion == 1, sequence > 0, binding.writerEpoch > 0, reservationDigest.count == 32 else {
             throw RecoveryJournalError.invalidRecord
         }
         if case .withdrawn(let effect) = outcome { try effect.validate() }
+        if case .artifactDiscarded(let effect) = outcome { try effect.validate() }
         if case .studyGrantRevoked(let effect) = outcome { try effect.validate() }
         if case .restricted(let effect) = outcome {
             try effect.validate()

@@ -123,6 +123,7 @@ enum RecoveryRestriction: Codable, Equatable, Sendable {
     case membership(RecoveryMembershipOperation)
     case withdrawal(RecoveryWithdrawal)
     case studyGrant(RecoveryStudyGrantRestriction)
+    case artifactDiscard(RecoveryArtifactDiscard)
 
     var membership: RecoveryMembershipOperation {
         get throws {
@@ -137,8 +138,10 @@ enum RecoveryRestriction: Codable, Equatable, Sendable {
             self = .membership(request)
         } else if let request = try? container.decode(RecoveryWithdrawal.self) {
             self = .withdrawal(request)
+        } else if let request = try? container.decode(RecoveryStudyGrantRestriction.self) {
+            self = .studyGrant(request)
         } else {
-            self = .studyGrant(try container.decode(RecoveryStudyGrantRestriction.self))
+            self = .artifactDiscard(try container.decode(RecoveryArtifactDiscard.self))
         }
     }
 
@@ -147,6 +150,7 @@ enum RecoveryRestriction: Codable, Equatable, Sendable {
         case .membership(let request): try request.encode(to: encoder)
         case .withdrawal(let request): try request.encode(to: encoder)
         case .studyGrant(let request): try request.encode(to: encoder)
+        case .artifactDiscard(let request): try request.encode(to: encoder)
         }
     }
 
@@ -160,6 +164,9 @@ enum RecoveryRestriction: Codable, Equatable, Sendable {
             try request.validate()
             try scopes.validate(team: request.teamID)
         case .studyGrant(let request):
+            try request.validate()
+            guard scopes == request.scopes else { throw RecoveryJournalError.invalidRecord }
+        case .artifactDiscard(let request):
             try request.validate()
             guard scopes == request.scopes else { throw RecoveryJournalError.invalidRecord }
         case .withdrawal(let request):

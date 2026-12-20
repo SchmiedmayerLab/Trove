@@ -14,7 +14,8 @@ extension DatabaseRuntimePrivileges {
             ), functions AS (
                 SELECT p.* FROM pg_catalog.pg_proc p WHERE p.pronamespace = 'public'::regnamespace
                     AND p.proname IN ('trove_recovery_inactive', 'trove_recovery_environment', 'trove_recovery_gate',
-                        'trove_recovery_candidate', 'trove_recovery_study_ownership', 'trove_recovery_study_identity_history')
+                        'trove_recovery_candidate', 'trove_recovery_study_ownership', 'trove_recovery_study_identity_history',
+                        'trove_recovery_artifact_retirement')
             ), expected_functions(signature) AS (
                 VALUES
                     ('public.trove_recovery_inactive()'),
@@ -22,10 +23,11 @@ extension DatabaseRuntimePrivileges {
                     ('public.trove_recovery_gate(text,uuid,uuid,bigint,jsonb,uuid,bytea,bytea)'),
                     ('public.trove_recovery_candidate(text,uuid,uuid,bigint,jsonb,uuid,bytea,bigint,bytea,uuid,bytea)'),
                     ('public.trove_recovery_study_ownership()'),
-                    ('public.trove_recovery_study_identity_history()')
+                    ('public.trove_recovery_study_identity_history()'),
+                    ('public.trove_recovery_artifact_retirement()')
             )
             SELECT (SELECT count(*) FROM tables) = 6
-                AND (SELECT count(*) FROM functions) = 6
+                AND (SELECT count(*) FROM functions) = 7
                 AND NOT EXISTS (
                     SELECT FROM expected_functions e WHERE NOT EXISTS (
                         SELECT FROM functions f WHERE f.oid = pg_catalog.to_regprocedure(e.signature)
@@ -43,6 +45,13 @@ extension DatabaseRuntimePrivileges {
                     WHERE t.tgrelid = 'public.recovery_study_identities'::regclass AND t.tgname = 'recovery_study_identity_no_mutation'
                         AND t.tgfoid = pg_catalog.to_regprocedure('public.trove_recovery_study_identity_history()')
                         AND t.tgenabled = 'A' AND t.tgtype = 58 AND NOT t.tgisinternal
+                        AND t.tgqual IS NULL AND t.tgattr::text = '' AND t.tgnargs = 0
+                )
+                AND EXISTS (
+                    SELECT FROM pg_catalog.pg_trigger t
+                    WHERE t.tgrelid = 'public.stored_artifacts'::regclass AND t.tgname = 'recovery_artifact_retirement'
+                        AND t.tgfoid = pg_catalog.to_regprocedure('public.trove_recovery_artifact_retirement()')
+                        AND t.tgenabled = 'A' AND t.tgtype = 31 AND NOT t.tgisinternal
                         AND t.tgqual IS NULL AND t.tgattr::text = '' AND t.tgnargs = 0
                 )
                 AND NOT EXISTS (
