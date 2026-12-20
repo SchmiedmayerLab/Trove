@@ -11,6 +11,8 @@ import OpenAPIRuntime
 /// digest authenticates those bytes. The roots object concatenates the forest roots
 /// in stream order and the descriptor pins its SHA-256.
 enum StudyExportArchiveStorage {
+    typealias ObjectReader = @Sendable (_ key: String, _ size: Int, _ digest: Data) async throws -> Data
+
     enum Failure: Error, Equatable {
         case invalidState
         case invalidDescriptor
@@ -64,7 +66,12 @@ enum StudyExportArchiveStorage {
                 return HTTPBody(Data())
             }
             let length = Int64(exactly: byteCount).map(HTTPBody.Length.known) ?? .unknown
-            let download = Download(storage: storage, descriptor: self, beforeYield: beforeYield, collectEvidence: false)
+            let download = Download(
+                readObject: { key, size, _ in try await storage.download(key: key, maximumBytes: size) },
+                descriptor: self,
+                beforeYield: beforeYield,
+                collectEvidence: false
+            )
             return HTTPBody(download, length: length, iterationBehavior: .single)
         }
 
@@ -75,13 +82,22 @@ enum StudyExportArchiveStorage {
         func recoveryEvidence(
             from storage: ObjectStorageService, maximumObjects: Int, maximumStoredBytes: UInt64
         ) async throws -> [ObjectEvidence] {
-            try validate()
+            try await recoveryEvidence(maximumObjects: maximumObjects, maximumStoredBytes: maximumStoredBytes) { key, size, _ in
+                try await storage.download(key: key, maximumBytes: size)
+            }
+        }
+
+        /// The read-only adapter receives the expected digest before fetching the object. The descriptor still verifies
+        /// the returned bytes itself, including the aggregate archive digest.
+        func recoveryEvidence(
+            maximumObjects: Int, maximumStoredBytes: UInt64, readObject: @escaping ObjectReader
+        ) async throws -> [ObjectEvidence] {
             try Task.checkCancellation()
             let expectedObjects = try recoveryObjectCount(maximumObjects: maximumObjects, maximumStoredBytes: maximumStoredBytes)
             guard expectedObjects > 0 else {
                 return []
             }
-            let download = Download(storage: storage, descriptor: self, beforeYield: nil, collectEvidence: true)
+            let download = Download(readObject: readObject, descriptor: self, beforeYield: nil, collectEvidence: true)
             var iterator = download.makeAsyncIterator()
             while try await iterator.next() != nil {
                 // Consume the same authenticated stream as the live download.
@@ -107,7 +123,8 @@ enum StudyExportArchiveStorage {
             }
         }
 
-        private func recoveryObjectCount(maximumObjects: Int, maximumStoredBytes: UInt64) throws -> Int {
+        func recoveryObjectCount(maximumObjects: Int, maximumStoredBytes: UInt64) throws -> Int {
+            try validate()
             guard maximumObjects >= 0 else { throw Failure.recoveryBudgetExceeded }
             guard byteCount > 0 else {
                 return 0
@@ -138,7 +155,7 @@ enum StudyExportArchiveStorage {
         }
 
         struct AsyncIterator: AsyncIteratorProtocol {
-            let storage: ObjectStorageService
+            let readObject: ObjectReader
             let descriptor: Descriptor
             let beforeYield: (@Sendable () async throws -> Void)?
             let collectEvidence: Bool
@@ -220,7 +237,7 @@ enum StudyExportArchiveStorage {
 
             private mutating func verifiedObject(key: String, size: Int, digest: Data) async throws -> Data {
                 if collectEvidence, objectEvidence[key] != nil { throw StudyExportArchiveStorage.Failure.integrityMismatch }
-                let bytes = try await storage.download(key: key, maximumBytes: size)
+                let bytes = try await readObject(key, size, digest)
                 guard bytes.count == size else { throw StudyExportArchiveStorage.Failure.integrityMismatch }
                 let actual = Data(SHA256.hash(data: bytes))
                 guard actual == digest else {
@@ -236,7 +253,7 @@ enum StudyExportArchiveStorage {
             }
         }
 
-        let storage: ObjectStorageService
+        let readObject: ObjectReader
         let descriptor: Descriptor
 
         let beforeYield: (@Sendable () async throws -> Void)?
@@ -244,7 +261,7 @@ enum StudyExportArchiveStorage {
 
         func makeAsyncIterator() -> AsyncIterator {
             AsyncIterator(
-                storage: storage,
+                readObject: readObject,
                 descriptor: descriptor,
                 beforeYield: beforeYield,
                 collectEvidence: collectEvidence,

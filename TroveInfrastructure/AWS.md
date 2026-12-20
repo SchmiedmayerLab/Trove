@@ -1043,11 +1043,13 @@ checks that all required relations are persistent ordinary tables without
 inheritance or row-level security, bounds all export-ledger rows before
 aggregate checks, and enforces the overall snapshot deadline. The
 SQLite synthetic lane requires query-only access and refuses temporary relations.
-Its isolated storage provider must map each archive key to exactly one immutable
-`VersionBinding` in the selected generation's `BackupTarget`, checking the
-checkpoint scope, study owner, bucket, key, version and inventory length. It
-must stream only that exact version using the `exact_version_stream` readback
-rules and bounded, cancellable reads. Reject delete markers, unexpected
+The internal `RecoveryExportVersionReader` verifies exact version headers,
+lengths, empty custom metadata and descriptor-authenticated bytes with one
+bounded reader call per required object. The operator must bind the reader to
+the selected generation's `BackupTarget`, including checkpoint scope, study
+owner, account, bucket and exact version inventory, and supply a read-only S3
+transport with a verified endpoint, no redirects or retries, and unambiguous
+response headers. Reject delete markers, unexpected
 metadata, duplicates and ambiguity, and never fall back to a current-version lookup. After native verification, the
 adapter must reconcile the verified object keys exactly with those bindings and
 carry their `application/octet-stream` content identity and empty metadata into
