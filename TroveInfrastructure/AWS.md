@@ -1965,6 +1965,24 @@ The production API setting adds:
 
 The log volume depends on the API traffic; check the log group's ingestion in the first days.
 
+### Measured Costs
+
+From the repository root, use the provisioning operator with an explicit account, environment and UTC interval. Choose the interval from independent evidence of continuous operation. The inclusive start and exclusive end must enclose at least seven complete UTC days for cost qualification.
+
+```sh
+TROVE_ENVIRONMENT="$ENVIRONMENT" TroveInfrastructure/aws/account/aws-operator.sh \
+  python3 -B TroveInfrastructure/tools/report_aws_cost.py \
+  --environment "$ENVIRONMENT" --expected-account "$ACCOUNT" \
+  --start "$START_DATE" --end "$END_DATE" \
+  --estimates "${REVIEWED_ESTIMATES_JSON:?Set the reviewed estimates JSON path}"
+```
+
+Omit the `--estimates` option to report costs without a comparison. The local JSON comparison file contains `first_stage_monthly_usd` (a positive decimal string) and `daily_usd_by_service` (an object mapping exact Cost Explorer SERVICE names to nonnegative decimal strings). Use reviewed values for the actual sizing and spend stage. Aggregate the estimate's resource lines into the corresponding billing services explicitly, including shared costs. Keep the reviewed file and its rationale with the evidence.
+
+The report reads daily USD UnblendedCost for the expected account, using the stop budget's cost basis. It excludes the `Credit` and `Refund` record types with exact matching, so these amounts cannot reduce the observed cost or projection. It requires explicit SERVICE grouping on every Cost Explorer page, reports estimated days and missing daily evidence, and refuses duplicate or invalid evidence. Missing days or days with neither a service group nor an explicit zero total produce a partial report, omit the projection and comparison, and exit with status 1. A complete interval permits a projection using 730 hours per month. Estimated charges and late entries can still change that projection. When a comparison is supplied, deviations greater than 25 percent in either direction and unexpected services require explanation. A service absent from the returned groups is identified separately and is compared as zero when daily evidence is complete.
+
+Account-wide charges can include other environments, persistent resources and services. The report establishes neither uptime nor tag attribution. Record the complete running interval, active project and environment cost allocation tags, any shared or nonrecurring charges, explanations for deviations and the owner's review separately before accepting the measured cost and projected spend.
+
 ### Restriction Journal Storage
 
 The independent restriction journal uses one private general-purpose S3 bucket per environment, with a generated `trove-ENVIRONMENT-journal-` name exposed as `recovery_journal_bucket`.
