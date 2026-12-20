@@ -41,7 +41,7 @@ struct ClientBackfillDeliveryTests {
             }
             // Reopen before any upload: acquisition does not depend on an uploader staying alive.
             try await ClientDeliveryRecoveryTests.withJournal(url: url, scope: scope, mode: .openExisting) { journal in
-                try await Self.deliver(staged, journal: journal, fixture: fixture, on: app, token: token, packedRecords: packedRecords)
+                try await Self.deliver(staged, journal: journal, fixture: fixture, receiver: (app, token), packedRecords: packedRecords)
             }
             try await TestDatabase.withRestartedApplication(app) { reopened in
                 try await configureServices(
@@ -52,7 +52,7 @@ struct ClientBackfillDeliveryTests {
                 )
                 _ = try await TestApp.configureTransport(for: reopened)
                 try await ClientDeliveryRecoveryTests.withJournal(url: url, scope: scope, mode: .openExisting) { journal in
-                    try await Self.recover(staged, journal: journal, fixture: fixture, on: reopened, token: token, packedRecords: packedRecords)
+                    try await Self.recover(staged, journal: journal, fixture: fixture, receiver: (reopened, token), packedRecords: packedRecords)
                 }
             }
         }
@@ -94,18 +94,21 @@ extension ClientBackfillDeliveryTests {
     }
 
     private static func deliver(
-        _ staged: Staged, journal: EventDeliveryJournal, fixture: ClinicalEventStoreTests.Fixture,
-        on app: Application, token: String?, packedRecords: Int
+        _ staged: Staged,
+        journal: EventDeliveryJournal,
+        fixture: ClinicalEventStoreTests.Fixture,
+        receiver: (Application, String?),
+        packedRecords: Int
     ) async throws {
+        let (app, token) = receiver
         let firstCount = min(packedRecords, staged.identifiers.count)
         #expect(try await journal.checkpoint(for: fixture.source.id) == staged.checkpoint)
         #expect(try await journal.pendingDeliveryIDs(limit: 128) == staged.identifiers)
         try await ClinicalEventStoreTests.expectRows(events: 0, nodes: 0, facts: 0, grants: 0, on: app.db)
         let transport = ReceiverClientTransport(application: app, token: token, loseBatchResponse: true)
         let limits = try EventSubmissionLimits.Configuration(settings: ["COLLECTION_MAX_PACKED_RECORDS": String(packedRecords)])
-        let results = try await ClientDeliveryRecoveryTests.drainer(
-            journal: journal, transport: transport, limits: limits
-        ).drain(limit: 128)
+        let drainer = try ClientDeliveryRecoveryTests.drainer(journal: journal, transport: transport, limits: limits)
+        let results = try await drainer.drain(limit: 128)
         #expect(results.map(\.deliveryID) == staged.identifiers)
         #expect(results.dropFirst(firstCount).allSatisfy { $0.status == .delivered })
         for result in results.prefix(firstCount) {
@@ -126,9 +129,13 @@ extension ClientBackfillDeliveryTests {
     }
 
     private static func recover(
-        _ staged: Staged, journal: EventDeliveryJournal, fixture: ClinicalEventStoreTests.Fixture,
-        on app: Application, token: String?, packedRecords: Int
+        _ staged: Staged,
+        journal: EventDeliveryJournal,
+        fixture: ClinicalEventStoreTests.Fixture,
+        receiver: (Application, String?),
+        packedRecords: Int
     ) async throws {
+        let (app, token) = receiver
         let firstCount = min(packedRecords, staged.identifiers.count)
         #expect(try await journal.checkpoint(for: fixture.source.id) == staged.checkpoint)
         let transport = ReceiverClientTransport(application: app, token: token)

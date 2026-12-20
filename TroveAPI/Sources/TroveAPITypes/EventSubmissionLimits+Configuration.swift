@@ -40,8 +40,11 @@ extension EventSubmissionLimits {
         }
 
         public init(
-            recordBytes: Int, bundleBytes: Int, envelopeBytes: Int,
-            batchRecords: Int = 16, packedRecords: Int = 256
+            recordBytes: Int,
+            bundleBytes: Int,
+            envelopeBytes: Int,
+            batchRecords: Int = 16,
+            packedRecords: Int = 256
         ) throws {
             guard (1...EventSubmissionLimits.maximumEventBytes).contains(recordBytes),
                   (recordBytes + 1024...EventSubmissionLimits.maximumBundleBytes).contains(bundleBytes),

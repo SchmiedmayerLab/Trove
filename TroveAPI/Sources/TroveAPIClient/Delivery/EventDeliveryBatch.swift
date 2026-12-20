@@ -41,6 +41,12 @@ struct EventDeliveryBatch {
         self.limits = limits
     }
 
+    private static func encoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return encoder
+    }
+
     /// A later version, another kind/source, or the transport bounds starts a new Bundle.
     mutating func append(_ member: Member) throws -> Bool {
         guard member.attempt.bytes.count <= limits.recordBytes, members.count < limits.packedRecords,
@@ -60,7 +66,9 @@ struct EventDeliveryBatch {
             // An original record's entire byte length bounds its added entry bytes, including the separator.
             // In the common case this proves the byte budget before insertion and avoids copying the packer's growing state.
             guard try packer?.insert(member.record) == .inserted,
-                  let exactSize = try packer?.bundleByteCount(packedAt: packedAt) else { return false }
+                  let exactSize = try packer?.bundleByteCount(packedAt: packedAt) else {
+                return false
+            }
             bundleBytes = exactSize
         } else {
             // Near a byte boundary, let Grove deduplicate shared entries and measure the exact tentative Bundle.
@@ -70,9 +78,13 @@ struct EventDeliveryBatch {
                 maximumRecords: limits.packedRecords,
                 maximumBytes: limits.bundleBytes
             )
-            guard try candidate.insert(member.record) == .inserted else { return false }
+            guard try candidate.insert(member.record) == .inserted else {
+                return false
+            }
             let exactSize = try candidate.bundleByteCount(packedAt: packedAt)
-            guard fits(exactSize, metadata: nextMetadata) else { return false }
+            guard fits(exactSize, metadata: nextMetadata) else {
+                return false
+            }
             packer = candidate
             bundleBytes = exactSize
         }
@@ -83,12 +95,6 @@ struct EventDeliveryBatch {
 
     private func fits(_ bytes: Int, metadata: Int) -> Bool {
         bytes <= limits.bundleBytes && metadata + ((bytes + 2) / 3) * 4 <= limits.envelopeBytes
-    }
-
-    private static func encoder() -> JSONEncoder {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return encoder
     }
 
     /// Materialize and validate once after membership is fixed, retaining the exact admission bounds.

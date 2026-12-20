@@ -74,8 +74,7 @@ public actor EventDeliveryDrainer {
         removed = []
         defer { isDraining = false }
         try await checkSession()
-        // The default selection page still drains multiple smaller Bundles when the packing budget is reduced.
-        // A larger configured packing budget can select enough identifiers to fill that Bundle.
+        // Select enough identifiers to fill a configured packed Bundle or multiple smaller Bundles.
         let ids = try await journal.readyDeliveryIDs(at: now(), limit: limit ?? max(256, limits.packedRecords))
         var processed: [UUID] = []
         var batch = EventDeliveryBatch(packedAt: now(), limits: limits)
