@@ -232,13 +232,15 @@ extension ClientDeliveryRecoveryTests {
     }
 
     static func drainer(
-        journal: EventDeliveryJournal, transport: ReceiverClientTransport, now: Date = Date()
+        journal: EventDeliveryJournal, transport: ReceiverClientTransport, now: Date = Date(),
+        limits: EventSubmissionLimits.Configuration = .standard
     ) throws -> EventDeliveryDrainer {
         try .init(
             journal: journal,
             scope: journal.scope,
             client: TroveAPIClient.Client(serverURL: Servers.Server1.url(), configuration: .trove, transport: transport),
             fence: .init(),
+            limits: limits,
             validateSession: {},
             now: { now }
         )

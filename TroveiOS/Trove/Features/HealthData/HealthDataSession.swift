@@ -76,8 +76,13 @@ struct HealthDataSession {
         // Both adapters stage into one journal before its one shared upload/recovery pass.
         if action == .sync {
             let drainer = try api.makeDeliveryDrainer(journal: journal, for: session)
-            _ = try await drainer.drain(limit: 128)
-            _ = try await journal.pruneDelivered()
+            _ = try await drainer.drain()
+            let prunePage = 128
+            var pruned: Int
+            repeat {
+                try checkSession()
+                pruned = try await journal.pruneDelivered(limit: prunePage)
+            } while pruned == prunePage
         }
         let pending = try await journal.pendingDeliveryIDs(limit: 128)
         for id in pending {

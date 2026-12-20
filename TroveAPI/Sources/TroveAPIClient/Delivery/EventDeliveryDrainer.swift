@@ -68,13 +68,14 @@ public actor EventDeliveryDrainer {
 
     /// A failed session stops this instance until a new captured-session drainer is constructed.
     /// Completed members remain committed when a later member fails or the task is cancelled.
-    public func drain(limit: Int = 16) async throws -> [Outcome] {
+    public func drain(limit: Int? = nil) async throws -> [Outcome] {
         guard !isDraining else { throw DeliveryError.drainInProgress }
         isDraining = true
         removed = []
         defer { isDraining = false }
         try await checkSession()
-        let ids = try await journal.readyDeliveryIDs(at: now(), limit: limit)
+        // Select enough identifiers to fill a configured packed Bundle or multiple smaller Bundles.
+        let ids = try await journal.readyDeliveryIDs(at: now(), limit: limit ?? max(256, limits.packedRecords))
         var processed: [UUID] = []
         var batch = EventDeliveryBatch(packedAt: now(), limits: limits)
         for id in ids {
@@ -90,7 +91,7 @@ public actor EventDeliveryDrainer {
                     throw EventDeliveryJournal.JournalError.capacityExceeded
                 }
             }
-            if batch.members.count == limits.batchRecords {
+            if batch.members.count == limits.packedRecords {
                 try await deliver(batch)
                 batch = EventDeliveryBatch(packedAt: now(), limits: limits)
             }

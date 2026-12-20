@@ -610,7 +610,8 @@ background job.
 ## Record Bundle Delivery
 
 The durable drainer uses `POST /participant/sources/{sourceId}/record-bundles`.
-Grove's packer combines up to 16 compatible records and states shared entries once.
+Grove's packer combines compatible records and states shared entries once.
+The packed-record limit defaults to 256 and is configurable up to 16,384, subject to the decoded Bundle and encoded envelope limits.
 Active records and retractions travel separately, as do different versions of the
 same source record. The Bundle is transient: the journal continues to store each
 original canonical one-record Bundle and its exact consent targets.
@@ -634,14 +635,14 @@ intent, independently of transport timestamps and shared-entry placement.
 
 `EventDeliveryCapacityConfiguration(settings:)` validates deployment settings once
 and supplies both journal staging and `EventDeliveryDrainer` packing limits. Use
-the same configuration for both. `COLLECTION_MAX_RECORD_BYTES`,
-`COLLECTION_MAX_BUNDLE_BYTES`, `COLLECTION_MAX_ENVELOPE_BYTES` and
-`COLLECTION_MAX_BATCH_RECORDS` control admission and transport. A Bundle must leave
-at least 1 KiB above the configured record budget; its envelope must accommodate
-base64 expansion and framing. Exact encoded envelopes are checked when packing.
-Only whole records move between Bundles. A record that cannot fit the local
-operating budget stays pending and reports capacity backpressure; raising the
-budget permits retry without changing its bytes or identity.
+the same configuration for both.
+`COLLECTION_MAX_RECORD_BYTES`, `COLLECTION_MAX_BUNDLE_BYTES` and `COLLECTION_MAX_ENVELOPE_BYTES` control encoded and decoded byte budgets.
+`COLLECTION_MAX_BATCH_RECORDS` bounds independent event requests to 16; `COLLECTION_MAX_PACKED_RECORDS` bounds lifecycle records in a packed Bundle (256 by default, at most 16,384).
+A Bundle must leave at least 1 KiB above the configured record budget; its envelope must accommodate base64 expansion and framing.
+Exact encoded envelopes are checked when packing.
+The drainer selects a bounded page of pending record identifiers and reads their payloads incrementally.
+Only whole records move between Bundles.
+A record that cannot fit the local operating budget stays pending and reports capacity backpressure; raising the budget permits retry without changing its bytes or identity.
 
 Pending storage has independent settings: `COLLECTION_MAX_PENDING_BYTES` (64 MiB
 by default), `COLLECTION_MAX_DATABASE_BYTES` (128 MiB; at least 136 KiB, the room an empty journal needs),

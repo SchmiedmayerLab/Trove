@@ -24,7 +24,7 @@ struct EventDeliveryBatchTests {
                 recordBytes: 4 * 1024 * 1024,
                 bundleBytes: 4 * 1024 * 1024 + 1024,
                 envelopeBytes: 6 * 1024 * 1024,
-                batchRecords: 2
+                packedRecords: 2
             )
             let drainer = try EventDeliveryDrainer(
                 journal: journal,
@@ -40,15 +40,16 @@ struct EventDeliveryBatchTests {
     }
 
     @Test
-    func countBoundCreatesThreeBatchesWithoutReordering() async throws {
+    func standardPackedBudgetExceedsIndependentEventBatchLimit() async throws {
         try await DeliveryFixture.withJournal { journal, _ in
-            let ids = try await Self.stage(journal, count: 34)
+            var ids = try await Self.stage(journal, count: 128)
+            ids += try await Self.stage(journal, count: 1)
             let transport = DeliveryTransport()
-            let results = try await Self.drainer(journal, transport: transport).drain(limit: 128)
+            let results = try await Self.drainer(journal, transport: transport).drain()
             #expect(results.map(\.deliveryID) == ids)
-            #expect(results.map(\.status) == Array(repeating: .delivered, count: 34))
-            #expect(await transport.submittedBatches.map { $0.events.count } == [16, 16, 2])
-            #expect(await transport.paths.count == 3)
+            #expect(results.map(\.status) == Array(repeating: .delivered, count: 129))
+            #expect(await transport.submittedBatches.map { $0.events.count } == [129])
+            #expect(await transport.paths.count == 1)
         }
     }
 

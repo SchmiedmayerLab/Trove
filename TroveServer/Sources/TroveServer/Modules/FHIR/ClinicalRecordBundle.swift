@@ -77,8 +77,8 @@ extension ClinicalEventService {
         _ submission: Components.Schemas.RecordBundleSubmission, sourceID: UUID, installation: SourceInstallationProof
     ) async throws -> [Components.Schemas.EventBatchResult] {
         _ = try AuthContext.checkIsParticipant()
-        guard (1...limits.batchRecords).contains(submission.records.count) else {
-            throw ServerError.badRequest("Submit between 1 and \(limits.batchRecords) record commitments")
+        guard (1...limits.packedRecords).contains(submission.records.count) else {
+            throw ServerError.badRequest("Submit between 1 and \(limits.packedRecords) record commitments")
         }
         guard submission.bundleBase64.utf8.count <= limits.bundleBase64Bytes else { throw FHIRValidationClient.tooLarge }
         let source = try await SourceBindingService(database: database).find(id: sourceID)

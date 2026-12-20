@@ -1012,16 +1012,15 @@ An invalid value prevents startup.
 
 ## Collection capacity configuration
 
-The server validates capacity environment settings at startup. Record, transport
-Bundle, JSON request envelope and batch-count settings are
-`COLLECTION_MAX_RECORD_BYTES`, `COLLECTION_MAX_BUNDLE_BYTES`,
-`COLLECTION_MAX_ENVELOPE_BYTES` and `COLLECTION_MAX_BATCH_RECORDS`. Defaults are
-4 MiB, 4 MiB plus 1 KiB, 6 MiB and 16. Hard ceilings are 16 MiB, 16 MiB plus
-1 KiB, 24 MiB and 16. Middleware and admission use the same immutable configuration;
-whole-record restoration and validation retain the hard ceiling so lowering a
-new-admission budget does not make existing custody unreadable. The private
-validator accepts up to 16 MiB per event; a worker change requires its matching
-manifest and validator identity. Questionnaire operating limits are separate.
+The server validates capacity environment settings at startup.
+`COLLECTION_MAX_RECORD_BYTES`, `COLLECTION_MAX_BUNDLE_BYTES` and `COLLECTION_MAX_ENVELOPE_BYTES` bound record, decoded Bundle and encoded envelope sizes.
+The respective defaults are 4 MiB, 4 MiB plus 1 KiB and 6 MiB; hard ceilings are 16 MiB, 16 MiB plus 1 KiB and 24 MiB.
+`COLLECTION_MAX_BATCH_RECORDS` defaults to 16 and cannot exceed 16 independent event submissions.
+`COLLECTION_MAX_PACKED_RECORDS` defaults to 256 and cannot exceed 16,384 lifecycle records in a packed Bundle subject to the byte bounds.
+Middleware and admission use the same immutable configuration.
+Whole-record restoration and validation retain the hard ceiling so lowering a new-admission budget does not make existing custody unreadable.
+The private validator accepts up to 16 MiB per event; a worker change requires its matching manifest and validator identity.
+Questionnaire operating limits are separate.
 
 `STUDY_EXPORT_MAX_BUNDLE_BYTES` and `STUDY_EXPORT_MAX_PAGE_BYTES` independently
 bound derived serialization and complete encoded pages. Defaults are 16 MiB and

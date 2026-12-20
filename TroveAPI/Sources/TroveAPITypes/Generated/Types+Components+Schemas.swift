@@ -3715,7 +3715,7 @@ extension Components {
             ///
             /// - Remark: Generated from `#/components/schemas/RecordBundleSubmission/bundleBase64`.
             public var bundleBase64: Swift.String
-            /// Exactly one commitment per lifecycle record, in response order; entry addresses preserve original record custody.
+            /// Exactly one commitment per lifecycle record, in response order; entry addresses preserve original record custody. The deployment's packed-record budget defaults to 256, subject to the byte budgets.
             ///
             /// - Remark: Generated from `#/components/schemas/RecordBundleSubmission/records`.
             public var records: [Components.Schemas.RecordBundleMember]
@@ -3723,7 +3723,7 @@ extension Components {
             ///
             /// - Parameters:
             ///   - bundleBase64: Canonical RFC 4648 padded base64 of one Grove active or retraction Bundle. The configured decoded budget defaults to 4 MiB plus 1 KiB and cannot exceed 16 MiB plus 1 KiB.
-            ///   - records: Exactly one commitment per lifecycle record, in response order; entry addresses preserve original record custody.
+            ///   - records: Exactly one commitment per lifecycle record, in response order; entry addresses preserve original record custody. The deployment's packed-record budget defaults to 256, subject to the byte budgets.
             public init(
                 bundleBase64: Swift.String,
                 records: [Components.Schemas.RecordBundleMember]
