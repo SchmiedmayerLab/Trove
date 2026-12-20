@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 import uuid
 
 import set_aws_revision
+import verify_aws_runtime_plan
 import write_aws_secrets
 
 TOOLS = Path(__file__).resolve().parent
@@ -651,6 +652,18 @@ class Commands:
         env = dict(self.env, TF_DATA_DIR=str(self.environment.work / f"data-{root}"))
         return self.run("tofu", f"-chdir={INFRA / 'terraform' / root}", *args, env=env)
 
+    def journal_evidence(self, outputs):
+        state = read_object(self.tofu("aws", "state", "pull"))
+        require({name: item["value"] for name, item in state["outputs"].items()} == outputs,
+                "Infrastructure outputs changed while inspecting the recovery journal.")
+        e = self.environment
+        identity = {"account": e.account, "region": e.region, "role": f"arn:aws:iam::{e.account}:role/{e.role}"}
+        try:
+            verify_aws_runtime_plan.applied_journal_identity(state, outputs)
+            return verify_aws_runtime_plan.live_journal_evidence(outputs, identity, e.name, env=self.env)
+        except (ValueError, OSError, subprocess.CalledProcessError, KeyError, TypeError) as error:
+            raise Stop(str(error) if type(error) is ValueError else "Recovery journal evidence could not be verified.") from None
+
 
 ROOT_COMPUTED_FIELDS = {
     "metadata.annotations", "metadata.labels", "spec.source.targetRevision",
@@ -1155,6 +1168,8 @@ class Setup:
                     "cluster": {"arn": cluster["arn"], "endpoint": cluster["endpoint"],
                                 "created_at": cluster["createdAt"],
                                 "ca_sha256": sha(cluster["certificateAuthority"]["data"].encode())}}
+                if stage in CLUSTER_STAGES and stage not in ROOTS:
+                    evidence["journal"] = self.c.journal_evidence(values)
             else:
                 for root in STATE_KEYS:
                     if states[root] is not None:

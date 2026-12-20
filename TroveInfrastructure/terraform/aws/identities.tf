@@ -114,7 +114,7 @@ locals {
     # granted here and is denied by the bucket policy.
     server = jsonencode({
       Version = "2012-10-17"
-      Statement = [
+      Statement = concat([
         {
           Effect   = "Allow"
           Action   = ["s3:ListBucket", "s3:GetBucketVersioning"]
@@ -132,7 +132,20 @@ locals {
           Action   = ["secretsmanager:CreateSecret", "secretsmanager:PutSecretValue", "secretsmanager:GetSecretValue"]
           Resource = local.inference_platform_secrets
         },
-      ]
+        ], local.recovery_journal_open ? [
+        {
+          Effect    = "Allow"
+          Action    = "s3:ListBucket"
+          Resource  = aws_s3_bucket.recovery_journal.arn
+          Condition = { StringEquals = { "s3:prefix" = local.recovery_journal_prefix } }
+        },
+        ] : [], local.recovery_journal_open ? [
+        {
+          Effect   = "Allow"
+          Action   = ["s3:GetObject", "s3:PutObject"]
+          Resource = local.recovery_journal_keys
+        },
+      ] : [])
     })
 
     # Reads the inference provider's key, creates the platform credential that

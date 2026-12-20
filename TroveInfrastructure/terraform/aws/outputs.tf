@@ -212,6 +212,11 @@ output "certificate_publisher_role_arn" {
   depends_on  = [aws_iam_role_policy.workload]
 }
 
+output "recovery_journal_bucket" {
+  description = "Persistent bucket for independent restriction history."
+  value       = aws_s3_bucket.recovery_journal.id
+}
+
 output "runtime_enabled" {
   description = "Whether the replaceable runtime is provisioned."
   value       = var.runtime_enabled
@@ -220,14 +225,15 @@ output "runtime_enabled" {
     condition = var.runtime_enabled ? true : try(
       var.runtime_access_fenced &&
       jsondecode(data.aws_s3_bucket_policy.runtime_fence["artifacts"].policy) == jsondecode(data.aws_iam_policy_document.artifacts.json) &&
-      jsondecode(data.aws_s3_bucket_policy.runtime_fence["backups"].policy) == jsondecode(data.aws_iam_policy_document.backups.json),
+      jsondecode(data.aws_s3_bucket_policy.runtime_fence["backups"].policy) == jsondecode(data.aws_iam_policy_document.backups.json) &&
+      jsondecode(data.aws_s3_bucket_policy.runtime_fence["recovery_journal"].policy) == jsondecode(data.aws_iam_policy_document.recovery_journal.json),
       false
     )
-    error_message = "Before disabling the runtime, apply and verify the artifact and backup bucket write fences with the runtime still enabled."
+    error_message = "Before disabling the runtime, apply and verify the artifact, backup and recovery journal bucket fences with the runtime still enabled."
   }
 }
 
 output "runtime_access_fenced" {
-  description = "Whether the runtime DNS and automated deployment access are withheld and persistent S3 writes restricted to provisioning."
+  description = "Whether runtime DNS and automated deployment access are withheld, artifact and backup writes restricted to provisioning, and journal workload access closed."
   value       = var.runtime_access_fenced
 }

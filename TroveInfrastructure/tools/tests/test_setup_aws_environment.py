@@ -132,6 +132,8 @@ class FakeCommands:
         self.delegation = NS
         self.current_plan = plan(change(["create"]), lambda_change())
         self.state_versions = {"aws": "state-one", "aws-cluster": "cluster-one"}
+        self.journal = {"bucket": "fixture-journal", "policy_sha256": "a" * 64,
+                        "configuration_absence": {"lifecycle": "absent", "replication": "absent"}}
         self.histories = {}
         self.tags = {}
         self.root = None
@@ -152,6 +154,10 @@ class FakeCommands:
                        "kubernetes_api_private_ips": ["192.0.2.2"], "storage_endpoint_ips": ["192.0.2.3"],
                        "secrets_manager_endpoint_ips": ["192.0.2.4"],
                        "session_manager_instance_id": "i-test" if environment.private_api else None}
+
+    def journal_evidence(self, outputs):
+        self.calls.append(("journal",))
+        return copy.deepcopy(self.journal)
 
     def aws(self, *args, stdin=None):
         self.calls.append(("aws", *args))
@@ -1322,6 +1328,48 @@ class SetupTests(unittest.TestCase):
             expected.extend((f"--{image}-digest", self.environment.digests[image]))
         expected.extend(("--fhir-validator-identity", VALIDATOR))
         self.assertEqual(calls, [tuple(expected)])
+
+    def test_candidate_staging_requires_fresh_bound_journal_observation(self):
+        self.seed_initialized_credentials()
+        self.c.root = root_document()
+        self.setup.plan("candidate-staging", self.record)
+        approved = copy.deepcopy(self.c.journal)
+        changed = approved | {"policy_sha256": "b" * 64}
+        with patch.object(self.c, "journal_evidence", side_effect=[approved, changed]):
+            with self.assertRaisesRegex(operator.Stop, "Prerequisites or runtime evidence changed before apply"):
+                self.setup.apply("candidate-staging", self.record, self.approval())
+        self.assertFalse(any(str(operator.TOOLS / "set_aws_revision.py") in call for call in self.c.calls))
+
+    def test_setup_journal_observation_binds_state_and_caller_environment(self):
+        commands = object.__new__(operator.Commands)
+        commands.environment = self.environment
+        commands.env = self.c.env
+        bucket = f"trove-{self.environment.name}-journal-fixture"
+        outputs = self.c.values | {"recovery_journal_bucket": bucket, "artifact_bucket": "fixture-artifacts",
+                                   "backup_bucket": "fixture-backups"}
+        state = {"outputs": {name: {"value": value} for name, value in outputs.items()}, "resources": [
+            {"mode": "managed", "type": "aws_s3_bucket", "name": "recovery_journal", "instances": [{
+                "attributes": {"id": bucket, "arn": f"arn:aws:s3:::{bucket}"},
+            }]},
+        ]}
+        from test_verify_aws_runtime_plan import fenced_policy
+
+        validator = operator.verify_aws_runtime_plan
+        role = f"arn:aws:iam::{self.environment.account}:role/{self.environment.role}"
+        policy = fenced_policy("recovery_journal", bucket, provisioning_role=role)
+        with (patch.object(commands, "tofu", return_value=operator.encode(state)),
+              patch.object(validator, "command_json", return_value={"Policy": json.dumps(policy)}) as read,
+              patch.object(validator, "journal_configuration_absence", return_value=self.c.journal["configuration_absence"])):
+            evidence = commands.journal_evidence(outputs)
+            self.assertEqual(evidence["policy_sha256"], validator.digest_json(policy))
+            self.assertEqual(evidence["bucket"], bucket)
+            self.assertEqual(read.call_args.kwargs["env"], self.c.env)
+        state["resources"][0]["instances"][0]["attributes"]["id"] = "other-journal"
+        with patch.object(commands, "tofu", return_value=operator.encode(state)), \
+                patch.object(validator, "live_journal_evidence") as live:
+            with self.assertRaisesRegex(operator.Stop, "differs from the applied bucket identity"):
+                commands.journal_evidence(outputs)
+            live.assert_not_called()
 
     def test_root_uid_bound_to_live_state_not_provider_state(self):
         self.seed_initialized_credentials()

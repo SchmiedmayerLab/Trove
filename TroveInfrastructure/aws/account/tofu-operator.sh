@@ -7,7 +7,7 @@
 # SPDX-License-Identifier: MIT
 #
 # Runs OpenTofu in a working copy as the provisioning role of TROVE_ENVIRONMENT (default dev):
-#   ./tofu-operator.sh DIRECTORY [--setup|--policy-change --desired-policy JSON|--cluster-teardown] plan|apply|output ...
+#   ./tofu-operator.sh DIRECTORY [--setup|--policy-change --desired-policy JSON|--cluster-teardown] [PEER_OPTION DIRECTORY] plan|apply|output ...
 # The session lasts one hour.
 
 set -euo pipefail
@@ -17,7 +17,7 @@ AWS_ROOT=$(cd "$HERE/../../terraform/aws" && pwd -P)
 CLUSTER_ROOT=$(cd "$HERE/../../terraform/aws-cluster" && pwd -P)
 VERIFIER="$HERE/../../tools/verify_aws_runtime_plan.py"
 MODE=runtime
-POLICY_ARGS=()
+VERIFIER_ARGS=()
 if [ "$DIRECTORY" != "$AWS_ROOT" ] && [ "$DIRECTORY" != "$CLUSTER_ROOT" ]; then
   echo "Use the AWS operator wrapper with a canonical AWS configuration in its own checkout." >&2
   exit 1
@@ -36,7 +36,7 @@ case "${1:-}" in
         echo "Recovery policy changes require --desired-policy JSON for plan and apply." >&2
         exit 1
       fi
-      POLICY_ARGS=(--desired-policy "$2")
+      VERIFIER_ARGS=(--desired-policy "$2")
       shift 2
     fi
     ;;
@@ -47,6 +47,19 @@ case "${1:-}" in
     fi
     MODE=cluster-teardown
     shift
+    ;;
+esac
+case "${1:-}" in
+  --infrastructure-data-dir|--cluster-data-dir)
+    if [[ "${TF_DATA_DIR:-}" != /* || "${2:-}" != /* || "$TF_DATA_DIR" == "$2" ]] ||
+       [[ "$1" == --infrastructure-data-dir && "$DIRECTORY" != "$CLUSTER_ROOT" ]] ||
+       [[ "$1" == --cluster-data-dir && "$MODE" != runtime ]] ||
+       [[ "${3:-}" != plan && "${3:-}" != apply ]]; then
+      echo "Use distinct absolute current and peer backend directories for the selected plan or apply." >&2
+      exit 1
+    fi
+    VERIFIER_ARGS+=("$1" "$2")
+    shift 2
     ;;
 esac
 if [[ "$MODE" != runtime && "$MODE" != cluster ]] && [ "${1:-}" != plan ] && [ "${1:-}" != apply ]; then
@@ -63,16 +76,21 @@ if [ "$DIRECTORY" = "$AWS_ROOT" ] || [ "$DIRECTORY" = "$CLUSTER_ROOT" ]; then
     plan)
       PLAN=""
       NEXT_OUT=false
+      TARGETS=0
       for ARGUMENT in "${@:2}"; do
         OPTION="$ARGUMENT"
         if [[ "$OPTION" == --* ]]; then OPTION="-${OPTION#--}"; fi
         case "$OPTION" in
           -target|-target=*|-target-file|-target-file=*|-exclude|-exclude=*|-exclude-file|-exclude-file=*|-destroy|-destroy=*)
-            if [[ "$MODE" != cluster || "$OPTION" != -target=helm_release.argocd ]] &&
-               [[ "$MODE" != cluster-teardown || ( "$OPTION" != -destroy && "$OPTION" != -destroy=true ) ]]; then
-              echo "AWS plans must cover the full refreshed configuration." >&2
-              exit 1
-            fi
+            case "$MODE:$TARGETS:$OPTION" in
+              cluster:0:-target=helm_release.argocd) TARGETS=1 ;;
+              cluster:1:-target=terraform_data.initial_revision) TARGETS=2 ;;
+              cluster-teardown:0:-destroy|cluster-teardown:0:-destroy=true) ;;
+              *)
+                echo "AWS plans must cover the full configuration except for reviewed Argo CD bootstrap targets." >&2
+                exit 1
+                ;;
+            esac
             ;;
           -refresh=*)
             if [ "$OPTION" != -refresh=true ]; then
@@ -94,7 +112,7 @@ if [ "$DIRECTORY" = "$AWS_ROOT" ] || [ "$DIRECTORY" = "$CLUSTER_ROOT" ]; then
         echo "AWS infrastructure plans require -out=PLAN so the saved plan can be validated." >&2
         exit 1
       fi
-      exec "$HERE/aws-operator.sh" python3 -I -B "$VERIFIER" --mode "$MODE" ${POLICY_ARGS[@]+"${POLICY_ARGS[@]}"} --operator plan \
+      exec "$HERE/aws-operator.sh" python3 -I -B "$VERIFIER" --mode "$MODE" ${VERIFIER_ARGS[@]+"${VERIFIER_ARGS[@]}"} --operator plan \
         --configuration "$DIRECTORY" --plan-file "$PLAN" "$@"
       ;;
     apply)
@@ -103,7 +121,7 @@ if [ "$DIRECTORY" = "$AWS_ROOT" ] || [ "$DIRECTORY" = "$CLUSTER_ROOT" ]; then
         echo "AWS infrastructure apply requires a saved plan. Use plan -out=PLAN, review it, then apply PLAN." >&2
         exit 1
       fi
-      exec "$HERE/aws-operator.sh" python3 -I -B "$VERIFIER" --mode "$MODE" ${POLICY_ARGS[@]+"${POLICY_ARGS[@]}"} --operator apply \
+      exec "$HERE/aws-operator.sh" python3 -I -B "$VERIFIER" --mode "$MODE" ${VERIFIER_ARGS[@]+"${VERIFIER_ARGS[@]}"} --operator apply \
         --configuration "$DIRECTORY" --plan-file "$2"
       ;;
     destroy)
