@@ -23,6 +23,7 @@ extension RecordingTransferService {
             throw ServerError(status: .contentTooLarge, title: "Recording Too Large", detail: "Recording exceeds the configured transfer budget")
         }
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let now = Date()
             let source = try await self.authorize(authorization, declaration: declaration, now: now, on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }

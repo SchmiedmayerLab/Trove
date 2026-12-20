@@ -208,6 +208,7 @@ enum DatabaseRuntimePrivileges {
                         AND t.tgenabled = 'A' AND t.tgtype = 7 AND NOT t.tgisinternal AND t.tgqual IS NULL AND t.tgnargs = 0
                 )
                 AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_guard_study_delegation_insert()', 'EXECUTE')
+                AND (\(sourceRetirementGuardQuery))
                 AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_check_omission_admission_order()', 'EXECUTE')
                 AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_check_account_attribute_disclosure()', 'EXECUTE')
                 AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_guard_disclosed_observation_id()', 'EXECUTE')

@@ -41,8 +41,9 @@ struct SourceInstallationProof: Sendable, CustomStringConvertible, CustomReflect
         guard let row else { throw ServerError.forbidden("Installation proof is not valid for this source") }
         let installation = try SourceInstallation(row: row)
         guard credential.verifies(installation) else { throw ServerError.forbidden("Installation proof is not valid for this source") }
-        guard !requireActive || (source.revokedAt == nil && installation.revokedAt == nil) else {
-            throw ServerError.conflict("Source installation is not active")
+        if requireActive {
+            guard installation.revokedAt == nil else { throw ServerError.conflict("Source installation is not active") }
+            try await RecoverySourceRetirement.requireActive(source, on: database, registration: registrationID)
         }
         return installation
     }

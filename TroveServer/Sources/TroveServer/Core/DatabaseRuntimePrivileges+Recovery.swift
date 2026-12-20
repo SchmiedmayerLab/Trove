@@ -15,7 +15,7 @@ extension DatabaseRuntimePrivileges {
                 SELECT p.* FROM pg_catalog.pg_proc p WHERE p.pronamespace = 'public'::regnamespace
                     AND p.proname IN ('trove_recovery_inactive', 'trove_recovery_environment', 'trove_recovery_gate',
                         'trove_recovery_candidate', 'trove_recovery_study_ownership', 'trove_recovery_study_identity_history',
-                        'trove_recovery_artifact_retirement')
+                        'trove_recovery_artifact_retirement', 'trove_recovery_source_retirement_commit')
             ), expected_functions(signature) AS (
                 VALUES
                     ('public.trove_recovery_inactive()'),
@@ -24,10 +24,11 @@ extension DatabaseRuntimePrivileges {
                     ('public.trove_recovery_candidate(text,uuid,uuid,bigint,jsonb,uuid,bytea,bigint,bytea,uuid,bytea)'),
                     ('public.trove_recovery_study_ownership()'),
                     ('public.trove_recovery_study_identity_history()'),
-                    ('public.trove_recovery_artifact_retirement()')
+                    ('public.trove_recovery_artifact_retirement()'),
+                    ('public.trove_recovery_source_retirement_commit()')
             )
             SELECT (SELECT count(*) FROM tables) = 6
-                AND (SELECT count(*) FROM functions) = 7
+                AND (SELECT count(*) FROM functions) = 8
                 AND NOT EXISTS (
                     SELECT FROM expected_functions e WHERE NOT EXISTS (
                         SELECT FROM functions f WHERE f.oid = pg_catalog.to_regprocedure(e.signature)

@@ -33,6 +33,7 @@ struct CreateAuditEvents: AsyncMigration {
                 ON audit_events (lower(CAST(target_id AS TEXT))) WHERE action = 'delegation.revoked'
                 """)
                 .run()
+            try await createSourceRetirementIndexes(on: sql)
             try await sql.raw("""
                 CREATE INDEX audit_events_participant_source_time
                 ON audit_events (participant_id, source_binding_id, occurred_at, id)
@@ -55,6 +56,20 @@ struct CreateAuditEvents: AsyncMigration {
                 try await prepareSQLiteGuards(on: sql)
             }
         }
+    }
+
+    private func createSourceRetirementIndexes(on sql: any SQLDatabase) async throws {
+        try await sql.raw("""
+            CREATE UNIQUE INDEX audit_source_revocation_target
+            ON audit_events (lower(CAST(target_id AS TEXT))) WHERE action = 'source.revoked'
+            """)
+            .run()
+        try await sql.raw("""
+            CREATE UNIQUE INDEX audit_installation_revocation_target
+            ON audit_events (lower(CAST(participant_id AS TEXT)), lower(CAST(target_id AS TEXT)))
+            WHERE action = 'source.installation.revoked'
+            """)
+            .run()
     }
 
     private func createTable(on sql: any SQLDatabase, isPostgres: Bool) async throws {
@@ -208,10 +223,11 @@ struct CreateAuditEvents: AsyncMigration {
         try await sql.raw("""
             CREATE TRIGGER audit_events_no_replacement BEFORE INSERT ON audit_events
             WHEN EXISTS (SELECT 1 FROM audit_events WHERE id = NEW.id)
-                OR (NEW.action IN ('inference.platform.default.changed', 'delegation.revoked') AND EXISTS (
-                    SELECT 1 FROM audit_events WHERE action = NEW.action
+                OR (NEW.action IN ('inference.platform.default.changed', 'delegation.revoked', 'source.revoked', 'source.installation.revoked')
+                    AND EXISTS (SELECT 1 FROM audit_events WHERE action = NEW.action
                         AND lower(CAST(target_id AS TEXT)) = lower(CAST(NEW.target_id AS TEXT))
-                ))
+                        AND (NEW.action <> 'source.installation.revoked' OR lower(CAST(participant_id AS TEXT))
+                            = lower(CAST(NEW.participant_id AS TEXT)))))
                 OR EXISTS (
                     SELECT 1 FROM audit_events WHERE action = \(literal: selectionAction)
                         AND lower(CAST(id AS TEXT)) = lower(CAST(NEW.id AS TEXT))

@@ -24,13 +24,20 @@ extension RecoveryGateRepository {
         try await pending(kind: 6, scope: id)
     }
 
-    private func pending(kind: Int, scope: UUID) async throws -> RecoveryGateRecord? {
+    func pendingSourceRetirement(_ scope: RecoveryScopeID) async throws -> RecoveryGateRecord? {
+        let key = scope.lockIdentity
+        guard key.kind == 4 || key.kind == 5 else { throw RecoveryGateError.invalid }
+        return try await pending(kind: key.kind, scope: key.id, namespace: key.namespace)
+    }
+
+    private func pending(kind: Int, scope: UUID, namespace: UUID? = nil) async throws -> RecoveryGateRecord? {
         let id = try await transaction { _, sql in
             try await sql.raw("""
                 SELECT o.operation_id FROM public.recovery_pending p
                 JOIN public.recovery_operations o USING (operation_id)
                 JOIN public.recovery_environment e USING (environment_id, generation, epoch)
-                WHERE p.scope_kind = \(bind: kind) AND p.writing AND p.scope_id = \(bind: scope) AND NOT o.sealed
+                WHERE p.scope_kind = \(bind: kind) AND p.writing AND p.scope_id = \(bind: scope)
+                    AND p.scope_namespace = \(bind: namespace ?? scope) AND NOT o.sealed
                     AND e.active AND e.environment_id = \(bind: writer.environmentID)
                     AND e.generation = \(bind: writer.datasetGeneration) AND e.epoch = \(bind: databaseEpoch)
                 """)

@@ -106,7 +106,7 @@ struct RecordingTransferTests {
                 sourceID: fixture.source.id, transferID: id, declaration: declaration, installation: fixture.installation
             ))
             let artifacts = ArtifactStore(database: app.db, storage: service.storage)
-            try await artifacts.uploadReservedRecording(HTTPBody(Self.bytes), reference: attempt.reference)
+            let verified = try await artifacts.uploadReservedRecording(HTTPBody(Self.bytes), reference: attempt.reference)
             if reason == "withdrawal" {
                 _ = try await app.grove[ParticipantEnrollmentService.self].withdraw(enrollmentId: fixture.enrollmentIDs[0])
             } else if reason == "revocation" {
@@ -117,14 +117,24 @@ struct RecordingTransferTests {
             await #expect(throws: (any Error).self) {
                 try await service.complete(
                     attempt,
+                    verified: verified,
                     sourceID: fixture.source.id,
                     transferID: id,
                     declaration: declaration,
                     installation: fixture.installation
                 )
             }
+            #expect(try await StoredArtifact.find(attempt.reference.id, on: app.db)?.state == .staging)
             try await Self.expectCounts(transfers: 1, attempts: 1, receipts: 0, on: app)
             try await ClinicalEventStoreTests.expectRows(events: 0, nodes: 0, facts: 0, grants: 0, on: app.db)
+        }
+    }
+
+    @Test(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil), arguments: [false, true])
+    func pendingInstallationRetirementFencesAlreadyVerifiedUpload(committed: Bool) async throws {
+        let recovery = RecoverySourceRetirementTests.Fixture()
+        try await recovery.withApp(createParticipant: false) { app, _ in
+            try await Self.exercisePendingInstallation(app: app, recovery: recovery, committed: committed)
         }
     }
 
@@ -141,9 +151,10 @@ struct RecordingTransferTests {
             ))
             #expect(next.reference.id != first.artifactID)
             let artifacts = ArtifactStore(database: app.db, storage: service.storage)
-            try await artifacts.uploadReservedRecording(HTTPBody(Self.bytes), reference: next.reference)
+            let verified = try await artifacts.uploadReservedRecording(HTTPBody(Self.bytes), reference: next.reference)
             try await service.complete(
                     next,
+                    verified: verified,
                     sourceID: fixture.source.id,
                     transferID: id,
                     declaration: declaration,
@@ -316,6 +327,56 @@ extension RecordingTransferTests {
         Application, ClinicalEventStoreTests.Fixture, RecordingTransferService, RecordingTransferDeclaration
     ) async throws -> Void
 
+    private static func exercisePendingInstallation(
+        app: Application, recovery: RecoverySourceRetirementTests.Fixture, committed: Bool
+    ) async throws {
+        let fixture = try await ClinicalEventStoreTests.prepare(
+            on: app, profile: CollectionObservationProfile.workout.rawValue, routeStudies: [0]
+        )
+        let sibling = try await RecoverySourceRetirementTests.register(.healthKit, on: app)
+        let siblingProof = try SourceBindingFixture.proof(sibling.installation.registrationID)
+        let service = app.grove[RecordingTransferService.self]
+        let declaration = try Self.declaration(fixture, at: Date())
+        let firstID = UUID(), siblingID = UUID()
+        let first = try Self.attempt(await service.reserve(
+            sourceID: fixture.source.id, transferID: firstID, declaration: declaration, installation: fixture.installation
+        ))
+        let other = try Self.attempt(await service.reserve(
+            sourceID: fixture.source.id, transferID: siblingID, declaration: declaration, installation: siblingProof
+        ))
+        let artifacts = ArtifactStore(database: app.db, storage: service.storage)
+        let firstVerified = try await artifacts.uploadReservedRecording(HTTPBody(Self.bytes), reference: first.reference)
+        let otherVerified = try await artifacts.uploadReservedRecording(HTTPBody(Self.bytes), reference: other.reference)
+        #expect(try await StoredArtifact.find(first.reference.id, on: app.db)?.state == .staging)
+        await recovery.store.refuse(committed ? "results" : "reservations")
+        await #expect(throws: RecoveryJournalError.writeUnconfirmed) {
+            try await app.grove[SourceInstallationService.self].revoke(registrationID: fixture.installationID)
+        }
+        await #expect(throws: (any Error).self) {
+            try await service.complete(
+                first,
+                verified: firstVerified,
+                sourceID: fixture.source.id,
+                transferID: firstID,
+                declaration: declaration,
+                installation: fixture.installation
+            )
+        }
+        await #expect(throws: (any Error).self) {
+            try await service.complete(
+                first, verified: firstVerified, sourceID: fixture.source.id, transferID: firstID, declaration: declaration, installation: siblingProof
+            )
+        }
+        try await service.complete(
+            other, verified: otherVerified, sourceID: fixture.source.id, transferID: siblingID, declaration: declaration, installation: siblingProof
+        )
+        #expect(try await StoredArtifact.find(first.reference.id, on: app.db)?.state == .staging)
+        #expect(try await StoredArtifact.find(other.reference.id, on: app.db)?.state == .ready)
+        try await Self.expectCounts(transfers: 2, attempts: 2, receipts: 1, on: app)
+        await recovery.store.refuse(nil)
+        _ = try await app.grove[SourceInstallationService.self].revoke(registrationID: fixture.installationID)
+    }
+
     private static func exerciseInterruptedAttempt(
         _ app: Application,
         fixture: ClinicalEventStoreTests.Fixture,
@@ -329,7 +390,7 @@ extension RecordingTransferTests {
         let artifacts = ArtifactStore(database: app.db, storage: service.storage)
         let interrupted = ObjectStorageStreamSource(["synthetic ", "recording"], failureAt: 1)
         await #expect(throws: (any Error).self) {
-            try await artifacts.uploadReservedRecording(interrupted.body(length: .known(Int64(Self.bytes.count))), reference: first.reference)
+            _ = try await artifacts.uploadReservedRecording(interrupted.body(length: .known(Int64(Self.bytes.count))), reference: first.reference)
         }
         await #expect(throws: (any Error).self) { try await service.lookup(sourceID: fixture.source.id, transferID: id) }
         await #expect {
@@ -346,10 +407,11 @@ extension RecordingTransferTests {
             sourceID: fixture.source.id, transferID: id, declaration: declaration, installation: fixture.installation, now: later
         ))
         #expect(second.reference.key != first.reference.key)
-        try await artifacts.uploadReservedRecording(HTTPBody(Self.bytes), reference: first.reference)
+        let firstVerified = try await artifacts.uploadReservedRecording(HTTPBody(Self.bytes), reference: first.reference)
         await #expect {
             try await service.complete(
                 first,
+                verified: firstVerified,
                 sourceID: fixture.source.id,
                 transferID: id,
                 declaration: declaration,
@@ -357,9 +419,10 @@ extension RecordingTransferTests {
                 now: later
             )
         } throws: { ($0 as? TroveServer.ServerError)?.status.code == 409 }
-        try await artifacts.uploadReservedRecording(HTTPBody(Self.bytes), reference: second.reference)
+        let secondVerified = try await artifacts.uploadReservedRecording(HTTPBody(Self.bytes), reference: second.reference)
         try await service.complete(
                 second,
+                verified: secondVerified,
                 sourceID: fixture.source.id,
                 transferID: id,
                 declaration: declaration,
