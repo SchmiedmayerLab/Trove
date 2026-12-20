@@ -1022,16 +1022,47 @@ bound verification are part of application-level recovery qualification. The
 SQL can check declared/retained bounds and the FHIR attachment hash, but cannot
 rederive every decoded row bound from the stored bytes.
 
-The reader refuses any database containing a completed `study_export_files`
-record. Export recovery requires reading the immutable file descriptor and binding
-its job and attempt to the corresponding execution and manifest. Validate its
-byte count, segment size, roots SHA-256, full content SHA-256 and attempt ownership.
-Read the exact versions of the roots, proof nodes and segments under that attempt,
-verify the authenticated binary forest and segment lengths in stream order as
-`StudyExportArchiveStorage.Descriptor.download` does, and verify the final content
-hash. Include those object versions in the closure before qualifying exports.
-The artifact reader alone does not qualify a complete recovery checkpoint or
-establish current authorization.
+The Python artifact reader refuses databases containing completed
+`study_export_files` records. `StudyExportRecoveryClosure.verify` supplies the
+native verification for closed recovery. It enumerates ready files against
+sealed capture, job, execution, index and attempt records in one read-only
+snapshot. It verifies the sealed subject owners and each captured member's
+historical enrollment, participant and study identities. It refuses unresolved
+attempts, orphan records, invalid descriptors and excess ledger rows, jobs,
+objects or stored bytes. It validates the required roots, proof and segment
+objects with the native archive traversal and verifies the
+complete archive checksum. Its result contains study owner, job and attempt
+identities, the canonical scope digest, descriptor content identity and each
+required key, length and SHA-256. Raw scopes and archive bytes stay private.
+
+An operator adapter must identify the same recovered database generation and
+open a repeatable-read read-only transaction with `row_security=off`, finite
+statement, lock and transaction timeouts within the recovery budget, and a
+trusted `pg_catalog, public` search path without temporary tables. The reader
+checks that all required relations are persistent ordinary tables without
+inheritance or row-level security, bounds all export-ledger rows before
+aggregate checks, and enforces the overall snapshot deadline. The
+SQLite synthetic lane requires query-only access and refuses temporary relations.
+Its isolated storage provider must map each archive key to exactly one immutable
+`VersionBinding` in the selected generation's `BackupTarget`, checking the
+checkpoint scope, study owner, bucket, key, version and inventory length. It
+must stream only that exact version using the `exact_version_stream` readback
+rules and bounded, cancellable reads. Reject delete markers, unexpected
+metadata, duplicates and ambiguity, and never fall back to a current-version lookup. After native verification, the
+adapter must reconcile the verified object keys exactly with those bindings and
+carry their `application/octet-stream` content identity and empty metadata into
+the artifact closure. For an archive key, the backup locator is `artifacts/`
+followed by that key, and the owner is the study UUID in lowercase. The native
+result must originate from verification inside the trusted adapter, with no
+caller-supplied verified flag or replacement list of keys and hashes.
+
+The Python artifact query also checks all source relations for persistence,
+inheritance and row-level security before reading any application rows, under
+read-only snapshot settings and a catalog-only `pg_catalog` search path. It refuses completed
+exports until the native adapter
+and version reconciliation are integrated. Archive verification establishes
+historical custody. Recovery admission still requires current journal
+reauthorization and the other checkpoint checks.
 
 Physical pruning is disabled. Require a complete version and marker inventory, durable holds across generations, verified base and WAL dependencies, artifact and key pins, an approved exact plan and an executor that rechecks under exclusion and verifies the result. Preserve active archives and journal history.
 

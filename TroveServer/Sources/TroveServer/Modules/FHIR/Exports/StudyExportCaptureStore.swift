@@ -267,9 +267,10 @@ struct StudyExportCaptureStore: Sendable {
 
 extension StudyExportCaptureStore {
     func receipt(studyID: UUID, id: UUID) async throws -> Receipt {
+        let schema = sql.dialect.name == "sqlite" ? "main" : "public"
         guard let row = try await sql.raw("""
             SELECT membership, event_count, grant_page_count, task_count, omission_evidence_rows, omission_watermark, output_count
-            FROM study_export_jobs
+            FROM \(ident: schema).study_export_jobs
             WHERE study_id = \(bind: studyID) AND id = \(bind: id)
             """)
             .first() else { throw ServerError.notFound("Export not found") }

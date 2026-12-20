@@ -22,6 +22,7 @@ actor ArchiveTestStorage: ObjectStorageProvider {
     private var uncertainKey: String?
     private var cancelReadKey: String?
     private var ambiguousReadKey: String?
+    private var readDelay: Duration?
     private var deleteFails = false
     private var authorizedSegments = 0
     private(set) var downloads: [String] = []
@@ -50,6 +51,7 @@ actor ArchiveTestStorage: ObjectStorageProvider {
 
     func downloadBody(key: String) async throws -> HTTPBody {
         downloads.append(key)
+        if let readDelay { try await ContinuousClock().sleep(for: readDelay) }
         if key == ambiguousReadKey { throw Failure.ambiguousObject }
         guard let bytes = objects[key] else { throw Failure.missingObject }
         if key == cancelReadKey {
@@ -86,6 +88,8 @@ actor ArchiveTestStorage: ObjectStorageProvider {
     func cancelOnGET(_ key: String) { cancelReadKey = key }
 
     func ambiguousOnGET(_ key: String) { ambiguousReadKey = key }
+
+    func delayReads(by delay: Duration) { readDelay = delay }
 
     func failNextDelete() { deleteFails = true }
 

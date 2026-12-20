@@ -453,6 +453,90 @@ class NativeArtifactSQLTests(unittest.TestCase):
                 with self.assertRaises(Refusal):
                     collect(self.sql)
 
+    def test_native_filtered_completed_export_is_refused_even_for_privileged_reader(self):
+        self.sql('INSERT INTO public.study_export_files VALUES (' + literal(uid(100)) + ')')
+        self.sql("""
+            CREATE ROLE fixture_artifact_reader NOLOGIN;
+            GRANT USAGE ON SCHEMA public TO fixture_artifact_reader;
+            GRANT SELECT ON ALL TABLES IN SCHEMA public TO fixture_artifact_reader;
+            ALTER TABLE public.study_export_files ENABLE ROW LEVEL SECURITY;
+            CREATE POLICY fixture_hide_exports ON public.study_export_files FOR SELECT USING (false);
+        """)
+        try:
+            self.assertEqual(self.sql('SET ROLE fixture_artifact_reader; SELECT count(*) FROM public.study_export_files;'), '0')
+            for adapter in (self.sql, lambda statement: self.sql('SET ROLE fixture_artifact_reader;\n' + statement)):
+                with self.assertRaisesRegex(Refusal, 'Could not collect recovered artifact evidence'):
+                    collect(adapter)
+        finally:
+            self.sql("""
+                DROP POLICY fixture_hide_exports ON public.study_export_files;
+                ALTER TABLE public.study_export_files DISABLE ROW LEVEL SECURITY;
+                DROP OWNED BY fixture_artifact_reader;
+                DROP ROLE fixture_artifact_reader;
+            """)
+        with self.assertRaisesRegex(Refusal, 'Completed study export'):
+            collect(self.sql)
+
+    def test_native_refuses_dubious_catalog_relations_before_reading(self):
+        cases = (
+            ('ALTER TABLE public.stored_artifacts ENABLE ROW LEVEL SECURITY',
+             'ALTER TABLE public.stored_artifacts DISABLE ROW LEVEL SECURITY'),
+            ('ALTER TABLE public.study_export_files FORCE ROW LEVEL SECURITY',
+             'ALTER TABLE public.study_export_files NO FORCE ROW LEVEL SECURITY'),
+            ('ALTER TABLE public.study_export_files SET UNLOGGED', 'ALTER TABLE public.study_export_files SET LOGGED'),
+            ('CREATE TABLE public.fixture_export_child () INHERITS (public.study_export_files)', 'DROP TABLE public.fixture_export_child'),
+            ('CREATE TABLE public.fixture_export_parent (id uuid); ALTER TABLE public.study_export_files INHERIT public.fixture_export_parent',
+             'ALTER TABLE public.study_export_files NO INHERIT public.fixture_export_parent; DROP TABLE public.fixture_export_parent'),
+            ('ALTER TABLE public.study_export_files RENAME TO fixture_original_exports; '
+             'CREATE VIEW public.study_export_files AS SELECT id FROM public.fixture_original_exports WHERE false',
+             'DROP VIEW public.study_export_files; ALTER TABLE public.fixture_original_exports RENAME TO study_export_files'),
+        )
+        for index, (setup, cleanup) in enumerate(cases):
+            with self.subTest(case=index):
+                self.sql(setup)
+                try:
+                    with self.assertRaisesRegex(Refusal, 'Could not collect recovered artifact evidence'):
+                        collect(self.sql)
+                finally:
+                    self.sql(cleanup)
+        self.assertEqual(len(collect(self.sql)), 4)
+
+    def test_native_catalog_only_path_excludes_more_specific_public_operator(self):
+        # A public exact name[] overload wins over the catalog polymorphic
+        # operator even if pg_catalog comes first in a multi-schema path.
+        self.sql("""
+            CREATE FUNCTION public.fixture_shadowed_name_array_ne(pg_catalog.name[], pg_catalog.name[])
+            RETURNS boolean LANGUAGE sql IMMUTABLE AS $$ SELECT true $$;
+            CREATE OPERATOR public.<> (FUNCTION = public.fixture_shadowed_name_array_ne,
+                LEFTARG = pg_catalog.name[], RIGHTARG = pg_catalog.name[]);
+        """)
+        try:
+            probe = self.sql("""
+                SET search_path = pg_catalog, public;
+                SELECT ARRAY['pg_catalog', 'public']::pg_catalog.name[] <> ARRAY['pg_catalog', 'public']::pg_catalog.name[];
+            """)
+            self.assertEqual(probe, 't')  # The synthetic overload is actually reachable.
+
+            def shadowed(statement):
+                return self.sql('SET search_path = pg_catalog, public;\n' + statement)
+
+            self.assertEqual(len(collect(shadowed)), 4)
+            self.sql('INSERT INTO public.study_export_files VALUES (' + literal(uid(100)) + ')')
+            with self.assertRaisesRegex(Refusal, 'Completed study export'):
+                collect(shadowed)
+        finally:
+            self.sql("""
+                DROP OPERATOR public.<> (pg_catalog.name[], pg_catalog.name[]);
+                DROP FUNCTION public.fixture_shadowed_name_array_ne(pg_catalog.name[], pg_catalog.name[]);
+            """)
+
+    def test_native_refuses_temporary_shadow_even_with_catalog_first_path(self):
+        def shadowed(statement):
+            return self.sql('CREATE TEMP TABLE study_export_files (id uuid);\n' + statement)
+        with self.assertRaisesRegex(Refusal, 'Could not collect recovered artifact evidence'):
+            collect(shadowed)
+        self.assertEqual(len(collect(self.sql)), 4)
+
     def test_native_row_limit_and_completed_export_refusal(self):
         self.sql('INSERT INTO study_export_files VALUES (' + literal(uid(100)) + ')')
         with self.assertRaisesRegex(Refusal, 'Completed study export'):
