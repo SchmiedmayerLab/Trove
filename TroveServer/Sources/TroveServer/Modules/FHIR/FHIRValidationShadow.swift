@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 // SPDX-License-Identifier: MIT
 
+import Dispatch
 import Foundation
 import GroveFHIRContract
 import ModelsR4
 import Synchronization
 
 
-/// Application-owned counters for synthetic comparisons after successful official validation.
+/// Application-owned counters for supplemental comparisons after successful official validation.
 final class FHIRValidationShadow: Sendable {
     enum Path: Int, CaseIterable, Sendable { case participant, providerStage, providerDrain }
     enum Category: Int, CaseIterable, Sendable { case nativeValid, nativeInvalid, nativeIndeterminate, oversized, saturated, cancelled }
@@ -24,6 +25,7 @@ final class FHIRValidationShadow: Sendable {
     static let maximumBytes = 64 * 1024
     private let occupied = Atomic(false)
     private let counters = Path.allCases.map { _ in Category.allCases.map { _ in Counter() } }
+    private let evaluationNanoseconds = Path.allCases.map { _ in Counter() }
     private let syntheticOutcome: (@Sendable () -> ProfileValidationResult.Outcome)?
 
     init(syntheticOutcome: (@Sendable () -> ProfileValidationResult.Outcome)? = nil) {
@@ -64,11 +66,14 @@ final class FHIRValidationShadow: Sendable {
         guard !containsRecording(graph) else {
             return
         }
+        let start = DispatchTime.now().uptimeNanoseconds
         let outcome = syntheticOutcome?() ?? evaluate().outcome
+        let elapsed = DispatchTime.now().uptimeNanoseconds - start
         guard !_Concurrency.Task.isCancelled else {
             increment(.cancelled, path: path)
             return
         }
+        evaluationNanoseconds[path.rawValue].value.wrappingAdd(elapsed, ordering: .relaxed)
         switch outcome {
         case .valid: increment(.nativeValid, path: path)
         case .invalid: increment(.nativeInvalid, path: path)
@@ -78,6 +83,16 @@ final class FHIRValidationShadow: Sendable {
 
     func count(_ category: Category, path: Path) -> UInt64 {
         counter(category, path: path).value.load(ordering: .relaxed)
+    }
+
+    /// Cumulative process totals. Independent atomic reads agree once admissions drain.
+    func totals() -> String {
+        let fields = Path.allCases.flatMap { path in
+            Category.allCases.map { category in
+                "\(path).\(category)=\(count(category, path: path))"
+            } + ["\(path).evaluationNs=\(evaluationNanoseconds[path.rawValue].value.load(ordering: .relaxed))"]
+        }
+        return fields.joined(separator: " ")
     }
 
     private func increment(_ category: Category, path: Path) {
