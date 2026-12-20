@@ -111,9 +111,10 @@ extension CreateRecoveryGates {
         """
         CREATE TABLE public.recovery_scopes (
             scope_kind smallint NOT NULL, scope_id uuid NOT NULL, scope_namespace uuid NOT NULL,
-            team_id uuid, study_id uuid, participant_id uuid, source_id uuid,
-            PRIMARY KEY (scope_kind, scope_id, scope_namespace), CHECK (scope_kind BETWEEN 0 AND 6),
+            team_id uuid, study_id uuid, participant_id uuid, source_id uuid, provider_registration_id uuid,
+            PRIMARY KEY (scope_kind, scope_id, scope_namespace), CHECK (scope_kind BETWEEN 0 AND 8),
             CHECK (scope_namespace = CASE WHEN scope_kind = 5 THEN participant_id ELSE scope_id END),
+            CHECK ((scope_kind IN (7, 8)) = (provider_registration_id IS NOT NULL)),
             CHECK (
                 (scope_kind = 0 AND team_id IS NOT NULL AND team_id = scope_id
                     AND study_id IS NULL AND participant_id IS NULL AND source_id IS NULL)
@@ -127,6 +128,9 @@ extension CreateRecoveryGates {
                     (team_id IS NOT NULL AND study_id IS NOT NULL AND participant_id IS NULL AND source_id IS NULL)
                     OR (team_id IS NULL AND study_id IS NULL AND participant_id IS NOT NULL AND source_id IS NOT NULL)
                 ))
+                OR (scope_kind = 7 AND team_id IS NULL AND study_id IS NULL AND participant_id IS NULL AND source_id IS NULL
+                    AND provider_registration_id = scope_id)
+                OR (scope_kind = 8 AND team_id IS NULL AND study_id IS NULL AND participant_id IS NOT NULL AND source_id IS NOT NULL)
             ),
             UNIQUE (study_id, participant_id)
         )

@@ -8,6 +8,11 @@ extension CreateRecoveryGates {
     /// The original JSON fields keep their meaning. New rows use the same typed key and ancestry on every SQL path.
     private static let scopeRows: SQLQueryString = """
         SELECT s.*, CASE
+            WHEN provider_registration IS NOT NULL AND team IS NULL AND study IS NULL AND enrollment IS NULL
+                AND registration IS NULL AND artifact IS NULL THEN
+                CASE WHEN provider_connection IS NULL AND participant IS NULL AND source IS NULL THEN 7
+                     WHEN provider_connection IS NOT NULL AND participant IS NOT NULL AND source IS NOT NULL THEN 8 END
+            WHEN provider_registration IS NOT NULL OR provider_connection IS NOT NULL THEN NULL
             WHEN team IS NOT NULL AND participant IS NULL AND enrollment IS NULL AND source IS NULL AND registration IS NULL THEN
                 CASE WHEN study IS NULL AND artifact IS NULL THEN 0
                      WHEN study IS NOT NULL AND artifact IS NULL THEN 1
@@ -20,11 +25,11 @@ extension CreateRecoveryGates {
                      WHEN source IS NOT NULL AND registration IS NOT NULL AND artifact IS NULL THEN 5
                      WHEN source IS NOT NULL AND registration IS NULL AND artifact IS NOT NULL THEN 6 END
             END AS kind,
-            coalesce(artifact, registration, enrollment, source, study, team, participant) AS id,
+            coalesce(provider_connection, provider_registration, artifact, registration, enrollment, source, study, team, participant) AS id,
             CASE WHEN registration IS NOT NULL THEN participant
-                ELSE coalesce(artifact, enrollment, source, study, team, participant) END AS namespace
+                ELSE coalesce(provider_connection, provider_registration, artifact, enrollment, source, study, team, participant) END AS namespace
         FROM jsonb_to_recordset(keys) AS s(team uuid, study uuid, participant uuid, enrollment uuid,
-            source uuid, registration uuid, artifact uuid, writing boolean)
+            source uuid, registration uuid, artifact uuid, provider_registration uuid, provider_connection uuid, writing boolean)
         """
 
     /// Every branch takes the same locks. A second statement after each wait sees committed pending rows.
@@ -38,6 +43,8 @@ extension CreateRecoveryGates {
             actual_team uuid;
             actual_participant uuid;
             actual_source uuid;
+            actual_provider_registration uuid;
+            actual_provider_source_valid boolean;
             actual_artifact record;
             extended boolean;
             finalizing boolean := action IN ('finish_effect', 'finish_register', 'decide', 'decide_missing', 'decide_deleted');
@@ -51,7 +58,8 @@ extension CreateRecoveryGates {
             IF jsonb_array_length(keys) = 0 OR EXISTS (
                 SELECT FROM jsonb_array_elements(keys) AS entry(value)
                 WHERE jsonb_typeof(value) IS DISTINCT FROM 'object'
-                    OR (value - ARRAY['team', 'study', 'participant', 'enrollment', 'source', 'registration', 'artifact', 'writing'])
+                    OR (value - ARRAY['team', 'study', 'participant', 'enrollment', 'source', 'registration', 'artifact',
+                        'provider_registration', 'provider_connection', 'writing'])
                         <> '{}'::jsonb
             ) THEN RETURN 'invalid'; END IF;
 
@@ -65,27 +73,29 @@ extension CreateRecoveryGates {
                         SELECT FROM (\(CreateRecoveryGates.scopeRows)) parent WHERE parent.kind = 0 AND parent.id = k.team
                     )) OR (k.kind IN (2, 6) AND k.study IS NOT NULL AND NOT EXISTS (
                         SELECT FROM (\(CreateRecoveryGates.scopeRows)) parent WHERE parent.kind = 1 AND parent.team = k.team AND parent.id = k.study
-                    )) OR (k.kind IN (4, 5, 6) AND k.source IS NOT NULL AND NOT EXISTS (
+                    )) OR (k.kind IN (4, 5, 6, 8) AND k.source IS NOT NULL AND NOT EXISTS (
                         SELECT FROM (\(CreateRecoveryGates.scopeRows)) parent WHERE parent.kind = 3 AND parent.id = k.participant
-                    )) OR (k.kind IN (5, 6) AND k.source IS NOT NULL AND NOT EXISTS (
+                    )) OR (k.kind IN (5, 6, 8) AND k.source IS NOT NULL AND NOT EXISTS (
                         SELECT FROM (\(CreateRecoveryGates.scopeRows)) parent WHERE parent.kind = 4 AND parent.participant = k.participant
                             AND parent.id = k.source
+                    )) OR (k.kind = 8 AND NOT EXISTS (
+                        SELECT FROM (\(CreateRecoveryGates.scopeRows)) parent WHERE parent.kind = 7 AND parent.id = k.provider_registration
                     )) THEN RETURN 'invalid'; END IF;
                 INSERT INTO public.recovery_scopes VALUES (k.kind, k.id, k.namespace, k.team,
                     CASE WHEN k.kind IN (2, 6) THEN k.study END, k.participant,
-                    CASE WHEN k.kind IN (5, 6) THEN k.source END) ON CONFLICT DO NOTHING;
+                    CASE WHEN k.kind IN (5, 6, 8) THEN k.source END, k.provider_registration) ON CONFLICT DO NOTHING;
                 IF k.writing THEN
                     PERFORM 1 FROM public.recovery_scopes
                         WHERE (scope_kind, scope_id, scope_namespace) = (k.kind, k.id, k.namespace)
-                            AND (team_id, study_id, participant_id, source_id) IS NOT DISTINCT FROM
+                            AND (team_id, study_id, participant_id, source_id, provider_registration_id) IS NOT DISTINCT FROM
                                 (k.team, CASE WHEN k.kind IN (2, 6) THEN k.study END, k.participant,
-                                    CASE WHEN k.kind IN (5, 6) THEN k.source END) FOR UPDATE;
+                                    CASE WHEN k.kind IN (5, 6, 8) THEN k.source END, k.provider_registration) FOR UPDATE;
                 ELSE
                     PERFORM 1 FROM public.recovery_scopes
                         WHERE (scope_kind, scope_id, scope_namespace) = (k.kind, k.id, k.namespace)
-                            AND (team_id, study_id, participant_id, source_id) IS NOT DISTINCT FROM
+                            AND (team_id, study_id, participant_id, source_id, provider_registration_id) IS NOT DISTINCT FROM
                                 (k.team, CASE WHEN k.kind IN (2, 6) THEN k.study END, k.participant,
-                                    CASE WHEN k.kind IN (5, 6) THEN k.source END) FOR SHARE;
+                                    CASE WHEN k.kind IN (5, 6, 8) THEN k.source END, k.provider_registration) FOR SHARE;
                 END IF;
                 IF NOT FOUND THEN RETURN 'invalid'; END IF;
             END LOOP;
@@ -175,6 +185,33 @@ extension CreateRecoveryGates {
                             WHERE participant_id = k.participant AND registration_id = k.registration;
                     END IF;
                     IF FOUND AND actual_source IS DISTINCT FROM k.source THEN RETURN 'invalid'; END IF;
+                ELSIF k.kind = 7 THEN
+                    IF finalizing THEN
+                        PERFORM 1 FROM public.provider_registrations WHERE id = k.provider_registration FOR SHARE NOWAIT;
+                    ELSE
+                        PERFORM 1 FROM public.provider_registrations WHERE id = k.provider_registration;
+                    END IF;
+                ELSIF k.kind = 8 THEN
+                    IF finalizing THEN
+                        SELECT c.registration_id, c.participant_id, c.source_id,
+                            (s.kind = 'server-worker' AND s.repository_kind = r.configuration::jsonb->>'provider'
+                                AND (r.configuration::jsonb->>'id')::uuid = r.id)
+                            INTO actual_provider_registration, actual_participant, actual_source, actual_provider_source_valid
+                            FROM public.provider_connections c JOIN public.provider_registrations r ON r.id = c.registration_id
+                            JOIN public.source_bindings s ON s.id = c.source_id
+                            WHERE c.id = k.provider_connection FOR SHARE OF c, r, s NOWAIT;
+                    ELSE
+                        SELECT c.registration_id, c.participant_id, c.source_id,
+                            (s.kind = 'server-worker' AND s.repository_kind = r.configuration::jsonb->>'provider'
+                                AND (r.configuration::jsonb->>'id')::uuid = r.id)
+                            INTO actual_provider_registration, actual_participant, actual_source, actual_provider_source_valid
+                            FROM public.provider_connections c JOIN public.provider_registrations r ON r.id = c.registration_id
+                            JOIN public.source_bindings s ON s.id = c.source_id
+                            WHERE c.id = k.provider_connection;
+                    END IF;
+                    IF FOUND AND ((actual_provider_registration, actual_participant, actual_source) IS DISTINCT FROM
+                        (k.provider_registration, k.participant, k.source) OR actual_provider_source_valid IS NOT TRUE)
+                        THEN RETURN 'invalid'; END IF;
                 ELSE
                     IF finalizing THEN
                         SELECT group_id, study_id, participant_id, source_binding_id, owner_id, purpose INTO actual_artifact

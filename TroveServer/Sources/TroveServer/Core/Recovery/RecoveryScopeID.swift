@@ -19,6 +19,8 @@ enum RecoveryScopeID: Codable, Hashable, Comparable, Sendable {
     case installation(participant: UUID, source: UUID, registration: UUID)
     case studyArtifact(team: UUID, study: UUID, artifact: UUID)
     case sourceArtifact(participant: UUID, source: UUID, artifact: UUID)
+    case providerRegistration(UUID)
+    case providerConnection(registration: UUID, participant: UUID, source: UUID, connection: UUID)
 
     /// Registration UUIDs are only unique within a participant. Other scope IDs are globally unique within their kind.
     struct LockIdentity: Hashable, Comparable, Sendable {
@@ -40,18 +42,22 @@ enum RecoveryScopeID: Codable, Hashable, Comparable, Sendable {
         case .source(_, let id): .init(kind: 4, id: id, namespace: id)
         case let .installation(participant, _, id): .init(kind: 5, id: id, namespace: participant)
         case let .studyArtifact(_, _, id), let .sourceArtifact(_, _, id): .init(kind: 6, id: id, namespace: id)
+        case .providerRegistration(let id): .init(kind: 7, id: id, namespace: id)
+        case .providerConnection(_, _, _, let id): .init(kind: 8, id: id, namespace: id)
         }
     }
 
     var ancestors: Set<Self> {
         switch self {
-        case .team, .participant: []
+        case .team, .participant, .providerRegistration: []
         case .study(let team, _): [.team(team)]
         case let .enrollment(team, study, _, _), let .studyArtifact(team, study, _):
             [.team(team), .study(team: team, study: study)]
         case .source(let participant, _): [.participant(participant)]
         case let .installation(participant, source, _), let .sourceArtifact(participant, source, _):
             [.participant(participant), .source(participant: participant, source: source)]
+        case let .providerConnection(registration, participant, source, _):
+            [.providerRegistration(registration), .participant(participant), .source(participant: participant, source: source)]
         }
     }
 
