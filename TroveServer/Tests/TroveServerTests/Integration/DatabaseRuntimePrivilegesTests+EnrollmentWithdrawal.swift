@@ -203,7 +203,8 @@ private func makeEnrollments(on database: any Database) async throws -> (withdra
         currentRevision: 1,
         invitationCodeId: try invitation.requireId()
     )
-    let stored = try await EnrollmentRepository(database: database).create(enrollment)
+    try await enrollment.save(on: database)
+    let stored = try #require(try await Enrollment.find(enrollment.requireID(), on: database))
     stored.endsAt = Date(timeIntervalSince1970: 1_800_000_001)
     stored.stateVersion = 2
     try await stored.save(on: database)

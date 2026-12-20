@@ -283,7 +283,7 @@ func configureServices( // swiftlint:disable:this function_body_length
         ComponentScheduleService()
         bundles
         StudyValidationService(validator: validator)
-        InvitationCodeService()
+        InvitationCodeService(recovery: membershipRecovery)
         ProfileService()
         SourceBindingService(database: app.db(.psql))
         SourceInstallationService(database: app.db(.psql), keyring: sourceKeyring)

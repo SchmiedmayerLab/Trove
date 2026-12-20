@@ -207,6 +207,7 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
         case restricted(RecoveryMembershipEffect)
         case withdrawn(RecoveryWithdrawalEffect)
         case studyGrantRevoked(RecoveryStudyGrantEffect)
+        case invitationCodeRetired(RecoveryInvitationCodeEffect)
     }
 
     let schemaVersion: UInt64
@@ -245,6 +246,10 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
             guard case .studyGrant(let request) = reservation.operation else { throw RecoveryJournalError.invalidRecord }
             try effect.validate(request)
         }
+        if case .invitationCodeRetired(let effect) = outcome {
+            guard case .invitationCode(let request) = reservation.operation else { throw RecoveryJournalError.invalidRecord }
+            try effect.validate(request)
+        }
         if case .withdrawn(let effect) = outcome {
             guard case .withdrawal(let request) = reservation.operation,
                   effect.resultingVersion == request.predecessorVersion + 1,
@@ -260,6 +265,7 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
         }
         if case .withdrawn(let effect) = outcome { try effect.validate() }
         if case .studyGrantRevoked(let effect) = outcome { try effect.validate() }
+        if case .invitationCodeRetired(let effect) = outcome { try effect.validate() }
         if case .restricted(let effect) = outcome {
             try effect.validate()
         }

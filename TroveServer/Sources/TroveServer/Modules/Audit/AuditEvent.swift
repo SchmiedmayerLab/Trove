@@ -53,6 +53,8 @@ struct AuditEvent: Sendable {
         case collectionReconciliationIssued = "collection.reconciliation.issued"
         case collectionReconciliationCompleted = "collection.reconciliation.completed"
         case enrollmentWithdrawn = "enrollment.withdrawn"
+        case invitationCodeDeleted = "study.invitation-code.deleted"
+        case invitationCodeRedeemed = "study.invitation-code.redeemed"
         case studyPublished = "study.published"
         case studyPublicationDisclosure = "study.publication.disclosure"
         case studyDraftDeleted = "study.draft.deleted"
@@ -179,7 +181,7 @@ struct AuditEvent: Sendable {
                  .studyEnrollmentsDisclosure, .studyDraftCreated, .studyDraftEdited, .studyDraftValidated,
                  .studyDraftDisclosure, .delegationCreated, .delegationRevoked, .delegationDisclosure,
                  .studyLanguageApproved, .studyLanguageApprovalRevoked, .accountAttributeDisclosed,
-                 .studyAccessGranted, .studyAccessRevoked: .study
+                 .studyAccessGranted, .studyAccessRevoked, .invitationCodeDeleted, .invitationCodeRedeemed: .study
             }
         }
 
@@ -217,7 +219,8 @@ struct AuditEvent: Sendable {
                  .clinicalEventAccepted, .clinicalEventAttributed, .clinicalRetractionReversed,
                  .exportCreated, .exportPreparationRequested, .exportExecuted, .studyDataGranted,
                  .collectionOmissionAccepted, .studyDraftCreated, .studyDraftEdited, .studyDraftValidated, .delegationCreated, .delegationRevoked,
-                 .studyLanguageApproved, .studyLanguageApprovalRevoked, .accountAttributeObserved: false
+                 .studyLanguageApproved, .studyLanguageApprovalRevoked, .accountAttributeObserved,
+                 .invitationCodeDeleted, .invitationCodeRedeemed: false
             }
         }
     }
@@ -272,7 +275,10 @@ struct AuditEvent: Sendable {
     let action: Action
     let scope: Scope
     let target: Target
+}
 
+
+extension AuditEvent {
     func validate() throws {
         guard action.scopeKind == scope.kind else {
             throw AuditError.invalidScope

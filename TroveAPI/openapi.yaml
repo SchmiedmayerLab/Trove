@@ -5824,6 +5824,8 @@ components:
         - collection.reconciliation.issued
         - collection.reconciliation.completed
         - enrollment.withdrawn
+        - study.invitation-code.deleted
+        - study.invitation-code.redeemed
         - study.published
         - study.publication.disclosure
         - study.draft.deleted
@@ -9744,7 +9746,6 @@ components:
       required:
         - id
         - studyId
-        - code
         - used
       properties:
         id:
@@ -9755,6 +9756,7 @@ components:
           format: uuid
         code:
           type: string
+          description: The available code, omitted after redemption.
         used:
           type: boolean
         enrollmentId:
