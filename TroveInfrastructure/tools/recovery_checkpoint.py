@@ -658,10 +658,10 @@ class _Point:
     keys: frozenset[KeyRef]
 
 
-def _point(published: PublishedCheckpoint, inventory: Inventory, policy: RetentionPolicy,
-           objects: dict, keys: dict, archives: dict, receipts: dict,
-           paired_targets: dict[str, PairedTargetObservation]) -> _Point:
-    manifest = published.manifest
+def _manifest_dependencies(manifest: Manifest, inventory: Inventory, policy: RetentionPolicy,
+                           objects: dict, keys: dict, archives: dict, receipts: dict,
+                           paired_targets: dict[str, PairedTargetObservation]) -> tuple[frozenset[ObjectRef], frozenset[KeyRef]]:
+    """Validate the recovery content independently of final manifest publication."""
     _record(manifest, Manifest)
     _scope(manifest.scope, inventory.scope)
     _integer(manifest.format_version, 1, 1)
@@ -738,6 +738,14 @@ def _point(published: PublishedCheckpoint, inventory: Inventory, policy: Retenti
     _require(realm == RealmObservation(manifest.attempt, manifest.writer_epoch, journal.watermark,
                                        journal.realm_authority_revision), "Independent realm observation mismatch")
 
+    return frozenset(versions), frozenset(required_keys)
+
+
+def _point(published: PublishedCheckpoint, inventory: Inventory, policy: RetentionPolicy,
+           objects: dict, keys: dict, archives: dict, receipts: dict,
+           paired_targets: dict[str, PairedTargetObservation]) -> _Point:
+    manifest = published.manifest
+    versions, required_keys = _manifest_dependencies(manifest, inventory, policy, objects, keys, archives, receipts, paired_targets)
     final = _object(objects, published.ref, "manifest", manifest.attempt)
     _require(final.latest and final.created_at >= manifest.cut and final.content.content_type == "application/json"
              and final.content.size == len(canonical_bytes(manifest)) and final.content.sha256 == digest(manifest),
@@ -745,8 +753,7 @@ def _point(published: PublishedCheckpoint, inventory: Inventory, policy: Retenti
     _require(all(objects[ref].created_at <= final.created_at for ref in versions)
              and all(keys[ref].created_at <= final.created_at for ref in required_keys),
              "Dependency created after final manifest publication")
-    versions.add(published.ref)
-    return _Point(published, frozenset(versions), frozenset(required_keys))
+    return _Point(published, versions | {published.ref}, required_keys)
 
 
 def _validate_objects(versions: tuple[ObjectVersion, ...], scope: Scope, observed_at: datetime) -> tuple[dict, dict]:
