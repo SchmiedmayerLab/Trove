@@ -93,7 +93,12 @@ extension SourceIdentityKeyStore {
             WHERE id = \(bind: sourceID) AND participant_id = \(bind: participantID) AND revoked_at IS NULL RETURNING *
             """)
             .first() else { throw SourceIdentityKeyring.Failure.recoveryUnavailable }
-        return try SourceBinding(row: row)
+        let source = try SourceBinding(row: row)
+        if source.kind == .participantApp {
+            guard let database = sql as? any Database else { throw AuditError.unsupportedDatabase }
+            try await RecoverySourceRetirement.requireActive(source, on: database)
+        }
+        return source
     }
 
     private static func context(row: any SQLRow, binding: SourceIdentityKeyContext) throws -> SourceIdentityKeyContext {

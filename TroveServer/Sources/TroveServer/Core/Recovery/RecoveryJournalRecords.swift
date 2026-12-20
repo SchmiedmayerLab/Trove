@@ -174,6 +174,7 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
         case invitationCodeRetired(RecoveryInvitationCodeEffect)
         case delegationRevoked(RecoveryDelegationEffect)
         case artifactDiscarded(RecoveryArtifactDiscardEffect)
+        case sourceRetired(RecoverySourceRetirementEffect)
     }
 
     let schemaVersion: UInt64
@@ -234,6 +235,10 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
             guard case .delegation(let request) = operation else { throw RecoveryJournalError.invalidRecord }
             try request.validate(effect)
         }
+        if case .sourceRetired(let effect) = outcome {
+            guard case .sourceRetirement(let request) = operation else { throw RecoveryJournalError.invalidRecord }
+            try request.validate(effect)
+        }
     }
 
     func retiredArtifactID(in operation: RecoveryRestriction) -> UUID? {
@@ -249,6 +254,7 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
         }
         if case .withdrawn(let effect) = outcome { try effect.validate() }
         if case .artifactDiscarded(let effect) = outcome { try effect.validate() }
+        if case .sourceRetired(let effect) = outcome { try effect.validate() }
         if case .studyGrantRevoked(let effect) = outcome { try effect.validate() }
         if case .invitationCodeRetired(let effect) = outcome { try effect.validate() }
         if case .delegationRevoked(let effect) = outcome { try effect.validate() }

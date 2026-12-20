@@ -53,6 +53,7 @@ struct CreateSourceInstallations: AsyncMigration {
             try await transaction.schema("source_installations").delete()
             if transaction is any PostgresDatabase, let sql = transaction as? any SQLDatabase {
                 try await sql.raw("DROP FUNCTION trove_protect_source_installations()").run()
+                try await sql.raw("DROP FUNCTION public.source_installations_retirement_insert()").run()
             }
         }
     }

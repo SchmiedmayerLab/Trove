@@ -50,6 +50,7 @@ extension RecordingTransferService {
                 throw ServerError.badRequest("Recording targets do not match the clinical record")
             }
             _ = try await database.transaction { transaction in
+                try await TeamRows.useReadCommitted(on: transaction)
                 try await self.authorize(authorization, declaration: declaration, now: Date(), on: transaction)
             }
             let body = try await recordingBody(reference)

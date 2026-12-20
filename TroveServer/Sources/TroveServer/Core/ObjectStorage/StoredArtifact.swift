@@ -18,7 +18,7 @@ struct StudyArtifactScope: Sendable, Equatable {
 }
 
 
-struct ArtifactReference: Sendable {
+struct ArtifactReference: Sendable, Equatable {
     enum Purpose: String, Codable, Sendable {
         case consent, publication, recording, taskResponse
 

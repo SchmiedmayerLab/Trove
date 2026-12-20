@@ -188,6 +188,7 @@ struct ClinicalEventStore: Sendable {
         guard !requireActive || (source.revokedAt == nil && source.kind == .participantApp) else {
             throw ServerError.conflict("Source binding is not active")
         }
+        if requireActive { try await RecoverySourceRetirement.requireActive(source, on: transaction) }
         return source
     }
 

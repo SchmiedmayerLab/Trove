@@ -15,8 +15,11 @@ import SQLKit
 final class SourceBindingService: Module, Sendable {
     let database: any Database
 
-    init(database: any Database) {
+    let recovery: RecoveryMembershipMode
+
+    init(database: any Database, recovery: RecoveryMembershipMode = .inactive) {
         self.database = database
+        self.recovery = recovery
     }
 
     func find(id: UUID) async throws -> SourceBinding {
@@ -30,21 +33,8 @@ final class SourceBindingService: Module, Sendable {
 
     func revoke(id: UUID) async throws -> (binding: SourceBinding, changed: Bool) {
         let context = try AuthContext.checkIsParticipant()
-        return try await database.transaction { transaction in
-            let participantID = try await Self.lockParticipant(context, on: transaction)
-            let binding = try await self.find(id: id, participantID: participantID, on: transaction)
-            guard binding.revokedAt == nil else {
-                return (binding, false)
-            }
-            let sql = try self.sql(on: transaction)
-            try await sql.raw("""
-                UPDATE source_bindings SET revoked_at = \(bind: max(Date(), binding.createdAt))
-                WHERE id = \(bind: id) AND participant_id = \(bind: participantID)
-                """)
-                .run()
-            try await self.audit(.sourceRevoked, id: id, participantID: participantID, context: context, on: transaction)
-            return (try await self.find(id: id, participantID: participantID, on: transaction), true)
-        }
+        let (state, changed) = try await RecoverySourceRetirement.revoke(.source(id), context: context, recovery: recovery, on: database)
+        return (state.source, changed)
     }
 
     private func find(id: UUID, participantID: UUID, on database: any Database) async throws -> SourceBinding {
@@ -61,17 +51,6 @@ final class SourceBindingService: Module, Sendable {
     private func sql(on database: any Database) throws -> any SQLDatabase {
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
         return sql
-    }
-
-    private func audit(
-        _ action: AuditEvent.Action, id: UUID, participantID: UUID, context: AuthContext, on transaction: any Database
-    ) async throws {
-        try await AuditRepository.recordMutation(.init(
-            context: context.auditContext,
-            action: action,
-            scope: .participantSource(participantID: participantID, sourceBindingID: id),
-            target: .init(id: id)
-        ), on: transaction)
     }
 }
 

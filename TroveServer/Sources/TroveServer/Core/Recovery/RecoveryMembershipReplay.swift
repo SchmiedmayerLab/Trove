@@ -152,6 +152,8 @@ struct RecoveryMembershipReplay: Sendable {
             try await replayDelegation(request, effect, apply: state.apply, on: transaction)
         case let (.artifactDiscard(request), .artifactDiscarded(effect)):
             try await request.replay(effect, apply: state.apply, on: transaction)
+        case let (.sourceRetirement(request), .sourceRetired(effect)):
+            try await request.replay(effect, apply: state.apply, principal: principal, on: transaction)
         case (_, .rejected), (_, .unchanged):
             break
         default:
@@ -172,12 +174,14 @@ struct RecoveryMembershipReplay: Sendable {
         var invitations = InvitationHistory()
         var revokedDelegations = Set<UUID>()
         var retiredArtifacts = Set<UUID>()
+        var retiredSources = RecoverySourceRetirement.History()
         for (entry, digest) in zip(history.entries, resultDigests) {
             guard let result = entry.result, try RecoveryJournalEncoding.digest(RecoveryJournalEncoding.encode(result)) == digest else {
                 throw RecoveryJournalError.conflictingBytes
             }
             try entry.reservation.operation.requireResultCapacity()
             try RecoveryArtifactDiscard.verifyResult(result, operation: entry.reservation.operation, retired: &retiredArtifacts, audits: &audits)
+            try retiredSources.verify(result, operation: entry.reservation.operation, audits: &audits)
             if case .withdrawn(let effect) = result.outcome {
                 guard case .withdrawal(let request) = entry.reservation.operation,
                       withdrawn.insert(request.enrollmentID).inserted, audits.insert(effect.auditID).inserted else {
@@ -285,6 +289,10 @@ extension RecoveryMembershipReplay {
             if result.sequence <= sealedCut, case .artifactDiscarded(let effect) = result.outcome {
                 guard case .artifactDiscard(let request) = entry.reservation.operation else { throw RecoveryGateError.invalid }
                 try await request.replay(effect, apply: false, on: transaction)
+            }
+            if result.sequence <= sealedCut, case .sourceRetired(let effect) = result.outcome {
+                guard case .sourceRetirement(let request) = entry.reservation.operation else { throw RecoveryGateError.invalid }
+                try await request.replay(effect, apply: false, principal: principal, on: transaction, checkpoint: true)
             }
         }
         return lastReceipted
@@ -470,28 +478,5 @@ extension RecoveryMembershipReplay {
             target: .init(id: grant.grantID, version: grant.kind.rawValue)
         )
         try await audit(event, apply: state.apply, on: sql)
-    }
-
-    func audit(_ event: AuditEvent, apply: Bool, on sql: any SQLDatabase) async throws {
-        if apply {
-            guard let transaction = sql as? any Database else { throw RecoveryGateError.unsupportedDatabase }
-            try await AuditRepository.recordMutation(event, on: transaction)
-        }
-        let scope: SQLQueryString
-        switch event.scope {
-        case .group(let team):
-            scope = "group_id = \(bind: team) AND study_id IS NULL"
-        case let .study(study, team):
-            scope = "group_id = \(bind: team) AND study_id = \(bind: study)"
-        default:
-            throw RecoveryGateError.invalid
-        }
-        guard try await sql.raw("""
-            SELECT id FROM public.audit_events WHERE correlation_id = \(bind: event.context.correlationID)
-                AND actor_issuer = \(bind: event.context.actor.issuer) AND actor_subject = \(bind: event.context.actor.subject)
-                AND action = \(bind: event.action.rawValue) AND target_id = \(bind: event.target.id) AND outcome = 'succeeded'
-                AND \(scope) AND target_version IS NOT DISTINCT FROM \(bind: event.target.version)
-            """)
-            .all().count == 1 else { throw RecoveryGateError.mismatch }
     }
 }

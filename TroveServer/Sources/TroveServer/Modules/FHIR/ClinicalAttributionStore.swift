@@ -42,6 +42,7 @@ struct ClinicalAttributionStore: Sendable {
             guard source.revokedAt == nil, retainedInstallation.revokedAt == nil, source.kind == .participantApp else {
                 throw ServerError.conflict("Source installation is not active")
             }
+            try await RecoverySourceRetirement.requireActive(source, on: transaction, registration: retainedInstallation.registrationID)
             let grants = ClinicalGrantStore(database: transaction, source: source, context: context, acceptedAt: Date())
             return try await self.insert(commandID: commandID, eventID: eventID, intent: intent, grants: grants)
         }

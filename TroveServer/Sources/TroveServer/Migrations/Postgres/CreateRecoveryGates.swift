@@ -15,9 +15,10 @@ struct CreateRecoveryGates: AsyncMigration {
             }
             guard sql.dialect.name == "postgresql" else { throw AuditError.unsupportedDatabase }
             let functions = [
-                Self.inactive, Self.environment, Self.gate, Self.candidate, Self.studyOwnership, Self.studyIdentityHistory, Self.artifactRetirement
+                Self.inactive, Self.environment, Self.gate, Self.candidate, Self.studyOwnership, Self.studyIdentityHistory,
+                Self.artifactRetirement, Self.sourceRetirementCommit
             ]
-            for statement in Self.tables + functions + Self.studyIdentityGuards + Self.artifactRetirementGuards {
+            for statement in Self.tables + functions + Self.studyIdentityGuards + Self.artifactRetirementGuards + Self.sourceRetirementGuards {
                 try await sql.raw(statement).run()
             }
             try await sql.raw("""
@@ -29,7 +30,7 @@ struct CreateRecoveryGates: AsyncMigration {
             try await sql.raw("""
                 REVOKE ALL ON FUNCTION public.trove_recovery_inactive, public.trove_recovery_environment, public.trove_recovery_gate,
                     public.trove_recovery_candidate, public.trove_recovery_study_ownership, public.trove_recovery_study_identity_history,
-                    public.trove_recovery_artifact_retirement FROM PUBLIC
+                    public.trove_recovery_artifact_retirement, public.trove_recovery_source_retirement_commit FROM PUBLIC
                 """)
                 .run()
         }
@@ -54,13 +55,16 @@ struct CreateRecoveryGates: AsyncMigration {
             guard authority == nil, retiredStudy == nil else {
                 throw ServerError.conflict("Recovery history requires explicit retirement")
             }
+            try await connection.raw("DROP TRIGGER source_bindings_retirement_commit ON public.source_bindings").run()
+            try await connection.raw("DROP TRIGGER source_installations_retirement_commit ON public.source_installations").run()
             try await connection.raw("DROP TRIGGER recovery_artifact_retirement ON public.stored_artifacts").run()
             try await connection.raw("DROP TRIGGER recovery_study_ownership ON public.studies").run()
             try await connection.raw("DROP TRIGGER recovery_study_identity_no_mutation ON public.recovery_study_identities").run()
             try await connection.raw("""
                 DROP FUNCTION public.trove_recovery_inactive, public.trove_recovery_candidate,
                     public.trove_recovery_gate, public.trove_recovery_environment,
-                    public.trove_recovery_study_ownership, public.trove_recovery_study_identity_history, public.trove_recovery_artifact_retirement
+                    public.trove_recovery_study_ownership, public.trove_recovery_study_identity_history,
+                    public.trove_recovery_artifact_retirement, public.trove_recovery_source_retirement_commit
                 """)
                 .run()
             try await connection.raw("""
