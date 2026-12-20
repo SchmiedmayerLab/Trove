@@ -24,7 +24,7 @@ struct CreateRecoveryGates: AsyncMigration {
             try await sql.raw("""
                 REVOKE ALL ON public.recovery_environment, public.recovery_scopes,
                     public.recovery_operations, public.recovery_pending, public.recovery_writer_attempts,
-                    public.recovery_study_identities FROM PUBLIC
+                    public.recovery_study_identities, public.recovery_reservation_winners FROM PUBLIC
                 """)
                 .run()
             try await sql.raw("""
@@ -59,6 +59,7 @@ struct CreateRecoveryGates: AsyncMigration {
             try await connection.raw("DROP TRIGGER source_installations_retirement_commit ON public.source_installations").run()
             try await connection.raw("DROP TRIGGER recovery_artifact_retirement ON public.stored_artifacts").run()
             try await connection.raw("DROP TRIGGER recovery_study_ownership ON public.studies").run()
+            try await connection.raw("DROP TRIGGER recovery_winner_no_mutation ON public.recovery_reservation_winners").run()
             try await connection.raw("DROP TRIGGER recovery_study_identity_no_mutation ON public.recovery_study_identities").run()
             try await connection.raw("""
                 DROP FUNCTION public.trove_recovery_inactive, public.trove_recovery_candidate,
@@ -69,7 +70,8 @@ struct CreateRecoveryGates: AsyncMigration {
                 .run()
             try await connection.raw("""
                 DROP TABLE public.recovery_pending, public.recovery_operations, public.recovery_scopes,
-                    public.recovery_writer_attempts, public.recovery_environment, public.recovery_study_identities
+                    public.recovery_writer_attempts, public.recovery_reservation_winners,
+                    public.recovery_environment, public.recovery_study_identities
                 """)
                 .run()
         }
@@ -93,7 +95,12 @@ extension CreateRecoveryGates {
         CREATE TRIGGER recovery_study_identity_no_mutation BEFORE UPDATE OR DELETE OR TRUNCATE
         ON public.recovery_study_identities FOR EACH STATEMENT EXECUTE FUNCTION public.trove_recovery_study_identity_history()
         """,
-        "ALTER TABLE public.recovery_study_identities ENABLE ALWAYS TRIGGER recovery_study_identity_no_mutation"
+        "ALTER TABLE public.recovery_study_identities ENABLE ALWAYS TRIGGER recovery_study_identity_no_mutation",
+        """
+        CREATE TRIGGER recovery_winner_no_mutation BEFORE UPDATE OR DELETE OR TRUNCATE
+        ON public.recovery_reservation_winners FOR EACH STATEMENT EXECUTE FUNCTION public.trove_recovery_study_identity_history()
+        """,
+        "ALTER TABLE public.recovery_reservation_winners ENABLE ALWAYS TRIGGER recovery_winner_no_mutation"
     ]
 
     private static let tables: [SQLQueryString] = [
@@ -149,6 +156,14 @@ extension CreateRecoveryGates {
         )
         """,
         """
+        CREATE TABLE public.recovery_reservation_winners (
+            environment_id uuid NOT NULL, generation uuid NOT NULL,
+            sequence bigint NOT NULL CHECK (sequence > 0), digest bytea NOT NULL CHECK (octet_length(digest) = 32),
+            PRIMARY KEY (environment_id, generation, sequence),
+            FOREIGN KEY (environment_id, generation) REFERENCES public.recovery_environment (environment_id, generation)
+        )
+        """,
+        """
         CREATE TABLE public.recovery_operations (
             operation_id uuid PRIMARY KEY, environment_id uuid NOT NULL, generation uuid NOT NULL,
             epoch bigint NOT NULL CHECK (epoch > 0),
@@ -173,6 +188,9 @@ extension CreateRecoveryGates {
         )
         """,
         """
+        CREATE INDEX recovery_candidate_slot ON public.recovery_operations (candidate) WHERE candidate IS NOT NULL
+        """,
+        """
         CREATE UNIQUE INDEX recovery_confirmed_slot ON public.recovery_operations (candidate)
             WHERE winner = reservation
         """,
@@ -192,6 +210,7 @@ extension CreateRecoveryGates {
             SELECT NOT EXISTS (SELECT FROM public.recovery_environment)
                 AND NOT EXISTS (SELECT FROM public.recovery_pending)
                 AND NOT EXISTS (SELECT FROM public.recovery_operations)
+                AND NOT EXISTS (SELECT FROM public.recovery_reservation_winners)
                 AND NOT EXISTS (SELECT FROM public.recovery_writer_attempts)
         $$
         """
@@ -242,6 +261,9 @@ extension CreateRecoveryGates {
         ) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
         DECLARE
             prior public.recovery_operations%ROWTYPE;
+            known bytea;
+            predecessor bytea;
+            in_flight boolean;
         BEGIN
             IF current_setting('transaction_isolation') <> 'read committed' THEN RETURN 'invalid'; END IF;
             IF slot IS NULL OR slot < 1 OR digest IS NULL OR octet_length(digest) <> 32 OR dispatch IS NULL THEN
@@ -260,17 +282,42 @@ extension CreateRecoveryGates {
             ) THEN RETURN 'mismatch'; END IF;
             IF action = 'start' THEN
                 IF prior.attempt_id IS NOT NULL AND NOT prior.attempt_quiesced THEN RETURN 'pending'; END IF;
+                -- Serialize admission only for this slot. A different operation must not retain permission
+                -- to create the same key while its first writer confirms. The token outlives this short lock.
+                IF NOT pg_try_advisory_xact_lock(hashtextextended('recovery-candidate:' || slot::text, 0)) THEN
+                    RETURN 'pending';
+                END IF;
+                -- The previous winner survives even after every losing candidate has moved on.
+                -- Observe the token and the committed winner in the same statement snapshot.
+                SELECT (SELECT w.digest FROM public.recovery_reservation_winners w
+                    WHERE w.environment_id = env AND w.generation = dataset AND w.sequence = slot),
+                    EXISTS (SELECT FROM public.recovery_operations WHERE candidate = slot AND operation_id <> op
+                        AND attempt_id IS NOT NULL AND NOT attempt_quiesced)
+                    INTO known, in_flight;
+                IF known IS NULL AND in_flight THEN RETURN 'pending'; END IF;
+                IF prior.candidate IS NOT NULL AND prior.candidate <> slot AND NOT (
+                    prior.attempt_id IS NULL AND prior.winner IS NOT NULL AND prior.winner <> prior.reservation
+                    AND slot - 1 = prior.candidate
+                ) THEN RETURN 'mismatch'; END IF;
+                IF EXISTS (SELECT FROM public.recovery_operations WHERE candidate = slot AND winner IS NOT NULL
+                    AND winner IS DISTINCT FROM known) THEN RETURN 'mismatch'; END IF;
+                IF slot > 1 THEN
+                    SELECT w.digest INTO predecessor FROM public.recovery_reservation_winners w
+                        WHERE w.environment_id = env AND w.generation = dataset AND w.sequence = slot - 1;
+                    IF predecessor IS NULL OR observed IS NULL THEN RETURN 'missing'; END IF;
+                    IF predecessor <> observed THEN RETURN 'conflict'; END IF;
+                END IF;
                 IF prior.attempt_id IS NULL AND (prior.candidate IS NULL OR (
-                    prior.winner <> prior.reservation AND slot - 1 = prior.candidate
+                    prior.winner <> prior.reservation AND slot - 1 = prior.candidate AND prior.winner = predecessor
                 )) THEN
                     UPDATE public.recovery_operations
                         SET candidate = slot, reservation = digest, winner = NULL, attempt_id = dispatch, attempt_quiesced = false
                         WHERE operation_id = op;
-                    RETURN 'ok';
+                ELSE
+                    IF slot IS DISTINCT FROM prior.candidate OR digest IS DISTINCT FROM prior.reservation THEN RETURN 'mismatch'; END IF;
+                    UPDATE public.recovery_operations SET attempt_id = dispatch, attempt_quiesced = false WHERE operation_id = op;
                 END IF;
-                IF slot IS DISTINCT FROM prior.candidate OR digest IS DISTINCT FROM prior.reservation THEN RETURN 'mismatch'; END IF;
-                UPDATE public.recovery_operations SET attempt_id = dispatch, attempt_quiesced = false WHERE operation_id = op;
-                RETURN 'ok';
+                RETURN CASE WHEN known IS NULL THEN 'create' ELSE 'verify:' || encode(known, 'base64') END;
             END IF;
             IF slot IS DISTINCT FROM prior.candidate OR digest IS DISTINCT FROM prior.reservation
                 OR dispatch IS DISTINCT FROM prior.attempt_id THEN RETURN 'mismatch'; END IF;
@@ -280,6 +327,12 @@ extension CreateRecoveryGates {
             END IF;
             IF action = 'finish' AND observed IS NOT NULL AND NOT prior.attempt_quiesced
                 AND (prior.winner IS NULL OR prior.winner = observed) THEN
+                -- Commit the verified slot and operation decision together. Never replace a prior observation.
+                INSERT INTO public.recovery_reservation_winners (environment_id, generation, sequence, digest)
+                    VALUES (env, dataset, slot, observed) ON CONFLICT DO NOTHING;
+                IF NOT EXISTS (SELECT FROM public.recovery_reservation_winners w
+                    WHERE w.environment_id = env AND w.generation = dataset AND w.sequence = slot AND w.digest = observed)
+                    THEN RETURN 'mismatch'; END IF;
                 UPDATE public.recovery_operations SET winner = observed, attempt_id = NULL, attempt_quiesced = false WHERE operation_id = op;
                 RETURN 'ok';
             END IF;
@@ -319,7 +372,7 @@ extension CreateRecoveryGates {
         CREATE FUNCTION public.trove_recovery_study_identity_history() RETURNS trigger
         LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
         BEGIN
-            RAISE EXCEPTION 'Study identity history is append-only' USING ERRCODE = '23514';
+            RAISE EXCEPTION 'Recovery identity history is append-only' USING ERRCODE = '23514';
         END;
         $$
         """

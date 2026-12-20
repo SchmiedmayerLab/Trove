@@ -92,7 +92,7 @@ extension RecoveryGateTests {
     ) async throws -> RecoveryJournalReservation {
         _ = try await gates.register(operation) { _ in }
         let reservation = try operation.reservation(binding: gates.writer, sequence: 1)
-        _ = try await gates.withExclusiveCandidate(reservation) { .confirmed }
+        _ = try await gates.withExclusiveCandidate(reservation) { _ in .confirmed }
         return reservation
     }
 }
@@ -154,7 +154,7 @@ extension RecoveryGateTests {
         let release = AsyncStream<Void>.makeStream()
         let task = Task {
             defer { arrival.continuation.finish() }
-            return try await gates.withExclusiveCandidate(reservation) {
+            return try await gates.withExclusiveCandidate(reservation) { _ in
                 arrival.continuation.yield(())
                 var waiter = release.stream.makeAsyncIterator()
                 _ = await waiter.next()
@@ -170,7 +170,7 @@ extension RecoveryGateTests {
             try await Self.loseAttemptConnection(on: gates, serving: sql)
             #expect(try await gates.record(reservation.operationID).attemptID != nil)
             await #expect(throws: RecoveryGateError.pending) {
-                try await gates.withExclusiveCandidate(reservation) { throw Failure.interrupted }
+                try await gates.withExclusiveCandidate(reservation) { _ in throw Failure.interrupted }
             }
             try await gates.effect(RecoveryGateScopes(read: [fixture.sibling])) { _ in }
             await #expect(throws: RecoveryGateError.inactive) { try await gates.transition(.fence) }
@@ -255,7 +255,7 @@ extension RecoveryGateTests {
             let replacement = RecoveryGateRepository(writer: newWriter, database: app.db)
             try await replacement.transition(.activate)
             await #expect(throws: RecoveryGateError.mismatch) {
-                try await gates.withExclusiveCandidate(reservation) { throw Failure.interrupted }
+                try await gates.withExclusiveCandidate(reservation) { _ in throw Failure.interrupted }
             }
             try await replacement.effect(RecoveryGateScopes(read: [fixture.sibling])) { _ in }
         }
@@ -278,9 +278,10 @@ extension RecoveryGateTests {
                 // The decision already holds the first operation row. The unrelated candidate must
                 // still be able to start and finish on the same single-connection attempt pool.
                 await #expect(throws: RecoveryGateError.pending) {
-                    try await gates.withExclusiveCandidate(reservation) { throw Failure.interrupted }
+                    try await gates.withExclusiveCandidate(reservation) { _ in throw Failure.interrupted }
                 }
-                let otherDecision = try await gates.withExclusiveCandidate(unrelated) { .confirmed }
+                let digest = try RecoveryJournalEncoding.digest(RecoveryJournalEncoding.encode(reservation))
+                let otherDecision = try await gates.withExclusiveCandidate(unrelated, predecessor: digest) { _ in .confirmed }
                 #expect(otherDecision == .confirmed)
                 return .unchanged
             }
@@ -426,14 +427,14 @@ extension RecoveryGateTests {
                     ) AS status
                     """)
                     .first())
-                try #require(try row.decode(column: "status", as: String.self) == "ok")
+                try #require(try row.decode(column: "status", as: String.self) == "verify:" + digest.base64EncodedString())
             }
             try await TestDatabase.withRestartedApplication(app) { restarted in
                 let reopened = try fixture.repository(for: restarted)
                 let record = try await reopened.record(operation.id)
                 #expect(record.sealed && record.attemptID == dispatch && !record.attemptQuiesced)
                 await #expect(throws: RecoveryGateError.pending) {
-                    try await reopened.withExclusiveCandidate(reservation) { throw Failure.interrupted }
+                    try await reopened.withExclusiveCandidate(reservation) { _ in throw Failure.interrupted }
                 }
                 await #expect(throws: RecoveryGateError.inactive) { try await reopened.transition(.fence) }
                 try await reopened.effect(RecoveryGateScopes(read: [.team(fixture.other)])) { _ in }

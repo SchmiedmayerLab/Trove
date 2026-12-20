@@ -286,7 +286,9 @@ extension RecoveryMembershipReplayTests {
             let original = try #require(try await fixture.store.read(key: fixture.gate.writer.prefix + "reservations/1"))
             let result = try #require(try await fixture.store.read(key: fixture.gate.writer.prefix + "results/1"))
             let fork = try await fixture.append(member: id, effect: demotion)
-            await #expect(throws: RecoveryGateError.mismatch) { try await replay.replay(sealedCut: 1, resultDigests: [fork, second]) }
+            await #expect(throws: RecoveryJournalError.conflictingBytes) {
+                try await replay.replay(sealedCut: 1, resultDigests: [fork, second])
+            }
             #expect(try await TeamMembershipRepository.find(id, in: team, on: app.db)?.removedAt == nil)
             await fixture.store.inject(key: fixture.gate.writer.prefix + "reservations/1", bytes: original)
             await fixture.store.inject(key: fixture.gate.writer.prefix + "results/1", bytes: result)

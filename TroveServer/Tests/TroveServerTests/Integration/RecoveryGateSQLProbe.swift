@@ -64,7 +64,8 @@ struct RecoveryGateSQLProbe: Sendable {
                     ) AS status
                     """)
                     .first())
-                try #require(try row.decode(column: "status", as: String.self) == "ok")
+                let expected = action == "start" ? "create" : "ok"
+                try #require(try row.decode(column: "status", as: String.self) == expected)
             }
         }
     }

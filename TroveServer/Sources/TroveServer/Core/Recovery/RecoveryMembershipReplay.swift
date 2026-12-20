@@ -232,12 +232,16 @@ struct RecoveryMembershipReplay: Sendable {
         guard pending == nil,
               let count = try await sql.raw("""
                   SELECT count(*) AS total FROM public.recovery_operations
-                  HAVING count(*) FILTER (WHERE NOT sealed OR attempt_id IS NOT NULL OR cleanup_dispatch_id IS NOT NULL) = 0
+                  HAVING count(*) = (SELECT count(*) FROM public.recovery_reservation_winners)
+                     AND count(*) FILTER (WHERE NOT sealed OR attempt_id IS NOT NULL OR cleanup_dispatch_id IS NOT NULL) = 0
                   """)
                   .first(decodingColumn: "total", as: Int64.self) else { throw RecoveryGateError.pending }
         return UInt64(count)
     }
+}
 
+
+extension RecoveryMembershipReplay {
     /// Rebuild the original sealed binding only with the effect and its recovery audit, in the same transaction.
     private func receipt(
         _ reservation: RecoveryJournalReservation, _ result: RecoveryJournalResult, insert: Bool, on sql: any SQLDatabase
@@ -251,6 +255,11 @@ struct RecoveryMembershipReplay: Sendable {
         let retired = result.retiredArtifactID(in: reservation.operation)
         if insert {
             try await sql.raw("""
+                INSERT INTO public.recovery_reservation_winners (environment_id, generation, sequence, digest)
+                VALUES (\(bind: binding.environmentID), \(bind: binding.datasetGeneration), \(bind: slot), \(bind: digest))
+                """)
+                .run()
+            try await sql.raw("""
                 INSERT INTO public.recovery_operations (operation_id, environment_id, generation, epoch, request, scopes,
                     candidate, reservation, winner, outbox, sealed, retired_artifact_id)
                 VALUES (\(bind: operation.id), \(bind: binding.environmentID), \(bind: binding.datasetGeneration), \(bind: epoch),
@@ -260,7 +269,8 @@ struct RecoveryMembershipReplay: Sendable {
                 .run()
         }
         guard try await sql.raw("""
-            SELECT 1 FROM public.recovery_operations WHERE operation_id = \(bind: operation.id)
+            SELECT 1 FROM public.recovery_operations o JOIN public.recovery_reservation_winners w USING (environment_id, generation)
+            WHERE o.candidate = w.sequence AND o.winner = w.digest AND operation_id = \(bind: operation.id)
                 AND environment_id = \(bind: binding.environmentID) AND generation = \(bind: binding.datasetGeneration)
                 AND epoch = \(bind: epoch) AND candidate = \(bind: slot) AND request = \(bind: operation.requestBytes)
                 AND scopes = \(bind: operation.scopes.json)::text::jsonb AND reservation = \(bind: digest)

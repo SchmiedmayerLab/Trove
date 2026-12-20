@@ -53,18 +53,25 @@ extension RecoveryGateRepository {
         return try await record(id)
     }
 
-    /// The highest locally confirmed reservation is a lower bound on the external tip. The journal still reads
-    /// the predecessor and uses a conditional write, advancing only when another canonical reservation won.
-    func nextMembershipSequence(minimum: UInt64) async throws -> UInt64 {
+    /// A stale registration may have acquired a candidate already. Prefer that slot over the next
+    /// sequence suggested by the confirmed tip. Dispatch still validates the complete binding under lock.
+    func nextMembershipSequence(for operation: UUID, minimum: UInt64) async throws -> UInt64 {
         try await transaction { _, sql in
             let row = try await sql.raw("""
-                SELECT MAX(o.candidate) AS confirmed FROM public.recovery_operations o
+                SELECT (SELECT candidate FROM public.recovery_operations WHERE operation_id = \(bind: operation)
+                    AND environment_id = \(bind: writer.environmentID) AND generation = \(bind: writer.datasetGeneration)
+                    AND epoch = \(bind: databaseEpoch)) AS existing, MAX(o.candidate) AS confirmed
+                FROM public.recovery_operations o
                 JOIN public.recovery_environment e USING (environment_id, generation, epoch)
                 WHERE e.active AND e.environment_id = \(bind: writer.environmentID)
                     AND e.generation = \(bind: writer.datasetGeneration) AND e.epoch = \(bind: databaseEpoch)
                     AND o.winner = o.reservation
                 """)
                 .first()
+            if let existing = try row?.decode(column: "existing", as: Int64?.self) {
+                guard let sequence = UInt64(exactly: existing), sequence >= minimum else { throw RecoveryGateError.mismatch }
+                return sequence
+            }
             let latest = try row?.decode(column: "confirmed", as: Int64?.self) ?? 0
             guard latest >= 0, latest < Int64.max else { throw RecoveryGateError.invalid }
             return max(minimum, UInt64(latest) + 1)

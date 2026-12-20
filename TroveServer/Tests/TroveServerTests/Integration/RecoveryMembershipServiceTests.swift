@@ -380,3 +380,42 @@ extension RecoveryMembershipServiceTests {
         }
     }
 }
+
+
+extension RecoveryMembershipServiceTests {
+    @Test
+    func auditRollbackCannotRecreateAConfirmedReservation() async throws {
+        let setup = Setup()
+        try await setup.withApp { app, gates, journal in
+            let team = setup.fixture.team
+            let admin = try await TeamFixtures.token("administrator", groups: ["/Test Group/admin"])
+            try await TeamFixtures.assign(["/Test Group/researcher"], to: "member")
+            let member = try await TeamFixtures.membership(of: "member", in: team, on: app.db)
+            let sql = try #require(app.db as? any SQLDatabase)
+            try await TaskCompletionFixture.failAudit(.teamMemberRemoved, on: app)
+            let response = try await TeamMemberTests.remove(member, from: team, token: admin, app: app)
+            #expect(response.status == .internalServerError)
+            try await sql.raw("DROP TRIGGER reject_task_audit ON audit_events").run()
+            let record = try #require(try await gates.pendingMembership(in: team))
+            let reservation = try #require(record.reservation)
+            let digest = try RecoveryJournalEncoding.digest(RecoveryJournalEncoding.encode(reservation))
+            #expect(record.winnerDigest == digest)
+            #expect(record.outbox == nil && record.attemptID == nil)
+            #expect(try await journal.readReservation(at: 1) == reservation)
+            let key = setup.fixture.writer.prefix + "reservations/1"
+            await setup.store.inner.remove(key: key)
+            #expect(try await TeamMemberTests.remove(member, from: team, token: admin, app: app).status == .serviceUnavailable)
+            #expect(try await journal.readReservation(at: 1) == nil)
+            #expect(await setup.store.inner.createAttempts == 1)
+            let pending = try #require(try await gates.pendingMembership(in: team))
+            #expect(pending.attemptQuiesced && pending.outbox == nil && pending.winnerDigest == record.winnerDigest)
+            let original = try #require(try await TeamMembershipRepository.find(member, in: team, on: app.db))
+            #expect(original.removedAt == nil && original.version == 1)
+            #expect(try await sql.raw("SELECT id FROM audit_events WHERE target_id = \(bind: member)").all().isEmpty)
+            try await setup.store.inner.inject(key: key, record: reservation)
+            #expect(try await TeamMemberTests.remove(member, from: team, token: admin, app: app).status == .ok)
+            #expect(try await gates.pendingMembership(in: team) == nil)
+            #expect(await setup.store.inner.createAttempts == 2)
+        }
+    }
+}

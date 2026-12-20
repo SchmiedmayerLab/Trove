@@ -11,108 +11,6 @@ import Testing
 @testable import TroveServer
 
 
-actor JournalTestStore: RecoveryJournalStore, RecoveryReservationAuthority {
-    enum Failure: Error, Equatable {
-        case alreadyExists
-        case beforeWrite
-        case afterWrite
-        case afterWriteAndReadback
-    }
-
-    private struct Candidate {
-        let reservation: RecoveryJournalReservation
-        var decision: RecoveryJournal.ReservationDecision?
-    }
-
-    private var objects: [String: Data] = [:]
-    private var candidates: [String: Candidate] = [:]
-    private var activeOperations = Set<String>()
-    private var nextFailure: Failure?
-    private var failReadback = false
-    private var listingAddition: (key: String, bytes: Data)?
-    private var omittedKey: String?
-
-    var objectCount: Int { objects.count }
-
-    func withExclusiveCandidate(
-        _ reservation: RecoveryJournalReservation,
-        attempt: @Sendable () async throws -> RecoveryJournal.ReservationDecision
-    ) async throws -> RecoveryJournal.ReservationDecision {
-        let key = reservation.binding.prefix + reservation.operationID.uuidString
-        guard activeOperations.insert(key).inserted else { throw RecoveryJournalError.conflictingBytes }
-        defer { activeOperations.remove(key) }
-        if let previous = candidates[key], previous.reservation != reservation {
-            guard case .occupied = previous.decision,
-                  previous.reservation.sequence < UInt64.max, previous.reservation.sequence + 1 == reservation.sequence,
-                  previous.reservation.binding == reservation.binding, previous.reservation.scopes == reservation.scopes,
-                  previous.reservation.operation == reservation.operation else { throw RecoveryJournalError.conflictingBytes }
-            candidates[key] = .init(reservation: reservation, decision: nil)
-        } else if candidates[key] == nil {
-            candidates[key] = .init(reservation: reservation, decision: nil)
-        }
-        let decision = try await attempt()
-        if let previous = candidates[key]?.decision, previous != decision {
-            throw RecoveryJournalError.conflictingBytes
-        }
-        candidates[key]?.decision = decision
-        return decision
-    }
-
-    func failNextCreate(_ failure: Failure) {
-        nextFailure = failure
-    }
-
-    func createIfAbsent(key: String, bytes: Data) throws {
-        let failure = nextFailure
-        nextFailure = nil
-        if failure == .beforeWrite { throw Failure.beforeWrite }
-        guard objects[key] == nil else { throw Failure.alreadyExists }
-        objects[key] = bytes
-        if let failure {
-            failReadback = failure == .afterWriteAndReadback
-            throw failure
-        }
-    }
-
-    func read(key: String) throws -> Data? {
-        if failReadback {
-            failReadback = false
-            throw Failure.afterWriteAndReadback
-        }
-        return objects[key]
-    }
-
-    func keys(prefix: String) -> [String] {
-        let keys = objects.keys.filter { $0.hasPrefix(prefix) && $0 != omittedKey }.sorted()
-        if let addition = listingAddition {
-            objects[addition.key] = addition.bytes
-            listingAddition = nil
-        }
-        return keys
-    }
-
-    func inject(key: String, record: some Encodable & Sendable) throws {
-        try inject(key: key, bytes: RecoveryJournalEncoding.encode(record))
-    }
-
-    func inject(key: String, bytes: Data) {
-        objects[key] = bytes
-    }
-
-    func remove(key: String) {
-        objects.removeValue(forKey: key)
-    }
-
-    func addAfterNextListing(key: String, bytes: Data) {
-        listingAddition = (key, bytes)
-    }
-
-    func omitFromListing(_ key: String?) {
-        omittedKey = key
-    }
-}
-
-
 struct RecoveryJournalTests {
     private let binding = RecoveryJournalBinding(environmentID: UUID(), datasetGeneration: UUID(), writerEpoch: 1)
     private let team = UUID()
@@ -173,6 +71,58 @@ struct RecoveryJournalTests {
     }
 
     @Test
+    func confirmedRetryOnlyReadsCanonicalEvidence() async throws {
+        let store = JournalTestStore()
+        let journal = try journal(store)
+        let first = try reservation(at: 1)
+        let key = binding.prefix + "reservations/1"
+        #expect(try await journal.reserve(first) == .confirmed)
+        #expect(try await journal.reserve(first) == .confirmed)
+        await store.remove(key: key)
+        await #expect(throws: RecoveryJournalError.missingReservation) { try await journal.reserve(first) }
+        #expect(await store.objectCount == 0)
+        let other = try reservation(at: 1)
+        try await store.inject(key: key, record: other)
+        await #expect(throws: RecoveryJournalError.conflictingBytes) { try await journal.reserve(first) }
+        await #expect(throws: RecoveryJournalError.conflictingBytes) { try await journal.readReservation(at: 1) }
+        try await store.inject(key: key, record: reservation(at: 2))
+        await #expect(throws: RecoveryJournalError.wrongBinding) { try await journal.reserve(first) }
+        let wrong = RecoveryJournalBinding(environmentID: UUID(), datasetGeneration: binding.datasetGeneration, writerEpoch: 1)
+        try await store.inject(key: key, record: reservation(at: 1, binding: wrong))
+        await #expect(throws: RecoveryJournalError.wrongBinding) { try await journal.reserve(first) }
+        try await store.inject(key: key, record: first)
+        #expect(try await journal.reserve(first) == .confirmed)
+        #expect(await store.createAttempts == 1)
+    }
+
+    @Test
+    func occupiedSlotMustStillMatchBeforeRetryAdvances() async throws {
+        let store = JournalTestStore()
+        let journal = try journal(store)
+        let first = try reservation(at: 1)
+        let competing = try reservation(at: 1)
+        let key = binding.prefix + "reservations/1"
+        try await store.inject(key: key, record: first)
+        #expect(try await journal.reserve(competing) == .occupied(first))
+        await store.remove(key: key)
+        await #expect(throws: RecoveryJournalError.missingReservation) { try await journal.reserve(competing) }
+        try await store.inject(key: key, record: competing)
+        await #expect(throws: RecoveryJournalError.conflictingBytes) { try await journal.reserve(competing) }
+        try await store.inject(key: key, record: first)
+        let next = try reservation(at: 2, operationID: competing.operationID)
+        await #expect(throws: RecoveryGateError.mismatch) { try await journal.reserve(next) }
+        #expect(await store.createAttempts == 1)
+        #expect(try await journal.readReservation(at: 2) == nil)
+        #expect(try await journal.reserve(competing) == .occupied(first))
+        #expect(await store.createAttempts == 1)
+        #expect(try await journal.reserve(next) == .confirmed)
+        #expect(await store.createAttempts == 2)
+    }
+}
+
+
+extension RecoveryJournalTests {
+    @Test
     func nonAdjacentDuplicateCannotCreateAnotherReservation() async throws {
         let store = JournalTestStore()
         let original = try journal(store)
@@ -196,9 +146,15 @@ struct RecoveryJournalTests {
         let journal = try journal(store)
         let first = try reservation(at: 1)
         let second = try reservation(at: 1, teamID: UUID())
-        async let firstAttempt = journal.reserve(first)
-        async let secondAttempt = journal.reserve(second)
-        let (left, right) = try await (firstAttempt, secondAttempt)
+        @Sendable
+        func contend(_ proposed: RecoveryJournalReservation) async throws -> RecoveryJournal.ReservationDecision? {
+            do { return try await journal.reserve(proposed) } catch RecoveryGateError.pending { return nil }
+        }
+        async let firstAttempt = contend(first)
+        async let secondAttempt = contend(second)
+        var (left, right) = try await (firstAttempt, secondAttempt)
+        if left == nil { left = try await journal.reserve(first) }
+        if right == nil { right = try await journal.reserve(second) }
         #expect((left == .confirmed && right == .occupied(first)) || (right == .confirmed && left == .occupied(second)))
         #expect(await store.objectCount == 1)
         let winner = try #require(try await journal.readReservation(at: 1))
@@ -208,6 +164,32 @@ struct RecoveryJournalTests {
         )
         #expect(try await journal.reserve(next) == .confirmed)
         #expect(try await journal.history(minimumTip: 2).pending == [1, 2])
+    }
+
+    @Test
+    func occupiedObservationBindsBothAmbiguousWinnerAndSuccessor() async throws {
+        let store = JournalTestStore()
+        let original = try journal(store)
+        let first = try reservation(at: 1)
+        let contender = try reservation(at: 1, teamID: UUID())
+        let second = try RecoveryJournalReservation(
+            binding: binding, sequence: 2, operationID: contender.operationID, scopes: contender.scopes, operation: contender.operation
+        )
+        await store.failNextCreate(.afterWriteAndReadback)
+        await #expect(throws: RecoveryJournalError.storageUnavailable) { try await original.reserve(first) }
+        #expect(try await original.reserve(contender) == .occupied(first))
+        #expect(try await original.reserve(second) == .confirmed)
+        let restarted = try journal(store)
+        let key = binding.prefix + "reservations/1"
+        await store.remove(key: key)
+        await #expect(throws: RecoveryJournalError.missingReservation) { try await restarted.reserve(first) }
+        await #expect(throws: RecoveryJournalError.missingReservation) { try await restarted.reserve(second) }
+        try await store.inject(key: key, record: reservation(at: 1))
+        await #expect(throws: RecoveryJournalError.conflictingBytes) { try await restarted.reserve(first) }
+        await #expect(throws: RecoveryJournalError.conflictingBytes) { try await restarted.reserve(second) }
+        try await store.inject(key: key, record: first)
+        #expect(try await restarted.reserve(first) == .confirmed)
+        #expect(await store.createAttempts == 3)
     }
 
     @Test
@@ -235,6 +217,7 @@ struct RecoveryJournalTests {
         await #expect(throws: RecoveryJournalError.storageUnavailable) { try await journal.reserve(later) }
         #expect(try await journal.reserve(later) == .confirmed)
         #expect(await store.objectCount == 3)
+        #expect(await store.createAttempts == 5)
     }
 
     @Test

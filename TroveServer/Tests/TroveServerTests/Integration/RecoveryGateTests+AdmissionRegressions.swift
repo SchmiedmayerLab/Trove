@@ -90,12 +90,12 @@ extension RecoveryGateTests {
         let arrival = AsyncStream<Void>.makeStream()
         let release = AsyncStream<Void>.makeStream()
         let exiting = AsyncStream<Void>.makeStream()
+        let digest = try RecoveryJournalEncoding.digest(RecoveryJournalEncoding.encode(reservation))
         let task = Task {
             defer { arrival.continuation.finish() }
-            return try await gates.withExclusiveCandidate(reservation) {
+            return try await gates.withExclusiveCandidate(reservation) { _ in
                 arrival.continuation.yield(())
-                var waiter = release.stream.makeAsyncIterator()
-                _ = await waiter.next()
+                for await _ in release.stream { break }
                 exiting.continuation.finish()
                 if interrupted { throw Failure.interrupted }
                 return .confirmed
@@ -116,10 +116,10 @@ extension RecoveryGateTests {
                 #expect(active.attemptID == token && !active.attemptQuiesced)
                 if writerLock {
                     await #expect(throws: RecoveryGateError.pending) {
-                        try await gates.withExclusiveCandidate(unrelated) { throw Failure.interrupted }
+                        try await gates.withExclusiveCandidate(unrelated, predecessor: digest) { _ in throw Failure.interrupted }
                     }
                 } else {
-                    #expect(try await gates.withExclusiveCandidate(unrelated) { .confirmed } == .confirmed)
+                    #expect(try await gates.withExclusiveCandidate(unrelated, predecessor: digest) { _ in .confirmed } == .confirmed)
                 }
                 try await gates.effect(RecoveryGateScopes(read: [.team(unrelated.operation.membership.teamID)])) { _ in }
             }
@@ -127,7 +127,7 @@ extension RecoveryGateTests {
                 await #expect(throws: Failure.interrupted) { try await task.value }
                 let quiesced = try await gates.record(reservation.operationID)
                 #expect(quiesced.attemptID == token && quiesced.attemptQuiesced)
-                try #require(try await gates.withExclusiveCandidate(reservation) { .confirmed } == .confirmed)
+                try #require(try await gates.withExclusiveCandidate(reservation) { _ in .confirmed } == .confirmed)
             } else {
                 #expect(try await task.value == .confirmed)
             }
@@ -154,7 +154,8 @@ extension RecoveryGateTests {
     ) async throws -> RecoveryJournalReservation {
         _ = try await gates.register(operation) { _ in }
         let reservation = try operation.reservation(binding: gates.writer, sequence: sequence)
-        _ = try await gates.withExclusiveCandidate(reservation) { .confirmed }
+        let prior = try await gates.confirmedWinners(for: gates.writer, from: 1, limit: 1).first
+        _ = try await gates.withExclusiveCandidate(reservation, predecessor: prior) { _ in .confirmed }
         let result = try await gates.decide(reservation) { _ in .unchanged }
         try await gates.seal(reservation, verifiedResult: result)
         return reservation

@@ -226,7 +226,7 @@ extension RecoveryGateTests {
             let first = try operation.reservation(binding: fixture.writer, sequence: 1)
             let next = try operation.reservation(binding: fixture.writer, sequence: 2)
             await #expect(throws: Failure.interrupted) {
-                try await gates.withExclusiveCandidate(first) {
+                try await gates.withExclusiveCandidate(first) { _ in
                     let sql = try #require(app.db as? any SQLDatabase)
                     #expect(try await sql.raw("SELECT singleton FROM recovery_environment FOR UPDATE NOWAIT").all().count == 1)
                     #expect(try await sql.raw("SELECT scope_id FROM recovery_scopes FOR UPDATE NOWAIT").all().count == 2)
@@ -238,14 +238,15 @@ extension RecoveryGateTests {
             let pending = try await gates.record(operation.id)
             #expect(pending.reservation == first && pending.winnerDigest == nil && pending.attemptQuiesced)
             await #expect(throws: RecoveryGateError.mismatch) {
-                try await gates.withExclusiveCandidate(next) { .confirmed }
+                try await gates.withExclusiveCandidate(next) { _ in .confirmed }
             }
             let winner = try fixture.operation(team: fixture.other).reservation(binding: fixture.writer, sequence: 1)
-            #expect(try await gates.withExclusiveCandidate(first) { .occupied(winner) } == .occupied(winner))
+            #expect(try await gates.withExclusiveCandidate(first) { _ in .occupied(winner) } == .occupied(winner))
             #expect(try await gates.record(operation.id).winnerDigest == RecoveryJournalEncoding.digest(RecoveryJournalEncoding.encode(winner)))
-            #expect(try await gates.withExclusiveCandidate(next) { .confirmed } == .confirmed)
+            let previous = try RecoveryJournalEncoding.digest(RecoveryJournalEncoding.encode(winner))
+            #expect(try await gates.withExclusiveCandidate(next, predecessor: previous) { _ in .confirmed } == .confirmed)
             await #expect(throws: RecoveryGateError.mismatch) {
-                try await gates.withExclusiveCandidate(first) { .occupied(winner) }
+                try await gates.withExclusiveCandidate(first) { _ in .occupied(winner) }
             }
         }
     }
@@ -258,11 +259,11 @@ extension RecoveryGateTests {
             let operation = try fixture.operation(team: fixture.team, read: [fixture.sibling])
             _ = try await gates.register(fixture.operation(team: fixture.other)) { _ in }
             _ = try await gates.register(operation) { _ in }
-            let reservation = try operation.reservation(binding: fixture.writer, sequence: 2)
+            let reservation = try operation.reservation(binding: fixture.writer, sequence: 1)
             await #expect(throws: RecoveryGateError.invalid) {
                 try await gates.decide(reservation) { _ in .unchanged }
             }
-            _ = try await gates.withExclusiveCandidate(reservation) { .confirmed }
+            _ = try await gates.withExclusiveCandidate(reservation) { _ in .confirmed }
             let marker = UUID()
             await #expect(throws: Failure.interrupted) {
                 try await gates.decide(reservation) { transaction in

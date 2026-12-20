@@ -46,13 +46,14 @@ struct RecoveryMembershipRuntime: Sendable {
         self.firstSequence = start.firstSequence
     }
 
-    /// A confirmed outbox already exists on retry; otherwise obtain the exact durable reservation.
+    /// The record only suggests a slot. The durable authority decides whether dispatch may create
+    /// the reservation or must verify a winner confirmed since this snapshot was read.
     func reserve(_ record: RecoveryGateRecord) async throws -> RecoveryJournalReservation {
         var sequence: UInt64
         if let existing = record.reservation {
             sequence = existing.sequence
         } else {
-            sequence = try await gates.nextMembershipSequence(minimum: firstSequence)
+            sequence = try await gates.nextMembershipSequence(for: record.operation.id, minimum: firstSequence)
         }
         while true {
             try Task.checkCancellation()

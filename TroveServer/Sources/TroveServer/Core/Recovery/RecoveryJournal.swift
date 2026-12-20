@@ -23,12 +23,17 @@ protocol RecoveryJournalStore: Sendable {
 /// The row binds the immutable request and candidate sequence before dispatch. Retain confirmed bindings after sealing;
 /// advance a candidate by one only after durably recording a verified `.occupied` decision. An ambiguous attempt keeps
 /// the same candidate. Rebuild these bindings from verified journal history before admitting a replacement writer.
-/// Invoke the attempt even for a confirmed retry and return its exact readback decision after persisting that decision.
+/// Select access under the same durable lock that admits dispatch. A known winner requires readback
+/// even when the caller observed an unconfirmed operation. Persist the exact decision before returning.
 /// No scope or global SQL lock may be held during the attempt.
 protocol RecoveryReservationAuthority: Sendable {
+    /// Contiguous immutable digests from the requested sequence, bounded by the caller's history limit.
+    func confirmedWinners(for binding: RecoveryJournalBinding, from first: UInt64, limit: Int) async throws -> [Data]
+
     func withExclusiveCandidate(
         _ reservation: RecoveryJournalReservation,
-        attempt: @Sendable () async throws -> RecoveryJournal.ReservationDecision
+        predecessor: Data?,
+        attempt: @Sendable (RecoveryJournal.CandidateAccess) async throws -> RecoveryJournal.ReservationDecision
     ) async throws -> RecoveryJournal.ReservationDecision
 }
 
@@ -75,6 +80,11 @@ struct RecoveryJournal: Sendable {
     struct EpochStart: Sendable {
         let epoch: UInt64
         let firstSequence: UInt64
+    }
+
+    enum CandidateAccess: Equatable, Sendable {
+        case createIfAbsent
+        case verify(winnerDigest: Data)
     }
 
     enum ReservationDecision: Equatable, Sendable {
@@ -139,18 +149,37 @@ struct RecoveryJournal: Sendable {
     func reserve(_ reservation: RecoveryJournalReservation) async throws -> ReservationDecision {
         try reservation.validate()
         try requireCurrentWriter(reservation)
-        return try await reservationAuthority.withExclusiveCandidate(reservation) {
-            try await append(reservation)
+        let predecessor = try await predecessorDigest(for: reservation)
+        return try await reservationAuthority.withExclusiveCandidate(reservation, predecessor: predecessor) { access in
+            switch access {
+            case .createIfAbsent:
+                return try await append(reservation)
+            case .verify(let digest):
+                guard let winner = try await loadReservation(at: reservation.sequence) else {
+                    throw RecoveryJournalError.missingReservation
+                }
+                guard try RecoveryJournalEncoding.digest(RecoveryJournalEncoding.encode(winner)) == digest else {
+                    throw RecoveryJournalError.conflictingBytes
+                }
+                if winner == reservation {
+                    return .confirmed
+                }
+                guard winner.operationID != reservation.operationID else { throw RecoveryJournalError.conflictingBytes }
+                return .occupied(winner)
+            }
         }
     }
 
-    private func append(_ reservation: RecoveryJournalReservation) async throws -> ReservationDecision {
-        if reservation.sequence > 1 {
-            guard let predecessor = try await readReservation(at: reservation.sequence - 1) else {
-                throw RecoveryJournalError.missingReservation
-            }
-            guard predecessor.operationID != reservation.operationID else { throw RecoveryJournalError.conflictingBytes }
+    /// Read before admission so the authority can compare this exact observation before moving the candidate.
+    private func predecessorDigest(for reservation: RecoveryJournalReservation) async throws -> Data? {
+        guard reservation.sequence > 1, let previous = try await loadReservation(at: reservation.sequence - 1) else {
+            return nil
         }
+        guard previous.operationID != reservation.operationID else { throw RecoveryJournalError.conflictingBytes }
+        return try RecoveryJournalEncoding.digest(RecoveryJournalEncoding.encode(previous))
+    }
+
+    private func append(_ reservation: RecoveryJournalReservation) async throws -> ReservationDecision {
         let bytes = try RecoveryJournalEncoding.encode(reservation)
         let persisted = try await createAndRead(key: reservationKey(reservation.sequence), bytes: bytes)
         if persisted == bytes {
@@ -173,6 +202,26 @@ struct RecoveryJournal: Sendable {
     }
 
     func readReservation(at sequence: UInt64) async throws -> RecoveryJournalReservation? {
+        guard let reservation = try await loadReservation(at: sequence) else {
+            return nil
+        }
+        let first = sequence == 1 ? sequence : sequence - 1
+        let winners = try await reservationAuthority.confirmedWinners(for: binding, from: first, limit: sequence == 1 ? 1 : 2)
+        if sequence > 1 {
+            guard let previous = try await predecessorDigest(for: reservation), let expected = winners.first else {
+                throw RecoveryJournalError.missingReservation
+            }
+            guard previous == expected else { throw RecoveryJournalError.conflictingBytes }
+        }
+        if winners.count == (sequence == 1 ? 1 : 2) {
+            guard try RecoveryJournalEncoding.digest(RecoveryJournalEncoding.encode(reservation)) == winners.last else {
+                throw RecoveryJournalError.conflictingBytes
+            }
+        }
+        return reservation
+    }
+
+    private func loadReservation(at sequence: UInt64) async throws -> RecoveryJournalReservation? {
         guard sequence > 0 else { throw RecoveryJournalError.invalidRecord }
         guard let bytes = try await read(key: reservationKey(sequence)) else {
             return nil
@@ -220,7 +269,23 @@ struct RecoveryJournal: Sendable {
                 throw RecoveryJournalError.historyChanged
             }
         }
+        try await verifyConfirmedPrefix(entries)
         return history
+    }
+}
+
+
+extension RecoveryJournal {
+    private func verifyConfirmedPrefix(_ entries: [Entry]) async throws {
+        // A restored checkpoint can precede the external tip. Every locally confirmed slot must
+        // match its exact canonical bytes, including a reservation with no result yet.
+        let known = try await reservationAuthority.confirmedWinners(for: binding, from: 1, limit: entries.count + 1)
+        guard known.count <= entries.count else { throw RecoveryJournalError.incompleteHistory }
+        for (entry, digest) in zip(entries, known) {
+            guard try RecoveryJournalEncoding.digest(RecoveryJournalEncoding.encode(entry.reservation)) == digest else {
+                throw RecoveryJournalError.conflictingBytes
+            }
+        }
     }
 
     private func requireCurrentWriter(_ reservation: RecoveryJournalReservation) throws {

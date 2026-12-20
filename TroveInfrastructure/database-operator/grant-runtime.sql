@@ -128,7 +128,7 @@ WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
         'integration_credential_versions', 'integration_credential_assignments',
         'team_memberships', 'team_invitations', 'researcher_identities', 'study_grants', 'initial_teams', 'invitation_code_retirements',
         'recovery_environment', 'recovery_scopes', 'recovery_operations', 'recovery_pending',
-        'recovery_writer_attempts', 'recovery_study_identities'))
+        'recovery_writer_attempts', 'recovery_study_identities', 'recovery_reservation_winners'))
     AND EXISTS (
         SELECT 1 FROM pg_catalog.aclexplode(a.attacl) acl
         WHERE acl.grantee = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = :'runtime_name')
@@ -189,7 +189,7 @@ REVOKE ALL ON FUNCTION public.trove_guard_hosted_authoring_attempt(), public.tro
 
 -- Recovery gates remain private to the installer, including after a restore without ACLs.
 REVOKE ALL ON public.recovery_environment, public.recovery_scopes, public.recovery_operations,
-    public.recovery_pending, public.recovery_writer_attempts, public.recovery_study_identities
+    public.recovery_pending, public.recovery_writer_attempts, public.recovery_study_identities, public.recovery_reservation_winners
     FROM PUBLIC, :"runtime_name";
 REVOKE ALL ON FUNCTION public.trove_recovery_inactive(), public.trove_recovery_environment(text, uuid, uuid, bigint, bigint),
     public.trove_recovery_gate(text, uuid, uuid, bigint, jsonb, uuid, bytea, bytea),
