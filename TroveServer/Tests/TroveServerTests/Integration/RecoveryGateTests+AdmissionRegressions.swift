@@ -35,12 +35,21 @@ extension RecoveryGateTests {
                     public.trove_recovery_gate(text, uuid, uuid, bigint, jsonb, uuid, bytea, bytea),
                     public.trove_recovery_candidate(text, uuid, uuid, bigint, jsonb, uuid, bytea, bigint, bytea, uuid, bytea),
                     public.trove_recovery_study_ownership(), public.trove_recovery_study_identity_history(),
-                    public.trove_recovery_artifact_retirement() TO PUBLIC
+                    public.trove_recovery_artifact_retirement(), public.trove_recovery_source_retirement_commit(),
+                    public.trove_recovery_browser_commit() TO PUBLIC
                 """)
                 .run()
             await DatabaseRuntimePrivilegesTests.expectRejected(on: fixture.database, mode: mode)
-            try await fixture.admin.raw("GRANT SELECT ON public.recovery_operations TO \(ident: fixture.role)").run()
-            try await fixture.admin.raw("GRANT EXECUTE ON FUNCTION public.trove_recovery_study_ownership() TO \(ident: fixture.role)").run()
+            try await fixture.admin.raw("""
+                GRANT SELECT ON public.recovery_operations, public.recovery_reservation_winners, public.recovery_browser_transfers
+                TO \(ident: fixture.role)
+                """)
+                .run()
+            try await fixture.admin.raw("""
+                GRANT EXECUTE ON FUNCTION public.trove_recovery_study_ownership(), public.trove_recovery_source_retirement_commit(),
+                    public.trove_recovery_browser_commit() TO \(ident: fixture.role)
+                """)
+                .run()
             try await Self.reapplyRecoveryRevocations(on: fixture.admin, role: fixture.role)
             try await DatabaseRuntimePrivileges.validate(on: fixture.database, mode: mode)
             try await fixture.admin.raw("ALTER TABLE public.stored_artifacts DISABLE TRIGGER recovery_artifact_retirement").run()

@@ -195,7 +195,7 @@ REVOKE ALL ON FUNCTION public.trove_recovery_inactive(), public.trove_recovery_e
     public.trove_recovery_gate(text, uuid, uuid, bigint, jsonb, uuid, bytea, bytea),
     public.trove_recovery_candidate(text, uuid, uuid, bigint, jsonb, uuid, bytea, bigint, bytea, uuid, bytea),
     public.trove_recovery_study_ownership(), public.trove_recovery_study_identity_history(), public.trove_recovery_artifact_retirement(),
-    public.trove_recovery_browser_commit()
+    public.trove_recovery_source_retirement_commit(), public.trove_recovery_browser_commit()
     FROM PUBLIC, :"runtime_name";
 GRANT EXECUTE ON FUNCTION public.trove_recovery_inactive() TO :"runtime_name";
 
