@@ -49,6 +49,32 @@ extension EventDeliveryDrainerTests {
     }
 
     @Test
+    func packedMemberUsesOnlyTheRecordBoundToItsCommitment() async throws {
+        try await DeliveryFixture.withJournal { journal, _ in
+            let firstID = try #require(await DeliveryFixture.stage(journal, changes: ["record-a"]).first)
+            let secondID = try #require(await DeliveryFixture.stage(journal, changes: ["record-b"]).first)
+            let first = try #require(await journal.prepareAttempt(firstID, at: Self.start))
+            let second = try #require(await journal.prepareAttempt(secondID, at: Self.start))
+            try #require(first.bytes != second.bytes)
+            let member = try EventDeliveryBatch.Member(first)
+            #expect(member.record == first.commitment.checkedRecord)
+            #expect(member.record.json == first.bytes)
+            #expect(member.submission.commitment == first.commitment.receiptLookup)
+            let stale = EventDeliveryJournal.Attempt(
+                deliveryID: first.deliveryID,
+                bytes: second.bytes,
+                commitment: first.commitment,
+                custodyWasUncertain: first.custodyWasUncertain,
+                attemptCount: first.attemptCount,
+                recordings: first.recordings
+            )
+            #expect(throws: EventSubmissionCommitment.ValidationError.invalidEnvelope) {
+                try EventDeliveryBatch.Member(stale)
+            }
+        }
+    }
+
+    @Test
     func journalKeepsRecordingUntilSubmittedBytesAndInstallationMatch() async throws {
         try await DeliveryFixture.withJournal { journal, _ in
             let (payload, _) = try RecordingDeliveryFixture.make()

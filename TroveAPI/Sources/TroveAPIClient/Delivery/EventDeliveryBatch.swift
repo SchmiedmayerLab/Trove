@@ -19,8 +19,12 @@ struct EventDeliveryBatch {
         let submission: Components.Schemas.RecordBundleMember
 
         init(_ attempt: EventDeliveryJournal.Attempt, recordings: [Components.Schemas.RecordingAttachmentBinding] = []) throws {
+            let checkedRecord = attempt.commitment.checkedRecord
+            guard checkedRecord.json == attempt.bytes else {
+                throw EventSubmissionCommitment.ValidationError.invalidEnvelope
+            }
             self.attempt = attempt
-            record = try ExchangeRecord(validating: attempt.bytes)
+            record = checkedRecord
             submission = try .init(
                 commitment: attempt.commitment.receiptLookup,
                 recordings: recordings.isEmpty ? nil : recordings,
