@@ -442,6 +442,7 @@ extension DatabaseRuntimePrivileges {
         }
         guard database is any PostgresDatabase else { throw unavailable }
         do {
+            try await requirePrivateRecoveryGates(on: sql)
             let worker = mode == .taskObservationWorkerDraft
             let finalization = taskObservationFinalization || worker
             if finalization {

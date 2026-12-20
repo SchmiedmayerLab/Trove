@@ -126,7 +126,9 @@ WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
         'inference_connection_check_attempts', 'hosted_authoring_attempts', 'hosted_authoring_allowance_limits',
         'inference_platform_default', 'inference_platform_default_eligibility', 'integration_credentials',
         'integration_credential_versions', 'integration_credential_assignments',
-        'team_memberships', 'team_invitations', 'researcher_identities', 'study_grants', 'initial_teams'))
+        'team_memberships', 'team_invitations', 'researcher_identities', 'study_grants', 'initial_teams',
+        'recovery_environment', 'recovery_scopes', 'recovery_operations', 'recovery_pending',
+        'recovery_writer_attempts', 'recovery_study_identities'))
     AND EXISTS (
         SELECT 1 FROM pg_catalog.aclexplode(a.attacl) acl
         WHERE acl.grantee = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = :'runtime_name')
@@ -183,6 +185,16 @@ REVOKE ALL ON FUNCTION public.trove_guard_integration_credentials(),
     FROM PUBLIC, :"runtime_name";
 REVOKE ALL ON public.hosted_authoring_attempts, public.hosted_authoring_allowance_limits FROM PUBLIC, :"runtime_name";
 REVOKE ALL ON FUNCTION public.trove_guard_hosted_authoring_attempt(), public.trove_lock_hosted_authoring_allowance(), public.trove_guard_inference_ledger()
+    FROM PUBLIC, :"runtime_name";
+
+-- Recovery gates remain private to the installer, including after a restore without ACLs.
+REVOKE ALL ON public.recovery_environment, public.recovery_scopes, public.recovery_operations,
+    public.recovery_pending, public.recovery_writer_attempts, public.recovery_study_identities
+    FROM PUBLIC, :"runtime_name";
+REVOKE ALL ON FUNCTION public.trove_recovery_environment(text, uuid, uuid, bigint, bigint),
+    public.trove_recovery_gate(text, uuid, uuid, bigint, jsonb, uuid, bytea, bytea),
+    public.trove_recovery_candidate(text, uuid, uuid, bigint, jsonb, uuid, bytea, bigint, bytea, uuid, bytea),
+    public.trove_recovery_study_ownership(), public.trove_recovery_study_identity_history()
     FROM PUBLIC, :"runtime_name";
 
 \if :cleanup_mode

@@ -54,6 +54,7 @@ enum TestDatabase {
             CreateCollectionOmissions().name,
             CreateStudyExports().name,
             CreateStudyExportBrowserDownloads().name,
+            CreateRecoveryGates().name,
             CreateEnrollmentConsents().name,
             CreateAccountAttributeObservations().name,
             CreateNativeReconciliations().name,
@@ -112,6 +113,7 @@ enum TestDatabase {
         DatabaseConfiguration.configurePostgres(
             for: app, configuration: configuration(database: name), maxConnectionsPerEventLoop: postgresConnectionsPerEventLoop
         )
+        RecoveryGateAttemptPool.configure(for: app, configuration: configuration(database: name))
         guard let core = app.db as? any SQLDatabase else {
             throw Abort(.internalServerError, reason: "Timescale test driver unavailable")
         }
@@ -175,6 +177,7 @@ enum TestDatabase {
                     .init(hostname: "127.0.0.1", port: port, username: "trove_test", password: "trove_test", database: database, tls: .disable)
                 }
                 DatabaseConfiguration.configurePostgres(for: restarted, configuration: configuration(name), maxConnectionsPerEventLoop: 2)
+                RecoveryGateAttemptPool.configure(for: restarted, configuration: configuration(name))
                 restarted.databases.use(.postgres(configuration: configuration("postgres")), as: adminID, isDefault: false)
                 restarted.storage[CreatedDatabases.self] = names
             } else {
