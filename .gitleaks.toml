@@ -36,7 +36,7 @@ paths = ['''(?:^|/)TroveServer/Tests/TroveServerTests/Integration/InboundTranspo
 regexes = ['''\\\(Data\(repeating: 0, count: 32\)\.base64EncodedString\(\)\)''']
 
 [[allowlists]]
-description = "Synthetic forbidden configuration field name in TLS rehearsal test"
+description = "Public production ACME hostname forbidden by the TLS rehearsal test"
 targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''(?:^|/)(?:TroveInfrastructure/tools/tests/test_deployment\.py)$''']
