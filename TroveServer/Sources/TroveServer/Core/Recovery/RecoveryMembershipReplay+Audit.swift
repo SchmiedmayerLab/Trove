@@ -6,6 +6,14 @@ import SQLKit
 
 
 extension RecoveryMembershipReplay {
+    // Ordinary repositories use the current clock. Replay must retain the original cutoff to the microsecond.
+    func timestamp(_ micros: Int64) -> SQLQueryString {
+        """
+        (TIMESTAMPTZ 'epoch' + \(bind: micros / 1_000_000)::bigint * INTERVAL '1 second'
+            + \(bind: micros % 1_000_000)::bigint * INTERVAL '1 microsecond')
+        """
+    }
+
     func audit(_ event: AuditEvent, apply: Bool, on sql: any SQLDatabase) async throws {
         if apply {
             guard let transaction = sql as? any Database else { throw RecoveryGateError.unsupportedDatabase }

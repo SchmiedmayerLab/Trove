@@ -12,6 +12,21 @@ import Vapor
 
 
 extension DatabaseRuntimePrivilegesTests {
+    private static func retirementUpdate(
+        for registration: SourceInstallationService.Registration, sourceWide: Bool
+    ) -> SQLQueryString {
+        sourceWide
+            ? """
+                UPDATE source_bindings SET revoked_at = CURRENT_TIMESTAMP WHERE id = \(bind: registration.source.id)
+                RETURNING revoked_at IS NOT NULL AS retired
+                """
+            : """
+                UPDATE source_installations SET revoked_at = CURRENT_TIMESTAMP
+                WHERE participant_id = \(bind: registration.source.participantID) AND registration_id = \(bind: registration.installation.registrationID)
+                RETURNING revoked_at IS NOT NULL AS retired
+                """
+    }
+
     @Test(arguments: [false, true], [false, true])
     func actualRuntimeCannotRetireCoveredSourceWithoutDecision(sourceWide: Bool, fenced: Bool) async throws {
         try await Self.withRuntime { fixture in
@@ -23,16 +38,7 @@ extension DatabaseRuntimePrivilegesTests {
             try await gates.transition(.bootstrap)
             try await gates.transition(.activate)
             if fenced { try await gates.transition(.fence) }
-            let update: SQLQueryString = sourceWide
-                ? """
-                    UPDATE source_bindings SET revoked_at = CURRENT_TIMESTAMP WHERE id = \(bind: registration.source.id)
-                    RETURNING revoked_at IS NOT NULL AS retired
-                    """
-                : """
-                    UPDATE source_installations SET revoked_at = CURRENT_TIMESTAMP
-                    WHERE participant_id = \(bind: registration.source.participantID) AND registration_id = \(bind: registration.installation.registrationID)
-                    RETURNING revoked_at IS NOT NULL AS retired
-                    """
+            let update = Self.retirementUpdate(for: registration, sourceWide: sourceWide)
             let constraint = sourceWide ? "source_bindings_retirement_commit" : "source_installations_retirement_commit"
             for immediate in [false, true] {
                 await #expect {

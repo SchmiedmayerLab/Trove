@@ -411,14 +411,6 @@ extension RecoveryMembershipReplay {
         }
     }
 
-    // Ordinary repositories use the current clock. Replay must retain the original cutoff to the microsecond.
-    func timestamp(_ micros: Int64) -> SQLQueryString {
-        """
-        (TIMESTAMPTZ 'epoch' + \(bind: micros / 1_000_000)::bigint * INTERVAL '1 second'
-            + \(bind: micros % 1_000_000)::bigint * INTERVAL '1 microsecond')
-        """
-    }
-
     private func update(_ member: TeamMemberRecord, _ effect: RecoveryMembershipEffect, on sql: any SQLDatabase) async throws {
         let time = timestamp(effect.effectiveAtMicroseconds)
         let change: SQLQueryString = effect.state == .removed

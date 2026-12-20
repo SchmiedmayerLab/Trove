@@ -10,7 +10,8 @@ extension DatabaseRuntimePrivileges {
                 SELECT c.oid, c.relowner FROM pg_catalog.pg_class c
                 WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
                     AND c.relname IN ('recovery_environment', 'recovery_scopes', 'recovery_operations',
-                        'recovery_pending', 'recovery_writer_attempts', 'recovery_study_identities', 'recovery_reservation_winners', 'recovery_browser_transfers')
+                        'recovery_pending', 'recovery_writer_attempts', 'recovery_study_identities',
+                        'recovery_reservation_winners', 'recovery_browser_transfers')
             ), functions AS (
                 SELECT p.* FROM pg_catalog.pg_proc p WHERE p.pronamespace = 'public'::regnamespace
                     AND p.proname IN ('trove_recovery_inactive', 'trove_recovery_environment', 'trove_recovery_gate',
