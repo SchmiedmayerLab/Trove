@@ -25,7 +25,7 @@ afterEach(() => {
 });
 
 it("sends precisely the reviewed PI tag even after a later vacancy is observed", async () => {
-  setAccessTokenProvider(async () => "synthetic-test-session");
+  setAccessTokenProvider(() => Promise.resolve("synthetic-test-session"));
   const requests: Request[] = [];
   let tag = vacant;
   vi.stubGlobal("fetch", (request: Request) => {
@@ -90,7 +90,7 @@ it("requires PI review, but ordinary grants omit the state precondition", () => 
 });
 
 it("sends ordinary grants without If-Match through the generated client", async () => {
-  setAccessTokenProvider(async () => "synthetic-test-session");
+  setAccessTokenProvider(() => Promise.resolve("synthetic-test-session"));
   const requests: Request[] = [];
   const grant = {
     id: "33333333-3333-4333-8333-333333333333",
