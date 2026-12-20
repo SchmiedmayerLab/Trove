@@ -8,7 +8,9 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
+from io import BytesIO
 from pathlib import Path
+import struct
 import sys
 import unittest
 
@@ -333,6 +335,76 @@ class CatalogTests(unittest.TestCase):
             with self.subTest(rows=len(rows)), self.assertRaises(checkpoint.Refusal):
                 self.adapt(replace(self.observation, objects=tuple(row for row in self.observation.objects
                            if row.listing.ref != data.listing.ref) + rows))
+
+
+class WalStreamTests(unittest.TestCase):
+    size = 2**20
+    binding = replace(BINDING, wal_segment_size=size)
+    timeline = 3
+    number = 4097
+
+    def segment(self, **overrides):
+        fields = dict(magic=0xD118, flags=2, timeline=self.timeline, address=self.number * self.size,
+                      remaining=0, system=SYSTEM, segment_size=self.size, block_size=8192)
+        fields.update(overrides)
+        header = struct.pack("<HHIQI4xQII", *fields.values())
+        return header + bytes(self.size - len(header))
+
+    def readback(self, raw, compressed=True):
+        name = wal_name(self.timeline, self.number, self.size)
+        return replace(readback(f"wals/{name[:16]}/{name}" + (".gz" if compressed else ""), raw), body=None)
+
+    def test_raw_and_gzip_streams_bind_exact_header_and_version(self):
+        class ShortReads(BytesIO):
+            def read(self, size=-1):
+                if not 0 < size <= 64 * 1024:
+                    raise AssertionError("Unbounded read")
+                return super().read(min(size, 17))
+
+        decoded = self.segment()
+        for compressed, raw in ((False, decoded), (True, gzip.compress(decoded, mtime=0))):
+            with self.subTest(compressed=compressed):
+                row = self.readback(raw, compressed)
+                proof = catalog.verify_wal_stream(self.binding, row, ShortReads(raw))
+                self.assertEqual(proof, catalog.WalVerification(proof_of(row), self.size, SYSTEM, self.size,
+                                                               self.number * self.size, self.timeline))
+
+    def test_rejects_each_wrong_header_even_with_matching_stored_checksum(self):
+        for field, value in (("magic", 0xD117), ("flags", 0), ("flags", 18), ("timeline", 2),
+                             ("address", 0), ("system", SYSTEM + 1), ("segment_size", self.size * 2),
+                             ("block_size", 4096)):
+            with self.subTest(field=field, value=value), self.assertRaises(checkpoint.Refusal):
+                raw = gzip.compress(self.segment(**{field: value}), mtime=0)
+                catalog.verify_wal_stream(self.binding, self.readback(raw), BytesIO(raw))
+
+    def test_rejects_incomplete_extra_and_corrupt_compressed_data(self):
+        decoded = self.segment()
+        compressed = gzip.compress(decoded, mtime=0)
+        bad_crc = bytearray(compressed)
+        bad_crc[-8] ^= 1
+        for raw in (compressed[:-1], bytes(bad_crc), compressed + b"\0", compressed + compressed,
+                    gzip.compress(decoded[:-1], mtime=0), gzip.compress(decoded + b"\0", mtime=0)):
+            with self.subTest(size=len(raw)), self.assertRaises(checkpoint.Refusal):
+                catalog.verify_wal_stream(self.binding, self.readback(raw), BytesIO(raw))
+
+    def test_rejects_readback_mismatch_and_wrong_archive_identity(self):
+        raw = self.segment()
+        row = self.readback(raw, False)
+        name = row.listing.ref.key
+        invalid_rows = (
+            replace(row, content=replace(row.content, sha256="sha256:" + "1" * 64)),
+            replace(row, listing=replace(row.listing, latest=False)),
+            replace(row, listing=replace(row.listing, ref=replace(row.listing.ref, version_id="null"))),
+            replace(row, listing=replace(row.listing, ref=replace(row.listing.ref, key=name + ".partial"))),
+            replace(row, listing=replace(row.listing, ref=replace(row.listing.ref, bucket="foreign"))),
+        )
+        for invalid in invalid_rows:
+            with self.subTest(ref=invalid.listing.ref), self.assertRaises(checkpoint.Refusal):
+                catalog.verify_wal_stream(self.binding, invalid, BytesIO(raw))
+        with self.assertRaises(checkpoint.Refusal):
+            catalog.verify_wal_stream(self.binding, row, BytesIO(raw[:-1]))
+        with self.assertRaises(checkpoint.Refusal):
+            catalog.verify_wal_stream(self.binding, row, BytesIO(raw + b"\0"))
 
 
 if __name__ == "__main__":
