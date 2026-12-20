@@ -51,55 +51,38 @@ versions() {
     printf '%s PostgreSQL=18.7 TimescaleDB=2.32.3 license=apache\n' "$kind"
 }
 
-# Hash ordered rows, database and role identities, role attributes, native role
-# membership, and effective SQL grants. All roles are deliberately NOLOGIN.
-snapshot() {
+observe() {
     phase=$1
-    sql > "$directory/$phase.txt" <<SQL
-SELECT current_database(), oid FROM pg_database WHERE datname=current_database();
-SELECT * FROM $identities ORDER BY id;
-SELECT * FROM $grants ORDER BY identity_id, entitlement;
-SELECT * FROM restriction_log ORDER BY identity_id;
-SELECT oid, rolname, rolcanlogin, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls
-  FROM pg_roles WHERE rolname IN ('fixture_reader','fixture_member') ORDER BY rolname;
-SELECT roleid, member, grantor, admin_option, inherit_option, set_option FROM pg_auth_members
-  WHERE roleid=(SELECT oid FROM pg_roles WHERE rolname='fixture_reader') ORDER BY member, grantor;
-SELECT has_table_privilege('fixture_reader', '$identities', 'SELECT'),
-       has_table_privilege('fixture_reader', '$grants', 'SELECT'),
-       has_table_privilege('fixture_member', '$identities', 'SELECT'),
-       has_table_privilege('fixture_member', '$grants', 'SELECT'),
-       has_table_privilege('fixture_member', '$identities', 'UPDATE'),
-       pg_has_role('fixture_member', 'fixture_reader', 'MEMBER');
-SELECT relname, oid, relowner, relacl FROM pg_class
-  WHERE relnamespace='public'::regnamespace AND relname IN ('$identities','$grants') ORDER BY relname;
+    replay=''
+    if [ "$phase" = restored ]; then replay=$(cat "$directory/target-lsn"); fi
+    sql -v expected_database="$kind" -v expected_system="$(cat "$directory/system-id")" \
+        -v phase="$phase" -v replay="$replay" <<'SQL'
+# DATABASE_EVIDENCE_SQL
 SQL
-    if [ "$kind" = application ]; then
-        query 'SELECT recorded_at, subject_id, measurement FROM measurements ORDER BY recorded_at, subject_id' >> "$directory/$phase.txt"
-        check "$(query "SELECT count(*) FROM timescaledb_information.hypertables WHERE hypertable_schema='public' AND hypertable_name='measurements'")" 1 'Application hypertable missing'
-    fi
-    digest=$(sha256sum "$directory/$phase.txt")
-    printf 'STATE %s %s %s\n' "$kind" "$phase" "${digest%% *}"
-    printf '%s %s rows, identities and grants:\n' "$kind" "$phase"
-    cat "$directory/$phase.txt"
 }
 
-check_authority() {
-    expected=$1
-    check "$(query "SELECT i.id, i.identity, i.active, g.entitlement, g.active FROM $identities i JOIN $grants g ON g.identity_id=i.id ORDER BY i.id")" \
-        "1|$identity|$expected|$entitlement|$expected" "$kind $phase synthetic rows"
-    check "$(query "SELECT has_table_privilege('fixture_member', '$identities', 'SELECT'), has_table_privilege('fixture_member', '$grants', 'SELECT'), pg_has_role('fixture_member','fixture_reader','MEMBER'), has_table_privilege('fixture_member','$identities','UPDATE')")" \
-        "$expected|$expected|$expected|f" "$kind $phase synthetic grants"
-    check "$(query "SELECT count(*) FROM pg_roles WHERE rolname IN ('fixture_reader','fixture_member') AND NOT rolcanlogin AND NOT rolsuper AND NOT rolcreaterole AND NOT rolcreatedb AND NOT rolreplication AND NOT rolbypassrls")" \
-        2 "$kind $phase fenced roles"
-    if [ "$phase" = current ]; then
-        check "$(query 'SELECT identity_id, reason FROM restriction_log')" '1|synthetic-restriction' "$kind restriction audit"
-    else
-        check "$(query 'SELECT count(*) FROM restriction_log')" 0 "$kind unexpected post-target restriction audit"
+snapshot() {
+    observe "$1" > "$directory/$1.txt"
+    if [ "$kind" = application ]; then tables=4; else tables=3; fi
+    check "$(grep -c '^table|' "$directory/$phase.txt")" "$tables" "$kind table evidence"
+    if [ "$phase" != base ]; then
+        check "$(head -n 1 "$directory/$phase.txt")" "$(head -n 1 "$directory/base.txt")" "$kind database identity"
     fi
-    if [ "$kind" = application ]; then
-        if [ "$phase" = base ]; then expected_count=1; else expected_count=2; fi
-        check "$(query 'SELECT count(*) FROM measurements')" "$expected_count" 'Application measurement count'
-    fi
+    for category in memberships grants roles schema; do
+        entry=$(grep "^$category|" "$directory/$phase.txt") || fail "Missing $category evidence"
+        if [ "$phase" = current ]; then
+            prior=$(grep "^$category|" "$directory/target.txt") || fail "Missing target $category"
+            if [ "$category" = roles ] || [ "$category" = schema ]; then
+                check "$entry" "$prior" "$kind $category changed"
+            else
+                [ "$entry" != "$prior" ] || fail "$kind restriction missing from $category"
+            fi
+        fi
+    done
+    digest=$(sha256sum "$directory/$phase.txt")
+    printf 'STATE %s %s %s\n' "$kind" "$phase" "${digest%% *}"
+    printf '%s %s database identity, counts and digests:\n' "$kind" "$phase"
+    cat "$directory/$phase.txt"
 }
 
 wait_archive() {
@@ -148,6 +131,10 @@ CREATE TABLE $grants (identity_id integer REFERENCES $identities(id), entitlemen
 INSERT INTO $identities VALUES (1, '$identity', false);
 INSERT INTO $grants VALUES (1, '$entitlement', false);
 CREATE TABLE restriction_log (identity_id integer PRIMARY KEY REFERENCES $identities(id), reason text NOT NULL);
+CREATE FUNCTION reject_history_change() RETURNS trigger LANGUAGE plpgsql AS
+'BEGIN RAISE EXCEPTION ''immutable restriction history''; END;';
+CREATE TRIGGER immutable_history BEFORE UPDATE OR DELETE ON restriction_log
+FOR EACH ROW EXECUTE FUNCTION reject_history_change();
 SQL
     if [ "$kind" = application ]; then
         sql <<'SQL'
@@ -157,12 +144,11 @@ INSERT INTO measurements VALUES ('2026-01-01T00:00:00Z', 1, 10);
 SQL
     fi
     versions
-    phase=base
-    check_authority f
-    snapshot base
     system_id=$(query 'SELECT system_identifier FROM pg_control_system()')
     printf '%s\n' "$system_id" > "$directory/system-id"
     check "$(query 'SELECT timeline_id FROM pg_control_checkpoint()')" 1 "$kind source timeline"
+
+    snapshot base
 
     # Take an online native backup before the target transaction. The manifest
     # includes checksums and the backup WAL range for native verification.
@@ -187,8 +173,6 @@ SQL
     printf '%s\n' "$target_lsn" > "$directory/target-lsn"
     printf '%s\n' "$target_segment" > "$directory/target-segment"
     [ ! -e "$clone/pg_wal/$target_segment" ] || fail "$kind target WAL already present in base backup"
-    phase=target
-    check_authority t
     snapshot target
     query 'SELECT pg_switch_wal()' >/dev/null
     wait_archive "$target_segment"
@@ -207,13 +191,19 @@ REVOKE fixture_reader FROM fixture_member;
 INSERT INTO restriction_log VALUES (1, 'synthetic-restriction');
 COMMIT;
 SQL
+    # Negative control before the final restore point. Restore the trigger before capturing current authority.
+    query 'ALTER TABLE public.restriction_log DISABLE TRIGGER immutable_history'
+    observe current > "$directory/disabled.txt"
+    query 'ALTER TABLE public.restriction_log ENABLE TRIGGER immutable_history'
     before_current=$(query 'SELECT pg_current_wal_insert_lsn()')
     current_lsn=$(query "SELECT pg_create_restore_point('paired_${kind}_restricted')")
     current_segment=$(query "SELECT pg_walfile_name('$current_lsn')")
     [ "$target_segment" != "$current_segment" ] || fail "$kind restriction shares target WAL segment"
-    phase=current
-    check_authority f
     snapshot current
+    disabled=$(grep '^schema|' "$directory/disabled.txt") || fail 'Missing disabled trigger evidence'
+    [ "$disabled" != "$(grep '^schema|' "$directory/current.txt")" ] || fail 'Disabled trigger went undetected'
+    check "$(grep -v '^schema|' "$directory/disabled.txt")" "$(grep -v '^schema|' "$directory/current.txt")" \
+        "$kind trigger control changed other evidence"
     query 'SELECT pg_switch_wal()' >/dev/null
     wait_archive "$current_segment"
     pg_waldump --path="$archive" --timeline=1 --start="$before_current" --end="$current_lsn" > "$directory/current-wal.txt"
@@ -259,8 +249,6 @@ CONFIG
     grep -F "restored log file \"$target_segment\" from archive" "$directory/clone.log" || fail "$kind target WAL was not restored from archive"
     grep -F "recovery stopping at restore point \"$target\"" "$directory/clone.log" || fail "$kind named target not reached"
     check "$(query 'SELECT system_identifier FROM pg_control_system()')" "$(cat "$directory/system-id")" "$kind restored native system identifier"
-    phase=restored
-    check_authority t
     snapshot restored
     cmp "$directory/target.txt" "$directory/restored.txt" || fail "$kind target state mismatch"
     printf '%s restored systemIdentifier=%s timeline=1 replayLSN=%s state=paused\n' "$kind" "$(cat "$directory/system-id")" "$target_lsn"
