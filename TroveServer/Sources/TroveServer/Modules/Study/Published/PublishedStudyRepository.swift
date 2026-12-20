@@ -19,8 +19,8 @@ final class PublishedStudyRepository: Module, Sendable {
         self.database = database
     }
 
-    func listByStudyId(_ studyId: UUID) async throws -> [PublishedStudy] {
-        try await PublishedStudy.query(on: database)
+    func listByStudyId(_ studyId: UUID, on transaction: (any Database)? = nil) async throws -> [PublishedStudy] {
+        try await PublishedStudy.query(on: transaction ?? database)
             .filter(\.$study.$id == studyId)
             .all()
     }

@@ -49,8 +49,19 @@ extension AuthorizationService {
         guard permission == .approvePolicy else {
             return false
         }
-        return try await TeamAuthority.studyGrants(of: actor, group: groupID, study: nil, on: database).values
-            .contains { !$0.isDisjoint(with: AuthContext.StudyGrant.studyEditing) }
+        let grants = try await TeamAuthority.studyGrants(of: actor, group: groupID, study: nil, on: database)
+        for study in grants.keys.sorted() where grants[study]?.isDisjoint(with: AuthContext.StudyGrant.studyEditing) == false {
+            do {
+                try await RecoveryStudyGrantRestriction.requireAvailable(study, on: database)
+                let current = try await TeamAuthority.studyGrants(of: actor, group: groupID, study: study, on: database)[study] ?? []
+                if !current.isDisjoint(with: AuthContext.StudyGrant.studyEditing) {
+                    return true
+                }
+            } catch RecoveryGateError.pending {
+                continue
+            }
+        }
+        return false
     }
 
     /// Fetch live identity before taking a database lock or contacting the credential store. A caller without an

@@ -80,6 +80,7 @@ final class AuthorizationService: Module, @unchecked Sendable {
         // Authorize the group belonging to this exact study snapshot, not a group
         // from an earlier lookup followed by a second potentially changed study.
         try await checkResearcherHasGroupAccess(study.$group.id, role: role)
+        try await RecoveryStudyGrantRestriction.requireAvailable(studyId, on: studyRepository.database)
         return study
     }
 
@@ -97,6 +98,7 @@ final class AuthorizationService: Module, @unchecked Sendable {
     /// Requires the researcher's administrator role in the study's team, or an audit-reader or principal-investigator grant
     /// on the study, read on `database`.
     func requireStudyAuditAccess(_ study: Study, of actor: AuditActor, on database: any Database) async throws {
+        try await RecoveryStudyGrantRestriction.requireAvailable(study.requireID(), on: database)
         if try await TeamAuthority.role(of: actor, in: study.$group.id, on: database) == .admin {
             return
         }
@@ -157,6 +159,7 @@ extension AuthorizationService {
     /// Requires the researcher's administrator role in the study's team, or a study-editor or principal-investigator
     /// grant on the study, read on `database`. An effect passes its own transaction.
     static func requireStudyEditAccess(_ study: Study, of actor: AuditActor, on database: any Database) async throws {
+        try await RecoveryStudyGrantRestriction.requireAvailable(study.requireID(), on: database)
         if try await TeamAuthority.role(of: actor, in: study.$group.id, on: database) == .admin {
             return
         }

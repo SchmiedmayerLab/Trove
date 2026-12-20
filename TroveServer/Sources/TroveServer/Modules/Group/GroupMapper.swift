@@ -25,6 +25,34 @@ enum MembershipTag {
 }
 
 
+/// A strong, study-bound tag for the complete PI incarnation history and its active holder.
+struct PrincipalInvestigatorTag: Equatable, Sendable {
+    let studyID: UUID
+    let grantID: UUID?
+    let digest: String
+
+    var value: String {
+        let holder = grantID?.uuidString.lowercased() ?? "vacant"
+        return "\"pi:\(studyID.uuidString.lowercased()):\(holder):\(digest)\""
+    }
+
+    static func validDigest(_ digest: String) -> Bool {
+        digest.utf8.count == 64 && digest.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    static func parse(_ value: String, studyID: UUID) throws -> Self {
+        let fields = value.dropFirst().dropLast().split(separator: ":", omittingEmptySubsequences: false)
+        guard fields.count == 4, fields[0] == "pi", UUID(uuidString: String(fields[1])) == studyID,
+              validDigest(String(fields[3])) else { throw ServerError.badRequest("If-Match must contain the PI state tag of this study") }
+        let grant = UUID(uuidString: String(fields[2]))
+        guard fields[2] == "vacant" || grant != nil else { throw ServerError.badRequest("Invalid PI state tag") }
+        let tag = Self(studyID: studyID, grantID: grant, digest: String(fields[3]))
+        guard tag.value == value else { throw ServerError.badRequest("If-Match must contain one canonical PI state tag") }
+        return tag
+    }
+}
+
+
 extension Components.Schemas.GroupResponse {
     init(_ model: Group, role: AuthContext.GroupRole) throws {
         self.init(

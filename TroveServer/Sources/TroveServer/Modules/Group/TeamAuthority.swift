@@ -115,6 +115,7 @@ enum TeamAuthority {
     static func holdsStudyGrant(
         of member: AuditActor, among kinds: Set<AuthContext.StudyGrant>, study: Study, on database: any Database
     ) async throws -> Bool {
+        try await RecoveryStudyGrantRestriction.requireAvailable(study.requireID(), on: database)
         let grants = try await studyGrants(of: member, study: study, on: database)
         return !grants.isDisjoint(with: kinds)
     }

@@ -134,8 +134,13 @@ final class PublishedStudyService: Module, @unchecked Sendable {
     }
 
     func listPublished(studyId: UUID) async throws -> [PublishedStudy] {
-        try await authorizationService.checkResearcherHasStudyAccess(studyId, role: .researcher)
-        return try await repository.listByStudyId(studyId)
+        let actor = try AuthContext.checkIsResearcher().auditContext.actor
+        return try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
+            let study = try await self.studyRepository.studyForDisclosure(id: studyId, on: transaction)
+            try await self.authorizationService.requireTeamRole(.researcher, in: study.$group.id, of: actor, on: transaction)
+            return try await self.repository.listByStudyId(studyId, on: transaction)
+        }
     }
 
     func browseStudies(studyId: UUID?) async throws -> [PublishedStudy] {

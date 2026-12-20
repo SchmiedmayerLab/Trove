@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: MIT
 //
 
+import Crypto
 import Fluent
 import Foundation
 import SQLKit
@@ -37,6 +38,51 @@ enum StudyAccessRepository {
             """)
             .all()
             .map(record)
+    }
+
+    /// The caller holds the team writer lock and, in recovery mode, the gate for its independently established writer.
+    /// Hash that incarnation together with the grant history so even an identical restored vacancy has a new tag.
+    static func principalInvestigatorTag(
+        study: UUID, writer: RecoveryJournalBinding?, on transaction: any Database
+    ) async throws -> PrincipalInvestigatorTag {
+        let sql = try lockingDatabase(transaction)
+        var digest = SHA256()
+        if let writer {
+            guard let epoch = Int64(exactly: writer.writerEpoch), epoch > 0,
+                  sql.dialect.name == "postgresql",
+                  try await sql.raw("""
+                      SELECT singleton FROM public.recovery_environment WHERE active
+                          AND environment_id = \(bind: writer.environmentID) AND generation = \(bind: writer.datasetGeneration)
+                          AND epoch = \(bind: epoch) FOR SHARE NOWAIT
+                      """)
+                      .all().count == 1 else { throw RecoveryGateError.inactive }
+            digest.update(data: Data("\(writer.prefix)\(epoch)\n".utf8))
+        } else {
+            guard try await RecoveryWithdrawal.inactive(on: sql) else { throw RecoveryGateError.inactive }
+            digest.update(data: Data("inactive\n".utf8))
+        }
+        var current: UUID?
+        var after: UUID?
+        while true {
+            let boundary: SQLQueryString = after.map { "AND id > \(bind: $0)" } ?? ""
+            let rows = try await sql.raw("""
+                SELECT id, revoked_at IS NULL AS active FROM study_grants
+                WHERE study_id = \(bind: study) AND kind = 'principal-investigator' \(boundary) ORDER BY id LIMIT 128
+                """)
+                .all()
+            guard !rows.isEmpty else { break }
+            for row in rows {
+                let id = try row.decode(column: "id", as: UUID.self)
+                let active = try row.decode(column: "active", as: Bool.self)
+                if active {
+                    guard current == nil else { throw ServerError.unexpectedError }
+                    current = id
+                }
+                digest.update(data: Data("\(id.uuidString.lowercased()):\(active ? "active" : "revoked")\n".utf8))
+                after = id
+            }
+        }
+        return .init(studyID: study, grantID: current, digest: digest.finalize().map { String(format: "%02x", $0) }.joined())
     }
 
     /// A grant of the study, active or revoked, without a lock.

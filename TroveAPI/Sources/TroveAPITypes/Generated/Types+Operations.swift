@@ -4147,7 +4147,7 @@ public enum Operations {
     }
     /// Grant study access to a member of the study's team
     ///
-    /// An administrator of the study's team grants `data-reader`, `data-exporter`, `audit-reader`, `study-editor` and `principal-investigator`. The study's principal investigator grants `data-reader`, `data-exporter`, `audit-reader` and `study-editor`. Both may grant to themselves. The membership must be an active membership of the study's team; a removed membership returns 409. A study has one principal investigator: naming another revokes the current grant in the same transaction. Writes `study.access.granted`, and `study.access.revoked` for a replaced principal investigator, in the study's scope. Returns 200 with the existing grant when the member already holds it.
+    /// An administrator of the study's team grants `data-reader`, `data-exporter`, `audit-reader`, `study-editor` and `principal-investigator`. The study's principal investigator grants `data-reader`, `data-exporter`, `audit-reader` and `study-editor`. Both may grant to themselves. The membership must be an active membership of the study's team; a removed membership returns 409. A study has one principal investigator: naming another revokes the current grant in the same transaction. Principal investigator assignments require the exact principalInvestigatorStateTag from the access-grants list in If-Match, including a vacant study. A stale or missing tag returns 412. Other grant kinds do not use this precondition. Writes `study.access.granted`, and `study.access.revoked` for a replaced principal investigator, in the study's scope. Returns 200 with the existing grant when the member already holds it.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/access-grants`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/post(grantStudyAccess)`.
@@ -4169,12 +4169,21 @@ public enum Operations {
             public var path: Operations.GrantStudyAccess.Input.Path
             /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/POST/header`.
             public struct Headers: Sendable, Hashable {
+                /// The strong PI state tag for a principal investigator assignment. Required for that grant kind.
+                ///
+                /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/POST/header/If-Match`.
+                public var ifMatch: Swift.String?
                 public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.GrantStudyAccess.AcceptableContentType>]
                 /// Creates a new `Headers`.
                 ///
                 /// - Parameters:
+                ///   - ifMatch: The strong PI state tag for a principal investigator assignment. Required for that grant kind.
                 ///   - accept:
-                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.GrantStudyAccess.AcceptableContentType>] = .defaultValues()) {
+                public init(
+                    ifMatch: Swift.String? = nil,
+                    accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.GrantStudyAccess.AcceptableContentType>] = .defaultValues()
+                ) {
+                    self.ifMatch = ifMatch
                     self.accept = accept
                 }
             }

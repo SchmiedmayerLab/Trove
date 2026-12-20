@@ -121,6 +121,7 @@ extension StudyDataQuery {
     ) async throws -> StudyDataFence {
         guard database.inTransaction else { throw AuditError.transactionRequired }
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        try await RecoveryStudyGrantRestriction.requireAvailable(studyID, on: database)
         let ids = page.outputs.map(\.nodeID)
         guard ids.count <= Self.maximumPageOutputs, Set(ids).count == ids.count,
               page.nextBefore == nil || page.nextBefore == ids.last else { throw ServerError.unexpectedError }
@@ -146,6 +147,7 @@ extension StudyDataQuery {
     /// walks one candidate snapshot in participant order first, then in enrollment order.
     func lockCaptureOwners(studyID: UUID, scope: ExportScope) async throws -> CaptureOwners {
         guard database.inTransaction, let sql = database as? any SQLDatabase else { throw AuditError.transactionRequired }
+        try await RecoveryStudyGrantRestriction.requireAvailable(studyID, on: database)
         if sql.dialect.name == "sqlite" {
             // SQLite's writer lock protects the entire selection, including enrollments inserted later.
             try await sql.raw("UPDATE participants SET id = id WHERE FALSE").run()

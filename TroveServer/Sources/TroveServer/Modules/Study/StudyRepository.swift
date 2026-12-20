@@ -66,8 +66,8 @@ final class StudyRepository: Module, Sendable {
         try await Study.query(on: database).all(\.$id)
     }
 
-    func listAll(groupId: UUID) async throws -> [Study] {
-        try await Study.query(on: database)
+    func listAll(groupId: UUID, on transaction: (any Database)? = nil) async throws -> [Study] {
+        try await Study.query(on: transaction ?? database)
             .filter(\.$group.$id == groupId)
             .all()
     }
@@ -106,6 +106,7 @@ final class StudyRepository: Module, Sendable {
         guard let study = try await Study.find(id, on: transaction) else {
             throw ServerError.notFound(resource: "Study", identifier: id.uuidString)
         }
+        try await RecoveryStudyGrantRestriction.requireAvailable(id, on: transaction)
         return study
     }
 
@@ -121,6 +122,7 @@ final class StudyRepository: Module, Sendable {
         guard let study = try await Study.find(id, on: transaction) else {
             throw ServerError.notFound(resource: "Study", identifier: id.uuidString)
         }
+        try await RecoveryStudyGrantRestriction.requireAvailable(id, on: transaction)
         return study
     }
 

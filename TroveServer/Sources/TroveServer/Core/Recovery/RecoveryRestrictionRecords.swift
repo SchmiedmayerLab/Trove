@@ -61,10 +61,68 @@ struct RecoveryWithdrawalEffect: Codable, Equatable, Sendable {
 }
 
 
+/// A grant has one immutable incarnation and a one-way active-to-revoked transition.
+struct RecoveryStudyGrantRestriction: Codable, Equatable, Sendable {
+    let teamID: UUID
+    let studyID: UUID
+    let grantID: UUID
+    let membershipID: UUID
+    let principalID: UUID
+    let kind: RecoveryMembershipEffect.GrantRevocation.Kind
+    let grantedAtMicroseconds: Int64
+    let replacementMembershipID: UUID?
+    let predecessorStateDigest: String?
+
+    var scopes: RecoveryJournalScopes {
+        .init(read: [.team(teamID)], write: [.study(team: teamID, study: studyID)])
+    }
+
+    func validate() throws {
+        guard grantedAtMicroseconds > 0, grantedAtMicroseconds < 253_402_300_800_000_000,
+              (replacementMembershipID == nil) == (predecessorStateDigest == nil),
+              predecessorStateDigest.map(PrincipalInvestigatorTag.validDigest) ?? true,
+              replacementMembershipID == nil || (kind == .principalInvestigator && replacementMembershipID != membershipID) else {
+            throw RecoveryJournalError.invalidRecord
+        }
+    }
+}
+
+
+struct RecoveryStudyGrantEffect: Codable, Equatable, Sendable {
+    struct Replacement: Codable, Equatable, Sendable {
+        let grantID: UUID
+        let principalID: UUID
+        let grantedAtMicroseconds: Int64
+        let auditID: UUID
+    }
+
+    let effectiveAtMicroseconds: Int64
+    let auditID: UUID
+    // A receipt for the live API retry. Replay never creates the replacement.
+    let replacement: Replacement?
+
+    func validate() throws {
+        guard effectiveAtMicroseconds > 0, effectiveAtMicroseconds < 253_402_300_800_000_000,
+              replacement.map({
+                  $0.grantedAtMicroseconds >= effectiveAtMicroseconds && $0.grantedAtMicroseconds < 253_402_300_800_000_000
+                      && $0.auditID != auditID
+              }) ?? true else { throw RecoveryJournalError.invalidRecord }
+    }
+
+    func validate(_ request: RecoveryStudyGrantRestriction) throws {
+        try validate()
+        guard effectiveAtMicroseconds >= request.grantedAtMicroseconds,
+              (replacement != nil) == (request.replacementMembershipID != nil),
+              replacement.map({ $0.grantID != request.grantID }) ?? true else { throw RecoveryJournalError.invalidRecord }
+    }
+}
+
+
 /// Preserve the exact version-one membership encoding, including historical reservation digests.
 enum RecoveryRestriction: Codable, Equatable, Sendable {
     case membership(RecoveryMembershipOperation)
     case withdrawal(RecoveryWithdrawal)
+    case studyGrant(RecoveryStudyGrantRestriction)
 
     var membership: RecoveryMembershipOperation {
         get throws {
@@ -77,8 +135,10 @@ enum RecoveryRestriction: Codable, Equatable, Sendable {
         let container = try decoder.singleValueContainer()
         if let request = try? container.decode(RecoveryMembershipOperation.self) {
             self = .membership(request)
+        } else if let request = try? container.decode(RecoveryWithdrawal.self) {
+            self = .withdrawal(request)
         } else {
-            self = .withdrawal(try container.decode(RecoveryWithdrawal.self))
+            self = .studyGrant(try container.decode(RecoveryStudyGrantRestriction.self))
         }
     }
 
@@ -86,6 +146,7 @@ enum RecoveryRestriction: Codable, Equatable, Sendable {
         switch self {
         case .membership(let request): try request.encode(to: encoder)
         case .withdrawal(let request): try request.encode(to: encoder)
+        case .studyGrant(let request): try request.encode(to: encoder)
         }
     }
 
@@ -98,6 +159,9 @@ enum RecoveryRestriction: Codable, Equatable, Sendable {
         case .membership(let request):
             try request.validate()
             try scopes.validate(team: request.teamID)
+        case .studyGrant(let request):
+            try request.validate()
+            guard scopes == request.scopes else { throw RecoveryJournalError.invalidRecord }
         case .withdrawal(let request):
             guard request.predecessorVersion > 0, request.predecessorVersion < Int64.max,
                   request.validHistory,

@@ -10,6 +10,7 @@ import Fluent
 import Foundation
 import Grove
 import Logging
+import SQLKit
 
 
 final class StudyService: Module, @unchecked Sendable {
@@ -67,8 +68,28 @@ final class StudyService: Module, @unchecked Sendable {
     func listStudies(groupId: UUID) async throws -> [(study: Study, grants: Set<AuthContext.StudyGrant>)] {
         try await authorizationService.checkResearcherHasGroupAccess(groupId, role: .researcher)
         let actor = try AuthContext.requireCurrent().auditContext.actor
-        let grants = try await TeamAuthority.studyGrants(of: actor, group: groupId, study: nil, on: repository.database)
-        return try await repository.listAll(groupId: groupId).map { study in try (study, grants[study.requireId()] ?? []) }
+        guard let sql = repository.database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        if try await RecoveryWithdrawal.inactive(on: sql) {
+            let grants = try await TeamAuthority.studyGrants(of: actor, group: groupId, study: nil, on: repository.database)
+            return try await repository.listAll(groupId: groupId).map { study in try (study, grants[study.requireId()] ?? []) }
+        }
+        return try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
+            try await self.authorizationService.requireTeamRole(.researcher, in: groupId, of: actor, on: transaction)
+            let studies = try await self.repository.listAll(groupId: groupId, on: transaction)
+            var available: [(Study, Set<AuthContext.StudyGrant>)] = []
+            for id in try studies.map({ try $0.requireID() }).sorted() {
+                do {
+                    let study = try await self.repository.studyForDisclosure(id: id, on: transaction)
+                    guard study.$group.id == groupId else { throw RecoveryGateError.mismatch }
+                    let grants = try await TeamAuthority.studyGrants(of: actor, study: study, on: transaction)
+                    available.append((study, grants))
+                } catch RecoveryGateError.pending {
+                    continue
+                }
+            }
+            return available
+        }
     }
 
     func patchStudy(id: UUID, expectedRevision: UUID, patch: StudyPatch) async throws -> Study {

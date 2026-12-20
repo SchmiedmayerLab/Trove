@@ -13,9 +13,10 @@ import Foundation
 /// Study grants, managed by administrators of the study's team and, for `data-reader`, `data-exporter`, `audit-reader`
 /// and `study-editor`, by the study's principal investigator. Each grant and revocation is audited in the study's scope.
 extension GroupService {
-    private static func record(
+    @discardableResult
+    static func recordStudyAccess(
         _ action: AuditEvent.Action, _ grant: StudyAccessGrantRecord, actor: AuditEvent.Context, on transaction: any Database
-    ) async throws {
+    ) async throws -> AuditReceipt {
         try await AuditRepository.recordMutation(
             .init(
                 context: actor,
@@ -27,21 +28,38 @@ extension GroupService {
         )
     }
 
+    static func requirePIExpectation(
+        _ expected: PrincipalInvestigatorTag?, study: UUID, writer: RecoveryJournalBinding?, on transaction: any Database
+    ) async throws {
+        guard let expected, try await StudyAccessRepository.principalInvestigatorTag(study: study, writer: writer, on: transaction) == expected else {
+            throw ServerError.preconditionFailed("The principal investigator changed. Reload study access and try again.")
+        }
+    }
+
     /// The study's active grants.
-    func listStudyAccess(studyID: UUID) async throws -> [StudyAccessGrantRecord] {
+    func listStudyAccess(studyID: UUID) async throws -> (grants: [StudyAccessGrantRecord], tag: PrincipalInvestigatorTag) {
         let access = try await authorizationService.prepareStudyAccess(studyID: studyID)
+        let writer: RecoveryJournalBinding? = if case .active(let runtime) = recovery { runtime.gates.writer } else { nil }
         return try await groupEffect(access.groupID, study: studyID) { transaction in
-            _ = try await self.authorizationService.authorizeStudyAccess(access, kind: nil, on: transaction, lock: false, isolationEstablished: true)
-            return try await StudyAccessRepository.active(study: studyID, on: transaction)
+            _ = try await self.authorizationService.authorizeStudyAccess(access, kind: nil, on: transaction, isolationEstablished: true)
+            let grants = try await StudyAccessRepository.active(study: studyID, on: transaction)
+            let tag = try await StudyAccessRepository.principalInvestigatorTag(study: studyID, writer: writer, on: transaction)
+            return (grants, tag)
         }
     }
 
     /// Grants study access to an active member of the study's team; `created` is false when the member already holds
     /// it. Naming a principal investigator revokes the grant of the current one in the same transaction.
     func grantStudyAccess(
-        studyID: UUID, membershipID: UUID, kind: AuthContext.StudyGrant
+        studyID: UUID, membershipID: UUID, kind: AuthContext.StudyGrant, expectedPI: PrincipalInvestigatorTag? = nil
     ) async throws -> (grant: StudyAccessGrantRecord, created: Bool) {
         let access = try await authorizationService.prepareStudyAccess(studyID: studyID)
+        if case .active(let runtime) = recovery, kind == .principalInvestigator {
+            let response = try await restrictStudyGrant(
+                .replacePI(membershipID, expectedPI: expectedPI), access: access, runtime: runtime
+            )
+            return (response.grant, response.created)
+        }
         return try await groupEffect(access.groupID, study: studyID, writingStudy: true) { transaction in
             let actor = try await self.authorizationService.authorizeStudyAccess(access, kind: kind, on: transaction, isolationEstablished: true)
             let group = access.groupID
@@ -53,17 +71,22 @@ extension GroupService {
             let holders = try await StudyAccessRepository.lockActive(
                 study: studyID, kind: kind, membership: kind == .principalInvestigator ? nil : membershipID, on: transaction
             )
+            if kind == .principalInvestigator {
+                try await Self.requirePIExpectation(expectedPI, study: studyID, writer: nil, on: transaction)
+            } else if expectedPI != nil {
+                throw ServerError.badRequest("If-Match applies only to principal investigator grants")
+            }
             if let existing = holders.first(where: { $0.membershipID == membershipID }) {
                 return (existing, false)
             }
             if kind == .principalInvestigator {
                 for previous in holders {
                     _ = try await StudyAccessRepository.revoke(previous, by: actor.actor, on: transaction)
-                    try await Self.record(.studyAccessRevoked, previous, actor: actor, on: transaction)
+                    try await Self.recordStudyAccess(.studyAccessRevoked, previous, actor: actor, on: transaction)
                 }
             }
             let grant = try await StudyAccessRepository.insert(kind, study: studyID, for: member, by: actor.actor, on: transaction)
-            try await Self.record(.studyAccessGranted, grant, actor: actor, on: transaction)
+            try await Self.recordStudyAccess(.studyAccessGranted, grant, actor: actor, on: transaction)
             return (grant, true)
         }
     }
@@ -74,6 +97,9 @@ extension GroupService {
         // The kind of a grant never changes, so it is read before the transaction to choose the rule.
         guard let found = try await StudyAccessRepository.find(grantID, study: studyID, on: repository.database) else {
             throw ServerError.notFound(resource: "Study grant", identifier: grantID.uuidString)
+        }
+        if case .active(let runtime) = recovery {
+            return try await restrictStudyGrant(.revoke(grantID, found.kind), access: access, runtime: runtime).grant
         }
         return try await groupEffect(access.groupID, study: studyID, writingStudy: true) { transaction in
             let actor = try await self.authorizationService.authorizeStudyAccess(
@@ -86,7 +112,7 @@ extension GroupService {
                 return grant
             }
             let revoked = try await StudyAccessRepository.revoke(grant, by: actor.actor, on: transaction)
-            try await Self.record(.studyAccessRevoked, grant, actor: actor, on: transaction)
+            try await Self.recordStudyAccess(.studyAccessRevoked, grant, actor: actor, on: transaction)
             return revoked
         }
     }
