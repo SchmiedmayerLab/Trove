@@ -127,6 +127,7 @@ enum RecoveryRestriction: Codable, Equatable, Sendable {
     case delegation(RecoveryDelegationRevocation)
     case artifactDiscard(RecoveryArtifactDiscard)
     case sourceRetirement(RecoverySourceRetirement)
+    case providerDisconnect(RecoveryProviderLink)
 
     var membership: RecoveryMembershipOperation {
         get throws {
@@ -149,6 +150,8 @@ enum RecoveryRestriction: Codable, Equatable, Sendable {
             self = .delegation(request)
         } else if let request = try? container.decode(RecoveryArtifactDiscard.self) {
             self = .artifactDiscard(request)
+        } else if let request = try? container.decode(RecoveryProviderLink.self) {
+            self = .providerDisconnect(request)
         } else {
             self = .sourceRetirement(try container.decode(RecoverySourceRetirement.self))
         }
@@ -163,6 +166,7 @@ enum RecoveryRestriction: Codable, Equatable, Sendable {
         case .delegation(let request): try request.encode(to: encoder)
         case .artifactDiscard(let request): try request.encode(to: encoder)
         case .sourceRetirement(let request): try request.encode(to: encoder)
+        case .providerDisconnect(let request): try request.encode(to: encoder)
         }
     }
 
@@ -190,6 +194,9 @@ enum RecoveryRestriction: Codable, Equatable, Sendable {
             try request.validate()
             expected = request.scopes
         case .sourceRetirement(let request):
+            try request.validate()
+            expected = request.scopes
+        case .providerDisconnect(let request):
             try request.validate()
             expected = request.scopes
         case .withdrawal(let request):

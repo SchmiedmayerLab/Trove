@@ -51,6 +51,7 @@ extension ProviderConnectionService {
 
     private func prepare(id: UUID, state: String, actor: AuthContext, now: Date) async throws -> Completion {
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let participantID = try await SourceBindingService.lockParticipant(actor, on: transaction)
             let sql = try ProviderSQL.sql(transaction)
             guard let row = try await sql.raw("""
@@ -58,13 +59,14 @@ extension ProviderConnectionService {
                 WHERE id = \(bind: id) AND participant_id = \(bind: participantID) AND state_digest = \(bind: Self.digest(state))
                 """)
                 .first() else { throw ProviderFailure.invalidLink }
+            let registrationID = try row.decode(column: "registration_id", as: UUID.self)
+            try await self.requireLinkAvailable(participant: participantID, registration: registrationID, on: transaction)
             let status = try row.decode(column: "status", as: String.self)
             if status == "complete", let connectionID = try row.decode(column: "connection_id", as: UUID?.self) {
                 return try await .replay(Self.status(ProviderSQL.connection(connectionID, on: transaction), on: transaction))
             }
             guard status == "pending" else { throw ProviderFailure.reauthorizationRequired }
             guard try row.decode(column: "expires_at", as: Date.self) > now else { throw ProviderFailure.invalidLink }
-            let registrationID = try row.decode(column: "registration_id", as: UUID.self)
             let approved = try await ProviderRegistrationStore.requireApproved(registrationID, on: transaction, lock: true)
             guard approved.generation == (try row.decode(column: "registration_generation", as: Int64.self)) else {
                 throw ProviderFailure.fenced
@@ -100,12 +102,18 @@ extension ProviderConnectionService {
 
     private func commit(_ credentials: ProviderCredentials, prepared: Prepared, actor: AuthContext) async throws -> Status {
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             try await ProviderSQL.lockParticipant(prepared.participantID, on: transaction)
+            try await self.requireLinkAvailable(
+                participant: prepared.participantID, registration: prepared.approved.configuration.id, on: transaction
+            )
             let approved = try await ProviderRegistrationStore.requireApproved(prepared.approved.configuration.id, on: transaction, lock: true)
             guard approved.generation == prepared.approved.generation else { throw ProviderFailure.fenced }
             let sql = try ProviderSQL.sql(transaction)
             guard let row = try await sql.raw("""
                 SELECT id FROM provider_link_intents WHERE id = \(bind: prepared.id) AND status = 'dispatched'
+                    AND participant_id = \(bind: prepared.participantID) AND registration_id = \(bind: approved.configuration.id)
+                    AND registration_generation = \(bind: approved.generation) AND connection_id IS NULL
                 """)
                 .first(), try row.decode(column: "id", as: UUID.self) == prepared.id else { throw ProviderFailure.fenced }
             let connection = try await self.connect(
@@ -131,7 +139,7 @@ extension ProviderConnectionService {
             try await ProviderSQL.lockParticipant(prepared.participantID, on: transaction)
             let row = try await ProviderSQL.sql(transaction)
                 .raw("""
-                    UPDATE provider_link_intents SET status = 'uncertain'
+                    UPDATE provider_link_intents SET status = 'uncertain', verifier_envelope = ''
                     WHERE id = \(bind: prepared.id) AND status = 'dispatched' RETURNING id
                     """)
                 .first()

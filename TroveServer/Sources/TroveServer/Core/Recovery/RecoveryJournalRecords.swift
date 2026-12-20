@@ -175,6 +175,7 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
         case delegationRevoked(RecoveryDelegationEffect)
         case artifactDiscarded(RecoveryArtifactDiscardEffect)
         case sourceRetired(RecoverySourceRetirementEffect)
+        case providerDisconnected(RecoveryProviderDisconnectEffect)
     }
 
     let schemaVersion: UInt64
@@ -210,6 +211,12 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
             }) else { throw RecoveryJournalError.invalidRecord }
         }
         try validateStudyRestriction(reservation.operation)
+        if case .providerDisconnected(let effect) = outcome {
+            guard case .providerDisconnect(let link) = reservation.operation,
+                  effect.resultingGeneration == link.generation + 1, effect.auditID != link.linkAuditID else {
+                throw RecoveryJournalError.invalidRecord
+            }
+        }
         if case .artifactDiscarded = outcome {
             guard case .artifactDiscard = reservation.operation else { throw RecoveryJournalError.invalidRecord }
         }
@@ -255,6 +262,7 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
         if case .withdrawn(let effect) = outcome { try effect.validate() }
         if case .artifactDiscarded(let effect) = outcome { try effect.validate() }
         if case .sourceRetired(let effect) = outcome { try effect.validate() }
+        if case .providerDisconnected(let effect) = outcome { try effect.validate() }
         if case .studyGrantRevoked(let effect) = outcome { try effect.validate() }
         if case .invitationCodeRetired(let effect) = outcome { try effect.validate() }
         if case .delegationRevoked(let effect) = outcome { try effect.validate() }

@@ -34,18 +34,22 @@ final class ProviderConnectionService: Module, Sendable {
         var collectionAttempt: CollectionAttempt?
     }
 
+    static let linkIntentLifetime: TimeInterval = 600
+
     let database: any Database
     let vault: ProviderCredentialVault
     let sourceKeyring: SourceIdentityKeyring
     let authorization: any ProviderAuthorizationClient
     let dormantRetention: TimeInterval
+    let recovery: RecoveryMembershipMode
 
     init(
         database: any Database,
         vault: ProviderCredentialVault,
         sourceKeyring: SourceIdentityKeyring,
         authorization: any ProviderAuthorizationClient,
-        dormantRetention: TimeInterval = 86_400
+        dormantRetention: TimeInterval = 86_400,
+        recovery: RecoveryMembershipMode = .inactive
     ) throws {
         guard dormantRetention.isFinite, (0...2_592_000).contains(dormantRetention) else { throw ProviderFailure.invalidConfiguration }
         self.database = database
@@ -53,19 +57,22 @@ final class ProviderConnectionService: Module, Sendable {
         self.sourceKeyring = sourceKeyring
         self.authorization = authorization
         self.dormantRetention = dormantRetention
+        self.recovery = recovery
     }
 
     func start(registrationID: UUID, redirectID: String, now: Date = Date()) async throws -> LinkIntent {
         let actor = try AuthContext.checkIsParticipant()
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let participantID = try await SourceBindingService.lockParticipant(actor, on: transaction)
+            try await self.requireLinkAvailable(participant: participantID, registration: registrationID, on: transaction)
             let approved = try await ProviderRegistrationStore.requireApproved(registrationID, on: transaction, lock: true)
             let registration = approved.configuration
             let redirect = try registration.redirect(id: redirectID)
             let id = UUID()
             let state = Self.randomSecret()
             let verifier = Self.randomSecret()
-            let expiresAt = now.addingTimeInterval(600)
+            let expiresAt = now.addingTimeInterval(Self.linkIntentLifetime)
             let url = try Self.authorizationURL(registration, redirect: redirect, state: state, verifier: verifier)
             let envelope = try self.vault.seal(Data(verifier.utf8), context: .init(
                 participantID: participantID, registrationID: registrationID, recordID: id, version: 1, purpose: .authorizationVerifier
@@ -86,37 +93,34 @@ final class ProviderConnectionService: Module, Sendable {
                 context: actor.auditContext,
                 action: .providerLinkStarted,
                 scope: .participantProvider(participantID: participantID, registrationID: registrationID),
-                target: .init(id: id)
+                target: .init(id: id, version: try await self.intentVersion(participantID, approved: approved, on: sql))
             ), on: transaction)
             return LinkIntent(id: id, authorizationURL: url, redirectURI: redirect, expiresAt: expiresAt)
         }
     }
 
+    private func intentVersion(_ participant: UUID, approved: ProviderRegistrationStore.Approved, on sql: any SQLDatabase) async throws -> String? {
+        guard case .active = recovery else {
+            return nil
+        }
+        return try await RecoveryProviderLink.intentVersion(
+            participant: participant, registration: approved.configuration.id, generation: approved.generation, on: sql
+        )
+    }
+
     func disconnect(id: UUID) async throws -> Status {
         let actor = try AuthContext.checkIsParticipant()
+        if case .active(let runtime) = recovery {
+            return try await Self.journalDisconnect(id: id, actor: actor, runtime: runtime)
+        }
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
+            guard try await RecoveryWithdrawal.inactive(on: ProviderSQL.sql(transaction)) else { throw RecoveryGateError.inactive }
             let participantID = try await SourceBindingService.lockParticipant(actor, on: transaction)
             let connection = try await ProviderSQL.connection(id, on: transaction)
             guard connection.participantID == participantID else { throw ProviderFailure.fenced }
             if connection.status != .disconnected {
-                guard connection.generation < Int64.max else { throw ProviderFailure.unavailable }
-                let sql = try ProviderSQL.sql(transaction)
-                try await sql.raw("""
-                    UPDATE provider_connections SET status = 'disconnected', generation = generation + 1,
-                        credential_envelope = NULL, refresh_state = 'ready', refresh_id = NULL WHERE id = \(bind: id)
-                    """)
-                    .run()
-                try await sql.raw("""
-                    UPDATE provider_checkpoints SET status = 'blocked', lease_id = NULL, lease_until = NULL
-                    WHERE connection_id = \(bind: id) AND status <> 'complete'
-                    """)
-                    .run()
-                try await AuditRepository.recordMutation(.init(
-                    context: actor.auditContext,
-                    action: .providerConnectionDisconnected,
-                    scope: .participantProvider(participantID: participantID, registrationID: connection.registrationID),
-                    target: .init(id: id, version: String(connection.generation + 1))
-                ), on: transaction)
+                _ = try await Self.applyDisconnect(connection, context: actor.auditContext, on: transaction)
             }
             return try await Self.status(ProviderSQL.connection(id, on: transaction), on: transaction)
         }
@@ -125,6 +129,40 @@ final class ProviderConnectionService: Module, Sendable {
 
 
 extension ProviderConnectionService {
+    static func applyDisconnect(
+        _ connection: ProviderConnection, context: AuditEvent.Context, on transaction: any Database
+    ) async throws -> AuditReceipt {
+        guard transaction.inTransaction, connection.generation < Int64.max else { throw ProviderFailure.unavailable }
+        let sql = try ProviderSQL.sql(transaction)
+        guard try await sql.raw("""
+            UPDATE provider_connections SET status = 'disconnected', generation = generation + 1,
+                credential_envelope = NULL, refresh_state = 'ready', refresh_id = NULL
+            WHERE id = \(bind: connection.id) AND participant_id = \(bind: connection.participantID)
+                AND registration_id = \(bind: connection.registrationID) AND source_id = \(bind: connection.sourceID)
+                AND generation = \(bind: connection.generation) AND status <> 'disconnected' RETURNING id
+            """)
+            .all().count == 1 else { throw ProviderFailure.fenced }
+        try await sql.raw("""
+            UPDATE provider_checkpoints SET status = CASE WHEN status = 'complete' THEN status ELSE 'blocked' END,
+                lease_id = NULL, lease_until = NULL
+            WHERE connection_id = \(bind: connection.id) AND (status <> 'complete' OR lease_id IS NOT NULL OR lease_until IS NOT NULL)
+            """)
+            .run()
+        // An unfinished exchange has no verified account yet. It could reactivate this participant's registration.
+        try await sql.raw("""
+            UPDATE provider_link_intents SET status = 'uncertain', verifier_envelope = ''
+            WHERE participant_id = \(bind: connection.participantID) AND registration_id = \(bind: connection.registrationID)
+                AND status IN ('pending', 'dispatched')
+            """)
+            .run()
+        return try await AuditRepository.recordMutation(.init(
+            context: context,
+            action: .providerConnectionDisconnected,
+            scope: .participantProvider(participantID: connection.participantID, registrationID: connection.registrationID),
+            target: .init(id: connection.id, version: String(connection.generation + 1))
+        ), on: transaction)
+    }
+
     static func randomSecret() -> String {
         base64URL(SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) })
     }

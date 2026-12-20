@@ -35,6 +35,8 @@ struct RecoveryMembershipReplay: Sendable {
     let store: any RecoveryJournalStore
     let epochStarts: [RecoveryJournal.EpochStart]
     let principal: RecoveryMembershipRuntime.PrincipalResolver
+    /// Independently verified current authorizations by connection. Never derive these from the restored rows.
+    var verifiedProviderLinks: [UUID: RecoveryProviderLink.VerifiedAuthorization] = [:]
 
     private static func verifySuccessor(
         _ replacement: RecoveryStudyGrantEffect.Replacement?, revoked: Set<UUID>, audits: inout Set<UUID>, successors: inout Set<UUID>
@@ -113,6 +115,7 @@ struct RecoveryMembershipReplay: Sendable {
                     try await receipt(entry.reservation, result, insert: true, on: sql)
                 }
             }
+            try await verifyProviderDisconnects(history, sealedCut: sealedCut, on: transaction)
         }
     }
 
@@ -154,6 +157,8 @@ struct RecoveryMembershipReplay: Sendable {
             try await request.replay(effect, apply: state.apply, on: transaction)
         case let (.sourceRetirement(request), .sourceRetired(effect)):
             try await request.replay(effect, apply: state.apply, principal: principal, on: transaction)
+        case let (.providerDisconnect(link), .providerDisconnected(effect)):
+            try await replayDisconnect(link, effect, apply: state.apply, on: transaction)
         case (_, .rejected), (_, .unchanged):
             break
         default:
@@ -175,6 +180,7 @@ struct RecoveryMembershipReplay: Sendable {
         var revokedDelegations = Set<UUID>()
         var retiredArtifacts = Set<UUID>()
         var retiredSources = RecoverySourceRetirement.History()
+        var disconnects = RecoveryProviderLink.History()
         for (entry, digest) in zip(history.entries, resultDigests) {
             guard let result = entry.result, try RecoveryJournalEncoding.digest(RecoveryJournalEncoding.encode(result)) == digest else {
                 throw RecoveryJournalError.conflictingBytes
@@ -182,6 +188,7 @@ struct RecoveryMembershipReplay: Sendable {
             try entry.reservation.operation.requireResultCapacity()
             try RecoveryArtifactDiscard.verifyResult(result, operation: entry.reservation.operation, retired: &retiredArtifacts, audits: &audits)
             try retiredSources.verify(result, operation: entry.reservation.operation, audits: &audits)
+            try disconnects.verify(result, operation: entry.reservation.operation, audits: &audits)
             if case .withdrawn(let effect) = result.outcome {
                 guard case .withdrawal(let request) = entry.reservation.operation,
                       withdrawn.insert(request.enrollmentID).inserted, audits.insert(effect.auditID).inserted else {
