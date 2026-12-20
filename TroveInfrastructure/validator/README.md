@@ -520,3 +520,51 @@ A successful run establishes paired named-target recovery and refusal of stale
 synthetic authority in this local fixture. Production archive capture and
 retention, real Keycloak recovery, object restoration, restriction
 reconciliation, and operational recovery objectives require separate evidence.
+
+### Offline Keycloak realm physical restore
+
+This separate fixture uses the pinned deployment Keycloak 26.8.3 image and
+PostgreSQL 18.7 image above. Cache both exact images locally before running it.
+It creates a synthetic realm, user, direct realm role and login session using
+Keycloak's administration CLI and token endpoint. Both containers share a
+network namespace with only loopback, without published ports or external
+services. A local Unix Docker socket and Python 3 are required. Run it with the
+shared heavy-build lock and sufficient disk and memory headroom.
+
+```sh
+python3 -B -m unittest discover -s TroveInfrastructure/validator -p test_realm_physical_restore.py -v
+python3 -B TroveInfrastructure/validator/verify_realm_physical_restore.py
+```
+
+The fixture verifies the native base backup, archives an exact named target
+and later restriction in separate WAL segments, and observes aggregate counts
+and fingerprints of the synthetic identity, enabled state, role, direct role
+mapping, online user session and corresponding online `fixture-login` client
+session. The fixture checks the granted role in the access token issued by the
+private Keycloak token endpoint with the OpenID and profile scopes. It checks
+the opaque token subject against the independently observed user ID fingerprint,
+then checks its opaque session identifier against both native session columns'
+character limits. Any reported session fields must agree byte for byte. The
+exact UTF-8 digest must match the independent online user-session and client-session
+fingerprints. The access token and token response are inspected only in memory; diagnostics identify
+failed fields without including their values.
+After the target it logs out and verifies that the user remains enabled and the
+role remains granted while both session records disappear. An independent
+count of records for the unchanged fixture client must also be zero, even if
+the user-session row was removed first. Only then does the fixture remove the
+role and disable the user. It stops and removes Keycloak before restoring the
+physical database on a private Unix socket with replay paused at the target.
+The historical observation must match the target; the current-state gate must
+refuse the later and unknown authority. No Keycloak process serves the restored
+database. Only the pinned image identities, validated recovery marker and
+aggregate evidence are emitted. Each run removes its own containers, including
+on failure or interruption. Both containers have a 30-minute independent
+lifetime limit, including if the launcher terminates abruptly. The fixture
+stores its database and WAL in a disposable tmpfs.
+
+The observation covers one synthetic direct realm role and its online user and client session.
+It does not validate effective composite/client roles, groups, federation,
+Stanford sign-in, token revocation at downstream services, production archive
+retention, paired application data, or a reconciled release. The offline unit
+checks validate the comparison and orchestration; a successful real-image run
+is required to qualify the provider schema and recovery behavior.
