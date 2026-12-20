@@ -822,7 +822,7 @@ A deployment runs these steps:
 1. Read `candidate.json` from the `Trove-Published-Candidate` artifact that the run's publication job uploaded, by its artifact ID, and require its commit to be the run's commit.
 2. Request the revision endpoint `https://HOSTNAME/api/v0/revision`, which answers without authentication with `{"revision": "COMMIT"}`. If it does not answer within about a minute, stop and use the operator command under [Revision and Image Digests](#revision-and-image-digests); this is also how the first commit of an instance is deployed.
 3. If the instance serves the commit, skip to the smoke check. If the commit is an ancestor of the deployed commit, a push run ends without deploying, because a later push deployed first, and a manual run stops; returning to an earlier commit is the operator command. Stop if `TroveServer/Sources/TroveServer/Migrations` or `TroveInfrastructure/database-operator` differ between the deployed commit and the commit, as described under [Development Database Reset](#development-database-reset).
-4. Assume the GitHub deployment role through OpenID Connect and invoke the function once.
+4. Check that the deployment environment supplies a valid role ARN, assume the GitHub deployment role through OpenID Connect and invoke the function once.
 5. Poll the revision endpoint for up to 30 minutes until the instance serves the commit. The Argo CD values end a sync after six hours.
 6. Smoke check: the revision endpoint, the dashboard at `https://HOSTNAME/` and the OpenID configuration of the realms `trove` and `trove-researchers` at `https://HOSTNAME/auth/realms/REALM/.well-known/openid-configuration` each answer 200 over TLS with a certificate valid for the hostname.
 
