@@ -14,16 +14,20 @@ the listing, not the bytes of the objects. Multipart part sizes are not listed.
 """
 
 import argparse
+from contextlib import ExitStack
+import fcntl
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 from urllib.parse import unquote_to_bytes
 
+import archive_generation
 from recovery_checkpoint import ObjectRef, digest
 
 
@@ -418,6 +422,103 @@ def collect(environment: str, bucket: str, expected_account: str) -> BackupInven
                            _versions(target), _uploads(target))
 
 
+def fresh_archive_generation(environment, bucket, expected_account, generation, *, cluster_data_dir=None):
+    """Read prerequisite evidence while the canonical runtime and cluster are stopped and fenced.
+
+    This check issues no generation binding and authorizes no reset or setup.
+    The operator holds environment-wide exclusion for the entire read.
+    """
+    import verify_aws_runtime_plan as runtime
+
+    try:
+        _require(generation is not None, "An explicit new archive generation is required")
+        names = archive_generation.names(generation)
+        target = _target(environment, bucket, expected_account)
+        _require(environment == "dev", "Archive generation qualification is for bounded dev recovery")
+        _require(not any(name.startswith(("TF_CLI_ARGS", "TOFU_CLI_ARGS", "TF_LOG", "TOFU_LOG"))
+                         for name in os.environ), "Unexpected OpenTofu argument or logging override")
+        directory = Path(__file__).resolve().parents[1] / "terraform/aws"
+        cluster = directory.parent / "aws-cluster"
+        cluster_env = runtime.peer_environment(cluster_data_dir)
+
+        def stopped():
+            binding = runtime.operator_binding(directory, environment)
+            identity, backend = binding["identity"], binding["backend"]
+            _require(identity["account"] == target.account and identity["region"] == target.region
+                     and backend["workspace"] == "default" and backend["key"] == "aws/terraform.tfstate",
+                     "Unexpected provisioning backend")
+            current = runtime.command_json(["tofu", f"-chdir={directory}", "state", "pull"])
+            _require(type(current.get("version")) is int and current["version"] == 4
+                     and type(current.get("lineage")) is str and bool(current["lineage"])
+                     and type(current.get("serial")) is int and current["serial"] >= 0,
+                     "Unknown infrastructure state identity")
+            outputs = {name: item["value"] for name, item in current["outputs"].items()}
+            archive_generation.validate(generation, environment, outputs["recovery_policy"])
+            archive_generation.validate(outputs.get("archive_generation"), environment, outputs["recovery_policy"])
+            _require(outputs.get("archive_generation") != generation and outputs.get("runtime_enabled") is False
+                     and outputs.get("runtime_access_fenced") is True and not outputs.get("cluster_name")
+                     and type(outputs.get("certificate_secret_arn")) is str and bool(outputs["certificate_secret_arn"]),
+                     "Fresh archive targets require a different generation and a stopped, fenced runtime")
+            managed = set()
+            for resource in runtime.raw_state_resources(current["resources"]):
+                if resource["mode"] != "managed" or not resource["instances"]:
+                    continue
+                address = f'{resource["type"]}.{resource["name"]}'
+                _require("module" not in resource, "Unknown stopped resource inventory")
+                for instance in resource["instances"]:
+                    key = instance.get("index_key")
+                    _require(type(instance.get("attributes")) is dict, "Unknown stopped resource instance")
+                    entry = address if "index_key" not in instance else f"{address}[{json.dumps(key)}]"
+                    _require(entry not in managed and "deposed" not in instance and "status" not in instance,
+                             "Ambiguous stopped resource inventory")
+                    managed.add(entry)
+            _require(managed == runtime.PERSISTENT_INSTANCES, "Stopped runtime retains unexpected managed resources")
+            runtime.applied_journal_identity(current, outputs)
+            _require(runtime.applied_backup_bucket(current, outputs, environment) == target.bucket,
+                     "Unexpected applied backup bucket")
+            peer = runtime.backend_binding(cluster, identity, environment, env=cluster_env)
+            cluster_state = runtime.cluster_state_evidence(cluster, backend, peer, env=cluster_env)
+            # A missing output alone does not establish that the EKS cluster is gone.
+            clusters = _aws(target.region, "eks", "list-clusters")
+            _require(type(clusters.get("clusters")) is list and all(type(name) is str for name in clusters["clusters"])
+                     and not clusters.get("nextToken") and not clusters.get("NextToken")
+                     and f"trove-{environment}" not in clusters["clusters"], "Runtime cluster absence is unknown")
+            fence = runtime.live_fence_evidence(outputs, identity, environment)
+            lifecycle = target.s3("get-bucket-lifecycle-configuration")
+            runtime.verify_s3_backup_rules(lifecycle)
+            runtime.absent_bucket_configuration(["aws", "--region", target.region, "--output", "json"], target.bucket,
+                                                target.account, "get-bucket-replication", "GetBucketReplication",
+                                                "ReplicationConfigurationNotFoundError")
+            return {"backend": binding, "lineage": current["lineage"], "serial": current["serial"],
+                    "cluster_state": cluster_state, "fence": fence, "policy": outputs["recovery_policy"],
+                    "backup_lifecycle": lifecycle}
+
+        def empty_targets():
+            _validate_target(target)
+            for name in names.values():
+                # Include the bare key and any suffix collision, not only descendants.
+                prefix = f"databases/{name}"
+                _require(not _versions(target, prefix=prefix, max_pages=1, max_entries=1)
+                         and not _uploads(target, prefix=prefix, max_pages=1, max_entries=1),
+                         "Archive target contains a version, marker or multipart upload")
+
+        # Match the local saved-plan lock. The environment-wide exclusion still
+        # belongs to the operator, since other checkouts can use the same backend.
+        with ExitStack() as locks:
+            for path in sorted((directory, cluster)):
+                descriptor = os.open(path, os.O_RDONLY)
+                locks.callback(os.close, descriptor)
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            before = stopped()
+            empty_targets()
+            empty_targets()
+            _require(stopped() == before, "Stopped runtime or provisioning fence changed")
+        return {"empty_archive_prefixes": len(names),
+                "observation_digest": "sha256:" + runtime.digest_json({"generation": generation, "archive_names": names, "evidence": before})}
+    except Exception:
+        raise Refusal("Could not verify fresh archive targets under the stopped provisioning fence") from None
+
+
 class _ArgumentParser(argparse.ArgumentParser):
     def error(self, message):
         # argparse normally repeats invalid input, which may contain a bucket
@@ -430,10 +531,17 @@ def main(arguments=None) -> int:
     parser.add_argument("--environment", required=True)
     parser.add_argument("--bucket", required=True)
     parser.add_argument("--expected-account", required=True)
+    parser.add_argument("--fresh-archive-generation", help="Read-only check of both candidate archive prefixes while stopped and fenced")
+    parser.add_argument("--cluster-data-dir", help="Peer cluster backend directory for the fresh archive check")
     options = parser.parse_args(arguments)
     try:
-        inventory = collect(options.environment, options.bucket, options.expected_account)
-        print(json.dumps(inventory.summary(), sort_keys=True))
+        if options.fresh_archive_generation is not None:
+            summary = fresh_archive_generation(options.environment, options.bucket, options.expected_account,
+                                               options.fresh_archive_generation, cluster_data_dir=options.cluster_data_dir)
+        else:
+            _require(options.cluster_data_dir is None, "Cluster backend is used only for a fresh archive observation")
+            summary = collect(options.environment, options.bucket, options.expected_account).summary()
+        print(json.dumps(summary, sort_keys=True))
     except Refusal as error:
         print(f"Inventory refused: {error}", file=sys.stderr)
         return 1

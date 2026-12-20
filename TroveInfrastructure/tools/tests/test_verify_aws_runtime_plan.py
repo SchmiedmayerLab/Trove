@@ -1498,6 +1498,15 @@ class RuntimePlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires an applied infrastructure access fence"):
             verify(plan)
         # The same precisely configured child is valid during ordinary setup.
+        # Unlike teardown, root creation needs the actual known archive configuration.
+        from test_archive_generation import archive_snapshot
+        root_fixture = archive_snapshot(None, historical=True)
+        for resource in managed:
+            if resource["address"] in root_fixture:
+                resource["values"] = root_fixture[resource["address"]]["values"]
+        for change in plan["resource_changes"]:
+            if change["address"] in root_fixture:
+                change["change"]["before"] = root_fixture[change["address"]]["values"]
         plan["planned_values"] = plan["prior_state"]["values"]
         plan["prior_state"] = {"values": {"root_module": {"resources": [remote]}}}
         for change in plan["resource_changes"]:
@@ -1599,6 +1608,7 @@ class RuntimePlanTests(unittest.TestCase):
             shutil.copyfile(ROOT / "aws/account/tofu-operator.sh", account / "tofu-operator.sh")
             shutil.copyfile(ROOT / "tools/verify_aws_runtime_plan.py", tools / "verify_aws_runtime_plan.py")
             shutil.copyfile(ROOT / "tools/certificate_publisher_identity.py", tools / "certificate_publisher_identity.py")
+            shutil.copyfile(ROOT / "tools/archive_generation.py", tools / "archive_generation.py")
             operator = account / "aws-operator.sh"
             operator.write_text('#!/usr/bin/env bash\nexec "$@"\n')
             operator.chmod(0o700)

@@ -17,10 +17,12 @@ import secrets
 import stat
 import subprocess
 import sys
+import tempfile
 
 # The operator uses Python isolated mode. Load only the checked-out sibling
 # module, without inheriting PYTHONPATH or the caller's working directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import archive_generation
 from certificate_publisher_identity import (GENERATION_PATTERN, ROLE_ID_PATTERN, issuer_name, publisher_policy,
                                             publisher_role_name, publisher_trust, retained_policy, verify_identity, verify_retained_policy,
                                             verify_workload_identity, workload_trust)
@@ -772,10 +774,263 @@ def verify_retention_transition(plan, prior, planned, by_address, flags, before)
                 raise ValueError("Unexpected database archive permissions.")
 
 
+def verify_archive_generation_plan(plan):
+    """Ordinary infrastructure plans may preserve an applied binding, never issue one."""
+    requested = plan["variables"].get("archive_generation", {}).get("value")
+    planned = plan["planned_values"]["outputs"].get("archive_generation", {}).get("value")
+    change = plan["output_changes"].get("archive_generation", {})
+    previous = change.get("before")
+    environment = plan["variables"]["environment"]["value"]
+    policy = plan["variables"]["recovery_policy"]["value"]
+    archive_generation.validate(requested, environment, policy)
+    archive_generation.names(previous)
+    prior = (plan.get("prior_state") or {}).get("values", {}).get("outputs", {}).get("archive_generation", {}).get("value")
+    if prior is not None and prior != previous:
+        raise ValueError("The previously applied archive generation is inconsistent.")
+    if requested != planned or change.get("after") != requested or change.get("after_unknown", False) is not False:
+        raise ValueError("The planned archive generation is missing, unknown or inconsistent.")
+    if previous != requested:
+        raise ValueError(archive_generation.TRANSITION_REQUIRED)
+
+
+ROOT_ARCHIVE_COMPUTED_FIELDS = {"metadata.annotations", "metadata.labels", "spec.source.targetRevision",
+                                "spec.source.kustomize.commonAnnotations"}
+SITE_JSON_FIELDS = {"infrastructure_components", "identity_provider_settings", "identity_claim", "team_invitation_domains",
+                    "initial_teams", "apps_components", "inference_provider_settings", "directory_settings"}
+
+
+def canonical_site_patches(values, recovery_mode):
+    """Render only the committed site template using the existing OpenTofu YAML decoder.
+
+    The console runs in an empty private directory without AWS or OpenTofu
+    overrides. Site values travel through stdin and are never written to disk.
+    Only the pre-generation template is accepted for legacy state without the
+    generation field. Other historical or customized roots need reconciliation.
+    """
+    if type(values) is not dict or values.get("recovery_mode") != recovery_mode:
+        raise ValueError("Unknown root recovery site values.")
+    template = (Path(__file__).resolve().parents[1] / "terraform/aws-cluster/site-patches.yaml.tftpl").read_text()
+    if "archive_generation" not in values:
+        template, count = re.subn(r'^%\{ if archive_generation != "" }\n.*?^%\{ endif }\n', "", template,
+                                  flags=re.MULTILINE | re.DOTALL)
+        if count != 1:
+            raise ValueError("Unknown legacy archive template.")
+    required = set(re.findall(r"\$\{([a-z_]+)\}", template)) | {"recovery_mode"}
+    if set(values) != required or any(type(value) is not str or not value.isprintable() and value != "" for value in values.values()):
+        raise ValueError("Missing or noncanonical root site values.")
+    for name, value in values.items():
+        if name in SITE_JSON_FIELDS:
+            strict_json(value)
+        elif name.endswith("_peers") or name == "default_tags":
+            expected_type = list if name.endswith("_peers") else dict
+            if type(strict_json(value)) is not expected_type:
+                raise ValueError("Invalid root site JSON interpolation.")
+        elif name == "archive_generation" and value == "":
+            continue
+        elif not re.fullmatch(r'[A-Za-z0-9:/.,_-]+', value):
+            raise ValueError("Noncanonical root site interpolation.")
+    overlay = values["infrastructure_overlay"]
+    suffix = "-disposable" if recovery_mode == "disposable" else ""
+    if recovery_mode not in ("bounded", "disposable") or overlay not in ("aws" + suffix, "aws-dev" + suffix):
+        raise ValueError("Unexpected archive infrastructure overlay.")
+    for field, prefix_order in (
+        ("infrastructure_components", ("identity-provider", "directory", "staging-certificate", "certificate-publication",
+                                       "certificate-issuance", "consumers-closed")),
+        ("apps_components", ("inference-provider", "staging-certificate")),
+    ):
+        components = strict_json(values[field])
+        allowed = [f"../components/{name}" for name in prefix_order]
+        if type(components) is not list or components != [name for name in allowed if name in components]:
+            raise ValueError("Unknown or ambiguous root overlay components.")
+    if values["apps_overlay"] not in (overlay.removesuffix("-disposable"), "closed"):
+        raise ValueError("Unexpected root application overlay.")
+    encoded = base64.b64encode(json.dumps(values).encode()).decode("ascii")
+    environment = {key: value for key, value in os.environ.items() if not key.startswith(("AWS_", "TF_", "TOFU_"))}
+    environment.update(TF_CLI_CONFIG_FILE=os.devnull, TF_IN_AUTOMATION="1", TF_INPUT="0", CHECKPOINT_DISABLE="1")
+    with tempfile.TemporaryDirectory(prefix="trove-site-render-") as directory:
+        (Path(directory) / "site.tftpl").write_text(template)
+        expression = f'jsonencode(yamldecode(templatefile("site.tftpl", jsondecode(base64decode("{encoded}")))))\n'
+        try:
+            result = subprocess.run(["tofu", "console", "-no-color"], cwd=directory, env=environment,
+                                    input=expression, text=True, capture_output=True, check=True, timeout=15)
+            patches = strict_json(strict_json(result.stdout))
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+            raise ValueError("Could not render canonical root archive patches offline.") from None
+    if type(patches) is not list or not patches:
+        raise ValueError("Missing canonical root site patches.")
+    return patches
+
+
+def _root_fields(value, allowed):
+    # Kubernetes provider objects may include absent optional fields as null
+    # or empty collections. No additional populated source selectors are allowed.
+    if type(value) is not dict or any(key not in allowed and item not in (None, [], {}) for key, item in value.items()):
+        raise ValueError("Unknown or noncanonical root archive configuration.")
+    return {key: item for key, item in value.items() if key in allowed}
+
+
+def _verify_root_document(document, expected, *, revision_unknown=False):
+    if (type(document) is not dict or document.get("apiVersion") != "argoproj.io/v1alpha1" or
+            document.get("kind") != "Application" or type(document.get("metadata")) is not dict or
+            document["metadata"].get("name") != "root-aws" or document["metadata"].get("namespace") != "argocd"):
+        raise ValueError("Missing or malformed root Application archive binding.")
+    spec = document.get("spec")
+    if type(spec) is not dict or spec.get("sources") not in (None, []) or spec.get("project") != "trove":
+        raise ValueError("Unknown or ambiguous root source.")
+    destination = _root_fields(spec.get("destination"), {"server", "namespace"})
+    if destination != {"server": "https://kubernetes.default.svc", "namespace": "argocd"}:
+        raise ValueError("Unexpected root archive destination.")
+    source = _root_fields(spec.get("source"), {"repoURL", "path", "targetRevision", "kustomize"})
+    revision = source.get("targetRevision")
+    if (source.get("repoURL") != "https://github.com/SchmiedmayerLab/Trove.git" or
+            source.get("path") != "TroveInfrastructure/argocd-apps/aws" or
+            not (type(revision) is str and re.fullmatch(r"[0-9a-f]{40}", revision) or revision_unknown and revision is None)):
+        raise ValueError("Unexpected root archive source.")
+    kustomize = _root_fields(source.get("kustomize"), {"patches", "commonAnnotations", "forceCommonAnnotations"})
+    patches = kustomize.get("patches")
+    if kustomize.get("forceCommonAnnotations") is not True or type(patches) is not list:
+        raise ValueError("Missing known root archive patches.")
+    normalized = []
+    for entry in patches:
+        patch = _root_fields(entry, {"patch", "target"})
+        patch["target"] = _root_fields(patch.get("target"), {"kind", "name"})
+        normalized.append(patch)
+    if normalized != expected:
+        raise ValueError("Root archive patches differ from the canonical applied archive generation.")
+
+
+def _root_archive_unknown(mask):
+    if mask is True or type(mask) is not dict:
+        return has_unknown(mask)
+    metadata = mask.get("metadata", {})
+    if (has_unknown(mask.get("apiVersion", False)) or has_unknown(mask.get("kind", False)) or
+            (has_unknown(metadata) if type(metadata) is not dict else
+             has_unknown(metadata.get("name", False)) or has_unknown(metadata.get("namespace", False)))):
+        return True
+    spec = mask.get("spec", {})
+    if spec is True or type(spec) is not dict:
+        return has_unknown(spec)
+    if any(has_unknown(spec.get(key, False)) for key in ("sources", "project", "destination")):
+        return True
+    source = spec.get("source", {})
+    if source is True or type(source) is not dict:
+        return has_unknown(source)
+    kustomize = source.get("kustomize", {})
+    return (any(has_unknown(value) for key, value in source.items() if key not in ("targetRevision", "kustomize")) or
+            (has_unknown(kustomize) if type(kustomize) is not dict else
+             any(has_unknown(value) for key, value in kustomize.items() if key != "commonAnnotations")))
+
+
+def _verify_root_archive(values, expected, *, mask=None, creating=False):
+    if type(values) is not dict or type(values.get("computed_fields")) is not list or (
+            len(values["computed_fields"]) != len(ROOT_ARCHIVE_COMPUTED_FIELDS) or
+            set(values["computed_fields"]) != ROOT_ARCHIVE_COMPUTED_FIELDS):
+        raise ValueError("Unknown root archive provider fields.")
+    mask = {} if mask is None else mask
+    if type(mask) is not dict or has_unknown(mask.get("manifest", False)) or has_unknown(mask.get("computed_fields", False)):
+        raise ValueError("Unknown configured root archive patches.")
+    _verify_root_document(values.get("manifest"), expected)
+    observed = values.get("object")
+    object_mask = mask.get("object", {})
+    if creating and object_mask is True and observed in (None, {}):
+        # There is no existing API object on initial creation. The known
+        # manifest controls patches, and they are not provider-computed fields.
+        return
+    if _root_archive_unknown(object_mask):
+        raise ValueError("Unknown effective provider root archive patches.")
+    spec_mask = object_mask.get("spec", {}) if type(object_mask) is dict else {}
+    source_mask = spec_mask.get("source", {}) if type(spec_mask) is dict else {}
+    _verify_root_document(observed, expected, revision_unknown=type(source_mask) is dict and source_mask.get("targetRevision") is True)
+
+
+def _verify_root_archive_revisions(before, after):
+    # The base overlay also contributes the archive configuration. Normal
+    # cluster plans preserve both the configured and deployment-owned revision.
+    def revision(values, field):
+        return values[field]["spec"]["source"].get("targetRevision")
+
+    if (revision(before, "manifest") != revision(after, "manifest") or
+            revision(after, "object") not in (None, revision(before, "object"))):
+        raise ValueError("Normal cluster plan changes the root archive source revision.")
+
+
+def verify_cluster_archive_generation(plan, snapshots, outputs, environment):
+    requested = plan["variables"].get("archive_generation", {}).get("value")
+    archive_generation.require_applied(requested, outputs, environment)
+    if requested is not None and plan["variables"].get("certificate_serving_ready", {}).get("value") is not False:
+        raise ValueError("Named archive generation activation requires independently verified source checkpoint and fresh generation authority.")
+    planned, prior = snapshots
+    site_address = "terraform_data.site_values"
+    root_address = "kubernetes_manifest.root"
+    prior_site = prior.get(site_address, {}).get("values")
+    planned_site = planned.get(site_address, {}).get("values")
+    if "archive_generation" in plan["variables"] or requested is not None or root_address in prior or root_address in planned:
+        archive_generation.require_existing_root(requested, prior_site, root_address in prior)
+        if planned_site is not None and archive_generation.site_generation(planned_site.get("input")) != requested:
+            raise ValueError("Planned site archive generation differs from the applied binding.")
+    if root_address not in prior and root_address not in planned:
+        if any(item["address"] == root_address for section in ("resource_changes", "resource_drift")
+               for item in plan.get(section, [])):
+            raise ValueError("Root archive changes lack known root snapshots.")
+        return
+    if root_address not in planned or planned_site is None or (root_address in prior and prior_site is None):
+        raise ValueError("The root plan has no known archive generation site values.")
+    if "archive_generation" in plan["variables"] and "archive_generation" not in planned_site["input"]:
+        raise ValueError("Missing planned site archive generation marker.")
+    if prior_site is not None and prior_site.get("input") != prior_site.get("output"):
+        raise ValueError("Previously applied root site values are inconsistent.")
+    if planned_site.get("output") is not None and planned_site["output"] != planned_site["input"]:
+        raise ValueError("Planned root site values are inconsistent.")
+    recovery_mode = outputs.get("recovery_policy", {}).get("mode", "bounded")
+    before_patches = canonical_site_patches(prior_site["input"], recovery_mode) if root_address in prior else None
+    after_patches = (before_patches if before_patches is not None and prior_site["input"] == planned_site["input"] else
+                     canonical_site_patches(planned_site["input"], recovery_mode))
+    changes = {item["address"]: item["change"] for item in plan.get("resource_changes", [])}
+    drift = {item["address"]: item["change"] for item in plan.get("resource_drift", [])}
+    site_change = changes.get(site_address)
+    if site_change:
+        site_mask = site_change.get("after_unknown", {})
+        site_after, site_before = site_change.get("after"), site_change.get("before")
+        if (type(site_mask) is not dict or has_unknown(site_mask.get("input", False)) or type(site_after) is not dict or
+                site_after.get("input") != planned_site["input"] or
+                prior_site is not None and (type(site_before) is not dict or site_before.get("input") != prior_site["input"])):
+            raise ValueError("Unknown or inconsistent planned archive site values.")
+    if site_address in drift and drift[site_address].get("before") != drift[site_address].get("after"):
+        raise ValueError("Applied archive site values drifted.")
+    change = changes.get(root_address)
+    creating = before_patches is None
+    if creating and (change is None or change.get("actions") != ["create"] or change.get("before") is not None):
+        raise ValueError("Initial root archive binding lacks a known creation plan.")
+    if not creating and (change is None and before_patches != after_patches or
+                         change is not None and change.get("actions") not in (["update"], ["no-op"])):
+        raise ValueError("Existing root archive binding lacks a known update plan.")
+    if before_patches is not None:
+        _verify_root_archive(prior[root_address]["values"], before_patches)
+    mask = change.get("after_unknown", {}) if change else {}
+    if type(mask) is not dict:
+        raise ValueError("Unknown planned root archive state.")
+    _verify_root_archive(planned[root_address]["values"], after_patches, mask=mask, creating=creating)
+    if not creating:
+        _verify_root_archive_revisions(prior[root_address]["values"], planned[root_address]["values"])
+    if change is not None:
+        if before_patches is not None:
+            _verify_root_archive(change.get("before"), before_patches)
+        _verify_root_archive(change.get("after"), after_patches, mask=mask, creating=creating)
+        if not creating:
+            _verify_root_archive_revisions(prior[root_address]["values"], change["before"])
+            _verify_root_archive_revisions(prior[root_address]["values"], change["after"])
+    if root_address in drift:
+        if before_patches is None:
+            raise ValueError("Unexpected existing root archive drift.")
+        _verify_root_archive(drift[root_address].get("before"), before_patches)
+        _verify_root_archive(drift[root_address].get("after"), before_patches)
+
+
 def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_policy=None, retention_transition=False):
     """Validate the plan and report whether it creates a journal needing readback."""
     if plan.get("errored") is not False:
         raise ValueError("The AWS infrastructure plan is errored or incomplete.")
+    verify_archive_generation_plan(plan)
     if plan["variables"].get("recovery_journal_binding", {}).get("value") is not None:
         raise ValueError("Recovery journal workload access requires independently verified activation.")
     outputs = plan["planned_values"]["outputs"]
@@ -975,7 +1230,7 @@ def file_digest(path):
 def configuration_digest(directory):
     files = {path for pattern in ("*.tf", "*.tf.json", "*.tofu", "*.tofu.json", "*.tftpl")
              for path in directory.glob(pattern)} | {directory / ".terraform.lock.hcl"}
-    files |= {directory / "../../tools" / name for name in ("verify_aws_runtime_plan.py", "certificate_publisher_identity.py")}
+    files |= {directory / "../../tools" / name for name in ("verify_aws_runtime_plan.py", "certificate_publisher_identity.py", "archive_generation.py")}
     if directory.name == "aws":
         files |= {directory / "../../tools" / name for name in ("deploy_function.py", "set_aws_revision.py")}
     else:
@@ -1217,6 +1472,39 @@ def operator_binding(directory, environment):
     return {"identity": identity, "backend": backend_binding(directory, identity, environment)}
 
 
+def raw_state_resources(resources):
+    """Validate resource blocks before counting their actual state instances."""
+    if type(resources) is not list:
+        raise ValueError("Unknown stopped resource inventory.")
+    seen = set()
+    module_component = r'module\.[A-Za-z_][A-Za-z0-9_-]*(?:\[(?:[0-9]+|"(?:[^"\\\r\n]|\\.)*")\])?'
+    for resource in resources:
+        if (type(resource) is not dict or resource.get("mode") not in ("data", "managed") or
+                any(type(resource.get(key)) is not str or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", resource[key]) is None
+                    for key in ("type", "name")) or type(resource.get("instances")) is not list or
+                ("module" in resource and (type(resource["module"]) is not str or
+                 re.fullmatch(rf"{module_component}(?:\.{module_component})*", resource["module"]) is None)) or
+                ("provider" in resource and (type(resource["provider"]) is not str or not resource["provider"]))):
+            raise ValueError("Unknown stopped resource inventory.")
+        address = (resource.get("module"), resource["mode"], resource["type"], resource["name"])
+        if address in seen:
+            raise ValueError("Ambiguous stopped resource inventory.")
+        seen.add(address)
+        indices = set()
+        for instance in resource["instances"]:
+            if (type(instance) is not dict or ("index_key" in instance and
+                    (type(instance["index_key"]) not in (str, int) or
+                     type(instance["index_key"]) is int and instance["index_key"] < 0)) or
+                    ("attributes" in instance and type(instance["attributes"]) is not dict) or
+                    ("schema_version" in instance and (type(instance["schema_version"]) is not int or instance["schema_version"] < 0))):
+                raise ValueError("Unknown stopped resource instance.")
+            index = instance.get("index_key")
+            if index in indices:
+                raise ValueError("Ambiguous stopped resource instances.")
+            indices.add(index)
+    return resources
+
+
 def cluster_state_evidence(directory, infrastructure_backend, cluster_backend, *, bootstrap_inventory=None, env=None):
     if (infrastructure_backend["key"] != "aws/terraform.tfstate" or
             cluster_backend["key"] != "aws-cluster/terraform.tfstate" or
@@ -1229,15 +1517,8 @@ def cluster_state_evidence(directory, infrastructure_backend, cluster_backend, *
     if (type(current.get("version")) is not int or current["version"] != 4 or not isinstance(lineage, str) or not lineage.strip() or
             type(serial) is not int or serial < 0 or not isinstance(current.get("resources"), list)):
         raise ValueError("The current cluster state has no known identity, serial or resource inventory.")
-    managed = []
-    for resource in current["resources"]:
-        if (resource.get("mode") not in ("data", "managed") or
-                not isinstance(resource.get("type"), str) or not resource["type"] or
-                not isinstance(resource.get("name"), str) or not resource["name"] or
-                not isinstance(resource.get("instances"), list)):
-            raise ValueError("The current cluster state has an unknown resource inventory.")
-        if resource["mode"] == "managed":
-            managed.append(resource)
+    managed = [resource for resource in raw_state_resources(current["resources"])
+               if resource["mode"] == "managed" and resource["instances"]]
     if bootstrap_inventory is not None:
         addresses = [f"{resource['type']}.{resource['name']}" for resource in managed]
         if (sorted(addresses) != sorted(bootstrap_inventory) or any(
@@ -1763,6 +2044,8 @@ def verify_cluster_plan(plan, directory, binding, environment, *, teardown, infr
         raise ValueError("Current infrastructure is fenced. Cluster installation and updates are blocked.")
     if state["outputs"] != outputs:
         raise ValueError("Current infrastructure outputs differ from the reviewed cluster plan. Create and review a new plan.")
+    if not teardown:
+        verify_cluster_archive_generation(plan, snapshots, outputs, environment)
     if certificate_wiring and environment != "tlsrehearsal":
         arn = outputs.get("certificate_secret_arn")
         if not isinstance(arn, str) or not re.fullmatch(

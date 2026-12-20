@@ -31,6 +31,7 @@ import uuid
 
 import certificate_publisher_identity as publisher
 import set_aws_revision
+import archive_generation
 import verify_aws_runtime_plan
 import write_aws_secrets
 
@@ -54,7 +55,7 @@ ROOTS = {"infrastructure": "aws", "refresh": "aws", "argocd": "aws-cluster", "cl
 STATE_KEYS = {"aws": "aws/terraform.tfstate", "aws-cluster": "aws-cluster/terraform.tfstate"}
 SITE_FIELDS = {
     "overlay", "staging_certificate", "identity_provider", "team_invitation_domains", "initial_teams",
-    "inference_provider", "directory",
+    "inference_provider", "directory", "archive_generation",
 }
 EXTERNAL_KINDS = {"identity": "identity_provider", "inference": "inference_provider", "directory": "directory"}
 PROVIDERS = {
@@ -282,6 +283,13 @@ class Environment:
         self.validate_authority_records()
         site = d["site"]
         fields(site, {"overlay", "staging_certificate", "identity_provider"}, SITE_FIELDS)
+        try:
+            archive_generation.validate(site.get("archive_generation"), d["environment"], policy)
+        except ValueError as error:
+            raise Stop(str(error)) from None
+        if site.get("archive_generation") is not None:
+            require(d["credential_mode"] == "adopt" and certificate["source"] == "retained",
+                    "Named archive generations require retained credential and certificate custody.")
         require(site["overlay"] in ("aws", "aws-dev") and site["staging_certificate"] is False and
                 d["environment"] != "tlsrehearsal", "Use the trusted issuer for setup; TLS rehearsal has a separate procedure.")
         require(d["environment"] == "dev" or site["identity_provider"] is not None, "Institutional SSO is required.")
@@ -434,6 +442,8 @@ class Environment:
             fields(authority, {"mode", "proof"})
             require(authority["mode"] == ("fresh-empty" if mode == "initialize" else "retained-restored"),
                     "Activation data authority differs from custody mode.")
+            require(isinstance(self.data["site"], dict) and self.data["site"].get("archive_generation") is None,
+                    "Named archive generation activation requires independently verified source checkpoint and fresh generation authority.")
             self.add_evidence("data_authority_proof", authority["proof"])
             self.activation_record = activation
 
@@ -466,12 +476,13 @@ class Environment:
                         hostname=d["hostname"], api_access=d["api_access"], api_allowed_cidrs=d["api_allowed_cidrs"],
                         certificate_secret_arn=self.certificate["secret_arn"],
                         certificate_publisher_generation=self.certificate["generation"], recovery_policy=d["recovery_policy"],
+                        archive_generation=d["site"].get("archive_generation"),
                         **d["runtime_lifecycle"])
         return dict(region=self.region, state_bucket=self.bucket, infrastructure_state_key=STATE_KEYS["aws"],
                     initial_revision=self.revision, kubernetes_api_url="https://127.0.0.1:8443" if self.private_api else None,
                     certificate_generation=self.certificate["generation"] if stage in ("certificate-issuance", "cluster") else None,
                     certificate_candidate=self.certificate_candidate() if stage in ("certificate-issuance", "cluster") else None,
-                    certificate_serving_ready=stage == "cluster", **d["site"])
+                    certificate_serving_ready=stage == "cluster", **({"archive_generation": None} | d["site"]))
 
     def binding(self):
         require(self.path.read_bytes() == self.descriptor_bytes and self.candidate_path.read_bytes() == self.candidate_bytes and

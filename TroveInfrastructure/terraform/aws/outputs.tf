@@ -151,6 +151,11 @@ output "recovery_policy" {
   value       = var.recovery_policy
 }
 
+output "archive_generation" {
+  description = "Persistent approved database archive generation, independent of the runtime lifetime."
+  value       = var.archive_generation
+}
+
 output "backup_bucket" {
   description = "Name of the backup bucket for the database archives and the artifact copies."
   value       = aws_s3_bucket.backups.id

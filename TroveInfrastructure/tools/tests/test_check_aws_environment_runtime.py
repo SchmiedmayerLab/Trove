@@ -435,6 +435,29 @@ class RuntimeTests(unittest.TestCase):
             account["metadata"].update(uid=f"00000000-0000-0000-0000-{index:012d}", annotations={annotation: role})
         return store, plugin, clusters, accounts
 
+    def test_barman_generation_requires_both_exact_scoped_names(self):
+        _, _, clusters, _ = self.barman_fixture()
+        generation = "12345678-1234-4234-8234-123456789abc"
+        self.e.data["site"]["archive_generation"] = generation
+        self.fake.values["archive_generation"] = generation
+        state = {"outputs": {key: {"value": value} for key, value in self.fake.values.items()},
+                 "resources": self.infrastructure_resources}
+        for cluster in clusters:
+            name = cluster["metadata"]["name"]
+            cluster["spec"]["plugins"] = setup.archive_generation.plugins(generation, name)
+        digest = runtime.barman_evidence(self.operator, self.config, state)
+        self.assertRegex(digest, "^[a-f0-9]{64}$")
+        for cluster in clusters:
+            params = cluster["spec"]["plugins"][0]["parameters"]
+            with patch.dict(params, serverName="trove-db-other"), self.assertRaises(setup.Stop):
+                runtime.barman_evidence(self.operator, self.config, state)
+            with patch.dict(params), self.assertRaises(setup.Stop):
+                del params["serverName"]
+                runtime.barman_evidence(self.operator, self.config, state)
+        with patch.dict(state["outputs"]), self.assertRaises(setup.Stop):
+            del state["outputs"]["archive_generation"]
+            runtime.barman_evidence(self.operator, self.config, state)
+
     def test_barman_requires_fresh_exact_protected_configuration(self):
         store, plugin, clusters, accounts = self.barman_fixture()
         state = {"outputs": {key: {"value": value} for key, value in self.fake.values.items()},

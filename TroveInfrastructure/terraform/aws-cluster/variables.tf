@@ -34,6 +34,17 @@ variable "overlay" {
   }
 }
 
+variable "archive_generation" {
+  description = "Exact applied archive generation. Null preserves the implicit legacy database server names."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.archive_generation == null ? true : can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.archive_generation))
+    error_message = "Archive generation must be a canonical lowercase UUID."
+  }
+}
+
 variable "staging_certificate" {
   description = "Use the untrusted Let's Encrypt staging issuer only in tlsrehearsal. Trove staging uses trusted TLS."
   type        = bool

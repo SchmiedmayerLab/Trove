@@ -935,7 +935,7 @@ An existing development deployment takes the CronJob in this order:
 
 1. With consumers closed, review the infrastructure and refresh stages for the cleanup role and `server-cleanup-db-credentials` container. Review the `credentials` plan and confirm that only this new value will be generated before approving it. The operator Job needs this secret; without it the Job fails and the `apps` Application does not update the server.
 2. Verify that the reviewed cluster plan passes the cleanup role to the CronJob’s service account before activating consumers.
-3. Deploy the commit with the [Development Database Reset](#development-database-reset). The commit that added the CronJob also changed the export cleanup schema in place: `migrate --yes` leaves an existing schema unchanged, and the operator Job's grants then fail on the missing cleanup function. The Deploy workflow stops at its schema check for the same reason. The reset runs only in the `dev` environment; any other deployment of this change starts from a new database.
+3. The cleanup schema change requires a compatible database schema before deployment. `migrate --yes` leaves an existing schema unchanged, and the operator Job's grants and Deploy workflow schema check fail when the cleanup function is missing. For synthetic bounded `dev` data, one intentional new dataset generation requires separate approval after independently verifying the retained recovery point and completing the [Archive Generations](#archive-generations) prerequisites. Keep the previous archives, journal, environment credentials and TLS. Existing staging and production databases require a tested forward migration that preserves their data before deploying the change.
 Check the last runs and run the job outside the schedule:
 
 ```bash
@@ -986,7 +986,7 @@ It adds a sidecar with the Barman Cloud tools to each database pod; the `infrast
 | Artifacts | Daily at 04:00 UTC | `artifacts/` | No automatic deletion |
 | Version IDs and staging labels of the source identity keyring | Daily at 04:00 UTC, before the copy | `keyring-versions/TIME.json` | No automatic deletion |
 
-`SERVER` is the cluster name, or the name set under [Replacing a Cluster](#replacing-a-cluster).
+`SERVER` is the cluster name for a legacy installation. A separately approved bounded dev archive generation uses `trove-db-GENERATION` and `keycloak-db-GENERATION` as described under [Archive Generations](#archive-generations).
 Each cluster's service account carries its own role, which can use only the prefixes that start with its cluster name and has no access to the artifact bucket.
 The CronJob `trove-artifact-backup` runs `aws s3 sync` with a role that only reads the artifact bucket and adds objects under `artifacts/` and `keyring-versions/`.
 It copies artifacts to the versioned backup bucket without deleting earlier copies. The scheduled copy and keyring version record provide inventory inputs for recovery. Recovery requires independently verified object versions and their relationship to the selected database state, as described under [Replacing a Cluster](#replacing-a-cluster).
@@ -1065,6 +1065,27 @@ After the check, remove the two restore clusters and delete the volumes individu
 kubectl delete cluster -n trove trove-db-restore keycloak-db-restore
 ```
 
+### Archive Generations
+
+For bounded development recovery, the optional `site.archive_generation` descriptor field is one canonical lowercase UUID. The cluster configuration must agree with the persistent infrastructure `archive_generation` output. The site patches set the Barman plugin's `parameters.serverName` to `trove-db-GENERATION` and `keycloak-db-GENERATION`; an absent generation preserves the legacy implicit names. Existing database and root Application bindings must keep their archive names. Both names remain within their existing database backup role prefixes.
+
+Before separately approving an intentional new database generation, independently verify the retained paired recovery point and its WAL, artifacts, key versions, journal and realm. Retain the bounded policy, previous archives, journal, external credentials and certificate. Establish the stopped runtime and persistent provisioning fence using the reviewed runtime removal procedure, including independent drain and exclusion of old workloads and sessions. The empty old cluster state and absent EKS cluster must be observed before checking the new archive prefixes.
+
+With the canonical backends initialized, use the read-only [recovery inventory](tools/recovery_inventory.py) command from the repository root under environment-wide operator exclusion. Use retained credential custody and the retained certificate in the descriptor. The expected backup bucket and account come from the reviewed environment configuration. Supply `--cluster-data-dir` when the infrastructure uses a separate `TF_DATA_DIR`, as in [Runtime Rebuild](#runtime-rebuild).
+
+```sh
+TROVE_ENVIRONMENT=dev TroveInfrastructure/aws/account/aws-operator.sh \
+  python3 -B TroveInfrastructure/tools/recovery_inventory.py --environment dev \
+  --bucket "$BACKUP_BUCKET" --expected-account "$ACCOUNT" \
+  --fresh-archive-generation "$ARCHIVE_GENERATION"
+```
+
+The command requires the stopped applied infrastructure and empty cluster state, verifies the live provisioning fence and backup retention settings, and checks both candidate prefixes including bare keys, all versions, delete markers and multipart uploads. It repeats the scoped listings and stopped-state observations and returns an aggregate digest on success. An existing object, pending upload, unconfirmed state, incomplete listing or policy change blocks evidence collection.
+
+Ordinary plans preserve the persistent archive generation output and refuse its creation, replacement or removal. The cluster plan verifier compares both the configured and observed root patches with the canonical prior and planned site values. The canonical pre-generation template is recognized for legacy implicit names. Unknown, customized or conflicting archive patches, including an earlier explicit replacement name, require separate reconciliation before ordinary setup. Initial named cluster setup also refuses until the separately reviewed recovery transition can bind the independently verified retained recovery point, stopped-state, unused generation identity and empty-prefix evidence to the new generation and bootstrap root. An empty inventory establishes current prefix absence only.
+
+The existing activation validator binds `credential_mode=adopt` to `data_authority.mode=retained-restored`. An intentionally empty new bounded dataset must retain environment credentials, so it requires a separately scoped data-authority transition that verifies the retained source checkpoint and the fresh generation before activation. The existing `fresh-empty` mode is reserved for initialized environments and cannot authorize adopted credential custody. Named-generation consumer activation also refuses generic `retained-restored` authority until the source checkpoint and fresh generation are independently verified and bound. That ordered transition and its independent recovery verification are prerequisites for any actual reset or activation.
+
 ### Replacing a Cluster
 
 When `trove-db` or `keycloak-db` loses its data, Argo CD creates the cluster again with `initdb`.
@@ -1093,9 +1114,9 @@ The command emits only `evidence_digest` and `receipt_digest`. The evidence dige
 
 For checkpoint integration, `read_journal` returns the scoped `JournalEvidence` with its ordered `JournalReceipt` values. Populate `JournalInventory` with those receipts and independently obtained realm authority and checkpoint realm observations. `journal_receipt_digest` supplies the prefix digest for `JournalCheckpoint`. Native replay must compare the exact raw hashes and run Swift canonical decoding and domain validation of reservations and results under the retained fence. Activation requires the remaining independent recovery and realm checks.
 
-The following overlay illustrates the plugin configuration for replacement. Execute a recovery only after an independently verified version-aware restore procedure establishes the exact archive inputs and a safe activation plan:
+The following overlay illustrates the plugin configuration for a separate recovery bootstrap. It requires an independently verified version-aware restore, a stopped predecessor and an approved new archive binding. Apply it only as part of that bootstrap.
 
-1. Append a patch for the cluster as the last entry of `patches` in [`infrastructure/aws/kustomization.yaml`](infrastructure/aws/kustomization.yaml): `bootstrap` with `initdb: null` and `recovery: {source: origin}`, an `externalClusters` entry `origin` that reads the earlier archive, and a new `serverName` for the cluster's own archive. Placed before the patch that adds the plugin to both clusters, the new `serverName` is replaced without an error, and the recovered cluster archives into the earlier, non-empty archive. For `trove-db`:
+1. Configure the new cluster with `bootstrap` containing `initdb: null` and `recovery: {source: origin}`, an `externalClusters` entry `origin` that reads the earlier archive, and the separately bound `serverName` for the new archive. The archive patch must follow the base plugin patch. For `trove-db`:
 
    ```yaml
    - patch: |
@@ -1124,23 +1145,16 @@ The following overlay illustrates the plugin configuration for replacement. Exec
                serverName: trove-db-2
    ```
 
-   The earlier `serverName` is the cluster name, or the name of the previous replacement. The new one is the cluster name followed by `-` and the next number, such as `trove-db-2` and then `trove-db-3`, because the cluster's role may write only below `databases/CLUSTER*`. Verify that the new prefix has never been used and preserve the earlier archive prefixes. The [development database reset](#development-database-reset) preserves them.
-2. Deploy the commit as described under [Revision and Image Digests](#revision-and-image-digests), with `--revision` and the digests and validator identity that run.
-3. Delete the cluster, and with it its volume claims; Argo CD creates it again from the recovery bootstrap:
-
-   ```bash
-   kubectl delete cluster -n trove trove-db
-   kubectl wait -n trove --for=condition=Ready cluster/trove-db --timeout=30m
-   ```
-
-4. Check the server name it archives under and its `ContinuousArchiving` condition. Preserve the lost cluster’s retained volume until recovery has been verified and its disposal approved:
+   The earlier `serverName` comes from the independently verified recovery point. For a named development generation, the new archive name follows [Archive Generations](#archive-generations). Preserve all earlier archive prefixes.
+2. Verify the newly bootstrapped cluster is Ready and matches the approved source target and new archive generation before proceeding with further recovery checks. Ordinary cluster setup and candidate deployment remain blocked while the runtime is fenced.
+3. Check the server name it archives under and its `ContinuousArchiving` condition. Preserve the lost cluster’s retained volume until recovery has been verified and its disposal approved:
 
    ```bash
    kubectl get cluster -n trove trove-db -o jsonpath='{.spec.plugins[0].parameters.serverName}{"\n"}'
    ```
 
 
-Keep the patch: the overlay describes the cluster as it now runs.
+Keep the reviewed archive generation and recovery source configuration with the recovery evidence.
 Restore only the verified artifact object versions with the provisioning role and reconcile their authorization and cleanup state before exposing the service.
 
 The scheduled artifact copy and its keyring version record alone cannot establish those dependencies. The version-aware restore and reconciliation require a separately reviewed execution procedure and evidence of successful recovery.

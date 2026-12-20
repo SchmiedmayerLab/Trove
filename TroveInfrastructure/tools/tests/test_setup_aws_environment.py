@@ -1271,6 +1271,48 @@ class SetupTests(unittest.TestCase):
                 self.setup.apply("credentials", self.record, self.approval())
         self.assertTrue(all(not self.setup.custody_paths(name)[0].exists() for name in operator.write_aws_secrets.KEYRINGS))
 
+    def test_archive_generation_descriptor_pins_both_roots(self):
+        generation = "12345678-1234-4234-8234-123456789abc"
+        self.assertIsNone(self.environment.variables("aws")["archive_generation"])
+        self.data["site"]["archive_generation"] = generation
+        self.descriptor.write_bytes(operator.encode(self.data))
+        with self.assertRaisesRegex(operator.Stop, "retained credential and certificate custody"):
+            operator.Environment(self.descriptor)
+        self.data["credential_mode"] = "adopt"
+        retained = {name: str(index + 1) * 32 for index, name in enumerate(operator.write_aws_secrets.KEYRINGS)}
+        self.data["custody_evidence"] = custody_evidence(self.root, "adopt", retained)
+        self.data["certificate"].update(source="retained", current_version=CERT_VERSION, leaf_sha256=CERT_FINGERPRINT)
+        self.data["certificate"].pop("first_use_job", None)
+        self.descriptor.write_bytes(operator.encode(self.data))
+        environment = operator.Environment(self.descriptor)
+        self.assertEqual(environment.variables("aws")["archive_generation"], generation)
+        for stage in ("argocd", "cluster-closed", "certificate-issuance", "cluster"):
+            self.assertEqual(environment.variables("aws-cluster", stage)["archive_generation"], generation)
+        for mode, error in (("fresh-empty", "Activation data authority differs from custody mode"),
+                            ("retained-restored", "Named archive generation activation requires independently verified")):
+            self.data["activation_evidence"] = evidence_file(self.root, "activation.json", {
+                "schema_version": 1, "account": ACCOUNT, "environment": "dev", "region": REGION, "hostname": HOST,
+                "authorization": "activate-consumers", "candidate_sha256": self.data["candidate_sha256"],
+                "custody_evidence_sha256": self.data["custody_evidence"]["sha256"],
+                "certificate": {"arn": CERT_ARN, "generation": self.data["certificate"]["generation"],
+                                "version": CERT_VERSION, "leaf_sha256": CERT_FINGERPRINT,
+                                "cluster_uid": CLUSTER_UID, "serving_secret_uid": SERVING_UID},
+                "data_authority": {"mode": mode, "proof": evidence_file(self.root, "data-proof.json")}})
+            self.descriptor.write_bytes(operator.encode(self.data))
+            with self.assertRaisesRegex(operator.Stop, error):
+                operator.Environment(self.descriptor)
+        del self.data["activation_evidence"]
+        for bad in ("../other", generation.upper(), ""):
+            self.data["site"]["archive_generation"] = bad
+            self.descriptor.write_bytes(operator.encode(self.data))
+            with self.assertRaises(operator.Stop):
+                operator.Environment(self.descriptor)
+        self.data["site"]["archive_generation"] = generation
+        self.data["recovery_policy"] = {"mode": "disposable", "window_days": None}
+        self.descriptor.write_bytes(operator.encode(self.data))
+        with self.assertRaises(operator.Stop):
+            operator.Environment(self.descriptor)
+
     def test_closed_issuance_and_activation_variables_are_distinct(self):
         self.assertEqual(self.environment.variables("aws")["certificate_secret_arn"], CERT_ARN)
         closed = self.environment.variables("aws-cluster", "cluster-closed")
