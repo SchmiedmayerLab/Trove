@@ -27,10 +27,13 @@ extension ArtifactStore {
     /// claim that moves an artifact into `discarding` records the discard audit event, so each artifact has one, also
     /// across retries and for a recording whose failed upload already scheduled its discard.
     func cleanup(
-        limit: Int = 100, now: Date = Date(), auditContext: AuditEvent.Context = .artifactCleanup()
+        limit: Int = 100, now: Date = Date(), auditContext: AuditEvent.Context = .artifactCleanup(), recovery: RecoveryMembershipMode = .inactive
     ) async throws -> ArtifactCleanupReport {
         guard (1...100).contains(limit) else { throw Failure.invalidCleanupBatch }
         guard !database.inTransaction else { throw Failure.operationInsideTransaction }
+        if case .active(let runtime) = recovery {
+            return try await cleanupJournaled(limit: limit, now: now, auditContext: auditContext, runtime: runtime)
+        }
         let claims = try await claimCleanup(limit: limit, now: now, auditContext: auditContext)
         var report = ArtifactCleanupReport()
         for (reference, deletedBefore) in claims {
@@ -80,21 +83,10 @@ extension ArtifactStore {
         limit: Int, now: Date, auditContext: AuditEvent.Context
     ) async throws -> [(reference: ArtifactReference, deletedBefore: Bool)] {
         try await database.transaction { transaction in
-            let records = try await StoredArtifact.query(on: transaction)
-                .filter(\.$cleanupAfter <= now)
-                .filter(\.$state != .retained)
-                // Exclude protected rows before limiting the batch. A damaged registry state
-                // must not let referenced artifacts repeatedly starve later cleanup candidates.
-                .filter(.custom(SQLRaw("""
-                    NOT EXISTS (SELECT 1 FROM enrollment_consents WHERE artifact_id = stored_artifacts.id)
-                    AND NOT EXISTS (SELECT 1 FROM published_studies WHERE artifact_id = stored_artifacts.id)
-                    AND NOT EXISTS (SELECT 1 FROM clinical_recording_attachments WHERE artifact_id = stored_artifacts.id)
-                    AND NOT EXISTS (SELECT 1 FROM task_completions WHERE response_artifact_id = stored_artifacts.id)
-                    """)))
-                .sort(\.$cleanupAfter)
-                .sort(\.$id)
-                .limit(limit)
-                .all()
+            guard let sql = transaction as? any SQLDatabase, try await RecoveryWithdrawal.inactive(on: sql) else {
+                throw RecoveryGateError.inactive
+            }
+            let records = try await self.cleanupCandidates(limit: limit, now: now, on: transaction)
             var claimed: [(reference: ArtifactReference, deletedBefore: Bool)] = []
             for record in records where try await self.fenceCleanup(record, now: now, on: transaction) {
                 let reference = try record.reference()
@@ -114,16 +106,27 @@ extension ArtifactStore {
         }
     }
 
-    private func fenceCleanup(_ record: StoredArtifact, now: Date, on transaction: any Database) async throws -> Bool {
+    private func cleanupCandidates(limit: Int, now: Date, on transaction: any Database) async throws -> [StoredArtifact] {
+        try await StoredArtifact.query(on: transaction)
+            .filter(\.$cleanupAfter <= now)
+            .filter(\.$state != .retained)
+            // Exclude protected rows before limiting the batch. A damaged registry state
+            // must not let referenced artifacts repeatedly starve later cleanup candidates.
+            .filter(.custom(RecoveryArtifactDiscard.noReferences(qualified: false)))
+            .sort(\.$cleanupAfter)
+            .sort(\.$id)
+            .limit(limit)
+            .all()
+    }
+
+    func fenceCleanup(_ record: StoredArtifact, now: Date, on transaction: any Database, journaled: Bool = false) async throws -> Bool {
         guard let sql = transaction as? any SQLDatabase else { throw Failure.unsupportedDatabase }
+        let table: SQLQueryString = journaled ? "public.stored_artifacts" : "stored_artifacts"
         let result = try await sql.raw("""
-            UPDATE stored_artifacts SET state = 'discarding', cleanup_after = \(bind: now.addingTimeInterval(3600))
+            UPDATE \(table) SET state = 'discarding', cleanup_after = \(bind: now.addingTimeInterval(3600))
             WHERE id = \(bind: record.requireID()) AND state <> 'retained' AND cleanup_after <= \(bind: now)
               AND (last_deleted_at IS NULL) = \(bind: record.lastDeletedAt == nil) AND state = \(bind: record.state.rawValue)
-              AND NOT EXISTS (SELECT 1 FROM enrollment_consents WHERE artifact_id = stored_artifacts.id)
-              AND NOT EXISTS (SELECT 1 FROM published_studies WHERE artifact_id = stored_artifacts.id)
-              AND NOT EXISTS (SELECT 1 FROM clinical_recording_attachments WHERE artifact_id = stored_artifacts.id)
-              AND NOT EXISTS (SELECT 1 FROM task_completions WHERE response_artifact_id = stored_artifacts.id)
+              AND \(RecoveryArtifactDiscard.noReferences(qualified: journaled))
             RETURNING id
             """)
             .first()

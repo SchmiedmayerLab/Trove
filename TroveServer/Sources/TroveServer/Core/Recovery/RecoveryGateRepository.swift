@@ -151,6 +151,11 @@ struct RecoveryGateRepository: Sendable {
                 try await sql.raw("ROLLBACK TO SAVEPOINT recovery_decision").run()
             }
             try await sql.raw("RELEASE SAVEPOINT recovery_decision").run()
+            guard try await sql.raw("""
+                SELECT 1 FROM public.recovery_operations WHERE operation_id = \(bind: operation.id)
+                    AND retired_artifact_id IS NOT DISTINCT FROM \(bind: result.retiredArtifactID(in: operation.request))
+                """)
+                .all().count == 1 else { throw RecoveryGateError.mismatch }
             try await gate(finalize, scopes: operation.scopes, on: sql, operation: operation, result: RecoveryJournalEncoding.encode(result))
             return (result, value)
         }
@@ -233,6 +238,10 @@ struct RecoveryGateRepository: Sendable {
             """)
             .first()
         guard let row else { throw RecoveryGateError.inactive }
+        return try decodeRecord(id, row: row, binding: writer)
+    }
+
+    private func decodeRecord(_ id: UUID, row: any SQLRow, binding: RecoveryJournalBinding) throws -> RecoveryGateRecord {
         let operation = try RecoveryGateOperation(
             id: id,
             request: RecoveryJournalEncoding.decode(RecoveryRestriction.self, from: row.decode(column: "request", as: Data.self)),
@@ -241,7 +250,7 @@ struct RecoveryGateRepository: Sendable {
         let sequence = try row.decode(column: "candidate", as: Int64?.self)
         let reservation = try sequence.map { number in
             guard let slot = UInt64(exactly: number), slot > 0 else { throw RecoveryGateError.mismatch }
-            return try operation.reservation(binding: writer, sequence: slot)
+            return try operation.reservation(binding: binding, sequence: slot)
         }
         let digest = try reservation.map { RecoveryJournalEncoding.digest(try RecoveryJournalEncoding.encode($0)) }
         guard digest == (try row.decode(column: "reservation", as: Data?.self)) else { throw RecoveryGateError.mismatch }
@@ -261,5 +270,31 @@ struct RecoveryGateRepository: Sendable {
             attemptID: row.decode(column: "attempt_id", as: UUID?.self),
             attemptQuiesced: row.decode(column: "attempt_quiesced", as: Bool.self)
         )
+    }
+}
+
+
+extension RecoveryGateRepository {
+    /// A sealed retirement remains authoritative after a writer epoch replacement.
+    func retiredArtifact(_ id: UUID, on sql: any SQLDatabase) async throws -> RecoveryGateRecord? {
+        guard let row = try await sql.raw("""
+            SELECT operation_id, o.epoch, request, scopes::text AS keys, candidate, reservation, winner, outbox, sealed, attempt_id, attempt_quiesced
+            FROM public.recovery_operations o JOIN public.recovery_environment e USING (environment_id, generation)
+            WHERE retired_artifact_id = \(bind: id) AND o.environment_id = \(bind: writer.environmentID)
+                AND o.generation = \(bind: writer.datasetGeneration) AND e.active AND e.epoch = \(bind: databaseEpoch)
+            """)
+            .first() else {
+                return nil
+            }
+        guard let epoch = UInt64(exactly: try row.decode(column: "epoch", as: Int64.self)), epoch > 0, epoch <= writer.writerEpoch else {
+            throw RecoveryGateError.mismatch
+        }
+        let binding = RecoveryJournalBinding(environmentID: writer.environmentID, datasetGeneration: writer.datasetGeneration, writerEpoch: epoch)
+        let record = try decodeRecord(row.decode(column: "operation_id", as: UUID.self), row: row, binding: binding)
+        guard record.sealed, record.attemptID == nil, let result = record.outbox, record.winnerDigest == result.reservationDigest,
+              case .artifactDiscard(let request) = record.operation.request, request.artifactID == id, case .artifactDiscarded = result.outcome else {
+            throw RecoveryGateError.mismatch
+        }
+        return record
     }
 }
