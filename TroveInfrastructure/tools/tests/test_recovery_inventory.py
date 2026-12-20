@@ -39,8 +39,19 @@ FAKE_AWS = textwrap.dedent("""\
 
     log = Path(os.environ["FIXTURE_LOG"])
     index = len(log.read_text().splitlines()) if log.exists() else 0
-    payload = sys.stdin.read()
-    actual = {{"args": sys.argv[1:], "request": json.loads(payload) if payload else None}}
+    args = sys.argv[1:]
+    request = None
+    if "--cli-input-json" in args:
+        assert args[-2] == "--cli-input-json"
+        location = args.pop()
+        assert location.startswith("file://")
+        path = Path(location.removeprefix("file://"))
+        assert path.stat().st_mode & 0o777 == 0o600
+        request = json.loads(path.read_text())
+        assert all(marker not in args + [location] for key, marker in request.items()
+                   if key in ("KeyMarker", "VersionIdMarker", "UploadIdMarker"))
+    assert not sys.stdin.read()
+    actual = {{"args": args, "request": request}}
     with log.open("a") as out:
         out.write(json.dumps(actual) + "\\n")
     scenario = json.loads(Path(os.environ["FIXTURE_SCENARIO"]).read_text())
@@ -64,7 +75,7 @@ def step(operation, response=None, *, parameters=None, **extra):
     if service == "sts":
         request = None
     else:
-        args += ["--cli-input-json", "file:///dev/stdin"]
+        args += ["--cli-input-json"]
         request = {"Bucket": BUCKET, "ExpectedBucketOwner": ACCOUNT, **(parameters or {})}
     return {"call": {"args": args, "request": request}, "response": response, **extra}
 

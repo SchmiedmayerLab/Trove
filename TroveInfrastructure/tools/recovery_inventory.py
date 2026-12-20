@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from urllib.parse import unquote_to_bytes
 
 from recovery_checkpoint import ObjectRef, digest
@@ -89,8 +90,8 @@ class _Target:
 
     def s3(self, operation: str, **parameters) -> dict:
         # Every request carries the exact expected owner, including the
-        # validation calls. Parameters travel over stdin, including opaque
-        # continuation markers that could otherwise look like CLI options.
+        # validation calls. Opaque continuation markers are passed through a
+        # private temporary JSON request, outside process arguments and logs.
         return _aws(self.region, "s3api", operation,
                     {"Bucket": self.bucket, "ExpectedBucketOwner": self.account, **parameters})
 
@@ -136,11 +137,19 @@ def _invalid_constant(_value: str) -> None:
 def _aws(region: str, service: str, operation: str, request: dict | None = None) -> dict:
     command = ["aws", "--region", region, "--output", "json", "--no-cli-pager",
                "--no-cli-auto-prompt", "--no-paginate", service, operation]
-    if request is not None:
-        command += ["--cli-input-json", "file:///dev/stdin"]
     try:
-        result = subprocess.run(command, input=json.dumps(request) if request is not None else "",
-                                capture_output=True, encoding="utf-8", timeout=120, check=False)
+        if request is None:
+            result = subprocess.run(command, stdin=subprocess.DEVNULL,
+                                    capture_output=True, encoding="utf-8", timeout=120, check=False)
+        else:
+            # The AWS CLI parses this parameter more than once. Nonseekable
+            # stdin and inherited descriptor paths do not work on macOS.
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix="trove-inventory-") as payload:
+                json.dump(request, payload)
+                payload.flush()
+                result = subprocess.run(command + ["--cli-input-json", "file://" + payload.name],
+                                        stdin=subprocess.DEVNULL, capture_output=True,
+                                        encoding="utf-8", timeout=120, check=False)
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
         raise Refusal(f"AWS {operation} could not complete") from None
     _require(result.returncode == 0, f"AWS {operation} failed")
