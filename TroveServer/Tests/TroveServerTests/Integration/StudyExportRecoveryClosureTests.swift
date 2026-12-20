@@ -11,7 +11,7 @@ import Vapor
 
 
 struct StudyExportRecoveryClosureTests {
-    private typealias Closure = StudyExportRecoveryClosure
+    typealias Closure = StudyExportRecoveryClosure
     enum OwnershipCase: Sendable, Equatable {
         case valid, foreignStudy, wrongSealedOwner, missingSealedOwners, outsideSelection, selectedWithoutMember
     }
@@ -20,7 +20,7 @@ struct StudyExportRecoveryClosureTests {
         case rowSecurity, forcedRowSecurity, unlogged, inheritedParent, inheritedChild, view
     }
 
-    private static let standard = Closure.Limits(
+    static let standard = Closure.Limits(
         maximumJobs: 5, maximumObjects: 100, maximumStoredBytes: 10_000, maximumLedgerRows: 100_000, maximumSnapshotMilliseconds: 120_000
     )
 
@@ -40,7 +40,7 @@ struct StudyExportRecoveryClosureTests {
         )
     }
 
-    private static func capture(on database: any Database) async throws -> ExportMembership.Header {
+    static func capture(on database: any Database) async throws -> ExportMembership.Header {
         let group = try await GroupFixtures.createGroup(on: database, name: "Recovery export \(UUID())")
         let study = try await StudyFixtures.createStudy(on: database, groupId: group.requireId())
         let header = ExportMembership.Header(
@@ -101,13 +101,14 @@ struct StudyExportRecoveryClosureTests {
         return sealed
     }
 
-    private static func publish(
-        _ header: ExportMembership.Header, storage: ObjectStorageService, on database: any Database, wrongScope: Bool = false
+    static func publish(
+        _ header: ExportMembership.Header, provider: ArchiveTestStorage, on database: any Database, wrongScope: Bool = false
     ) async throws -> StudyExportArchiveStorage.Descriptor {
         let sql = try #require(database as? any SQLDatabase)
         let execution = StudyExportExecution(sql: sql)
         try await execution.enqueue(header.id)
         let lease = try #require(try await execution.claim(header.id))
+        let storage = ObjectStorageService(provider: provider)
         let sink = try StudyExportArchiveSink(storage: storage, jobID: wrongScope ? UUID() : header.id, attemptID: lease.attemptID, segmentSize: 2)
         try await sink.write(Data("abcde".utf8))
         let descriptor = try await sink.finish()
@@ -129,6 +130,9 @@ struct StudyExportRecoveryClosureTests {
                 .first()
             try #require(row != nil)
         }
+        await provider.selectRecoveryArchive(
+            studyID: header.studyID, scope: .init(jobID: header.id, attemptID: lease.attemptID), storedScope: descriptor.scope
+        )
         return descriptor
     }
 
@@ -141,21 +145,37 @@ struct StudyExportRecoveryClosureTests {
         try await sql.raw("SET LOCAL transaction_timeout = \(literal: limits.maximumSnapshotMilliseconds)").run()
     }
 
+    private static func verifySnapshot(
+        on database: any Database, provider: ArchiveTestStorage, limits: Closure.Limits, inventory: [Closure.VersionInventory]
+    ) async throws -> [Closure.ExportEvidence] {
+        let reader = RecoveryExportVersionReader(fetch: { try await provider.fetchRecoveryVersion($0) })
+        return try await Closure.verify(
+            on: database, target: ArchiveTestStorage.recoveryTarget, inventory: inventory, reader: reader, limits: limits
+        )
+    }
+
     private static func verify(
-        on database: any Database, storage: ObjectStorageService, limits: Closure.Limits
+        on database: any Database, provider: ArchiveTestStorage, limits: Closure.Limits
+    ) async throws -> [Closure.ExportEvidence] {
+        let inventory = await provider.recoveryInventory
+        return try await verify(on: database, provider: provider, limits: limits, inventory: inventory)
+    }
+
+    static func verify(
+        on database: any Database, provider: ArchiveTestStorage, limits: Closure.Limits, inventory: [Closure.VersionInventory]
     ) async throws -> [Closure.ExportEvidence] {
         try await database.transaction { transaction in
             let sql = try #require(transaction as? any SQLDatabase)
             if sql.dialect.name == "postgresql" {
                 try await configurePostgres(sql, limits: limits)
-                return try await Closure.verify(on: transaction, storage: storage, limits: limits)
+                return try await verifySnapshot(on: transaction, provider: provider, limits: limits, inventory: inventory)
             }
             let previous = try #require(try await sql.raw("PRAGMA busy_timeout").first())
             let timeout = try previous.decode(column: "timeout", as: Int.self)
             try await sql.raw("PRAGMA busy_timeout = 0").run()
             try await sql.raw("PRAGMA query_only = ON").run()
             do {
-                let result = try await Closure.verify(on: transaction, storage: storage, limits: limits)
+                let result = try await verifySnapshot(on: transaction, provider: provider, limits: limits, inventory: inventory)
                 try await sql.raw("PRAGMA query_only = OFF").run()
                 try await sql.raw("PRAGMA busy_timeout = \(literal: timeout)").run()
                 return result
@@ -167,20 +187,36 @@ struct StudyExportRecoveryClosureTests {
         }
     }
 
+    private static func expectExactObjects(
+        _ evidence: Closure.ExportEvidence, bindings: Closure.VersionInventory, expected: [StudyExportArchiveStorage.ObjectEvidence]
+    ) {
+        let observed = evidence.objects.map { object in
+            StudyExportArchiveStorage.ObjectEvidence(
+                key: object.logicalKey, byteCount: object.byteCount, sha256: object.sha256.map { String(format: "%02x", $0) }.joined()
+            )
+        }
+        #expect(observed == expected.filter { $0.key.hasPrefix(bindings.scope.prefix + "/") })
+        #expect(evidence.objects.map(\.versionID) == bindings.objects.map(\.versionID))
+        #expect(evidence.objects.map(\.key) == bindings.objects.map(\.key))
+        #expect(evidence.objects.allSatisfy {
+            $0.target.bucket == ArchiveTestStorage.recoveryTarget.bucket && $0.target.expectedOwner == ArchiveTestStorage.recoveryTarget.expectedOwner
+        })
+    }
+
     @Test
     func enumeratesExactReadyJobsAndAccountsForTheTotalBudget() async throws {
         try await TestApp.withApp { app, _ in
             let provider = ArchiveTestStorage()
-            let storage = ObjectStorageService(provider: provider)
             let first = try await Self.capture(on: app.db)
             let second = try await Self.capture(on: app.db)
-            let firstArchive = try await Self.publish(first, storage: storage, on: app.db)
-            let secondArchive = try await Self.publish(second, storage: storage, on: app.db)
+            let firstArchive = try await Self.publish(first, provider: provider, on: app.db)
+            let secondArchive = try await Self.publish(second, provider: provider, on: app.db)
             _ = try await Self.capture(on: app.db) // A sealed capture with no execution is still pending.
             let expected = await provider.evidence
+            let selected = await provider.recoveryInventory
             let byteCount = UInt64(expected.reduce(0) { $0 + $1.byteCount })
             let exact = Self.limits(maximumJobs: 2, maximumObjects: expected.count, maximumStoredBytes: byteCount)
-            let result = try await Self.verify(on: app.db, storage: storage, limits: exact)
+            let result = try await Self.verify(on: app.db, provider: provider, limits: exact)
             #expect(result.count == 2)
             for descriptor in [firstArchive, secondArchive] {
                 let evidence = try #require(result.first { $0.jobID == descriptor.scope.jobID })
@@ -191,7 +227,8 @@ struct StudyExportRecoveryClosureTests {
                 #expect(evidence.archiveByteCount == descriptor.byteCount)
                 #expect(evidence.archiveSHA256 == descriptor.contentSHA256)
                 #expect(evidence.segmentSize == descriptor.segmentSize)
-                #expect(evidence.objects == expected.filter { $0.key.hasPrefix(descriptor.scope.prefix + "/") })
+                let bindings = try #require(selected.first { $0.scope == descriptor.scope })
+                Self.expectExactObjects(evidence, bindings: bindings, expected: expected)
             }
             #expect(await provider.downloads.sorted() == expected.map(\.key))
             for limits in [
@@ -199,29 +236,31 @@ struct StudyExportRecoveryClosureTests {
                 Self.limits(maximumJobs: 2, maximumObjects: expected.count - 1, maximumStoredBytes: byteCount),
                 Self.limits(maximumJobs: 2, maximumObjects: expected.count, maximumStoredBytes: byteCount - 1)
             ] {
-                await #expect(throws: (any Error).self) { _ = try await Self.verify(on: app.db, storage: storage, limits: limits) }
+                await #expect(throws: (any Error).self) { _ = try await Self.verify(on: app.db, provider: provider, limits: limits) }
             }
         }
     }
+}
 
+
+extension StudyExportRecoveryClosureTests {
     @Test
     func incompleteAttemptRefusesClosureBeforeReadingAnyObjects() async throws {
         try await TestApp.withApp { app, _ in
             let provider = ArchiveTestStorage()
-            let storage = ObjectStorageService(provider: provider)
             let completed = try await Self.capture(on: app.db)
-            _ = try await Self.publish(completed, storage: storage, on: app.db)
+            _ = try await Self.publish(completed, provider: provider, on: app.db)
             let pending = try await Self.capture(on: app.db)
             let sql = try #require(app.db as? any SQLDatabase)
             let execution = StudyExportExecution(sql: sql)
             try await execution.enqueue(pending.id)
             let attempt = try #require(try await execution.claim(pending.id))
             await #expect(throws: Closure.Failure.unresolvedExportState) {
-                _ = try await Self.verify(on: app.db, storage: storage, limits: Self.standard)
+                _ = try await Self.verify(on: app.db, provider: provider, limits: Self.standard)
             }
             try await execution.release(attempt)
             await #expect(throws: Closure.Failure.unresolvedExportState) {
-                _ = try await Self.verify(on: app.db, storage: storage, limits: Self.standard)
+                _ = try await Self.verify(on: app.db, provider: provider, limits: Self.standard)
             }
             #expect(await provider.downloads.isEmpty)
         }
@@ -231,21 +270,19 @@ struct StudyExportRecoveryClosureTests {
     func wrongDescriptorScopeOrMissingCaptureRefusesCompletedRecord() async throws {
         try await TestApp.withApp { app, _ in
             let provider = ArchiveTestStorage()
-            let storage = ObjectStorageService(provider: provider)
             let header = try await Self.capture(on: app.db)
-            _ = try await Self.publish(header, storage: storage, on: app.db, wrongScope: true)
-            await #expect(throws: (any Error).self) { _ = try await Self.verify(on: app.db, storage: storage, limits: Self.standard) }
+            _ = try await Self.publish(header, provider: provider, on: app.db, wrongScope: true)
+            await #expect(throws: (any Error).self) { _ = try await Self.verify(on: app.db, provider: provider, limits: Self.standard) }
             #expect(await provider.downloads.isEmpty)
         }
         try await TestApp.withApp { app, _ in
             let provider = ArchiveTestStorage()
-            let storage = ObjectStorageService(provider: provider)
             let sql = try #require(app.db as? any SQLDatabase)
             let job = try await StudyExportExecutionTests.createJob(on: app.db, sql: sql)
             let attempt = try #require(try await StudyExportExecution(sql: sql).claim(job))
             try await StudyExportExecutionTests.sealEmpty(attempt, on: app.db)
             await #expect(throws: Closure.Failure.unresolvedExportState) {
-                _ = try await Self.verify(on: app.db, storage: storage, limits: Self.standard)
+                _ = try await Self.verify(on: app.db, provider: provider, limits: Self.standard)
             }
             #expect(await provider.downloads.isEmpty)
         }
@@ -255,16 +292,15 @@ struct StudyExportRecoveryClosureTests {
     func missingArchiveObjectAndUnfencedDatabaseCannotProduceClosure() async throws {
         try await TestApp.withApp { app, _ in
             let provider = ArchiveTestStorage()
-            let storage = ObjectStorageService(provider: provider)
             let header = try await Self.capture(on: app.db)
-            let descriptor = try await Self.publish(header, storage: storage, on: app.db)
+            let descriptor = try await Self.publish(header, provider: provider, on: app.db)
             await #expect(throws: Closure.Failure.snapshotRequired) {
-                _ = try await Closure.verify(on: app.db, storage: storage, limits: Self.standard)
+                _ = try await Self.verifySnapshot(on: app.db, provider: provider, limits: Self.standard, inventory: provider.recoveryInventory)
             }
             #expect(await provider.downloads.isEmpty)
             await provider.replace(descriptor.scope.segmentKey(1), with: nil)
-            await #expect(throws: Closure.Failure.evidenceUnavailable) {
-                _ = try await Self.verify(on: app.db, storage: storage, limits: Self.standard)
+            await #expect(throws: RecoveryExportVersionReader.Failure.objectUnavailable) {
+                _ = try await Self.verify(on: app.db, provider: provider, limits: Self.standard)
             }
         }
     }
@@ -276,17 +312,16 @@ extension StudyExportRecoveryClosureTests {
     func verifiesPopulatedHistoricalOwnersEvenAfterWithdrawal() async throws {
         try await TestApp.withApp { app, _ in
             let provider = ArchiveTestStorage()
-            let storage = ObjectStorageService(provider: provider)
             let header = try await Self.populatedCapture(.valid, on: app)
-            _ = try await Self.publish(header, storage: storage, on: app.db)
+            _ = try await Self.publish(header, provider: provider, on: app.db)
             let owner = try #require(header.subjectOwners?.first)
             let sql = try #require(app.db as? any SQLDatabase)
             try await sql.raw("UPDATE enrollments SET withdrawn_at = \(bind: header.capturedAt.addingTimeInterval(1)) WHERE id = \(bind: owner.enrollmentID)").run()
-            let result = try await Self.verify(on: app.db, storage: storage, limits: Self.standard)
+            let result = try await Self.verify(on: app.db, provider: provider, limits: Self.standard)
             #expect(result.count == 1)
             // One ready capture contributes six ledger roots plus the admitted member.
             await #expect(throws: Closure.Failure.budgetExceeded) {
-                _ = try await Self.verify(on: app.db, storage: storage, limits: Self.limits(maximumLedgerRows: 6))
+                _ = try await Self.verify(on: app.db, provider: provider, limits: Self.limits(maximumLedgerRows: 6))
             }
         }
     }
@@ -295,11 +330,10 @@ extension StudyExportRecoveryClosureTests {
     func refusesInvalidSealedOrCapturedOwnership(variant: OwnershipCase) async throws {
         try await TestApp.withApp { app, _ in
             let provider = ArchiveTestStorage()
-            let storage = ObjectStorageService(provider: provider)
             let header = try await Self.populatedCapture(variant, on: app)
-            _ = try await Self.publish(header, storage: storage, on: app.db)
+            _ = try await Self.publish(header, provider: provider, on: app.db)
             await #expect(throws: Closure.Failure.invalidOwnership) {
-                _ = try await Self.verify(on: app.db, storage: storage, limits: Self.standard)
+                _ = try await Self.verify(on: app.db, provider: provider, limits: Self.standard)
             }
             #expect(await provider.downloads.isEmpty)
         }
@@ -309,14 +343,13 @@ extension StudyExportRecoveryClosureTests {
     func explicitOwnerWithoutCapturedMembersStillBindsEnrollment() async throws {
         try await TestApp.withApp { app, _ in
             let provider = ArchiveTestStorage()
-            let storage = ObjectStorageService(provider: provider)
             let header = try await Self.populatedCapture(.selectedWithoutMember, on: app)
-            _ = try await Self.publish(header, storage: storage, on: app.db)
-            #expect(try await Self.verify(on: app.db, storage: storage, limits: Self.standard).count == 1)
+            _ = try await Self.publish(header, provider: provider, on: app.db)
+            #expect(try await Self.verify(on: app.db, provider: provider, limits: Self.standard).count == 1)
             // Pending captures count toward the whole-ledger budget even without ready files.
             _ = try await Self.capture(on: app.db)
             await #expect(throws: Closure.Failure.budgetExceeded) {
-                _ = try await Self.verify(on: app.db, storage: storage, limits: Self.limits(maximumLedgerRows: 6))
+                _ = try await Self.verify(on: app.db, provider: provider, limits: Self.limits(maximumLedgerRows: 6))
             }
         }
     }
@@ -325,9 +358,8 @@ extension StudyExportRecoveryClosureTests {
     func postgresRefusesFilteredShadowedAndUnboundedSnapshots() async throws {
         try await TestApp.withApp { app, _ in
             let provider = ArchiveTestStorage()
-            let storage = ObjectStorageService(provider: provider)
             let header = try await Self.capture(on: app.db)
-            _ = try await Self.publish(header, storage: storage, on: app.db)
+            _ = try await Self.publish(header, provider: provider, on: app.db)
             for setting: SQLQueryString in [
                 "SET LOCAL row_security = on", "SET LOCAL search_path = public, pg_catalog", "SET LOCAL search_path = public",
                 "SET LOCAL statement_timeout = 0",
@@ -339,7 +371,9 @@ extension StudyExportRecoveryClosureTests {
                     try await Self.configurePostgres(sql, limits: Self.standard)
                     try await sql.raw(setting).run()
                     await #expect(throws: Closure.Failure.snapshotRequired) {
-                        _ = try await Closure.verify(on: transaction, storage: storage, limits: Self.standard)
+                        _ = try await Self.verifySnapshot(
+                            on: transaction, provider: provider, limits: Self.standard, inventory: provider.recoveryInventory
+                        )
                     }
                 }
             }
@@ -389,9 +423,8 @@ extension StudyExportRecoveryClosureTests {
     func postgresRefusesDubiousRelations(variant: RelationCase) async throws {
         try await TestApp.withApp { app, _ in
             let provider = ArchiveTestStorage()
-            let storage = ObjectStorageService(provider: provider)
             let header = try await Self.capture(on: app.db)
-            _ = try await Self.publish(header, storage: storage, on: app.db)
+            _ = try await Self.publish(header, provider: provider, on: app.db)
             let sql = try #require(app.db as? any SQLDatabase)
             // Every case owns a separate synthetic database.
             switch variant {
@@ -411,7 +444,7 @@ extension StudyExportRecoveryClosureTests {
                 try await sql.raw("CREATE VIEW public.study_export_files AS SELECT * FROM public.fixture_original_exports WHERE false").run()
             }
             await #expect(throws: Closure.Failure.snapshotRequired) {
-                _ = try await Self.verify(on: app.db, storage: storage, limits: Self.standard)
+                _ = try await Self.verify(on: app.db, provider: provider, limits: Self.standard)
             }
             #expect(await provider.downloads.isEmpty)
         }
@@ -421,12 +454,11 @@ extension StudyExportRecoveryClosureTests {
     func snapshotDeadlineRefusesSlowReadback() async throws {
         try await TestApp.withApp { app, _ in
             let provider = ArchiveTestStorage()
-            let storage = ObjectStorageService(provider: provider)
             let header = try await Self.capture(on: app.db)
-            _ = try await Self.publish(header, storage: storage, on: app.db)
+            _ = try await Self.publish(header, provider: provider, on: app.db)
             await provider.delayReads(by: .seconds(2))
             await #expect(throws: Closure.Failure.snapshotExpired) {
-                _ = try await Self.verify(on: app.db, storage: storage, limits: Self.limits(maximumSnapshotMilliseconds: 250))
+                _ = try await Self.verify(on: app.db, provider: provider, limits: Self.limits(maximumSnapshotMilliseconds: 250))
             }
         }
     }
@@ -435,15 +467,16 @@ extension StudyExportRecoveryClosureTests {
     func sqliteRefusesTemporaryRelationShadowing() async throws {
         try await TestApp.withApp { app, _ in
             let provider = ArchiveTestStorage()
-            let storage = ObjectStorageService(provider: provider)
             let header = try await Self.capture(on: app.db)
-            _ = try await Self.publish(header, storage: storage, on: app.db)
+            _ = try await Self.publish(header, provider: provider, on: app.db)
             try await app.db.transaction { transaction in
                 let sql = try #require(transaction as? any SQLDatabase)
                 try await sql.raw("CREATE TEMP TABLE study_export_files (id TEXT)").run()
                 try await sql.raw("PRAGMA query_only = ON").run()
                 await #expect(throws: Closure.Failure.snapshotRequired) {
-                    _ = try await Closure.verify(on: transaction, storage: storage, limits: Self.standard)
+                    _ = try await Self.verifySnapshot(
+                        on: transaction, provider: provider, limits: Self.standard, inventory: provider.recoveryInventory
+                    )
                 }
                 try await sql.raw("PRAGMA query_only = OFF").run()
                 try await sql.raw("DROP TABLE temp.study_export_files").run()

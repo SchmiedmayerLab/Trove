@@ -19,6 +19,13 @@ struct RecoveryExportVersionReader: Sendable {
     struct Target: Sendable {
         let bucket: String
         let expectedOwner: String
+
+        func validate() throws {
+            guard S3RecoveryJournalConfiguration.isOrdinaryBucket(bucket),
+                  expectedOwner.utf8.count == 12, expectedOwner.utf8.allSatisfy({ (48...57).contains($0) }) else {
+                throw Failure.invalidInventory
+            }
+        }
     }
 
     /// Private planner evidence: exact backup reference and observed content. SHA-256 is the raw 32-byte digest.
@@ -80,10 +87,8 @@ struct RecoveryExportVersionReader: Sendable {
     ) async throws -> [Observation] {
         try Task.checkCancellation()
         let requiredCount = try descriptor.recoveryObjectCount(maximumObjects: maximumObjects, maximumStoredBytes: maximumStoredBytes)
-        guard inventory.count == requiredCount, S3RecoveryJournalConfiguration.isOrdinaryBucket(target.bucket),
-              target.expectedOwner.utf8.count == 12, target.expectedOwner.utf8.allSatisfy({ (48...57).contains($0) }) else {
-            throw Failure.invalidInventory
-        }
+        try target.validate()
+        guard inventory.count == requiredCount else { throw Failure.invalidInventory }
         let observations = try Self.index(inventory, target: target, scope: descriptor.scope, maximumStoredBytes: maximumStoredBytes)
         let evidence = try await descriptor.recoveryEvidence(
             maximumObjects: maximumObjects, maximumStoredBytes: maximumStoredBytes

@@ -19,6 +19,7 @@ enum StudyExportRecoveryClosure {
         case evidenceUnavailable
         case snapshotExpired
         case invalidOwnership
+        case invalidInventory
     }
 
     struct Limits: Sendable {
@@ -29,9 +30,17 @@ enum StudyExportRecoveryClosure {
         let maximumSnapshotMilliseconds: Int
     }
 
+    /// Independently selected immutable object versions for one completed export
+    /// in the selected recovered generation. The study is the archive owner.
+    struct VersionInventory: Sendable {
+        let studyID: UUID
+        let scope: StudyExportArchiveStorage.Scope
+        let objects: [RecoveryExportVersionReader.Observation]
+    }
+
     /// Internal evidence for the closed recovery operator. The study is the owner
     /// of every object of this job and attempt. No captured scope or archive bytes
-    /// are returned. The inventory must independently bind each object to a version.
+    /// are returned. Every observation has authenticated exact-version readback.
     struct ExportEvidence: Sendable {
         let studyID: UUID
         let jobID: UUID
@@ -41,7 +50,7 @@ enum StudyExportRecoveryClosure {
         let archiveSHA256: String
         let segmentSize: Int
         let rootsSHA256: String
-        let objects: [StudyExportArchiveStorage.ObjectEvidence]
+        let objects: [RecoveryExportVersionReader.Observation]
     }
 
     private struct ReadyIdentity {
@@ -79,18 +88,23 @@ enum StudyExportRecoveryClosure {
     private static let maximumRecordBytes = 1024 * 1024
     private static let ledgerTables = RecoveryReadSnapshot.Table.exportLedger.map(\.rawValue)
 
-    /// The caller owns the read-only transaction and must retain its recovered
-    /// generation and selected version bindings through this entire verification.
-    /// The storage provider must refuse missing or ambiguous version selection;
-    /// this method never lists objects, selects current versions, or writes data.
+    /// The caller independently binds the recovered generation, target and per-export
+    /// inventory. Both PostgreSQL and isolated SQLite fixtures use the same exact-version
+    /// reader; a generic object storage download cannot qualify historical custody.
     static func verify(
-        on database: any Database, storage: ObjectStorageService, limits: Limits
+        on database: any Database,
+        target: RecoveryExportVersionReader.Target,
+        inventory: [VersionInventory],
+        reader: RecoveryExportVersionReader,
+        limits: Limits
     ) async throws -> [ExportEvidence] {
         do {
-            return try await collect(on: database, storage: storage, limits: limits)
+            return try await collect(on: database, target: target, inventory: inventory, reader: reader, limits: limits)
         } catch let failure as Failure {
             throw failure
         } catch let failure as StudyExportArchiveStorage.Failure {
+            throw failure
+        } catch let failure as RecoveryExportVersionReader.Failure {
             throw failure
         } catch is CancellationError {
             throw CancellationError()
@@ -101,12 +115,18 @@ enum StudyExportRecoveryClosure {
     }
 
     private static func collect(
-        on database: any Database, storage: ObjectStorageService, limits: Limits
+        on database: any Database,
+        target: RecoveryExportVersionReader.Target,
+        inventory: [VersionInventory],
+        reader: RecoveryExportVersionReader,
+        limits: Limits
     ) async throws -> [ExportEvidence] {
         guard (0..<Int.max).contains(limits.maximumJobs), limits.maximumObjects >= 0,
               (0...1_000_000).contains(limits.maximumLedgerRows),
               (1...120_000).contains(limits.maximumSnapshotMilliseconds) else { throw Failure.invalidLimits }
         let deadline = ContinuousClock().now.advanced(by: .milliseconds(Int64(limits.maximumSnapshotMilliseconds)))
+        try target.validate()
+        let selections = try indexInventory(inventory, limits: limits)
         let sql = try await requireSnapshot(on: database, limits: limits)
         try await requireLedgerBudget(on: sql, limit: limits.maximumLedgerRows, deadline: deadline)
         let rows = try await readyRows(on: sql, maximumJobs: limits.maximumJobs)
@@ -115,26 +135,29 @@ enum StudyExportRecoveryClosure {
         try checkDeadline(deadline)
         var remainingObjects = limits.maximumObjects
         var remainingBytes = limits.maximumStoredBytes
-        var jobs = Set<UUID>()
-        var keys = Set<String>()
+        let identities = try boundIdentities(rows, selections: selections)
         var evidence: [ExportEvidence] = []
-        for row in rows {
+        for identity in identities {
             try checkDeadline(deadline)
-            let identity = try ReadyIdentity(row)
-            guard jobs.insert(identity.jobID).inserted else { throw Failure.duplicateIdentity }
+            guard let selected = selections[identity.jobID] else { throw Failure.invalidInventory }
             let archive = try await readArchive(identity, on: sql)
             try checkDeadline(deadline)
             let descriptor = archive.descriptor
-            let objects = try await verifyObjects(
-                descriptor, from: storage, maximumObjects: remainingObjects, maximumStoredBytes: remainingBytes, deadline: deadline
-            )
-            guard objects.count <= remainingObjects else { throw Failure.budgetExceeded }
-            remainingObjects -= objects.count
-            for object in objects {
-                guard keys.insert(object.key).inserted else { throw Failure.duplicateIdentity }
-                guard object.byteCount > 0, UInt64(object.byteCount) <= remainingBytes else { throw Failure.budgetExceeded }
-                remainingBytes -= UInt64(object.byteCount)
+            let objectBudget = remainingObjects
+            let byteBudget = remainingBytes
+            let objects = try await verifyObjects(deadline: deadline) {
+                try await reader.verify(
+                    descriptor: descriptor,
+                    target: target,
+                    inventory: selected.objects,
+                    maximumObjects: objectBudget,
+                    maximumStoredBytes: byteBudget
+                )
             }
+            // The preflight and the exact reader both bound all selected bytes and
+            // objects. The reader returns exactly those authenticated observations.
+            remainingObjects -= objects.count
+            remainingBytes -= objects.reduce(UInt64(0)) { $0 + UInt64($1.byteCount) }
             evidence.append(.init(
                 studyID: identity.studyID,
                 jobID: identity.jobID,
@@ -157,16 +180,10 @@ enum StudyExportRecoveryClosure {
     }
 
     private static func verifyObjects(
-        _ descriptor: StudyExportArchiveStorage.Descriptor,
-        from storage: ObjectStorageService,
-        maximumObjects: Int,
-        maximumStoredBytes: UInt64,
-        deadline: ContinuousClock.Instant
-    ) async throws -> [StudyExportArchiveStorage.ObjectEvidence] {
-        try await withThrowingTaskGroup(of: [StudyExportArchiveStorage.ObjectEvidence].self) { group in
-            group.addTask {
-                try await descriptor.recoveryEvidence(from: storage, maximumObjects: maximumObjects, maximumStoredBytes: maximumStoredBytes)
-            }
+        deadline: ContinuousClock.Instant, read: @escaping @Sendable () async throws -> [RecoveryExportVersionReader.Observation]
+    ) async throws -> [RecoveryExportVersionReader.Observation] {
+        try await withThrowingTaskGroup(of: [RecoveryExportVersionReader.Observation].self) { group in
+            group.addTask(operation: read)
             group.addTask {
                 try await ContinuousClock().sleep(until: deadline)
                 throw Failure.snapshotExpired
@@ -235,6 +252,40 @@ enum StudyExportRecoveryClosure {
 
 
 extension StudyExportRecoveryClosure {
+    private static func indexInventory(_ inventory: [VersionInventory], limits: Limits) throws -> [UUID: VersionInventory] {
+        guard inventory.count <= limits.maximumJobs else { throw Failure.budgetExceeded }
+        var selections: [UUID: VersionInventory] = [:]
+        var keys = Set<String>()
+        var versions = Set<String>()
+        var remainingObjects = limits.maximumObjects
+        var remainingBytes = limits.maximumStoredBytes
+        for selected in inventory {
+            try Task.checkCancellation()
+            guard selections.updateValue(selected, forKey: selected.scope.jobID) == nil else { throw Failure.duplicateIdentity }
+            guard selected.objects.count <= remainingObjects else { throw Failure.budgetExceeded }
+            remainingObjects -= selected.objects.count
+            for object in selected.objects {
+                try Task.checkCancellation()
+                guard keys.insert(object.logicalKey).inserted, versions.insert(object.versionID).inserted else { throw Failure.duplicateIdentity }
+                guard object.byteCount > 0, UInt64(object.byteCount) <= remainingBytes else { throw Failure.budgetExceeded }
+                remainingBytes -= UInt64(object.byteCount)
+            }
+        }
+        return selections
+    }
+
+    private static func boundIdentities(_ rows: [any SQLRow], selections: [UUID: VersionInventory]) throws -> [ReadyIdentity] {
+        guard rows.count == selections.count else { throw Failure.invalidInventory }
+        var jobs = Set<UUID>()
+        return try rows.map { row in
+            let identity = try ReadyIdentity(row)
+            guard jobs.insert(identity.jobID).inserted else { throw Failure.duplicateIdentity }
+            guard let selected = selections[identity.jobID], selected.studyID == identity.studyID,
+                  selected.scope.attemptID == identity.attemptID else { throw Failure.invalidInventory }
+            return identity
+        }
+    }
+
     private static func requireResolvedRows(on sql: any SQLDatabase) async throws {
         let schema = relationSchema(on: sql)
         // A pending capture with no attempt is not a retained archive. An unresolved

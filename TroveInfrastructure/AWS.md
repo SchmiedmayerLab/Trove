@@ -1033,7 +1033,7 @@ objects or stored bytes. It validates the required roots, proof and segment
 objects with the native archive traversal and verifies the
 complete archive checksum. Its result contains study owner, job and attempt
 identities, the canonical scope digest, descriptor content identity and each
-required key, length and SHA-256. Raw scopes and archive bytes stay private.
+required immutable version, key, length and SHA-256. Raw scopes and archive bytes stay private.
 
 An operator adapter must identify the same recovered database generation and
 open a repeatable-read read-only transaction with `row_security=off`, finite
@@ -1043,20 +1043,26 @@ checks that all required relations are persistent ordinary tables without
 inheritance or row-level security, bounds all export-ledger rows before
 aggregate checks, and enforces the overall snapshot deadline. The
 SQLite synthetic lane requires query-only access and refuses temporary relations.
-The internal `RecoveryExportVersionReader` verifies exact version headers,
-lengths, empty custom metadata and descriptor-authenticated bytes with one
-bounded reader call per required object. The operator must bind the reader to
-the selected generation's `BackupTarget`, including checkpoint scope, study
-owner, account, bucket and exact version inventory, and supply a read-only S3
-transport with a verified endpoint, no redirects or retries, and unambiguous
-response headers. Reject delete markers, unexpected
-metadata, duplicates and ambiguity, and never fall back to a current-version lookup. After native verification, the
+`StudyExportRecoveryClosure.verify` requires an independently selected version
+inventory for every completed study, job and attempt. It uses
+`RecoveryExportVersionReader` to verify exact version headers, lengths, empty
+custom metadata and descriptor-authenticated bytes, returning the verified
+version observations. The operator must establish the selected generation's
+`BackupTarget`, checkpoint scope, study owner, account and bucket, and select
+exactly one immutable `VersionBinding` for each archive key. Supply a read-only
+S3 transport with bounded, cancellable readback, a verified regional endpoint,
+no redirects or retries, and unambiguous response headers. Reject delete
+markers, unexpected metadata, duplicates and ambiguity, and never fall back
+to a current-version lookup. After native verification, the
 adapter must reconcile the verified object keys exactly with those bindings and
 carry their `application/octet-stream` content identity and empty metadata into
 the artifact closure. For an archive key, the backup locator is `artifacts/`
 followed by that key, and the owner is the study UUID in lowercase. The native
 result must originate from verification inside the trusted adapter, with no
 caller-supplied verified flag or replacement list of keys and hashes.
+
+Independent inventory provenance and journal reauthorization remain required
+before recovery admission. No live release path is established by this verifier.
 
 The Python artifact query also checks all source relations for persistence,
 inheritance and row-level security before reading any application rows, under

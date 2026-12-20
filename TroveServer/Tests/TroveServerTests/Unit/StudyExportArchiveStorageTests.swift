@@ -4,11 +4,15 @@
 import Crypto
 import Foundation
 import OpenAPIRuntime
+import SotoS3
 import Testing
 @testable import TroveServer
 
 
 actor ArchiveTestStorage: ObjectStorageProvider {
+    typealias VersionReader = RecoveryExportVersionReader
+    typealias VersionInventory = StudyExportRecoveryClosure.VersionInventory
+
     enum Failure: Error {
         case invalidPUT
         case missingObject
@@ -18,7 +22,10 @@ actor ArchiveTestStorage: ObjectStorageProvider {
         case ambiguousObject
     }
 
+    static let recoveryTarget = VersionReader.Target(bucket: "trove-export-recovery-fixture", expectedOwner: "111122223333")
+
     private var objects: [String: Data] = [:]
+    private(set) var recoveryInventory: [VersionInventory] = []
     private var uncertainKey: String?
     private var cancelReadKey: String?
     private var ambiguousReadKey: String?
@@ -36,6 +43,46 @@ actor ArchiveTestStorage: ObjectStorageProvider {
             )
         }
         .sorted { $0.key < $1.key }
+    }
+
+    /// Select immutable synthetic versions at publication, independently of any later recovered database read.
+    func selectRecoveryArchive(studyID: UUID, scope: StudyExportArchiveStorage.Scope, storedScope: StudyExportArchiveStorage.Scope) {
+        let selected = objects.filter { $0.key.hasPrefix(storedScope.prefix + "/") }.sorted { $0.key < $1.key }
+        let observations = selected.map { key, bytes -> VersionReader.Observation in
+            .init(
+                target: Self.recoveryTarget,
+                logicalKey: key,
+                key: "artifacts/" + key,
+                versionID: UUID().uuidString.lowercased(),
+                lastModified: Date(timeIntervalSince1970: 1_700_000_000),
+                byteCount: bytes.count,
+                sha256: Data(SHA256.hash(data: bytes)),
+                contentType: StudyExportArchiveStorage.contentType,
+                metadata: [:]
+            )
+        }
+        recoveryInventory.append(.init(studyID: studyID, scope: scope, objects: observations))
+    }
+
+    /// Simulate an exact GetObject against the selected fixture version, never a current-version lookup.
+    func fetchRecoveryVersion(_ request: S3.GetObjectRequest) async throws -> S3.GetObjectOutput {
+        let matches = recoveryInventory.flatMap(\.objects).filter {
+            $0.key == request.key && $0.versionID == request.versionId && $0.target.bucket == request.bucket
+                && $0.target.expectedOwner == request.expectedBucketOwner
+        }
+        guard matches.count == 1, let row = matches.first, request.range == nil, request.partNumber == nil else {
+            throw VersionReader.Failure.identityMismatch
+        }
+        let body = try await downloadBody(key: row.logicalKey)
+        let bytes = try await Data(collecting: body, upTo: row.byteCount)
+        return .init(
+            body: .init(bytes: bytes),
+            contentLength: Int64(row.byteCount),
+            contentType: row.contentType,
+            lastModified: row.lastModified,
+            metadata: row.metadata,
+            versionId: row.versionID
+        )
     }
 
     func upload(body: HTTPBody, key: String, contentType: String) async throws {
