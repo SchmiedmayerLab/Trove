@@ -108,8 +108,8 @@ extension GroupService {
             try Task.checkCancellation()
             guard authority.isEnabledAccount(of: actor) else { throw ServerError.forbidden }
         }
-        return try await database.transaction { transaction in
-            try await TeamRows.useReadCommitted(on: transaction)
+        let teams = Set(pending.map { RecoveryScopeID.team($0.group) })
+        return try await groupEffect(read: teams) { transaction in
             var accepted: [AcceptedInvitation] = []
             for group in Set(pending.map(\.group)).sorted(by: { $0.uuidString < $1.uuidString }) {
                 guard try await TeamRows.lock(group, on: transaction) != nil else {

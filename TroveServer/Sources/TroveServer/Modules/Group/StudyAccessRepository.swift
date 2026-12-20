@@ -97,7 +97,16 @@ enum StudyAccessRepository {
         return revoked
     }
 
-    /// Locks and revokes every active grant of a membership, and returns them as they were before the revocation.
+    static func active(membership: UUID, on database: any Database, limit: Int? = nil) async throws -> [StudyAccessGrantRecord] {
+        let bound: SQLQueryString = limit.map { "LIMIT \(bind: $0)" } ?? ""
+        return try await sqlDatabase(database).raw("""
+            \(selection) WHERE membership_id = \(bind: membership) AND revoked_at IS NULL ORDER BY id \(bound)
+            """)
+            .all()
+            .map(record)
+    }
+
+    /// Locks and revokes every active grant of a membership, and returns the persisted revocations.
     static func revokeActive(membership: UUID, by actor: AuditActor, on transaction: any Database) async throws -> [StudyAccessGrantRecord] {
         let sql = try lockingDatabase(transaction)
         let lock: SQLQueryString = sql.dialect.name == "sqlite" ? "" : "FOR UPDATE"
@@ -106,10 +115,11 @@ enum StudyAccessRepository {
             """)
             .all()
             .map(record)
+        var revoked: [StudyAccessGrantRecord] = []
         for grant in grants {
-            _ = try await revoke(grant, by: actor, on: transaction)
+            revoked.append(try await revoke(grant, by: actor, on: transaction))
         }
-        return grants
+        return revoked
     }
 
     private static func sqlDatabase(_ database: any Database) throws -> any SQLDatabase {

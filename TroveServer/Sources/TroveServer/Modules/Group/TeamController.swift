@@ -43,7 +43,12 @@ extension Controller {
         let groupID = try input.path.groupId.requireId()
         let membershipID = try input.path.membershipId.requireId()
         guard case .json(let body) = input.body else { throw ServerError.jsonBodyRequired }
-        let member = try await groupService.setMemberRole(groupID: groupID, membershipID: membershipID, role: .init(body.role))
+        let member = try await groupService.setMemberRole(
+            groupID: groupID,
+            membershipID: membershipID,
+            role: .init(body.role),
+            expectedVersion: MembershipTag.parse(input.headers.ifMatch, membershipID: membershipID)
+        )
         return .ok(.init(body: .json(.init(member))))
     }
 

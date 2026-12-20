@@ -17,7 +17,7 @@ extension RecoveryGateTests {
         let statements = script[start.upperBound..<end.lowerBound].split(separator: ";")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        try #require(statements.count == 2)
+        try #require(statements.count == 3)
         for statement in statements {
             let suffix = try #require(statement.range(of: ":\"runtime_name\""))
             try #require(suffix.upperBound == statement.endIndex)
@@ -31,7 +31,7 @@ extension RecoveryGateTests {
             try await DatabaseRuntimePrivileges.validate(on: fixture.database, mode: mode)
             // Restoring with --no-acl gives functions their default PUBLIC execution privilege.
             try await fixture.admin.raw("""
-                GRANT EXECUTE ON FUNCTION public.trove_recovery_environment(text, uuid, uuid, bigint, bigint),
+                GRANT EXECUTE ON FUNCTION public.trove_recovery_inactive(), public.trove_recovery_environment(text, uuid, uuid, bigint, bigint),
                     public.trove_recovery_gate(text, uuid, uuid, bigint, jsonb, uuid, bytea, bytea),
                     public.trove_recovery_candidate(text, uuid, uuid, bigint, jsonb, uuid, bytea, bigint, bytea, uuid, bytea),
                     public.trove_recovery_study_ownership(), public.trove_recovery_study_identity_history() TO PUBLIC
@@ -166,6 +166,56 @@ extension RecoveryGateTests {
             try await attempt.raw("SET statement_timeout = '5s'").run()
             try await Self.contendCompletion(reservation, unrelated: unrelated, writerLock: writerLock, interrupted: interrupted, on: gates)
             try await gates.transition(.fence)
+        }
+    }
+}
+
+
+extension RecoveryGateTests {
+    @Test(arguments: [DatabaseRuntimePrivileges.Mode.serving, .cleanup])
+    func inactiveRuntimeRequiresPrivateConfirmationOfAnEmptyAuthority(mode: DatabaseRuntimePrivileges.Mode) async throws {
+        try await DatabaseRuntimePrivilegesTests.withRuntime(mode: mode) { fixture in
+            try await DatabaseRuntimePrivileges.validate(on: fixture.database, mode: mode)
+            try await fixture.admin.raw("GRANT EXECUTE ON FUNCTION public.trove_recovery_inactive() TO PUBLIC").run()
+            await DatabaseRuntimePrivilegesTests.expectRejected(on: fixture.database, mode: mode)
+            try await fixture.admin.raw("REVOKE EXECUTE ON FUNCTION public.trove_recovery_inactive() FROM PUBLIC").run()
+            try await DatabaseRuntimePrivileges.validate(on: fixture.database, mode: mode)
+
+            let authority = Fixture()
+            let gates = try await authority.install(on: fixture.operatorApp)
+            await DatabaseRuntimePrivilegesTests.expectRejected(on: fixture.database, mode: mode)
+            try await gates.transition(.fence)
+            await DatabaseRuntimePrivilegesTests.expectRejected(on: fixture.database, mode: mode)
+            try await gates.transition(.activate)
+            _ = try await gates.register(authority.operation(team: authority.team)) { _ in }
+            await DatabaseRuntimePrivilegesTests.expectRejected(on: fixture.database, mode: mode)
+        }
+    }
+
+    @Test
+    func oversizedResultCannotRegisterEvenWhenReservationFits() async throws {
+        try await TestApp.withApp { app, _ in
+            let fixture = Fixture()
+            let gates = try await fixture.install(on: app)
+            let request = RecoveryMembershipOperation(
+                action: .remove,
+                teamID: fixture.team,
+                membershipID: UUID(),
+                principalID: UUID(),
+                predecessorRole: .researcher,
+                predecessorVersion: 1,
+                invitationIDs: (0..<RecoveryMembershipOperation.maximumRevocations).map { _ in UUID() },
+                grantIDs: [UUID()]
+            )
+            let scopes = try RecoveryGateScopes(write: [.team(fixture.team), fixture.child])
+            let operation = try RecoveryGateOperation(id: UUID(), request: request, scopes: scopes)
+            _ = try RecoveryJournalEncoding.encode(operation.reservation(binding: fixture.writer, sequence: 1))
+            await #expect(throws: RecoveryJournalError.invalidRecord) {
+                try await gates.register(operation) { _ in throw Failure.interrupted }
+            }
+            #expect(try await gates.pendingMembership(in: fixture.team) == nil)
+            let sql = try #require(gates.database as? any SQLDatabase)
+            #expect(try await sql.raw("SELECT operation_id FROM recovery_operations").all().isEmpty)
         }
     }
 }

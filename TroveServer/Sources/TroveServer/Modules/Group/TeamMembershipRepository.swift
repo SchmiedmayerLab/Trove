@@ -25,6 +25,8 @@ struct TeamMemberRecord: Sendable {
     let member: AuditActor
     let role: AuthContext.GroupRole
     let addedAt: Date
+    let updatedAt: Date
+    let version: Int64
     let removedAt: Date?
     /// The invitation whose acceptance added the membership.
     let invitationID: UUID?
@@ -36,7 +38,7 @@ struct TeamMemberRecord: Sendable {
 /// resolvable.
 enum TeamMembershipRepository {
     private static let selection: SQLQueryString = """
-        SELECT m.id, m.group_id, m.member_issuer, m.member_subject, m.role, m.created_at, m.removed_at,
+        SELECT m.id, m.group_id, m.member_issuer, m.member_subject, m.role, m.created_at, m.updated_at, m.version, m.removed_at,
             p.display_name, p.identity, p.email,
             (SELECT i.id FROM team_invitations i WHERE i.group_id = m.group_id AND i.membership_id = m.id
                 ORDER BY i.accepted_at, i.id LIMIT 1) AS invitation_id
@@ -142,7 +144,7 @@ enum TeamMembershipRepository {
     static func setRole(_ role: AuthContext.GroupRole, of member: TeamMemberRecord, on transaction: any Database) async throws -> TeamMemberRecord {
         let sql = try sqlDatabase(transaction)
         try await sql.raw("""
-            UPDATE team_memberships SET role = \(bind: role.rawValue), updated_at = \(TeamRows.now(notBefore: "updated_at", on: sql))
+            UPDATE team_memberships SET role = \(bind: role.rawValue), version = version + 1, updated_at = \(TeamRows.now(notBefore: "updated_at", on: sql))
             WHERE id = \(bind: member.id) AND removed_at IS NULL
             """)
             .run()
@@ -156,7 +158,7 @@ enum TeamMembershipRepository {
     static func remove(_ member: TeamMemberRecord, by actor: AuditActor, on transaction: any Database) async throws -> TeamMemberRecord {
         let sql = try sqlDatabase(transaction)
         try await sql.raw("""
-            UPDATE team_memberships SET removed_at = \(TeamRows.now(notBefore: "updated_at", on: sql)),
+            UPDATE team_memberships SET version = version + 1, removed_at = \(TeamRows.now(notBefore: "updated_at", on: sql)),
                 removed_by_issuer = \(bind: actor.issuer), removed_by_subject = \(bind: actor.subject)
             WHERE id = \(bind: member.id) AND removed_at IS NULL
             """)
@@ -165,6 +167,27 @@ enum TeamMembershipRepository {
             throw ServerError.unexpectedError
         }
         return removed
+    }
+
+    /// The same pending invitations that removal or demotion would revoke. The team row protects enumeration.
+    static func restrictionInvitations(
+        of member: AuditActor, in group: UUID, includeRecipient: Bool, on database: any Database
+    ) async throws -> [UUID] {
+        let sql = try sqlDatabase(database)
+        let recipient: SQLQueryString = includeRecipient ? """
+            OR EXISTS (
+                SELECT 1 FROM researcher_identities p WHERE p.identity_kind = i.identity_kind AND p.identity = i.identity
+                    AND p.issuer = \(bind: member.issuer) AND p.subject = \(bind: member.subject)
+            )
+            """ : ""
+        return try await sql.raw("""
+            SELECT i.id FROM team_invitations i
+            WHERE i.group_id = \(bind: group) AND i.revoked_at IS NULL AND i.accepted_at IS NULL
+                AND i.expires_at > \(TeamRows.now(on: sql))
+                AND ((i.created_by_issuer = \(bind: member.issuer) AND i.created_by_subject = \(bind: member.subject)) \(recipient))
+            ORDER BY i.id LIMIT \(bind: RecoveryMembershipOperation.maximumRevocations + 1)
+            """)
+            .all(decodingColumn: "id", as: UUID.self)
     }
 
     /// Locks and revokes the team's pending, unexpired invitations for the identity that the member was recorded with at
@@ -239,6 +262,8 @@ enum TeamMembershipRepository {
             ),
             role: role,
             addedAt: try row.decode(column: "created_at", as: Date.self),
+            updatedAt: try row.decode(column: "updated_at", as: Date.self),
+            version: try row.decode(column: "version", as: Int64.self),
             removedAt: try row.decode(column: "removed_at", as: Date?.self),
             invitationID: try row.decode(column: "invitation_id", as: UUID?.self),
             person: .init(

@@ -150,7 +150,7 @@ enum DatabaseRuntimePrivileges {
                                     WHEN 'study_grants'
                                     THEN ARRAY['revoked_at', 'revoked_by_issuer', 'revoked_by_subject']::name[]
                                     WHEN 'team_memberships'
-                                    THEN ARRAY['role', 'updated_at', 'removed_at', 'removed_by_issuer', 'removed_by_subject']::name[]
+                                    THEN ARRAY['role', 'updated_at', 'version', 'removed_at', 'removed_by_issuer', 'removed_by_subject']::name[]
                                     WHEN 'team_invitations'
                                     THEN ARRAY['revoked_at', 'revoked_by_issuer', 'revoked_by_subject',
                                         'accepted_at', 'accepted_issuer', 'accepted_subject', 'membership_id']::name[]
@@ -442,8 +442,8 @@ extension DatabaseRuntimePrivileges {
         }
         guard database is any PostgresDatabase else { throw unavailable }
         do {
-            try await requirePrivateRecoveryGates(on: sql)
             let worker = mode == .taskObservationWorkerDraft
+            try await requirePrivateRecoveryGates(on: sql, worker: worker)
             let finalization = taskObservationFinalization || worker
             if finalization {
                 try await requireTaskObservationFinalization(on: sql)

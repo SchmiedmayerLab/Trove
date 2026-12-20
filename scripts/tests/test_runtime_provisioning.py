@@ -130,7 +130,7 @@ esac
                 grants.setdefault(table, set()).add(" ".join(granted.split()))
         self.assertEqual(grants, {
             "team_memberships": {
-                "SELECT, INSERT", "UPDATE (role, updated_at, removed_at, removed_by_issuer, removed_by_subject)",
+                "SELECT, INSERT", "UPDATE (role, updated_at, version, removed_at, removed_by_issuer, removed_by_subject)",
             },
             "team_invitations": {
                 "SELECT, INSERT",

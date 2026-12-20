@@ -2245,7 +2245,7 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
     }
     /// Change the role of a team member
     ///
-    /// Requires an administrator of the team or a platform administrator. The member's next request uses the new role. A team keeps at least one administrator: demoting its last active administrator returns 409, also for a platform administrator, who restores a team without an administrator by promoting a member. A platform administrator who is not an administrator of the team cannot change their own membership's role (403). Setting the current role changes nothing. A removed membership returns 409. A demotion from administrator revokes, in the same transaction, the team's pending invitations that the member created and that have not expired, each with `team.invitation.revoked`. Writes the audit event `team.member.role.changed`.
+    /// Requires an administrator of the team or a platform administrator. The member's next request uses the new role. A team keeps at least one administrator: demoting its last active administrator returns 409, also for a platform administrator, who restores a team without an administrator by promoting a member. A platform administrator who is not an administrator of the team cannot change their own membership's role (403). Setting the current role changes nothing. A removed membership returns 409. A demotion from administrator revokes, in the same transaction, the team's pending invitations that the member created and that have not expired, each with `team.invitation.revoked`. Send the membership stateTag unchanged in If-Match. A stale tag returns 412. Writes the audit event `team.member.role.changed`.
     ///
     /// - Remark: HTTP `PATCH /groups/{groupId}/members/{membershipId}`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/patch(setTeamMemberRole)`.
@@ -2275,7 +2275,14 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
                         as: Components.Parameters.MembershipId.self
                     )
                 )
-                let headers: Operations.SetTeamMemberRole.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                let headers: Operations.SetTeamMemberRole.Input.Headers = .init(
+                    ifMatch: try converter.getRequiredHeaderFieldAsURI(
+                        in: request.headerFields,
+                        name: "If-Match",
+                        as: Swift.String.self
+                    ),
+                    accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields)
+                )
                 let contentType = converter.extractContentTypeIfPresent(in: request.headerFields)
                 let body: Operations.SetTeamMemberRole.Input.Body
                 let chosenContentType = try converter.bestContentType(

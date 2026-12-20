@@ -57,8 +57,8 @@ extension GroupService {
         guard nameInput != nil || iconInput != nil else { throw ServerError.badRequest("Send a name or an icon") }
         let name = try nameInput.map(TeamSettings.name)
         let icon = try iconInput.map(TeamSettings.icon)
-        return try await repository.database.transaction { transaction in
-            let administration = try await self.authorizationService.authorizeTeamAdministration(access, on: transaction)
+        return try await groupEffect(id) { transaction in
+            let administration = try await self.authorizationService.authorizeTeamAdministration(access, on: transaction, isolationEstablished: true)
             let group = administration.group
             // The audit event records each changed field with its previous and new value.
             var changed: [String: [String: String]] = [:]

@@ -10,6 +10,21 @@ import Foundation
 import TroveAPIServer
 
 
+enum MembershipTag {
+    static func make(_ id: UUID, version: Int64) -> String {
+        "\"membership-\(id.uuidString.lowercased())-v\(version)\""
+    }
+
+    static func parse(_ value: String, membershipID: UUID) throws -> Int64 {
+        guard let suffix = value.split(separator: "v").last, let version = Int64(suffix.dropLast()), version > 0,
+              value == make(membershipID, version: version) else {
+            throw ServerError.badRequest("If-Match must contain the state tag of this membership")
+        }
+        return version
+    }
+}
+
+
 extension Components.Schemas.GroupResponse {
     init(_ model: Group, role: AuthContext.GroupRole) throws {
         self.init(
@@ -68,6 +83,7 @@ extension Components.Schemas.TeamMember {
             id: record.id.uuidString,
             groupId: record.groupID.uuidString,
             role: .init(record.role),
+            stateTag: MembershipTag.make(record.id, version: record.version),
             person: .init(displayName: record.person.displayName, identity: record.person.identity, email: record.person.email),
             addedAt: record.addedAt,
             invitationId: record.invitationID?.uuidString,

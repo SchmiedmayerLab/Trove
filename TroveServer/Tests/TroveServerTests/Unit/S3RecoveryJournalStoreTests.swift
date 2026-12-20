@@ -241,39 +241,6 @@ struct S3RecoveryJournalStoreTests {
     }
 
     @Test
-    func directAdapterRejectsDuplicateCascadeAndAuditIDs() async throws {
-        let reservation = try reservation()
-        let invitation = RecoveryMembershipEffect.InvitationRevocation(invitationID: UUID(), effectiveAtMicroseconds: 100, auditID: UUID())
-        let grant = RecoveryMembershipEffect.GrantRevocation(
-            studyID: UUID(), grantID: UUID(), kind: .dataReader, effectiveAtMicroseconds: 100, auditID: UUID()
-        )
-        let memberAudit = UUID()
-        let effect = RecoveryMembershipEffect(
-            state: .removed, resultingVersion: 2, effectiveAtMicroseconds: 101, auditID: memberAudit, invitations: [invitation], grants: [grant]
-        )
-        let result = try RecoveryJournalResult(reservation: reservation, outcome: .restricted(effect))
-        let json = String(decoding: try RecoveryJournalEncoding.encode(result), as: UTF8.self)
-        let invitationJSON = String(decoding: try RecoveryJournalEncoding.encode(invitation), as: UTF8.self)
-        let grantJSON = String(decoding: try RecoveryJournalEncoding.encode(grant), as: UTF8.self)
-        let malformed = [
-            json.replacingOccurrences(of: "[\(invitationJSON)]", with: "[\(invitationJSON),\(invitationJSON)]"),
-            json.replacingOccurrences(of: "[\(grantJSON)]", with: "[\(grantJSON),\(grantJSON)]"),
-            json.replacingOccurrences(of: memberAudit.uuidString, with: invitation.auditID.uuidString)
-        ]
-        #expect(malformed.allSatisfy { $0 != json })
-        let records = malformed.map { Data($0.utf8) }
-        let transport = JournalHTTPFixture(records.map { object($0) })
-        let resultKey = binding.prefix + "results/1"
-        try await withStore(transport) { store in
-            for bytes in records {
-                await #expect(throws: RecoveryJournalError.invalidRecord) { try await store.createIfAbsent(key: resultKey, bytes: bytes) }
-                await #expect(throws: RecoveryJournalError.invalidRecord) { try await store.read(key: resultKey) }
-            }
-        }
-        #expect(await transport.calls.map(\.method) == [.GET, .GET, .GET])
-    }
-
-    @Test
     func oversizedAndMalformedHTTPBodiesFailBeforeDecoding() async throws {
         let controlLimit = RecoveryJournalAWSHTTPClient.maximumControlResponseBytes
         let stream = AsyncStream<ByteBuffer> { continuation in
@@ -443,5 +410,58 @@ extension S3RecoveryJournalStoreTests {
         try await withStore(excess, limits: limits) { store in
             await #expect(throws: RecoveryJournalError.historyLimitExceeded) { try await store.keys(prefix: binding.prefix) }
         }
+    }
+}
+
+
+extension S3RecoveryJournalStoreTests {
+    @Test
+    func directAdapterRejectsDuplicateCascadeAndAuditIDs() async throws {
+        let original = try reservation()
+        let invitation = RecoveryMembershipEffect.InvitationRevocation(invitationID: UUID(), effectiveAtMicroseconds: 100, auditID: UUID())
+        let grant = RecoveryMembershipEffect.GrantRevocation(
+            studyID: UUID(), grantID: UUID(), kind: .dataReader, effectiveAtMicroseconds: 100, auditID: UUID()
+        )
+        let operation = RecoveryMembershipOperation(
+            action: original.operation.action,
+            teamID: original.operation.teamID,
+            membershipID: original.operation.membershipID,
+            principalID: original.operation.principalID,
+            predecessorRole: original.operation.predecessorRole,
+            predecessorVersion: original.operation.predecessorVersion,
+            invitationIDs: [invitation.invitationID],
+            grantIDs: [grant.grantID]
+        )
+        let reservation = try RecoveryJournalReservation(
+            binding: original.binding,
+            sequence: original.sequence,
+            operationID: original.operationID,
+            scopes: .init(read: [], write: [.team(operation.teamID), .study(team: operation.teamID, study: grant.studyID)]),
+            operation: operation
+        )
+        let memberAudit = UUID()
+        let effect = RecoveryMembershipEffect(
+            state: .removed, resultingVersion: 2, effectiveAtMicroseconds: 101, auditID: memberAudit, invitations: [invitation], grants: [grant]
+        )
+        let result = try RecoveryJournalResult(reservation: reservation, outcome: .restricted(effect))
+        let json = String(decoding: try RecoveryJournalEncoding.encode(result), as: UTF8.self)
+        let invitationJSON = String(decoding: try RecoveryJournalEncoding.encode(invitation), as: UTF8.self)
+        let grantJSON = String(decoding: try RecoveryJournalEncoding.encode(grant), as: UTF8.self)
+        let malformed = [
+            json.replacingOccurrences(of: "[\(invitationJSON)]", with: "[\(invitationJSON),\(invitationJSON)]"),
+            json.replacingOccurrences(of: "[\(grantJSON)]", with: "[\(grantJSON),\(grantJSON)]"),
+            json.replacingOccurrences(of: memberAudit.uuidString, with: invitation.auditID.uuidString)
+        ]
+        #expect(malformed.allSatisfy { $0 != json })
+        let records = malformed.map { Data($0.utf8) }
+        let transport = JournalHTTPFixture(records.map { object($0) })
+        let resultKey = binding.prefix + "results/1"
+        try await withStore(transport) { store in
+            for bytes in records {
+                await #expect(throws: RecoveryJournalError.invalidRecord) { try await store.createIfAbsent(key: resultKey, bytes: bytes) }
+                await #expect(throws: RecoveryJournalError.invalidRecord) { try await store.read(key: resultKey) }
+            }
+        }
+        #expect(await transport.calls.map(\.method) == [.GET, .GET, .GET])
     }
 }

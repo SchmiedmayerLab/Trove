@@ -19,6 +19,7 @@ struct CreateTeamMemberships: AsyncMigration {
     private static let membershipUpdate = """
         NEW.id = OLD.id AND NEW.group_id = OLD.group_id AND NEW.member_issuer = OLD.member_issuer
         AND NEW.member_subject = OLD.member_subject AND NEW.created_at = OLD.created_at AND OLD.removed_at IS NULL
+        AND NEW.version = OLD.version + 1
         """
 
     /// Only a pending invitation changes, and only by its revocation or acceptance.
@@ -60,6 +61,7 @@ struct CreateTeamMemberships: AsyncMigration {
             .field("role", .string, .required)
             .field("created_at", .datetime, .required)
             .field("updated_at", .datetime, .required)
+            .field("version", .int64, .required, .sql(.default(SQLLiteral.numeric("1"))))
             .field("removed_at", .datetime)
             .field("removed_by_issuer", .string)
             .field("removed_by_subject", .string)
@@ -68,7 +70,7 @@ struct CreateTeamMemberships: AsyncMigration {
             .constraint(.custom(SQLConstraint(algorithm: SQLTableConstraintAlgorithm.check(SQLRaw("""
                 role IN ('admin', 'researcher')
                 AND length(member_issuer) BETWEEN 1 AND 2048 AND length(member_subject) BETWEEN 1 AND 255
-                AND updated_at >= created_at
+                AND updated_at >= created_at AND version > 0
                 AND ((removed_at IS NULL AND removed_by_issuer IS NULL AND removed_by_subject IS NULL)
                     OR (removed_at >= created_at AND removed_by_issuer IS NOT NULL AND removed_by_subject IS NOT NULL
                         AND length(removed_by_issuer) BETWEEN 1 AND 2048 AND length(removed_by_subject) BETWEEN 1 AND 255))

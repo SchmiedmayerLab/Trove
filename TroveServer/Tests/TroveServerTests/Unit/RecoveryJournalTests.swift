@@ -403,27 +403,11 @@ extension RecoveryJournalTests {
     }
 
     @Test
-    func canonicalScopesAndRestrictionCascades() throws {
+    func canonicalScopesAndRestrictionCascades() throws { // swiftlint:disable:this function_body_length
         let study = UUID()
         let anotherStudy = UUID()
         let original = try reservation(at: 1)
-        let read = [RecoveryScopeID.study(team: team, study: study), .study(team: team, study: anotherStudy)]
-        let left = try RecoveryJournalReservation(
-            binding: binding,
-            sequence: 1,
-            operationID: original.operationID,
-            scopes: .init(read: read, write: [.team(team)]),
-            operation: original.operation
-        )
-        let right = try RecoveryJournalReservation(
-            binding: binding,
-            sequence: 1,
-            operationID: original.operationID,
-            scopes: .init(read: read.reversed(), write: [.team(team)]),
-            operation: original.operation
-        )
-        #expect(try RecoveryJournalEncoding.encode(left) == RecoveryJournalEncoding.encode(right))
-        #expect(left.scopeDigest == right.scopeDigest)
+        let write = [RecoveryScopeID.study(team: team, study: study), .study(team: team, study: anotherStudy), .team(team)]
         let invitations: [RecoveryMembershipEffect.InvitationRevocation] = [
             .init(invitationID: UUID(), effectiveAtMicroseconds: 100, auditID: UUID()),
             .init(invitationID: UUID(), effectiveAtMicroseconds: 101, auditID: UUID())
@@ -432,6 +416,32 @@ extension RecoveryJournalTests {
             .init(studyID: study, grantID: UUID(), kind: .dataReader, effectiveAtMicroseconds: 102, auditID: UUID()),
             .init(studyID: anotherStudy, grantID: UUID(), kind: .studyEditor, effectiveAtMicroseconds: 103, auditID: UUID())
         ]
+        let operation = RecoveryMembershipOperation(
+            action: original.operation.action,
+            teamID: team,
+            membershipID: original.operation.membershipID,
+            principalID: original.operation.principalID,
+            predecessorRole: original.operation.predecessorRole,
+            predecessorVersion: original.operation.predecessorVersion,
+            invitationIDs: invitations.map(\.invitationID),
+            grantIDs: grants.map(\.grantID)
+        )
+        let left = try RecoveryJournalReservation(
+            binding: binding,
+            sequence: 1,
+            operationID: original.operationID,
+            scopes: .init(read: [], write: write),
+            operation: operation
+        )
+        let right = try RecoveryJournalReservation(
+            binding: binding,
+            sequence: 1,
+            operationID: original.operationID,
+            scopes: .init(read: [], write: write.reversed()),
+            operation: operation
+        )
+        #expect(try RecoveryJournalEncoding.encode(left) == RecoveryJournalEncoding.encode(right))
+        #expect(left.scopeDigest == right.scopeDigest)
         let audit = UUID()
         let effect = RecoveryMembershipEffect(
             state: .removed, resultingVersion: 5, effectiveAtMicroseconds: 104, auditID: audit, invitations: invitations, grants: grants

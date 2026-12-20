@@ -338,6 +338,7 @@ extension DatabaseRuntimePrivilegesTests {
         try await sql.raw("REVOKE TEMPORARY ON DATABASE \(ident: databaseName) FROM PUBLIC").run()
         try await sql.raw("GRANT CONNECT ON DATABASE \(ident: databaseName) TO \(ident: role)").run()
         try await sql.raw("GRANT USAGE ON SCHEMA public TO \(ident: role)").run()
+        try await sql.raw("GRANT EXECUTE ON FUNCTION public.trove_recovery_inactive() TO \(ident: role)").run()
         if mode == .cleanup {
             try await StudyExportPrivilegesTests.grantCleanup(role: role, on: sql)
             return
