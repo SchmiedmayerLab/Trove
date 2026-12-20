@@ -174,17 +174,25 @@ enum DatabaseRuntimePrivileges {
                 AND (
                     SELECT count(*) FROM protected_relations p
                     JOIN pg_catalog.pg_trigger t ON t.tgrelid = p.oid
-                    WHERE p.relname IN ('team_memberships', 'team_invitations', 'study_grants')
+                    WHERE p.relname IN ('team_memberships', 'team_invitations', 'study_grants', 'study_delegations')
                         AND t.tgname = p.relname || '_update_guard'
                         AND t.tgfoid = pg_catalog.to_regprocedure('public.trove_guard_' || p.relname || '_update()')
                         AND t.tgenabled IN ('O', 'A') AND NOT t.tgisinternal
+                        AND (p.relname <> 'study_delegations' OR t.tgenabled = 'A')
                         AND t.tgtype = 19 AND t.tgqual IS NULL AND t.tgattr::text = '' AND t.tgnargs = 0
-                ) = 3
+                ) = 4
                 AND NOT EXISTS (
-                    SELECT 1 FROM (VALUES ('team_memberships'), ('team_invitations'), ('study_grants')) guarded(relname)
+                    SELECT 1 FROM (VALUES ('team_memberships'), ('team_invitations'), ('study_grants'), ('study_delegations')) guarded(relname)
                     WHERE pg_catalog.has_function_privilege(
                         current_user, pg_catalog.to_regprocedure('public.trove_guard_' || guarded.relname || '_update()'), 'EXECUTE')
                 )
+                AND EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_trigger t
+                    WHERE t.tgrelid = 'public.study_delegations'::regclass AND t.tgname = 'study_delegation_insert_guard'
+                        AND t.tgfoid = pg_catalog.to_regprocedure('public.trove_guard_study_delegation_insert()')
+                        AND t.tgenabled = 'A' AND t.tgtype = 7 AND NOT t.tgisinternal AND t.tgqual IS NULL AND t.tgnargs = 0
+                )
+                AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_guard_study_delegation_insert()', 'EXECUTE')
                 AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_check_omission_admission_order()', 'EXECUTE')
                 AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_check_account_attribute_disclosure()', 'EXECUTE')
                 AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_guard_disclosed_observation_id()', 'EXECUTE')

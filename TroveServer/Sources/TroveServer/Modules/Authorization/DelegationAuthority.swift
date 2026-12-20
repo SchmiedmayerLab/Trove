@@ -138,6 +138,8 @@ struct DelegationAuthority: Sendable {
                   let grant = try await DelegationRepository.find(id: delegationID, studyID: study.requireId(), on: transaction),
                   // A delegation from before the grantor's current membership ended with the earlier membership.
                   grant.revokedAt == nil, grant.expiresAt > now, grant.createdAt <= now, grant.createdAt >= membership.since,
+                  grant.groupID == study.$group.id, grant.grantorMembershipID == membership.id,
+                  try await !DelegationRepository.hasRevocation(id: delegationID, on: transaction),
                   grant.clientID == principal.executingClientID,
                   grant.grantor.issuer == principal.actor.issuer, grant.grantor.subject == principal.actor.subject,
                   grant.preset.permissions.contains(access.operation) else { throw ServerError.forbidden }

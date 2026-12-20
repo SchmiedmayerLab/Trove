@@ -276,7 +276,7 @@ func configureServices( // swiftlint:disable:this function_body_length
         downloads
 
         authorization
-        DelegationService(clientPolicy: keycloak?.config.clientPolicy ?? clientPolicy)
+        DelegationService(clientPolicy: keycloak?.config.clientPolicy ?? clientPolicy, recovery: membershipRecovery)
         GroupService(recovery: membershipRecovery)
         studyService
         ComponentService()

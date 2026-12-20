@@ -33,6 +33,18 @@ struct RecoveryMembershipReplay: Sendable {
               !revoked.contains(replacement.grantID) else { throw RecoveryJournalError.invalidRecord }
     }
 
+    private static func verifyDelegation(
+        _ operation: RecoveryRestriction, outcome: RecoveryJournalResult.Outcome, revoked: inout Set<UUID>, audits: inout Set<UUID>
+    ) throws {
+        guard case .delegationRevoked(let effect) = outcome else {
+            return
+        }
+        guard case .delegation(let request) = operation,
+              revoked.insert(request.delegationID).inserted, audits.insert(effect.auditID).inserted else {
+            throw RecoveryJournalError.invalidRecord
+        }
+    }
+
     func replay(sealedCut: UInt64, resultDigests: [Data]) async throws {
         let history = try await verify(sealedCut: sealedCut, resultDigests: resultDigests)
         try await gates.transaction { transaction, sql in
@@ -48,6 +60,10 @@ struct RecoveryMembershipReplay: Sendable {
                     lastReceipted[id] = result.sequence
                 }
                 try await receipt(entry.reservation, result, insert: false, on: sql)
+                if result.sequence <= sealedCut, case .delegationRevoked(let effect) = result.outcome {
+                    guard case .delegation(let request) = entry.reservation.operation else { throw RecoveryGateError.invalid }
+                    try await replayDelegation(request, effect, apply: false, on: transaction, checkpoint: true)
+                }
             }
             for entry in history.entries.dropFirst(Int(sealedCut)) {
                 try Task.checkCancellation()
@@ -98,6 +114,9 @@ struct RecoveryMembershipReplay: Sendable {
         case .studyGrantRevoked(let effect):
             guard case .studyGrant(let request) = operation else { throw RecoveryGateError.invalid }
             try await replayStudyGrant(request, effect, apply: state.apply, omitted: state.omitted[request.grantID], on: transaction)
+        case .delegationRevoked(let effect):
+            guard case .delegation(let request) = operation else { throw RecoveryGateError.invalid }
+            try await replayDelegation(request, effect, apply: state.apply, on: transaction)
         case .rejected, .unchanged:
             break
         }
@@ -112,6 +131,7 @@ struct RecoveryMembershipReplay: Sendable {
         var withdrawn = Set<UUID>()
         var revokedGrants = Set<UUID>()
         var successors = Set<UUID>()
+        var revokedDelegations = Set<UUID>()
         for (entry, digest) in zip(history.entries, resultDigests) {
             guard let result = entry.result, try RecoveryJournalEncoding.digest(RecoveryJournalEncoding.encode(result)) == digest else {
                 throw RecoveryJournalError.conflictingBytes
@@ -130,6 +150,7 @@ struct RecoveryMembershipReplay: Sendable {
                 }
                 try Self.verifySuccessor(effect.replacement, revoked: revokedGrants, audits: &audits, successors: &successors)
             }
+            try Self.verifyDelegation(entry.reservation.operation, outcome: result.outcome, revoked: &revokedDelegations, audits: &audits)
             if case .restricted(let effect) = result.outcome {
                 let team = try entry.reservation.operation.membership.teamID
                 let scopes = Set(effect.grants.map { RecoveryScopeID.study(team: team, study: $0.studyID) }).union([.team(team)])

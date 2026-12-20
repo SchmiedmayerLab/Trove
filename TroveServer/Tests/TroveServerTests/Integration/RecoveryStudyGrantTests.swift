@@ -135,13 +135,15 @@ struct RecoveryStudyGrantTests {
     }
 
     @Test
-    func unsupportedDelegationRevocationFailsClosedInActiveRecovery() async throws {
+    func delegationRevocationUsesStudyRecoveryJournal() async throws {
         let fixture = Fixture()
         try await fixture.withApp { app, gates, members in
             let now = Date()
             let grant = DelegationGrant(
                 id: UUID(),
                 studyID: fixture.scope.first,
+                groupID: fixture.scope.team,
+                grantorMembershipID: members.old,
                 grantor: .init(issuer: TestApp.researcherIssuer, subject: "member"),
                 clientID: "fixture-client",
                 preset: .inspectStudy,
@@ -149,15 +151,16 @@ struct RecoveryStudyGrantTests {
                 expiresAt: now.addingTimeInterval(600)
             )
             try await app.db.transaction { transaction in
+                try await TeamRows.useReadCommitted(on: transaction)
                 try await DelegationRepository.create(grant, on: transaction)
             }
             let path = "\(apiBasePath)/studies/\(grant.studyID)/delegations/\(grant.id)/revoke"
             let response = try await app.sendRequest(.POST, path) { $0.bearerAuth(members.admin) }
-            #expect(response.status == .serviceUnavailable)
+            #expect(response.status == .ok)
             let unchanged = try await app.db.transaction { transaction in
                 try await DelegationRepository.find(id: grant.id, studyID: grant.studyID, on: transaction)
             }
-            #expect(unchanged != nil && unchanged?.revokedAt == nil)
+            #expect(unchanged?.revokedAt != nil)
             #expect(try await gates.pendingStudy(grant.studyID) == nil)
         }
     }
