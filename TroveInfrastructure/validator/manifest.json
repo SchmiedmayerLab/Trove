@@ -196,11 +196,11 @@
   ],
   "workerSHA256": "7d5b5349076f92d17079688d6b7c5ea7d7bc90fbf582f9e0c2c44acf0a81d3d0",
   "runtimeImages": {
-    "base": "cgr.dev/chainguard/wolfi-base:latest@sha256:2e22ccbdda930c47e6b315a6a41a7480c595fc0a0ddfadda0fad58b1edb86e54",
+    "base": "cgr.dev/chainguard/wolfi-base:latest@sha256:a3d83c66a74e1b56efd55040a69a92e1f7b6d23176636e404379be291b7902f2",
     "packages": [
-      "openjdk-21-default-jvm=21.0.13.1-r1",
-      "openjdk-21-jre=21.0.13.1-r1",
-      "python-3.15=3.15.2_git20261127-r0"
+      "openjdk-21-default-jvm=21.0.13.1-r2",
+      "openjdk-21-jre=21.0.13.1-r2",
+      "python-3.15=3.15.3_git20261218-r0"
     ]
   }
 }
