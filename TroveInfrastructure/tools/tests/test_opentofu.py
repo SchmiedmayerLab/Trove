@@ -174,13 +174,22 @@ class OpenTofuContractTests(unittest.TestCase):
                 self.assertFalse(shared & local)
 
     def test_aws_cluster_run_overrides_do_not_shadow_shared_mocks(self):
+        intentional = {
+            "stale_root_candidate_refuses_activation": {'data.kubernetes_resource.certificate_candidate["root"]'},
+            "stale_publisher_image_refuses_activation": {'data.kubernetes_resource.certificate_candidate["publisher"]'},
+            "stale_non_server_digest_refuses_activation": {'data.kubernetes_resource.certificate_candidate["root"]'},
+        }
         for path in (TERRAFORM / "aws-cluster/tests").glob("*.tftest.hcl"):
             text = path.read_text()
-            first_run = re.search(r'^run "', text, re.MULTILINE).start()
+            runs = list(re.finditer(r'^run "([^"]+)" \{', text, re.MULTILINE))
+            first_run = runs[0].start()
             shared = set(re.findall(r'^override_(?:data|resource) \{\n  target = (.+)$', text[:first_run], re.MULTILINE))
-            local = set(re.findall(r'^  override_(?:data|resource) \{\n    target = (.+)$', text[first_run:], re.MULTILINE))
-            with self.subTest(fixture=path.name):
-                self.assertFalse(shared & local)
+            for index, run in enumerate(runs):
+                end = runs[index + 1].start() if index + 1 < len(runs) else len(text)
+                local = set(re.findall(r'^  override_(?:data|resource) \{\n    target = (.+)$', text[run.start():end], re.MULTILINE))
+                expected = intentional.get(run.group(1), set()) if path.name == "root.tftest.hcl" else set()
+                with self.subTest(fixture=path.name, run=run.group(1)):
+                    self.assertEqual(shared & local, expected)
 
     def test_aws_guardrail_tests_use_isolated_harness(self):
         workflow = (ROOT.parent / ".github/workflows/infrastructure.yml").read_text()
@@ -280,10 +289,10 @@ class OpenTofuContractTests(unittest.TestCase):
         used = set(re.findall(r"local\.infrastructure\.([a-z_]+)", source))
         self.assertTrue(used)
         self.assertLessEqual(used, outputs(TERRAFORM / "aws"))
-        # Only the Argo CD release, the project, the root and the deployment function's Role; no cloud resources.
+        # The Kubernetes configuration also retains the two certificate activation markers.
         self.assertEqual(sorted(re.findall(r'^resource "([a-z0-9_]+)"', source, re.MULTILINE)), [
             "helm_release", "kubernetes_manifest", "kubernetes_manifest", "kubernetes_role_binding_v1",
-            "kubernetes_role_v1", "terraform_data", "terraform_data"])
+            "kubernetes_role_v1", "terraform_data", "terraform_data", "terraform_data", "terraform_data"])
 
 
 if __name__ == "__main__":

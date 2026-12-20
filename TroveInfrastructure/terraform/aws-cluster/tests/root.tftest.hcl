@@ -900,7 +900,24 @@ run "stale_root_candidate_refuses_activation" {
   }
   override_data {
     target = data.kubernetes_resource.certificate_candidate["root"]
-    values = { object = { spec = { source = { targetRevision = "2222222222222222222222222222222222222222" } } } }
+    values = { object = {
+      spec = {
+        source = {
+          repoURL        = "https://github.com/SchmiedmayerLab/Trove.git"
+          path           = "TroveInfrastructure/argocd-apps/aws"
+          targetRevision = "2222222222222222222222222222222222222222"
+          kustomize = { commonAnnotations = {
+            "troveplatform.org/revision"                  = "1111111111111111111111111111111111111111"
+            "troveplatform.org/server-digest"             = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "troveplatform.org/web-digest"                = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            "troveplatform.org/fhir-validator-digest"     = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            "troveplatform.org/document-extractor-digest" = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+            "troveplatform.org/fhir-validator-identity"   = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          } }
+        }
+      }
+      status = { sync = { status = "Synced", revision = "1111111111111111111111111111111111111111" } }
+    } }
   }
   expect_failures = [terraform_data.site_values]
 }
