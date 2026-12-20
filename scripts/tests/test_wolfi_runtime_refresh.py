@@ -99,7 +99,7 @@ class WolfiRuntimeRefreshTests(unittest.TestCase):
     def test_refresh_without_newer_versions_changes_nothing(self):
         runtime = (self.root / REFRESH.RUNTIME).read_text()
         current = REFRESH.BASE_PATTERN.search(runtime).group(0)
-        for path in (REFRESH.SERVER, REFRESH.AUTHORING):
+        for path in (REFRESH.SERVER, REFRESH.AUTHORING, REFRESH.WEB):
             image = self.root / path
             image.write_text(REFRESH.BASE_PATTERN.sub(current, image.read_text()))
         current = current.split("@")[1]
@@ -142,7 +142,8 @@ class WolfiDispatchTests(unittest.TestCase):
                             "TroveInfrastructure/authoring/Dockerfile",
                             "TroveInfrastructure/validator/manifest.json",
                             "TroveInfrastructure/validator/runtime/Dockerfile",
-                            "TroveServer/Dockerfile"
+                            "TroveServer/Dockerfile",
+                            "TroveWeb/Dockerfile"
                         ]' >/dev/null
                         printf '%040d\n' 3
                         ;;
