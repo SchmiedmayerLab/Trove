@@ -62,17 +62,50 @@ struct RecoveryGateScopes: Equatable, Sendable {
     typealias Key = RecoveryScopeID
 
     private struct Row: Codable, Equatable {
-        let team: UUID
-        let study: UUID?
+        var team: UUID?
+        var study: UUID?
         var participant: UUID?
         var enrollment: UUID?
+        var source: UUID?
+        var registration: UUID?
+        var artifact: UUID?
         let writing: Bool
 
         var key: Key {
-            if let study, let participant, let enrollment {
-                return .enrollment(team: team, study: study, participant: participant, enrollment: enrollment)
+            get throws {
+                switch (team, study, participant, enrollment, source, registration, artifact) {
+                case (let team?, nil, nil, nil, nil, nil, nil): return .team(team)
+                case let (team?, study?, nil, nil, nil, nil, nil): return .study(team: team, study: study)
+                case let (team?, study?, participant?, enrollment?, nil, nil, nil):
+                    return .enrollment(team: team, study: study, participant: participant, enrollment: enrollment)
+                case (nil, nil, let participant?, nil, nil, nil, nil): return .participant(participant)
+                case let (nil, nil, participant?, nil, source?, nil, nil): return .source(participant: participant, source: source)
+                case let (nil, nil, participant?, nil, source?, registration?, nil):
+                    return .installation(participant: participant, source: source, registration: registration)
+                case let (team?, study?, nil, nil, nil, nil, artifact?):
+                    return .studyArtifact(team: team, study: study, artifact: artifact)
+                case let (nil, nil, participant?, nil, source?, nil, artifact?):
+                    return .sourceArtifact(participant: participant, source: source, artifact: artifact)
+                default: throw RecoveryGateError.invalid
+                }
             }
-            return study.map { .study(team: team, study: $0) } ?? .team(team)
+        }
+
+        init(_ key: Key, writing: Bool) {
+            self.writing = writing
+            switch key {
+            case .team(let team): self.team = team
+            case let .study(team, study): (self.team, self.study) = (team, study)
+            case let .enrollment(team, study, participant, enrollment):
+                (self.team, self.study, self.participant, self.enrollment) = (team, study, participant, enrollment)
+            case .participant(let participant): self.participant = participant
+            case let .source(participant, source): (self.participant, self.source) = (participant, source)
+            case let .installation(participant, source, registration):
+                (self.participant, self.source, self.registration) = (participant, source, registration)
+            case let .studyArtifact(team, study, artifact): (self.team, self.study, self.artifact) = (team, study, artifact)
+            case let .sourceArtifact(participant, source, artifact):
+                (self.participant, self.source, self.artifact) = (participant, source, artifact)
+            }
         }
     }
 
@@ -80,27 +113,7 @@ struct RecoveryGateScopes: Equatable, Sendable {
     let write: Set<Key>
 
     private var rows: [Row] {
-        let keys = read.union(write)
-        let entries: [Row] = keys.map { key in
-            switch key {
-            case .team(let team): Row(team: team, study: nil, writing: write.contains(key))
-            case let .enrollment(team, study, participant, enrollment):
-                Row(team: team, study: study, participant: participant, enrollment: enrollment, writing: write.contains(key))
-            case let .study(team, study): Row(team: team, study: study, writing: write.contains(key))
-            }
-        }
-        return entries.sorted {
-            if ($0.enrollment == nil) != ($1.enrollment == nil) {
-                return $0.enrollment == nil
-            }
-            if let lhs = $0.enrollment, let rhs = $1.enrollment {
-                return lhs.uuidString < rhs.uuidString
-            }
-            if ($0.study == nil) != ($1.study == nil) {
-                return $0.study == nil
-            }
-            return ($0.study ?? $0.team).uuidString < ($1.study ?? $1.team).uuidString
-        }
+        read.union(write).sorted { $0.lockIdentity < $1.lockIdentity }.map { Row($0, writing: write.contains($0)) }
     }
 
     var journal: RecoveryJournalScopes {
@@ -111,20 +124,11 @@ struct RecoveryGateScopes: Equatable, Sendable {
         get throws { String(decoding: try JSONEncoder().encode(rows), as: UTF8.self) }
     }
 
-    /// Map the resulting sets to journal read/write keys. PostgreSQL locks all teams before all studies.
+    /// Add every ancestor before taking locks; an exclusive key overrides a shared dependency.
     init(read: Set<Key> = [], write: Set<Key> = []) throws {
-        var all = read.union(write)
-        var ids = Set<UUID>()
-        for case let .enrollment(team, study, _, enrollment) in all {
-            guard ids.insert(enrollment).inserted else { throw RecoveryGateError.invalid }
-            all.insert(.study(team: team, study: study))
-        }
-        var parents: [UUID: UUID] = [:]
-        for case let .study(team, study) in all {
-            guard parents.updateValue(team, forKey: study) == nil else { throw RecoveryGateError.invalid }
-            all.insert(.team(team))
-        }
-        guard !all.isEmpty else { throw RecoveryGateError.invalid }
+        let requested = read.union(write)
+        let all = requested.union(requested.flatMap(\.ancestors))
+        guard !all.isEmpty, Set(all.map(\.lockIdentity)).count == all.count else { throw RecoveryGateError.invalid }
         self.read = all.subtracting(write)
         self.write = write
     }
@@ -137,8 +141,8 @@ struct RecoveryGateScopes: Equatable, Sendable {
     init(json: String) throws {
         let rows = try JSONDecoder().decode([Row].self, from: Data(json.utf8))
         try self.init(
-            read: Set(rows.filter { !$0.writing }.map(\.key)),
-            write: Set(rows.filter(\.writing).map(\.key))
+            read: Set(rows.filter { !$0.writing }.map { try $0.key }),
+            write: Set(rows.filter(\.writing).map { try $0.key })
         )
         guard rows == self.rows else { throw RecoveryGateError.invalid }
     }
