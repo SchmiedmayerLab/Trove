@@ -55,7 +55,8 @@ enum FHIRPointProjection {
         let graph = try ExchangeGraph(validating: bytes, kind: .active)
         try FHIRPointSupportBoundary.validateExtensionLocations(in: bytes, receiptBacked: receiptBacked)
         guard let entries = graph.bundle.entry, (1...512).contains(entries.count) else { throw FHIRValidationClient.invalid }
-        let record = try ExchangeRecord(validating: bytes)
+        let records = try graph.records()
+        guard records.count == 1, let record = records.first else { throw FHIRValidationClient.invalid }
         let (nodes, resources) = try index(entries)
         try FHIRPointSupportBoundary.validate(resources: resources, receiptBacked: receiptBacked)
         try FHIRWorkoutProjection.validate(resources: resources)
