@@ -33,7 +33,6 @@ locals {
   }
 
   site_values = {
-    overlay                           = var.overlay
     infrastructure_overlay            = local.infrastructure_overlay
     recovery_mode                     = local.recovery_mode
     recovery_window                   = try("${local.recovery_policy.window_days}d", "disabled")

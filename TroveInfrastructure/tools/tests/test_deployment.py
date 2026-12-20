@@ -93,7 +93,6 @@ def render_source(tree, source):
 
 # Test site values in the form terraform/aws-cluster/site.tf passes them to the template.
 SITE_VALUES = {
-    "overlay": "aws-dev",
     "infrastructure_overlay": "aws-dev",
     "recovery_mode": "bounded",
     "recovery_window": "14d",
@@ -188,7 +187,6 @@ def site_patches(values):
 
 def render_site(values, annotations):
     """Render the AWS root with site values and annotations, then each child that has a path."""
-    values = {**values, "apps_overlay": values["overlay"] if values["consumers_ready"] == "true" else "closed"}
     root = yaml.safe_load((ROOT / "argocd-apps/aws/root-app.yaml").read_text())
     source = {**root["spec"]["source"], "targetRevision": annotations["troveplatform.org/revision"],
               "kustomize": {"patches": site_patches(values), "commonAnnotations": annotations,
@@ -1092,7 +1090,7 @@ class DeploymentContractTests(unittest.TestCase):
                     if generation != "disabled":
                         components.append("../components/certificate-issuance")
                     components.append("../components/consumers-closed")
-                    values = {**SITE_VALUES, "overlay": overlay, "consumers_ready": "false",
+                    values = {**SITE_VALUES, "infrastructure_overlay": overlay, "apps_overlay": "closed", "consumers_ready": "false",
                               "certificate_publisher_suspended": "true", "certificate_generation": generation,
                               "infrastructure_components": json.dumps(components), "apps_components": "[]"}
                     _, applications, children = render_site(values, deployment_annotations())
@@ -1123,15 +1121,16 @@ class DeploymentContractTests(unittest.TestCase):
             with self.subTest(environment=environment):
                 host = f"{environment}.trove.example.net"
                 role = f"arn:aws:iam::111122223333:role/trove-{environment}-certificate-publisher"
+                overlay = "aws-dev" if environment == "dev" else "aws"
                 values = {**SITE_VALUES, "hostname": host, "cluster_name": f"trove-{environment}",
-                          "overlay": "aws-dev" if environment == "dev" else "aws",
+                          "infrastructure_overlay": overlay, "apps_overlay": overlay,
                           "certificate_environment": environment, "certificate_publisher_role_arn": role,
                           "certificate_generation": "generation-1",
                           "infrastructure_components": json.dumps(["../components/certificate-publication", "../components/certificate-issuance"])}
                 _, applications, children = render_site(values, deployment_annotations())
                 for name in ("infrastructure", "apps"):
                     source = named(applications, "Application", name)["spec"]["source"]
-                    self.assertEqual(source["path"], f"TroveInfrastructure/{name}/{values['overlay']}")
+                    self.assertEqual(source["path"], f"TroveInfrastructure/{name}/{overlay}")
                     self.assertEqual(source["targetRevision"], deployment_annotations()["troveplatform.org/revision"])
                     self.assertEqual(source["repoURL"], "https://github.com/SchmiedmayerLab/Trove.git")
                 traefik = named(applications, "Application", "traefik")["spec"]["sources"][0]["helm"]["valuesObject"]
@@ -1201,7 +1200,7 @@ class DeploymentContractTests(unittest.TestCase):
         components = json.dumps(["../components/staging-certificate"])
         for overlay in ("aws", "aws-dev"):
             with self.subTest(overlay=overlay):
-                values = {**SITE_VALUES, "overlay": overlay, "hostname": "tlsrehearsal.trove.example.net",
+                values = {**SITE_VALUES, "infrastructure_overlay": overlay, "apps_overlay": overlay, "hostname": "tlsrehearsal.trove.example.net",
                           "cluster_name": "trove-tlsrehearsal", "infrastructure_components": components,
                           "certificate_environment": "tlsrehearsal", "certificate_secret_arn": "disabled",
                           "certificate_publisher_role_arn": "disabled",
@@ -1451,7 +1450,7 @@ class DeploymentContractTests(unittest.TestCase):
         for overlay, values in (("aws", SITE_VALUES), ("aws-dev", configured)):
             with self.subTest(overlay=overlay):
                 dev_values = {name: value.replace("trove-test", "trove-dev") for name, value in values.items()}
-                bounded = {**dev_values, "overlay": overlay, "infrastructure_overlay": overlay, "recovery_window": "21d",
+                bounded = {**dev_values, "apps_overlay": overlay, "infrastructure_overlay": overlay, "recovery_window": "21d",
                            "hostname": "dev.trove.example.net", "default_tags": json.dumps({"Environment": "dev", "Project": "Trove"})}
                 disposable = {**bounded, "infrastructure_overlay": f"{overlay}-disposable",
                               "recovery_mode": "disposable", "recovery_window": "disabled"}
