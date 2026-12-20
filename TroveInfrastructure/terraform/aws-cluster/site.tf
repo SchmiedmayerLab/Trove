@@ -10,6 +10,11 @@
 # patches. Nothing account-specific is committed.
 
 locals {
+  # Infrastructure owns the policy. State created before this output existed
+  # keeps the existing bounded recovery configuration until the output is available.
+  recovery_policy = try(local.infrastructure.recovery_policy, { mode = "bounded", window_days = 14 })
+  recovery_mode   = try(coalesce(local.recovery_policy.mode, "invalid"), "invalid")
+
   peers = {
     for name, addresses in {
       # The Kubernetes Service address and the private EKS API addresses.
@@ -22,6 +27,9 @@ locals {
 
   site_values = {
     overlay                           = var.overlay
+    infrastructure_overlay            = local.recovery_mode == "disposable" ? "${var.overlay}-disposable" : var.overlay
+    recovery_mode                     = local.recovery_mode
+    recovery_window                   = try("${local.recovery_policy.window_days}d", "disabled")
     hostname                          = local.infrastructure.hostname
     region                            = local.infrastructure.region
     cluster_name                      = local.infrastructure.cluster_name
@@ -91,6 +99,19 @@ resource "terraform_data" "site_values" {
   input = local.site_values
 
   lifecycle {
+    precondition {
+      condition = try(
+        local.recovery_mode == "bounded" ? (
+          local.recovery_policy.window_days > 0 && floor(local.recovery_policy.window_days) == local.recovery_policy.window_days
+          ) : (
+          local.recovery_mode == "disposable" && local.recovery_policy.window_days == null &&
+          local.infrastructure.tags.Environment == "dev" && local.infrastructure.cluster_name == "trove-dev" &&
+          var.state_bucket == "trove-dev-tofu-state-${local.infrastructure.account_id}"
+        ), false
+      )
+      error_message = "The infrastructure state must specify bounded recovery with positive whole days, or disposable recovery for the dev account and cluster only."
+    }
+
     precondition {
       condition = alltrue([
         for name, value in local.site_values :

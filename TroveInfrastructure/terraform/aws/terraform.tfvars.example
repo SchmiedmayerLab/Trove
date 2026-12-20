@@ -16,3 +16,8 @@ dns_zone_name = "trove.example.org"
 # production: private access only, through a Session Manager port forward.
 api_access        = "development"
 api_allowed_cidrs = ["198.51.100.0/24"]
+
+# The existing database recovery window. Review retained data and backups before
+# changing it. Only an isolated development environment should use disposable
+# recovery (mode = "disposable", with window_days omitted).
+recovery_policy = { mode = "bounded", window_days = 14 }

@@ -17,6 +17,27 @@ variable "environment" {
   }
 }
 
+variable "recovery_policy" {
+  description = "Application recovery policy. Bounded recovery uses a positive whole number of days for the database recovery window. Disposable development omits the managed backup workloads. Changing the policy keeps the existing storage and key resources."
+  type = object({
+    mode        = string
+    window_days = optional(number)
+  })
+  default  = { mode = "bounded", window_days = 14 }
+  nullable = false
+
+  validation {
+    condition = try(
+      var.recovery_policy.mode == "bounded" ? (
+        var.recovery_policy.window_days > 0 && floor(var.recovery_policy.window_days) == var.recovery_policy.window_days
+        ) : (
+        var.recovery_policy.mode == "disposable" && var.environment == "dev" && var.recovery_policy.window_days == null
+      ), false
+    )
+    error_message = "Bounded recovery requires a positive whole number of days. Disposable recovery is available only in dev and has no recovery window."
+  }
+}
+
 variable "region" {
   description = "AWS region of every resource. The account setup permits one region."
   type        = string

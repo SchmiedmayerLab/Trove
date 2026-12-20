@@ -135,6 +135,11 @@ output "port_forward_command" {
   ]) : null
 }
 
+output "recovery_policy" {
+  description = "Application recovery policy used by the AWS cluster configuration."
+  value       = var.recovery_policy
+}
+
 output "backup_bucket" {
   description = "Name of the backup bucket for the database archives and the artifact copies."
   value       = aws_s3_bucket.backups.id

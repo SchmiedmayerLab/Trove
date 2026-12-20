@@ -92,6 +92,9 @@ def render_source(tree, source):
 # Test site values in the form terraform/aws-cluster/site.tf passes them to the template.
 SITE_VALUES = {
     "overlay": "aws-dev",
+    "infrastructure_overlay": "aws-dev",
+    "recovery_mode": "bounded",
+    "recovery_window": "14d",
     "hostname": "test.trove.example.net",
     "region": "eu-central-1",
     "cluster_name": "trove-test",
@@ -162,10 +165,14 @@ SITE_TEMPLATE = ROOT / "terraform/aws-cluster/site-patches.yaml.tftpl"
 
 
 def site_patches(values):
-    """Render the site patch template like OpenTofu's templatefile with plain string values."""
-    template = SITE_TEMPLATE.read_text()
-    if "%{" in template:
-        raise AssertionError("The template uses only plain interpolations")
+    """Render the site template's recovery conditional and plain interpolations."""
+    template, count = re.subn(
+        r'^%\{ if recovery_mode == "bounded" }\n(.*?)^%\{ endif }\n',
+        lambda match: match[1] if values["recovery_mode"] == "bounded" else "",
+        SITE_TEMPLATE.read_text(), flags=re.MULTILINE | re.DOTALL,
+    )
+    if count != 1 or "%{" in template:
+        raise AssertionError("The template uses one recovery conditional and plain interpolations")
     return yaml.safe_load(re.sub(r"\$\{([a-z_]+)\}", lambda match: values[match.group(1)], template))
 
 
@@ -1276,7 +1283,8 @@ class DeploymentContractTests(unittest.TestCase):
                 self.assertEqual(after, before)
 
     def test_aws_site_values_and_a_deployment_leave_no_placeholder(self):
-        variables = set(re.findall(r"\$\{([a-z_]+)\}", SITE_TEMPLATE.read_text()))
+        template = SITE_TEMPLATE.read_text()
+        variables = set(re.findall(r"\$\{([a-z_]+)\}", template)) | set(re.findall(r"%\{ if ([a-z_]+) ==", template))
         site = (ROOT / "terraform/aws-cluster/site.tf").read_text()
         supplied = set(re.findall(r"^    ([a-z_]+) += ", site[site.index("site_values = {"):], re.MULTILINE))
         self.assertEqual(variables, set(SITE_VALUES))
@@ -1355,6 +1363,49 @@ class DeploymentContractTests(unittest.TestCase):
                          SITE_VALUES["load_balancer_allocations"])
         controller = named(applications, "Application", "aws-load-balancer-controller")["spec"]["source"]["helm"]
         self.assertEqual(controller["valuesObject"]["defaultTags"], {"Environment": "test", "Project": "Trove"})
+
+    def test_aws_recovery_modes_keep_the_same_sizing_and_nonbackup_resources(self):
+        backup_resources = {
+            ("ObjectStore", "trove-backup"),
+            ("ScheduledBackup", "trove-db-daily"), ("ScheduledBackup", "keycloak-db-daily"),
+            ("ServiceAccount", "trove-artifact-backup"), ("CronJob", "trove-artifact-backup"),
+            ("NetworkPolicy", "allow-backup-to-aws-storage"),
+            ("NetworkPolicy", "allow-artifact-backup-to-secrets-manager"),
+        }
+        configured = {**IDENTITY_PROVIDER_SITE_VALUES,
+                      "infrastructure_components": json.dumps(["../components/identity-provider", "../components/staging-certificate"])}
+        for overlay, values in (("aws", SITE_VALUES), ("aws-dev", configured)):
+            with self.subTest(overlay=overlay):
+                dev_values = {name: value.replace("trove-test", "trove-dev") for name, value in values.items()}
+                bounded = {**dev_values, "overlay": overlay, "infrastructure_overlay": overlay, "recovery_window": "21d",
+                           "hostname": "dev.trove.example.net", "default_tags": json.dumps({"Environment": "dev", "Project": "Trove"})}
+                disposable = {**bounded, "infrastructure_overlay": f"{overlay}-disposable",
+                              "recovery_mode": "disposable", "recovery_window": "disabled"}
+                bounded_children = render_site(bounded, deployment_annotations())[2]
+                root, applications, disposable_children = render_site(disposable, deployment_annotations())
+                self.assertEqual(bounded_children["apps"], disposable_children["apps"])
+                infrastructure = bounded_children["infrastructure"]
+                self.assertEqual(named(infrastructure, "ObjectStore", "trove-backup")["spec"]["retentionPolicy"], "21d")
+                expected = []
+                removed = set()
+                for document in infrastructure:
+                    key = (document["kind"], document["metadata"]["name"])
+                    if key in backup_resources:
+                        removed.add(key)
+                        continue
+                    if document["kind"] == "Cluster":
+                        for field in ("plugins", "inheritedMetadata", "serviceAccountTemplate"):
+                            del document["spec"][field]
+                    expected.append(document)
+                self.assertEqual(removed, backup_resources)
+                self.assertEqual(disposable_children["infrastructure"], expected)
+                self.assertFalse(any(item["kind"] in ("ScheduledBackup", "ObjectStore")
+                                     for item in disposable_children["infrastructure"]))
+                patches = named(applications, "Application", "infrastructure")["spec"]["source"]["kustomize"]["patches"]
+                for name in {name for _, name in backup_resources} | {"serviceAccountTemplate"}:
+                    self.assertNotIn(name, json.dumps(patches))
+                for placeholder in PLACEHOLDERS:
+                    self.assertNotIn(placeholder, json.dumps([root, disposable_children]))
 
     def test_aws_inference_provider_renders_only_with_its_site_values(self):
         component = {("ConfigMap", "trove-inference-provider"), ("ExternalSecret", "trove-inference-keyring"),
