@@ -131,6 +131,11 @@ extension ClientDeliveryRecoveryTests {
         }
         let batches = await transport.batchBodies
         try #require(batches.count == 1)
+        let request = try JSONDecoder().decode(Components.Schemas.RecordBundleSubmission.self, from: batches[0])
+        #expect(request.bundleCompression?.encoding == .zstd)
+        let sizes = await transport.batchResponseBytes
+        #expect(sizes.count == 1 && sizes.allSatisfy { (1...256 * 1024).contains($0) })
+        print("Generated receiver packed receipt array (bytes): \(sizes)")
         try expectPayloads(batches[0], equalTo: staged.payloads)
     }
 
@@ -216,7 +221,7 @@ extension ClientDeliveryRecoveryTests {
 
     static func expectPayloads(_ body: Data, equalTo payloads: [EventDeliveryJournal.Payload]) throws {
         let submission = try JSONDecoder().decode(Components.Schemas.RecordBundleSubmission.self, from: body)
-        let bytes = try #require(Data(base64Encoded: submission.bundleBase64))
+        let bytes = try RecordBundleTransport.decodedBundle(submission, limits: .standard)
         let records = try ExchangeGraph(validating: bytes, kind: .active).records()
         let restored = try submission.records.map { member in
             let record = try #require(records.first { $0.version.identifier.identifier.value == member.commitment.producerEventIdentifier.value })
@@ -232,7 +237,9 @@ extension ClientDeliveryRecoveryTests {
     }
 
     static func drainer(
-        journal: EventDeliveryJournal, transport: ReceiverClientTransport, now: Date = Date(),
+        journal: EventDeliveryJournal,
+        transport: ReceiverClientTransport,
+        now: Date = Date(),
         limits: EventSubmissionLimits.Configuration = .standard
     ) throws -> EventDeliveryDrainer {
         try .init(

@@ -3711,10 +3711,12 @@ extension Components {
         }
         /// - Remark: Generated from `#/components/schemas/RecordBundleSubmission`.
         public struct RecordBundleSubmission: Codable, Hashable, Sendable {
-            /// Canonical RFC 4648 padded base64 of one Grove active or retraction Bundle. The configured decoded budget defaults to 4 MiB plus 1 KiB and cannot exceed 16 MiB plus 1 KiB.
+            /// Canonical RFC 4648 padded base64 of one Grove active or retraction Bundle, or one Zstandard frame when bundleCompression is present. The configured decoded budget defaults to 4 MiB plus 1 KiB and cannot exceed 16 MiB plus 1 KiB.
             ///
             /// - Remark: Generated from `#/components/schemas/RecordBundleSubmission/bundleBase64`.
             public var bundleBase64: Swift.String
+            /// - Remark: Generated from `#/components/schemas/RecordBundleSubmission/bundleCompression`.
+            public var bundleCompression: Components.Schemas.RecordBundleCompression?
             /// Exactly one commitment per lifecycle record, in response order; entry addresses preserve original record custody. The deployment's packed-record budget defaults to 256, subject to the byte budgets.
             ///
             /// - Remark: Generated from `#/components/schemas/RecordBundleSubmission/records`.
@@ -3722,17 +3724,21 @@ extension Components {
             /// Creates a new `RecordBundleSubmission`.
             ///
             /// - Parameters:
-            ///   - bundleBase64: Canonical RFC 4648 padded base64 of one Grove active or retraction Bundle. The configured decoded budget defaults to 4 MiB plus 1 KiB and cannot exceed 16 MiB plus 1 KiB.
+            ///   - bundleBase64: Canonical RFC 4648 padded base64 of one Grove active or retraction Bundle, or one Zstandard frame when bundleCompression is present. The configured decoded budget defaults to 4 MiB plus 1 KiB and cannot exceed 16 MiB plus 1 KiB.
+            ///   - bundleCompression:
             ///   - records: Exactly one commitment per lifecycle record, in response order; entry addresses preserve original record custody. The deployment's packed-record budget defaults to 256, subject to the byte budgets.
             public init(
                 bundleBase64: Swift.String,
+                bundleCompression: Components.Schemas.RecordBundleCompression? = nil,
                 records: [Components.Schemas.RecordBundleMember]
             ) {
                 self.bundleBase64 = bundleBase64
+                self.bundleCompression = bundleCompression
                 self.records = records
             }
             public enum CodingKeys: String, CodingKey {
                 case bundleBase64
+                case bundleCompression
                 case records
             }
             public init(from decoder: any Swift.Decoder) throws {
@@ -3741,13 +3747,68 @@ extension Components {
                     Swift.String.self,
                     forKey: .bundleBase64
                 )
+                self.bundleCompression = try container.decodeIfPresent(
+                    Components.Schemas.RecordBundleCompression.self,
+                    forKey: .bundleCompression
+                )
                 self.records = try container.decode(
                     [Components.Schemas.RecordBundleMember].self,
                     forKey: .records
                 )
                 try decoder.ensureNoAdditionalProperties(knownKeys: [
                     "bundleBase64",
+                    "bundleCompression",
                     "records"
+                ])
+            }
+        }
+        /// Optional transport descriptor for the packed Bundle field alone. Omit for identity; explicit null is invalid. Separate recording uploads use RecordingTransferContent.
+        ///
+        /// - Remark: Generated from `#/components/schemas/RecordBundleCompression`.
+        public struct RecordBundleCompression: Codable, Hashable, Sendable {
+            /// A single Zstandard frame, without trailing bytes or additional frames.
+            ///
+            /// - Remark: Generated from `#/components/schemas/RecordBundleCompression/encoding`.
+            @frozen public enum EncodingPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case zstd = "zstd"
+            }
+            /// A single Zstandard frame, without trailing bytes or additional frames.
+            ///
+            /// - Remark: Generated from `#/components/schemas/RecordBundleCompression/encoding`.
+            public var encoding: Components.Schemas.RecordBundleCompression.EncodingPayload
+            /// Exact byte count of the original packed Bundle JSON. The configured decoded Bundle budget also applies.
+            ///
+            /// - Remark: Generated from `#/components/schemas/RecordBundleCompression/decodedByteCount`.
+            public var decodedByteCount: Swift.Int
+            /// Creates a new `RecordBundleCompression`.
+            ///
+            /// - Parameters:
+            ///   - encoding: A single Zstandard frame, without trailing bytes or additional frames.
+            ///   - decodedByteCount: Exact byte count of the original packed Bundle JSON. The configured decoded Bundle budget also applies.
+            public init(
+                encoding: Components.Schemas.RecordBundleCompression.EncodingPayload,
+                decodedByteCount: Swift.Int
+            ) {
+                self.encoding = encoding
+                self.decodedByteCount = decodedByteCount
+            }
+            public enum CodingKeys: String, CodingKey {
+                case encoding
+                case decodedByteCount
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.encoding = try container.decode(
+                    Components.Schemas.RecordBundleCompression.EncodingPayload.self,
+                    forKey: .encoding
+                )
+                self.decodedByteCount = try container.decode(
+                    Swift.Int.self,
+                    forKey: .decodedByteCount
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "encoding",
+                    "decodedByteCount"
                 ])
             }
         }

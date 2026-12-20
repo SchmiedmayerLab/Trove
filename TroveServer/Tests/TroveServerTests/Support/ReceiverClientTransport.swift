@@ -23,6 +23,7 @@ actor ReceiverClientTransport: ClientTransport {
     private var loseRecordingResponse: Bool
     private(set) var paths: [String] = []
     private(set) var batchBodies: [Data] = []
+    private(set) var batchResponseBytes: [Int] = []
     private(set) var registrationBodies: [Data] = []
     private(set) var recordingBodies: [Data] = []
 
@@ -63,10 +64,8 @@ actor ReceiverClientTransport: ClientTransport {
         let response = try await application.performTest(request: .init(
             method: .init(rawValue: request.method.rawValue), url: .init(string: path), headers: headers, body: .init(data: bytes)
         ))
-        if path.hasSuffix("/record-bundles"), loseBatchResponse {
-            loseBatchResponse = false
-            // The router finished; committed transactions survive even though the client sees no response.
-            throw URLError(.networkConnectionLost)
+        if path.hasSuffix("/record-bundles") {
+            try recordBatchResponse(bytes: response.body.readableBytes)
         }
         if isRegistration, loseRegistrationResponse {
             loseRegistrationResponse = false
@@ -84,5 +83,14 @@ actor ReceiverClientTransport: ClientTransport {
             HTTPTypes.HTTPResponse(status: .init(code: Int(response.status.code)), headerFields: fields),
             HTTPBody(Data(response.body.readableBytesView))
         )
+    }
+
+    private func recordBatchResponse(bytes: Int) throws {
+        batchResponseBytes.append(bytes)
+        if loseBatchResponse {
+            loseBatchResponse = false
+            // The router finished; committed transactions survive even though the client sees no response.
+            throw URLError(.networkConnectionLost)
+        }
     }
 }

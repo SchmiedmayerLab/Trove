@@ -16,6 +16,36 @@ import VaporTesting
 
 
 struct ClinicalRecordBundleTests {
+    @Test
+    func explicitNullCompressionAndAmbiguousEnvelopeMembersAreRejectedBeforeIdentityAdmission() async throws {
+        try await TestApp.withApp(token: .participant(subject: "test-participant"), validator: ClinicalEventBatchTests.validator()) { app, token in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            let original = try LocalPointEventFixture.bytes(source: fixture.source)
+            let event = try ClinicalEventBatchTests.submission(original, fixture: fixture)
+            let identity = try Self.bundle([event], sourceID: fixture.source.id)
+            let bytes = try JSONEncoder().encode(identity)
+            try #require(bytes.first == UInt8(ascii: "{"))
+            let route = "\(apiBasePath)/participant/sources/\(fixture.source.id)/record-bundles"
+            try await Self.rejectMalformedEnvelopes(identity, bytes: bytes, fixture: fixture, on: app, token: token)
+            try await app.test(.POST, route, beforeRequest: {
+                $0.bearerAuth(token)
+                $0.sourceInstallation(fixture.installationID)
+                $0.headers.contentType = .json
+                $0.body = .init(data: bytes)
+            }) { response in
+                #expect(response.status == .ok)
+                let results = try response.content.decode([Components.Schemas.EventBatchResult].self)
+                try #require(results.count == 1)
+                guard case .EventReceipt(let receipt) = results[0] else {
+                    Issue.record("Identity record was not admitted")
+                    return
+                }
+                #expect(receipt.payloadSHA256 == identity.records[0].commitment.payloadSHA256)
+                try await ClinicalEventStoreTests.expectRows(events: 1, nodes: receipt.nodeCount, facts: 1, grants: 2, on: app.db)
+            }
+        }
+    }
+
     @Test(arguments: ["base64", "graph", "size"])
     func invalidTransportCannotAdmitAnyRecord(change: String) async throws {
         try await TestApp.withApp { app, _ in
@@ -44,6 +74,54 @@ struct ClinicalRecordBundleTests {
         }
     }
 
+    @Test(arguments: ["incorrect-count", "oversize", "truncated", "trailing", "concatenated", "window", "decoded-graph"])
+    func invalidCompressedTransportCannotAdmitAnyRecord(change: String) async throws {
+        try await TestApp.withApp { app, _ in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            let event = try ClinicalEventBatchTests.submission(LocalPointEventFixture.bytes(source: fixture.source), fixture: fixture)
+            let original = try Self.compressed(Self.bundle([event], sourceID: fixture.source.id))
+            let (candidate, status) = try Self.invalidCompressedRequest(original, change: change)
+            let validator = ClinicalEventBatchTests.validator {
+                Issue.record("Unverified decoded bytes reached the validator")
+            }
+            await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                await #expect {
+                    try await TestApp.clinicalService(database: app.db, validator: validator)
+                        .acceptBundle(candidate, sourceID: fixture.source.id, installation: fixture.installation)
+                } throws: { ($0 as? ServerError)?.status.code == status }
+            }
+            try await ClinicalEventStoreTests.expectRows(events: 0, nodes: 0, facts: 0, grants: 0, on: app.db)
+        }
+    }
+
+    @Test
+    func unauthorizedInstallationIsRejectedBeforeCompressedFrameInspection() async throws {
+        try await TestApp.withApp { app, _ in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            let event = try ClinicalEventBatchTests.submission(LocalPointEventFixture.bytes(source: fixture.source), fixture: fixture)
+            var request = try Self.bundle([event], sourceID: fixture.source.id)
+            request.bundleBase64 = "eA=="
+            request.bundleCompression = .init(encoding: .zstd, decodedByteCount: 1)
+            let candidate = request
+            let other = UUID()
+            let invalid = try SourceInstallationProof(
+                registrationID: other.uuidString.lowercased(), credentialBase64: SourceBindingFixture.credentialBase64(other)
+            )
+            await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                let service = TestApp.clinicalService(database: app.db, validator: ClinicalEventBatchTests.validator {
+                    Issue.record("Unauthorized or malformed data reached the validator")
+                })
+                await #expect {
+                    try await service.acceptBundle(candidate, sourceID: fixture.source.id, installation: invalid)
+                } throws: { ($0 as? ServerError)?.status.code == 403 }
+                await #expect {
+                    try await service.acceptBundle(candidate, sourceID: fixture.source.id, installation: fixture.installation)
+                } throws: { ($0 as? ServerError)?.status.code == 400 }
+            }
+            try await ClinicalEventStoreTests.expectRows(events: 0, nodes: 0, facts: 0, grants: 0, on: app.db)
+        }
+    }
+
     @Test
     func rejectedSiblingDoesNotPreventCustodyAndRegroupedReplay() async throws {
         try await TestApp.withApp { app, _ in
@@ -55,7 +133,8 @@ struct ClinicalRecordBundleTests {
             }
             var submitted = events
             submitted[1].targets[0].consentId = UUID().uuidString
-            let request = try Self.bundle(submitted, sourceID: fixture.source.id)
+            let request = try Self.compressed(Self.bundle(submitted, sourceID: fixture.source.id))
+            #expect(request.bundleCompression?.encoding == .zstd)
             let outcomes = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 try await TestApp.clinicalService(database: app.db, validator: ClinicalEventBatchTests.validator())
                     .acceptBundle(request, sourceID: fixture.source.id, installation: fixture.installation)
@@ -117,7 +196,7 @@ struct ClinicalRecordBundleTests {
                     LocalPointEventFixture.bytes(source: fixture.source, sequence: UInt64($0), recordID: "sample-\($0)"), fixture: fixture
                 )
             }
-            var request = try Self.bundle(events, sourceID: fixture.source.id)
+            var request = try Self.compressed(Self.bundle(events, sourceID: fixture.source.id))
             if changeDigest {
                 request.records[0].commitment.payloadSHA256 = String(repeating: "0", count: 64)
             } else {
@@ -139,6 +218,77 @@ struct ClinicalRecordBundleTests {
 
 
 extension ClinicalRecordBundleTests {
+    private static func rejectMalformedEnvelopes(
+        _ identity: Components.Schemas.RecordBundleSubmission,
+        bytes: Data,
+        fixture: ClinicalEventStoreTests.Fixture,
+        on app: Application,
+        token: String?
+    ) async throws {
+        let route = "\(apiBasePath)/participant/sources/\(fixture.source.id)/record-bundles"
+        let encodedBundle = String(decoding: try JSONEncoder().encode(identity.bundleBase64), as: UTF8.self)
+        let malformedPrefixes = [
+            #"{"bundleCompression":null,"#,
+            #"{"bundle\u0043ompression":null,"#,
+            #"{"bundleCompression":{},"bundle\u0043ompression":null,"#,
+            "{\"bundleBase64\":\(encodedBundle),",
+            #"{"unexpected":true,"#
+        ]
+        for prefix in malformedPrefixes {
+            let malformed = Data(prefix.utf8) + Data(bytes.dropFirst())
+            try await app.test(.POST, route, beforeRequest: {
+                $0.bearerAuth(token)
+                $0.sourceInstallation(fixture.installationID)
+                $0.headers.contentType = .json
+                $0.body = .init(data: malformed)
+            }) { response in
+                #expect(response.status == .badRequest)
+                #expect(!response.body.string.contains(identity.bundleBase64))
+            }
+            try await ClinicalEventStoreTests.expectRows(events: 0, nodes: 0, facts: 0, grants: 0, on: app.db)
+        }
+    }
+
+    private static func invalidCompressedRequest(
+        _ original: Components.Schemas.RecordBundleSubmission,
+        change: String
+    ) throws -> (Components.Schemas.RecordBundleSubmission, Int) {
+        var request = original
+        var descriptor = try #require(request.bundleCompression)
+        let frame = try #require(Data(base64Encoded: request.bundleBase64))
+        var expected = 400
+        switch change {
+        case "incorrect-count": descriptor.decodedByteCount += 1
+        case "oversize":
+            descriptor.decodedByteCount = EventSubmissionLimits.maximumBundleBytes + 1
+            expected = 413
+        case "truncated": request.bundleBase64 = Data(frame.dropLast()).base64EncodedString()
+        case "trailing": request.bundleBase64 = (frame + Data([0])).base64EncodedString()
+        case "concatenated": request.bundleBase64 = (frame + frame).base64EncodedString()
+        case "decoded-graph":
+            request = try RecordBundleTransport.submission(
+                bundle: Data(repeating: 32, count: 8_192), records: request.records, limits: .standard
+            )
+            descriptor = try #require(request.bundleCompression)
+            expected = 422
+        default:
+            request.bundleBase64 = Data([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x70, 0x09, 0x00, 0x00, 0x78]).base64EncodedString()
+            descriptor.decodedByteCount = 1
+        }
+        request.bundleCompression = descriptor
+        return (request, expected)
+    }
+
+    private static func compressed(
+        _ identity: Components.Schemas.RecordBundleSubmission
+    ) throws -> Components.Schemas.RecordBundleSubmission {
+        let bytes = try #require(Data(base64Encoded: identity.bundleBase64))
+        let request = try RecordBundleTransport.submission(bundle: bytes, records: identity.records, limits: .standard)
+        try #require(request.bundleCompression != nil)
+        #expect(try RecordBundleTransport.decodedBundle(request, limits: .standard) == bytes)
+        return request
+    }
+
     static func bundle(
         _ events: [Components.Schemas.EventSubmission], sourceID: UUID, packedAt: Date = Date()
     ) throws -> Components.Schemas.RecordBundleSubmission {

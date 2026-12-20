@@ -53,7 +53,7 @@ extension RecordBundleRecoveryTests {
                 try #require(bodies.count == 2)
                 for (body, kind) in zip(bodies, [ExchangeGraph.Kind.active, .retraction]) {
                     let request = try JSONDecoder().decode(Components.Schemas.RecordBundleSubmission.self, from: body)
-                    let bytes = try #require(Data(base64Encoded: request.bundleBase64))
+                    let bytes = try RecordBundleTransport.decodedBundle(request, limits: .standard)
                     #expect(try ExchangeGraph(validating: bytes, kind: kind).records().count == 2)
                     if fullValidation { _ = try await FHIRValidationClient(application: app).validate(bytes) }
                 }

@@ -609,12 +609,26 @@ background job.
 
 ## Record Bundle Delivery
 
-The durable drainer uses `POST /participant/sources/{sourceId}/record-bundles`.
+The durable drainer uses `POST /participant/sources/{sourceId}/record-bundles`, the `submitParticipantRecordBundle` operation in the [OpenAPI contract](openapi.yaml).
 Grove's packer combines compatible records and states shared entries once.
 The packed-record limit defaults to 256 and is configurable up to 16,384, subject to the decoded Bundle and encoded envelope limits.
 Active records and retractions travel separately, as do different versions of the
 same source record. The Bundle is transient: the journal continues to store each
 original canonical one-record Bundle and its exact consent targets.
+
+The JSON request contains canonical padded Base64 in `bundleBase64`.
+The optional `bundleCompression` object specifies `encoding: zstd` and the exact original byte count as `decodedByteCount`.
+With this descriptor, the Base64 field contains one complete Zstandard frame of the packed Bundle bytes.
+Without the descriptor, the field contains the uncompressed Bundle.
+Explicit `null` is invalid.
+The client compresses the finalized Bundle only when the complete serialized JSON request becomes smaller.
+The request uses `application/json` without HTTP `Content-Encoding`.
+Both the transmitted JSON envelope and its canonical identity representation must fit the configured envelope budget.
+The compressed and decoded Bundle byte counts must fit the existing Bundle budget.
+The decoder has an 8 MiB history-window limit.
+Recover each original record with `POST /participant/sources/{sourceId}/event-receipts/lookup` using its member commitment.
+Separate recording transfers retain their own [recording transfer encoding and limits](../TroveServer/README.md#artifact-storage).
+See [event admission](../TroveServer/README.md#event-admission) for the receiver checks.
 
 Each member carries its receipt commitment and original entry order. The receiver
 validates the transport graph, restores the original record by splicing unchanged
@@ -640,6 +654,8 @@ the same configuration for both.
 `COLLECTION_MAX_BATCH_RECORDS` bounds independent event requests to 16; `COLLECTION_MAX_PACKED_RECORDS` bounds lifecycle records in a packed Bundle (256 by default, at most 16,384).
 A Bundle must leave at least 1 KiB above the configured record budget; its envelope must accommodate base64 expansion and framing.
 Exact encoded envelopes are checked when packing.
+The drainer also accounts for the serialized all-success receipt array and starts a new packed request before it would exceed the existing 256 KiB client response limit.
+Larger problem responses remain subject to bounded receipt recovery.
 The drainer selects a bounded page of pending record identifiers and reads their payloads incrementally.
 Only whole records move between Bundles.
 A record that cannot fit the local operating budget stays pending and reports capacity backpressure; raising the budget permits retry without changing its bytes or identity.

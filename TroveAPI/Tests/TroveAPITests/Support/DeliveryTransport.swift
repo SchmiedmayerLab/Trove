@@ -42,6 +42,16 @@ actor DeliveryTransport: ClientTransport {
         case lookupGone
     }
 
+    private static var wireLimits: EventSubmissionLimits.Configuration {
+        get throws {
+            try .init(
+                recordBytes: EventSubmissionLimits.maximumEventBytes,
+                bundleBytes: EventSubmissionLimits.maximumBundleBytes,
+                envelopeBytes: EventSubmissionLimits.maximumEnvelopeBytes
+            )
+        }
+    }
+
     private var behavior: Behavior = .accept
     private var receipts: [String: Components.Schemas.EventReceipt] = [:]
     private var replyAction: (@Sendable () async -> Void)?
@@ -51,6 +61,8 @@ actor DeliveryTransport: ClientTransport {
     private(set) var submittedBytes: [Data] = []
     private(set) var submittedBatches: [Components.Schemas.EventBatchSubmission] = []
     private(set) var batchBodyBytes: [Int] = []
+    private(set) var compressedBatches: [Bool] = []
+    private(set) var batchResponseBytes: [Int] = []
     private(set) var batchSourceIDs: [UUID] = []
 
     func configure(_ behavior: Behavior) {
@@ -103,7 +115,7 @@ actor DeliveryTransport: ClientTransport {
 
     private func submit(_ bytes: Data, sourceID: UUID) throws -> (HTTPResponse, HTTPBody?) {
         let submission = try JSONDecoder().decode(Components.Schemas.RecordBundleSubmission.self, from: bytes)
-        let packed = try #require(Data(base64Encoded: submission.bundleBase64))
+        let packed = try RecordBundleTransport.decodedBundle(submission, limits: Self.wireLimits)
         let graph = try (try? ExchangeGraph(validating: packed, kind: .active)) ?? ExchangeGraph(validating: packed, kind: .retraction)
         let records = try graph.records()
         let requests = try submission.records.map { member in
@@ -119,6 +131,7 @@ actor DeliveryTransport: ClientTransport {
         let priorCount = submittedBytes.count
         submittedBatches.append(batch)
         batchBodyBytes.append(bytes.count)
+        compressedBatches.append(submission.bundleCompression != nil)
         batchSourceIDs.append(sourceID)
         for request in batch.events { submittedBytes.append(try #require(Data(base64Encoded: request.eventBase64))) }
         if case .problemStatus(let code) = behavior, code != 401 {
@@ -258,11 +271,22 @@ actor DeliveryTransport: ClientTransport {
         if case .mismatch = behavior { receipt.payloadSHA256 = String(repeating: "0", count: 64) }
         return receipt
     }
+}
 
+
+extension DeliveryTransport {
     private func encoded(_ receipt: some Encodable) throws -> (HTTPResponse, HTTPBody?) {
         let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        return (HTTPResponse(status: .ok, headerFields: [.contentType: "application/json"]), HTTPBody(try encoder.encode(receipt)))
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            var container = encoder.singleValueContainer()
+            try container.encode(TroveDateTranscoder().encode(date))
+        }
+        let bytes = try encoder.encode(receipt)
+        if receipt is [Components.Schemas.EventBatchResult] {
+            batchResponseBytes.append(bytes.count)
+        }
+        return (HTTPResponse(status: .ok, headerFields: [.contentType: "application/json"]), HTTPBody(bytes))
     }
 
     private func rejected(_ code: Int) -> (HTTPResponse, HTTPBody?) {

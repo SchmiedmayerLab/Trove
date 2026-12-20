@@ -733,15 +733,23 @@ output grant never authorizes returning its entire original custody Bundle or a
 supporting QuestionnaireResponse. Internal source addresses are not raw-data access
 capabilities. Frozen dataset finalization is not implemented by this route.
 
-`POST /participant/sources/{sourceId}/record-bundles` packs several records with
-shared entries into one transport. Each member supplies its original ordered entry
-addresses, payload digest and consent targets. Grove validates the graph; the
-receiver restores exact canonical record bytes without re-encoding FHIR values and
-then applies the same full-validator and atomic admission path. A malformed record
-inventory rejects the envelope; individual record failures return ordered problems
-alongside accepted siblings' receipts. Transport grouping does not enter custody
-identity, and rejected siblings are not retained as accepted bytes. See the
-[Bundle wire limits and retry rules](../TroveAPI/README.md#record-bundle-delivery).
+`POST /participant/sources/{sourceId}/record-bundles` packs several records with shared entries into one transport.
+Each member supplies its original ordered entry addresses, payload digest and consent targets.
+An optional `bundleCompression` descriptor (`encoding: zstd` and `decodedByteCount`) indicates that the canonical Base64 Bundle field contains one Zstandard frame.
+Omit the descriptor for identity transport.
+Explicit `null` is invalid.
+The receiver checks source and installation authorization before decoding.
+The compressed and decoded Bundle and both encoded envelopes must fit the configured capacity.
+The decoder accepts one complete frame of the declared decoded length with a history window of at most 8 MiB.
+The endpoint uses JSON without HTTP `Content-Encoding`.
+Grove validates the decoded graph.
+The receiver restores exact canonical record bytes without re-encoding FHIR values and applies the same full-validator and atomic admission path.
+A malformed record inventory rejects the envelope.
+Individual record failures return ordered problems alongside accepted siblings' receipts.
+Transport grouping does not enter custody identity, and rejected siblings are not retained as accepted bytes.
+Use the original record commitment with `POST /participant/sources/{sourceId}/event-receipts/lookup` to recover an uncertain member.
+Recording uploads follow the separate [artifact storage protocol](#artifact-storage) and retain their own stored and source commitments.
+See the [Bundle wire limits and retry rules](../TroveAPI/README.md#record-bundle-delivery).
 
 After the refusal audits commit, a single submission or batch member carries closure evidence only when all of its exact consent/output targets belong to studies that have closed collection.
 That evidence binds the original record bytes, target intent, source and submitting installation.
