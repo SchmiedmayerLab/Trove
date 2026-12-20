@@ -36,7 +36,8 @@ import gzip
 import hashlib
 from io import BytesIO
 import re
-from typing import Literal
+import struct
+from typing import BinaryIO, Literal
 import zlib
 
 import recovery_checkpoint as checkpoint
@@ -46,6 +47,14 @@ from recovery_inventory import VersionObservation
 MAX_VERSIONS = 100_000
 MAX_CONTROL_BYTES = 1024 * 1024
 MAX_HISTORY_BYTES = 64 * 1024
+STREAM_CHUNK_BYTES = 64 * 1024
+# PostgreSQL 18 xlog_internal.h, on the supported 64-bit little-endian
+# Linux targets. The four pad bytes align xlp_sysid to an eight-byte boundary.
+WAL_LONG_HEADER = struct.Struct("<HHIQI4xQII")
+WAL_MAGIC = 0xD118
+WAL_LONG_HEADER_FLAG = 0x0002
+WAL_HEADER_FLAGS = 0x000F
+WAL_BLOCK_BYTES = 8192
 
 # Barman 3.20.1 infofile.BackupInfo Field descriptors serialized by
 # FieldListFile.save(). Other attributes such as backup_id are not fields.
@@ -249,6 +258,84 @@ def _verified_version(version: VerifiedVersion, readback: Readback) -> None:
     checkpoint._record(version, VerifiedVersion)
     _require(version.ref == readback.listing.ref and version.sha256 == readback.content.sha256,
              "Physical evidence refers to a different object version or checksum")
+
+
+def verify_wal_stream(binding: ArchiveBinding, readback: Readback, stream: BinaryIO) -> WalVerification:
+    """Validate a complete archived segment without retaining its payload.
+
+    The caller must open the exact immutable object version from the readback.
+    Compare the entire stored stream to its observed length and digest, validate
+    the gzip stream if present, and inspect the decoded long page header. This
+    does not replace PostgreSQL replay or prove record-level WAL consistency.
+    """
+    checkpoint._record(binding, ArchiveBinding)
+    checkpoint._record(readback, Readback)
+    checkpoint._record(readback.listing, VersionObservation)
+    checkpoint._object_ref(readback.listing.ref)
+    checkpoint._content(readback.content)
+    checkpoint._integer(binding.postgres_version, 180007, 180007)
+    checkpoint._integer(binding.system_identifier, 1)
+    size = binding.wal_segment_size
+    checkpoint._integer(size, 2**20, 2**30)
+    _require(size & (size - 1) == 0, "Invalid archive WAL geometry")
+    checkpoint._integer(readback.listing.size, 1)
+    ref = readback.listing.ref
+    content = readback.content
+    _require(readback.listing.latest is True and readback.listing.delete_marker is False
+             and ref.bucket == binding.bucket and binding.prefix == f"databases/{binding.server_name}/"
+             and ref.key.startswith(binding.prefix) and readback.listing.size == content.size,
+             "WAL readback does not match a current version in the expected archive")
+    kind, position, compressed = _classify(ref.key[len(binding.prefix):], size)
+    _require(kind == "wal" and isinstance(position, tuple), "WAL reader requires a full archived segment")
+    timeline, number = position
+    _require((compressed and content.size <= 2 * size + STREAM_CHUNK_BYTES)
+             or (not compressed and content.size == size), "Invalid stored WAL length")
+
+    header = bytearray()
+    stored = decoded = 0
+    sha = hashlib.sha256()
+    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS) if compressed else None
+
+    def consume(data: bytes) -> None:
+        nonlocal decoded
+        decoded += len(data)
+        _require(decoded <= size, "Decoded WAL exceeds segment length")
+        header.extend(data[:WAL_LONG_HEADER.size - len(header)])
+
+    try:
+        while True:
+            chunk = stream.read(STREAM_CHUNK_BYTES)
+            _require(type(chunk) is bytes and len(chunk) <= STREAM_CHUNK_BYTES, "Invalid WAL stream read")
+            if not chunk:
+                break
+            stored += len(chunk)
+            _require(stored <= content.size, "Stored WAL exceeds observed length")
+            sha.update(chunk)
+            if decoder is None:
+                consume(chunk)
+                continue
+            while chunk:
+                _require(not decoder.eof, "Trailing data after compressed WAL segment")
+                output = decoder.decompress(chunk, STREAM_CHUNK_BYTES)
+                _require(not decoder.unused_data, "Trailing data after compressed WAL segment")
+                tail = decoder.unconsumed_tail
+                _require(bool(output) or len(tail) < len(chunk), "Compressed WAL decoder did not advance")
+                consume(output)
+                chunk = tail
+        _require(decoder is None or decoder.eof, "Incomplete compressed WAL segment")
+    except (OSError, EOFError, zlib.error):
+        raise checkpoint.Refusal("Could not validate archived WAL stream") from None
+
+    observed_sha = "sha256:" + sha.hexdigest()
+    _require(stored == content.size and observed_sha == content.sha256,
+             "Stored WAL length or checksum differs from readback")
+    _require(decoded == size and len(header) == WAL_LONG_HEADER.size, "Incomplete decoded WAL segment")
+    magic, flags, header_timeline, address, _, system_identifier, segment_size, block_size = WAL_LONG_HEADER.unpack(header)
+    _require(magic == WAL_MAGIC and flags & WAL_LONG_HEADER_FLAG != 0 and flags & ~WAL_HEADER_FLAGS == 0
+             and block_size == WAL_BLOCK_BYTES, "Invalid PostgreSQL 18 WAL long page header")
+    _require((system_identifier, segment_size, address, header_timeline)
+             == (binding.system_identifier, size, number * size, timeline), "WAL long header differs from archive binding")
+    return WalVerification(VerifiedVersion(ref, observed_sha), decoded, system_identifier, segment_size, address, header_timeline)
 
 
 def _base(binding: ArchiveBinding, base_id: str, members: tuple[Readback, ...],
