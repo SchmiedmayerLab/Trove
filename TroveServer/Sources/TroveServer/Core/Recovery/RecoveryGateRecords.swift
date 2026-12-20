@@ -66,6 +66,8 @@ struct RecoveryGateScopes: Equatable, Sendable {
             case team, study, participant, enrollment, source, registration, artifact, writing
             case providerRegistration = "provider_registration"
             case providerConnection = "provider_connection"
+            case inferenceRoute = "inference_route"
+            case inferenceConnection = "inference_connection"
         }
 
         var team: UUID?
@@ -77,10 +79,24 @@ struct RecoveryGateScopes: Equatable, Sendable {
         var artifact: UUID?
         var providerRegistration: UUID?
         var providerConnection: UUID?
+        var inferenceRoute: UUID?
+        var inferenceConnection: UUID?
         let writing: Bool
 
         var key: Key {
             get throws {
+                if let inferenceRoute {
+                    guard study == nil, participant == nil, enrollment == nil, source == nil, registration == nil,
+                          artifact == nil, providerRegistration == nil, providerConnection == nil else {
+                        throw RecoveryGateError.invalid
+                    }
+                    switch (team, inferenceConnection) {
+                    case (nil, nil): return .inferenceRoute(inferenceRoute)
+                    case let (team?, connection?): return .inferenceConnection(team: team, route: inferenceRoute, connection: connection)
+                    default: throw RecoveryGateError.invalid
+                    }
+                }
+                guard inferenceConnection == nil else { throw RecoveryGateError.invalid }
                 if let providerRegistration {
                     guard team == nil, study == nil, enrollment == nil, registration == nil, artifact == nil else {
                         throw RecoveryGateError.invalid
@@ -130,9 +146,20 @@ struct RecoveryGateScopes: Equatable, Sendable {
             case let .studyArtifact(team, study, artifact): (self.team, self.study, self.artifact) = (team, study, artifact)
             case let .sourceArtifact(participant, source, artifact):
                 (self.participant, self.source, self.artifact) = (participant, source, artifact)
+            case .providerRegistration, .providerConnection, .inferenceRoute, .inferenceConnection:
+                encodeIntegrationScope(key)
+            }
+        }
+
+        private mutating func encodeIntegrationScope(_ key: Key) {
+            switch key {
             case .providerRegistration(let registration): self.providerRegistration = registration
             case let .providerConnection(registration, participant, source, connection):
                 (self.providerRegistration, self.participant, self.source, self.providerConnection) = (registration, participant, source, connection)
+            case .inferenceRoute(let route): self.inferenceRoute = route
+            case let .inferenceConnection(team, route, connection):
+                (self.team, self.inferenceRoute, self.inferenceConnection) = (team, route, connection)
+            default: preconditionFailure("Expected an integration recovery scope")
             }
         }
     }
