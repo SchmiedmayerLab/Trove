@@ -160,6 +160,46 @@ run "production_defaults_to_bounded_recovery" {
   }
 }
 
+run "bounded_dev_archive_generation_is_preserved_in_the_state_output" {
+  command = plan
+  variables {
+    archive_generation = "20000000-0000-0000-0000-000000000002"
+  }
+
+  assert {
+    condition = (
+      output.archive_generation == var.archive_generation &&
+      output.recovery_policy.mode == "bounded" && output.recovery_policy.window_days == 14
+    )
+    error_message = "A bounded development generation must persist the configured archive identity without changing retention."
+  }
+}
+
+run "archive_generation_requires_bounded_dev" {
+  command = plan
+  variables {
+    archive_generation = "20000000-0000-0000-0000-000000000002"
+    recovery_policy    = { mode = "disposable" }
+  }
+
+  expect_failures = [var.archive_generation]
+}
+
+run "archive_generation_refused_outside_dev" {
+  command = plan
+  variables {
+    environment        = "staging"
+    archive_generation = "20000000-0000-0000-0000-000000000002"
+  }
+
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = { tags = { Environment = "staging", Hostname = "staging.trove.example.org", managed-by = "external-secrets" } }
+  }
+
+  expect_failures = [var.archive_generation]
+}
+
 run "disposable_staging_is_invalid" {
   command = plan
   variables {
