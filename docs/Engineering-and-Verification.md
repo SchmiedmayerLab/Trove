@@ -73,7 +73,7 @@ The secret scan and the dependency vulnerability scan run on every change, and t
 CodeQL, and [CodeQL](https://github.com/SchmiedmayerLab/Trove/blob/main/.github/workflows/codeql.yml) analyzes JavaScript,
 TypeScript, Python and the GitHub Actions workflows.
 Wolfi Runtime Refresh (`.github/workflows/wolfi-runtime-refresh.yml`) runs weekly.
-It moves the server, validator and authoring worker runtimes to the current Wolfi base and updates the validator packages to their newest builds on both architectures.
+It moves the server, web, validator and authoring worker runtimes to the current Wolfi base and updates the validator packages to their newest builds on both architectures.
 It keeps one maintenance pull request open and dispatches verification on its protected, commit-addressed branch.
 Later runs reuse that pull request and start only checks that have yet to be dispatched.
 The [default branch ruleset](https://github.com/SchmiedmayerLab/Trove/blob/main/.github/rulesets/main.json) defines the required checks.
