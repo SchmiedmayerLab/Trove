@@ -6,6 +6,7 @@ apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 resources:
   - issuer.yaml
+  - certificate.yaml
 patches:
   - patch: |
       $patch: delete
@@ -13,35 +14,6 @@ patches:
       kind: ClusterIssuer
       metadata:
         name: letsencrypt-prod
-  - target:
-      kind: Certificate
-      name: trove-main-tls-cert
-    options:
-      allowNameChange: true
-    patch: |
-      - op: replace
-        path: /metadata/name
-        value: trove-rehearsal-tls-cert
-      - op: replace
-        path: /spec/issuerRef/name
-        value: letsencrypt-staging
-      - op: replace
-        path: /spec/secretName
-        value: trove-rehearsal-tls-secret
-  - patch: |
-      $patch: delete
-      apiVersion: external-secrets.io/v1
-      kind: ExternalSecret
-      metadata:
-        name: trove-main-tls-restore
-        namespace: trove
-  - patch: |
-      $patch: delete
-      apiVersion: external-secrets.io/v1alpha1
-      kind: PushSecret
-      metadata:
-        name: trove-main-tls-save
-        namespace: trove
   - target:
       kind: IngressRoute
       name: (trove-ingress|auth-ingress)

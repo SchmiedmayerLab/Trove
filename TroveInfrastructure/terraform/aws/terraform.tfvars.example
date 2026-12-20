@@ -16,3 +16,6 @@ dns_zone_name = "trove.example.org"
 # production: private access only, through a Session Manager port forward.
 api_access        = "development"
 api_allowed_cidrs = ["198.51.100.0/24"]
+
+# Exact ARN from the independently provisioned environment store. Omit only in tlsrehearsal.
+certificate_secret_arn = "arn:aws:secretsmanager:us-west-2:000000000000:secret:tls-certificate-ABC123"

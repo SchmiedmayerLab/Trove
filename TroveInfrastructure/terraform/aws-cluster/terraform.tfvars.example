@@ -42,3 +42,20 @@ initial_revision = "0123456789abcdef0123456789abcdef01234567"
 # Required only for tlsrehearsal. Leave false for development, staging and production.
 # See AWS.md, Certificate Issuer.
 # staging_certificate = true
+
+# Leave unset until the independent operator bootstrap registers the generation.
+# The initial closed apply stages the suspended publisher for candidate verification.
+# certificate_generation = "generation-1"
+
+# Set true only after verifying the serving pair and marking its registration ready.
+# certificate_serving_ready = true
+# Supply the independently verified candidate.json revision, four image digests
+# and validator identity. The live root, infrastructure and publisher must match.
+# certificate_candidate = {
+#   revision                  = "<full candidate sourceRevision>"
+#   server_digest             = "<images.server.digest>"
+#   web_digest                = "<images.web.digest>"
+#   fhir_validator_digest      = "<images.validator.digest>"
+#   document_extractor_digest  = "<images.authoring.digest>"
+#   fhir_validator_identity    = "<validatorIdentity>"
+# }
