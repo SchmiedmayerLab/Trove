@@ -14,8 +14,10 @@ struct CreateRecoveryGates: AsyncMigration {
                 return
             }
             guard sql.dialect.name == "postgresql" else { throw AuditError.unsupportedDatabase }
-            let functions = [Self.inactive, Self.environment, Self.gate, Self.candidate, Self.studyOwnership, Self.studyIdentityHistory]
-            for statement in Self.tables + functions + Self.studyIdentityGuards {
+            let functions = [
+                Self.inactive, Self.environment, Self.gate, Self.candidate, Self.studyOwnership, Self.studyIdentityHistory, Self.artifactRetirement
+            ]
+            for statement in Self.tables + functions + Self.studyIdentityGuards + Self.artifactRetirementGuards {
                 try await sql.raw(statement).run()
             }
             try await sql.raw("""
@@ -26,7 +28,8 @@ struct CreateRecoveryGates: AsyncMigration {
                 .run()
             try await sql.raw("""
                 REVOKE ALL ON FUNCTION public.trove_recovery_inactive, public.trove_recovery_environment, public.trove_recovery_gate,
-                    public.trove_recovery_candidate, public.trove_recovery_study_ownership, public.trove_recovery_study_identity_history FROM PUBLIC
+                    public.trove_recovery_candidate, public.trove_recovery_study_ownership, public.trove_recovery_study_identity_history,
+                    public.trove_recovery_artifact_retirement FROM PUBLIC
                 """)
                 .run()
         }
@@ -51,12 +54,13 @@ struct CreateRecoveryGates: AsyncMigration {
             guard authority == nil, retiredStudy == nil else {
                 throw ServerError.conflict("Recovery history requires explicit retirement")
             }
+            try await connection.raw("DROP TRIGGER recovery_artifact_retirement ON public.stored_artifacts").run()
             try await connection.raw("DROP TRIGGER recovery_study_ownership ON public.studies").run()
             try await connection.raw("DROP TRIGGER recovery_study_identity_no_mutation ON public.recovery_study_identities").run()
             try await connection.raw("""
                 DROP FUNCTION public.trove_recovery_inactive, public.trove_recovery_candidate,
                     public.trove_recovery_gate, public.trove_recovery_environment,
-                    public.trove_recovery_study_ownership, public.trove_recovery_study_identity_history
+                    public.trove_recovery_study_ownership, public.trove_recovery_study_identity_history, public.trove_recovery_artifact_retirement
                 """)
                 .run()
             try await connection.raw("""
@@ -99,7 +103,9 @@ extension CreateRecoveryGates {
         """,
         """
         CREATE TABLE public.recovery_writer_attempts (
-            singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton)
+            singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+            artifact_scan_after timestamptz, artifact_scan_id uuid,
+            CHECK ((artifact_scan_after IS NULL) = (artifact_scan_id IS NULL))
         )
         """,
         """
@@ -140,6 +146,12 @@ extension CreateRecoveryGates {
             winner bytea CHECK (octet_length(winner) = 32),
             outbox bytea CHECK (octet_length(outbox) BETWEEN 1 AND 4194304), sealed boolean NOT NULL DEFAULT false,
             attempt_id uuid, attempt_quiesced boolean NOT NULL DEFAULT false,
+            retired_artifact_id uuid UNIQUE CHECK (retired_artifact_id IS NULL OR (winner IS NOT NULL AND winner = reservation)),
+            cleanup_dispatch_id uuid UNIQUE, cleanup_dispatch_epoch bigint,
+            cleanup_dispatch_claim bytea CHECK (octet_length(cleanup_dispatch_claim) BETWEEN 1 AND 8192),
+            CHECK ((cleanup_dispatch_id IS NULL) = (cleanup_dispatch_epoch IS NULL)),
+            CHECK ((cleanup_dispatch_id IS NULL) = (cleanup_dispatch_claim IS NULL)),
+            CHECK (cleanup_dispatch_id IS NULL OR (sealed AND retired_artifact_id IS NOT NULL AND cleanup_dispatch_epoch > 0)),
             CHECK ((candidate IS NULL) = (reservation IS NULL)),
             CHECK (winner IS NULL OR reservation IS NOT NULL),
             CHECK (outbox IS NULL OR (winner IS NOT NULL AND winner = reservation)),
@@ -195,7 +207,9 @@ extension CreateRecoveryGates {
             END;
             PERFORM 1 FROM public.recovery_environment
                 WHERE environment_id = env AND generation = dataset AND epoch = writer FOR UPDATE;
-            IF NOT FOUND OR EXISTS (SELECT FROM public.recovery_operations WHERE NOT sealed OR attempt_id IS NOT NULL) THEN RETURN false; END IF;
+            IF NOT FOUND OR EXISTS (
+                SELECT FROM public.recovery_operations WHERE NOT sealed OR attempt_id IS NOT NULL OR cleanup_dispatch_id IS NOT NULL
+            ) THEN RETURN false; END IF;
             UPDATE public.recovery_environment
                 SET active = (action = 'activate'), epoch = CASE WHEN action = 'replace' THEN replacement ELSE writer END
                 WHERE (action = 'fence' AND active) OR (action = 'activate' AND NOT active)

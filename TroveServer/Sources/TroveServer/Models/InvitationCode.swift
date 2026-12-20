@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: MIT
 //
 
+import Crypto
 import Fluent
 import Foundation
 
@@ -18,6 +19,8 @@ final class InvitationCode: Model, @unchecked Sendable {
     @Parent(key: "study_id") var study: Study
 
     @Field(key: "code") var code: String
+
+    @Field(key: "credential_verifier") var credentialVerifier: String
 
     @OptionalField(key: "expires_at") var expiresAt: Date?
 
@@ -38,7 +41,17 @@ final class InvitationCode: Model, @unchecked Sendable {
         self.id = id
         self.$study.id = studyId
         self.code = code
+        self.credentialVerifier = Self.verifier(code)
         self.expiresAt = expiresAt
+    }
+
+    /// A uniqueness check only, never an authentication verifier. Short retired codes are no longer usable.
+    static func verifier(_ code: String) -> String {
+        SHA256.hash(data: Data("trove.invitation-code.v1:\(code)".utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func retiredMarker(_ id: UUID) -> String {
+        "retired:\(id.uuidString.lowercased())"
     }
 }
 

@@ -14,6 +14,19 @@ struct RecoveryMembershipReplay: Sendable {
         let apply: Bool
         let lastReceipted: [UUID: UInt64]
         let omitted: [UUID: RecoveryOmittedPI]
+        let omittedEnrollments: [UUID: RecoveryOmittedEnrollment]
+    }
+
+    private struct RedemptionIdentity: Hashable {
+        let id: UUID
+        let study: UUID
+    }
+
+    private struct InvitationHistory {
+        var codes = Set<UUID>()
+        var enrollments = Set<UUID>()
+        var owners = Set<RedemptionIdentity>()
+        var principals = Set<RedemptionIdentity>()
     }
 
     private static let actor = AuditActor(issuer: "urn:trove:recovery", subject: "membership-replay")
@@ -33,32 +46,70 @@ struct RecoveryMembershipReplay: Sendable {
               !revoked.contains(replacement.grantID) else { throw RecoveryJournalError.invalidRecord }
     }
 
+    private static func verifyRetiredCode(
+        _ operation: RecoveryRestriction,
+        outcome: RecoveryJournalResult.Outcome,
+        history: inout InvitationHistory,
+        withdrawn: Set<UUID>,
+        audits: inout Set<UUID>
+    ) throws {
+        guard case .invitationCodeRetired(let effect) = outcome else {
+            return
+        }
+        guard case .invitationCode(let request) = operation,
+              history.codes.insert(request.codeID).inserted, audits.insert(effect.auditID).inserted else {
+            throw RecoveryJournalError.invalidRecord
+        }
+        if let redemption = request.redemption {
+            guard let principal = request.principalID, !withdrawn.contains(redemption.enrollmentID),
+                  history.enrollments.insert(redemption.enrollmentID).inserted,
+                  history.owners.insert(.init(id: redemption.participantID, study: request.studyID)).inserted,
+                  history.principals.insert(.init(id: principal, study: request.studyID)).inserted else {
+                throw RecoveryJournalError.invalidRecord
+            }
+        }
+    }
+
+    private static func verifyDelegation(
+        _ operation: RecoveryRestriction, outcome: RecoveryJournalResult.Outcome, revoked: inout Set<UUID>, audits: inout Set<UUID>
+    ) throws {
+        guard case .delegationRevoked(let effect) = outcome else {
+            return
+        }
+        guard case .delegation(let request) = operation,
+              revoked.insert(request.delegationID).inserted, audits.insert(effect.auditID).inserted else {
+            throw RecoveryJournalError.invalidRecord
+        }
+    }
+
     func replay(sealedCut: UInt64, resultDigests: [Data]) async throws {
         let history = try await verify(sealedCut: sealedCut, resultDigests: resultDigests)
         try await gates.transaction { transaction, sql in
             let prefix = try await lockRestore(on: sql)
             guard prefix >= sealedCut, prefix <= history.tip else { throw RecoveryGateError.mismatch }
-            var lastReceipted: [UUID: UInt64] = [:]
+            let lastReceipted = try await verifyReceiptedPrefix(history, prefix: prefix, sealedCut: sealedCut, on: transaction, sql: sql)
             var omitted: [UUID: RecoveryOmittedPI] = [:]
-            for entry in history.entries.prefix(Int(prefix)) {
-                try Task.checkCancellation()
-                guard let result = entry.result else { throw RecoveryGateError.pending }
-                if result.sequence > sealedCut, case .restricted = result.outcome {
-                    let id = try entry.reservation.operation.membership.membershipID
-                    lastReceipted[id] = result.sequence
-                }
-                try await receipt(entry.reservation, result, insert: false, on: sql)
-            }
+            var omittedEnrollments: [UUID: RecoveryOmittedEnrollment] = [:]
             for entry in history.entries.dropFirst(Int(sealedCut)) {
                 try Task.checkCancellation()
                 guard let result = entry.result else { throw RecoveryGateError.pending }
                 let insert = result.sequence > prefix
                 let operation = entry.reservation.operation
-                try await applyRestriction(
-                    operation, result: result, state: .init(apply: insert, lastReceipted: lastReceipted, omitted: omitted), on: transaction
-                )
+                if insert, case .artifactDiscarded = result.outcome {
+                    try await receipt(entry.reservation, result, insert: true, on: sql)
+                }
+                let state = ReplayState(apply: insert, lastReceipted: lastReceipted, omitted: omitted, omittedEnrollments: omittedEnrollments)
+                let enrollment = try await applyRestriction(operation, result: result, state: state, on: transaction)
+                if let enrollment, let redemption = enrollment.request.redemption {
+                    guard omittedEnrollments.updateValue(enrollment, forKey: redemption.enrollmentID) == nil else {
+                        throw RecoveryGateError.mismatch
+                    }
+                }
+                if case .withdrawn = result.outcome, case .withdrawal(let request) = operation {
+                    omittedEnrollments.removeValue(forKey: request.enrollmentID)
+                }
                 try await updateOmissions(operation, result: result, omitted: &omitted, on: transaction)
-                if insert {
+                if insert, result.retiredArtifactID(in: operation) == nil {
                     try await receipt(entry.reservation, result, insert: true, on: sql)
                 }
             }
@@ -87,20 +138,26 @@ struct RecoveryMembershipReplay: Sendable {
 
     private func applyRestriction(
         _ operation: RecoveryRestriction, result: RecoveryJournalResult, state: ReplayState, on transaction: any Database
-    ) async throws {
-        switch result.outcome {
-        case .restricted(let effect):
-            let request = try operation.membership
+    ) async throws -> RecoveryOmittedEnrollment? {
+        switch (operation, result.outcome) {
+        case let (.membership(request), .restricted(effect)):
             try await restrict(request, effect, state: state, latest: state.lastReceipted[request.membershipID] == result.sequence, on: transaction)
-        case .withdrawn(let effect):
-            guard case .withdrawal(let request) = operation else { throw RecoveryGateError.invalid }
-            try await withdraw(request, effect, apply: state.apply, on: transaction)
-        case .studyGrantRevoked(let effect):
-            guard case .studyGrant(let request) = operation else { throw RecoveryGateError.invalid }
+        case let (.withdrawal(request), .withdrawn(effect)):
+            try await replayWithdrawal(request, effect, state: state, on: transaction)
+        case let (.studyGrant(request), .studyGrantRevoked(effect)):
             try await replayStudyGrant(request, effect, apply: state.apply, omitted: state.omitted[request.grantID], on: transaction)
-        case .rejected, .unchanged:
+        case let (.invitationCode(request), .invitationCodeRetired(effect)):
+            return try await replayInvitationCode(request, effect, apply: state.apply, on: transaction)
+        case let (.delegation(request), .delegationRevoked(effect)):
+            try await replayDelegation(request, effect, apply: state.apply, on: transaction)
+        case let (.artifactDiscard(request), .artifactDiscarded(effect)):
+            try await request.replay(effect, apply: state.apply, on: transaction)
+        case (_, .rejected), (_, .unchanged):
             break
+        default:
+            throw RecoveryGateError.invalid
         }
+        return nil
     }
 
     private func verify(sealedCut: UInt64, resultDigests: [Data]) async throws -> RecoveryJournal.History {
@@ -112,11 +169,15 @@ struct RecoveryMembershipReplay: Sendable {
         var withdrawn = Set<UUID>()
         var revokedGrants = Set<UUID>()
         var successors = Set<UUID>()
+        var invitations = InvitationHistory()
+        var revokedDelegations = Set<UUID>()
+        var retiredArtifacts = Set<UUID>()
         for (entry, digest) in zip(history.entries, resultDigests) {
             guard let result = entry.result, try RecoveryJournalEncoding.digest(RecoveryJournalEncoding.encode(result)) == digest else {
                 throw RecoveryJournalError.conflictingBytes
             }
             try entry.reservation.operation.requireResultCapacity()
+            try RecoveryArtifactDiscard.verifyResult(result, operation: entry.reservation.operation, retired: &retiredArtifacts, audits: &audits)
             if case .withdrawn(let effect) = result.outcome {
                 guard case .withdrawal(let request) = entry.reservation.operation,
                       withdrawn.insert(request.enrollmentID).inserted, audits.insert(effect.auditID).inserted else {
@@ -130,6 +191,10 @@ struct RecoveryMembershipReplay: Sendable {
                 }
                 try Self.verifySuccessor(effect.replacement, revoked: revokedGrants, audits: &audits, successors: &successors)
             }
+            try Self.verifyRetiredCode(
+                entry.reservation.operation, outcome: result.outcome, history: &invitations, withdrawn: withdrawn, audits: &audits
+            )
+            try Self.verifyDelegation(entry.reservation.operation, outcome: result.outcome, revoked: &revokedDelegations, audits: &audits)
             if case .restricted(let effect) = result.outcome {
                 let team = try entry.reservation.operation.membership.teamID
                 let scopes = Set(effect.grants.map { RecoveryScopeID.study(team: team, study: $0.studyID) }).union([.team(team)])
@@ -139,6 +204,7 @@ struct RecoveryMembershipReplay: Sendable {
                       effect.grants.allSatisfy({ revokedGrants.insert($0.grantID).inserted }) else { throw RecoveryJournalError.invalidRecord }
             }
         }
+        try RecoveryArtifactDiscard.verifyEnrollmentLineage(in: history)
         return history
     }
 
@@ -155,7 +221,7 @@ struct RecoveryMembershipReplay: Sendable {
         guard pending == nil,
               let count = try await sql.raw("""
                   SELECT count(*) AS total FROM public.recovery_operations
-                  HAVING count(*) FILTER (WHERE NOT sealed OR attempt_id IS NOT NULL) = 0
+                  HAVING count(*) FILTER (WHERE NOT sealed OR attempt_id IS NOT NULL OR cleanup_dispatch_id IS NOT NULL) = 0
                   """)
                   .first(decodingColumn: "total", as: Int64.self) else { throw RecoveryGateError.pending }
         return UInt64(count)
@@ -171,13 +237,14 @@ struct RecoveryMembershipReplay: Sendable {
         let slot = Int64(reservation.sequence)
         let digest = result.reservationDigest
         let bytes = try RecoveryJournalEncoding.encode(result)
+        let retired = result.retiredArtifactID(in: reservation.operation)
         if insert {
             try await sql.raw("""
                 INSERT INTO public.recovery_operations (operation_id, environment_id, generation, epoch, request, scopes,
-                    candidate, reservation, winner, outbox, sealed)
+                    candidate, reservation, winner, outbox, sealed, retired_artifact_id)
                 VALUES (\(bind: operation.id), \(bind: binding.environmentID), \(bind: binding.datasetGeneration), \(bind: epoch),
                     \(bind: operation.requestBytes), \(bind: operation.scopes.json)::text::jsonb, \(bind: slot),
-                    \(bind: digest), \(bind: digest), \(bind: bytes), true)
+                    \(bind: digest), \(bind: digest), \(bind: bytes), true, \(bind: retired))
                 """)
                 .run()
         }
@@ -186,7 +253,8 @@ struct RecoveryMembershipReplay: Sendable {
                 AND environment_id = \(bind: binding.environmentID) AND generation = \(bind: binding.datasetGeneration)
                 AND epoch = \(bind: epoch) AND candidate = \(bind: slot) AND request = \(bind: operation.requestBytes)
                 AND scopes = \(bind: operation.scopes.json)::text::jsonb AND reservation = \(bind: digest)
-                AND winner = reservation AND outbox = \(bind: bytes) AND sealed AND attempt_id IS NULL
+                AND winner = reservation AND outbox = \(bind: bytes) AND sealed AND attempt_id IS NULL AND cleanup_dispatch_id IS NULL
+                AND retired_artifact_id IS NOT DISTINCT FROM \(bind: retired)
             """)
             .all().count == 1 else { throw RecoveryGateError.mismatch }
     }
@@ -194,6 +262,45 @@ struct RecoveryMembershipReplay: Sendable {
 
 
 extension RecoveryMembershipReplay {
+    private func verifyReceiptedPrefix(
+        _ history: RecoveryJournal.History,
+        prefix: UInt64,
+        sealedCut: UInt64,
+        on transaction: any Database,
+        sql: any SQLDatabase
+    ) async throws -> [UUID: UInt64] {
+        var lastReceipted: [UUID: UInt64] = [:]
+        for entry in history.entries.prefix(Int(prefix)) {
+            try Task.checkCancellation()
+            guard let result = entry.result else { throw RecoveryGateError.pending }
+            if result.sequence > sealedCut, case .restricted = result.outcome {
+                let id = try entry.reservation.operation.membership.membershipID
+                lastReceipted[id] = result.sequence
+            }
+            try await receipt(entry.reservation, result, insert: false, on: sql)
+            if result.sequence <= sealedCut, case .delegationRevoked(let effect) = result.outcome {
+                guard case .delegation(let request) = entry.reservation.operation else { throw RecoveryGateError.invalid }
+                try await replayDelegation(request, effect, apply: false, on: transaction, checkpoint: true)
+            }
+            if result.sequence <= sealedCut, case .artifactDiscarded(let effect) = result.outcome {
+                guard case .artifactDiscard(let request) = entry.reservation.operation else { throw RecoveryGateError.invalid }
+                try await request.replay(effect, apply: false, on: transaction)
+            }
+        }
+        return lastReceipted
+    }
+
+    private func replayWithdrawal(
+        _ request: RecoveryWithdrawal, _ effect: RecoveryWithdrawalEffect, state: ReplayState, on transaction: any Database
+    ) async throws {
+        if let omitted = state.omittedEnrollments[request.enrollmentID] {
+            try await withdrawOmitted(request, effect, omitted: omitted, apply: state.apply, on: transaction)
+        } else {
+            guard try await Enrollment.find(request.enrollmentID, on: transaction) != nil else { throw RecoveryGateError.missingTarget }
+            try await withdraw(request, effect, apply: state.apply, on: transaction)
+        }
+    }
+
     private func restrict(
         _ request: RecoveryMembershipOperation, _ effect: RecoveryMembershipEffect, state: ReplayState, latest: Bool, on transaction: any Database
     ) async throws {

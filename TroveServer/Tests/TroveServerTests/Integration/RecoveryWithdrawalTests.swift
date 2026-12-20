@@ -147,10 +147,10 @@ struct RecoveryWithdrawalTests {
                 }
             ))
         }) { app, _ in
-            let data = try await Self.prepare(on: app)
             let gates = try fixture.repository(for: app)
             try await gates.transition(.bootstrap)
             try await gates.transition(.activate)
+            let data = try await Self.prepare(on: app)
             let id = data.enrollmentIDs[0]
             let service = app.grove[ParticipantEnrollmentService.self]
             try await AuthContext.$current.withValue(Clinical.participant) {

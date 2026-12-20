@@ -56,6 +56,7 @@ enum DatabaseRuntimePrivileges {
                 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                 WHERE c.relkind IN ('r', 'p') AND n.nspname = 'public'
                     AND c.relname IN ('audit_events', '_fluent_migrations', 'published_studies', 'enrollment_consents', 'enrollments',
+                        'invitation_code_retirements',
                         'task_sessions', 'task_completions', 'task_failures', 'task_excusals', 'task_outcome_claims',
                         'task_observation_sources', 'task_observation_derivations',
                         'study_lifecycle_transitions', 'source_bindings',
@@ -73,7 +74,7 @@ enum DatabaseRuntimePrivileges {
                         'team_memberships', 'team_invitations', 'researcher_identities', 'study_grants', 'initial_teams')
             )
             SELECT
-                (SELECT count(*) FROM protected_relations) = 53
+                (SELECT count(*) FROM protected_relations) = 54
                 AND current_user = session_user
                 AND EXISTS (
                     SELECT 1 FROM pg_catalog.pg_trigger t
@@ -81,6 +82,19 @@ enum DatabaseRuntimePrivileges {
                         AND t.tgname = 'enrollment_withdrawal_is_terminal' AND t.tgenabled = 'A'
                         AND t.tgtype = 25  -- AFTER UPDATE OR DELETE FOR EACH ROW
                         AND t.tgfoid = pg_catalog.to_regprocedure('public.trove_reject_enrollment_reactivation()')
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM (VALUES
+                        ('invitation_codes', 'invitation_code_identity', 'public.trove_guard_invitation_code_identity()', 31),
+                        ('invitation_code_retirements', 'invitation_code_retirements_no_mutation',
+                            'public.trove_reject_invitation_code_retirement_mutation()', 58),
+                        ('enrollments', 'enrollment_invitation_code', 'public.trove_guard_enrollment_invitation_code()', 23)
+                    ) expected(relation, name, signature, kind)
+                    WHERE NOT EXISTS (
+                        SELECT FROM pg_catalog.pg_trigger t WHERE t.tgrelid = pg_catalog.to_regclass('public.' || expected.relation)
+                            AND t.tgname = expected.name AND t.tgfoid = pg_catalog.to_regprocedure(expected.signature)
+                            AND t.tgtype = expected.kind AND t.tgenabled = 'A' AND NOT t.tgisinternal AND t.tgqual IS NULL
+                    ) OR pg_catalog.has_function_privilege(current_user, pg_catalog.to_regprocedure(expected.signature), 'EXECUTE')
                 )
                 AND NOT EXISTS (
                     SELECT 1 FROM pg_catalog.pg_auth_members membership
@@ -166,7 +180,8 @@ enum DatabaseRuntimePrivileges {
                 AND (cleanup OR NOT EXISTS (
                     SELECT 1 FROM protected_relations p
                     WHERE p.relname IN ('collection_omissions', 'collection_omission_reasons', 'collection_omission_targets',
-                            'team_memberships', 'team_invitations', 'researcher_identities', 'study_grants', 'initial_teams')
+                            'team_memberships', 'team_invitations', 'researcher_identities', 'study_grants', 'initial_teams',
+                            'invitation_code_retirements')
                         AND (NOT pg_catalog.has_table_privilege(current_user, p.oid, 'SELECT')
                             OR NOT pg_catalog.has_table_privilege(current_user, p.oid, 'INSERT'))
                 ))
@@ -174,17 +189,25 @@ enum DatabaseRuntimePrivileges {
                 AND (
                     SELECT count(*) FROM protected_relations p
                     JOIN pg_catalog.pg_trigger t ON t.tgrelid = p.oid
-                    WHERE p.relname IN ('team_memberships', 'team_invitations', 'study_grants')
+                    WHERE p.relname IN ('team_memberships', 'team_invitations', 'study_grants', 'study_delegations')
                         AND t.tgname = p.relname || '_update_guard'
                         AND t.tgfoid = pg_catalog.to_regprocedure('public.trove_guard_' || p.relname || '_update()')
                         AND t.tgenabled IN ('O', 'A') AND NOT t.tgisinternal
+                        AND (p.relname <> 'study_delegations' OR t.tgenabled = 'A')
                         AND t.tgtype = 19 AND t.tgqual IS NULL AND t.tgattr::text = '' AND t.tgnargs = 0
-                ) = 3
+                ) = 4
                 AND NOT EXISTS (
-                    SELECT 1 FROM (VALUES ('team_memberships'), ('team_invitations'), ('study_grants')) guarded(relname)
+                    SELECT 1 FROM (VALUES ('team_memberships'), ('team_invitations'), ('study_grants'), ('study_delegations')) guarded(relname)
                     WHERE pg_catalog.has_function_privilege(
                         current_user, pg_catalog.to_regprocedure('public.trove_guard_' || guarded.relname || '_update()'), 'EXECUTE')
                 )
+                AND EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_trigger t
+                    WHERE t.tgrelid = 'public.study_delegations'::regclass AND t.tgname = 'study_delegation_insert_guard'
+                        AND t.tgfoid = pg_catalog.to_regprocedure('public.trove_guard_study_delegation_insert()')
+                        AND t.tgenabled = 'A' AND t.tgtype = 7 AND NOT t.tgisinternal AND t.tgqual IS NULL AND t.tgnargs = 0
+                )
+                AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_guard_study_delegation_insert()', 'EXECUTE')
                 AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_check_omission_admission_order()', 'EXECUTE')
                 AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_check_account_attribute_disclosure()', 'EXECUTE')
                 AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_guard_disclosed_observation_id()', 'EXECUTE')

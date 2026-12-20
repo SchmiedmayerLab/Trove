@@ -247,7 +247,7 @@ func configureServices( // swiftlint:disable:this function_body_length
     let accountAttributes = try AccountAttributeSettings.configured()
     let taskAssignment = try taskAssignmentSettings ?? TaskAssignmentSettings(days: Environment.get("TASK_ASSIGNMENT_HORIZON_DAYS"))
     let storage = ObjectStorageService(provider: storageProvider)
-    let recordings = RecordingTransferService(database: app.db(.psql), storage: storage, limits: recordingLimits)
+    let recordings = RecordingTransferService(database: app.db(.psql), storage: storage, limits: recordingLimits, recovery: membershipRecovery)
     let downloads = try RecordingDownloadService(storage: storage, maximumByteCount: recordingDownloadByteLimit)
     let (authorization, invites) = try (configuredAuthorization(keycloak, grantorAuthority, platformAdministration), teamInvitations ?? .configured())
     let studies = StudyRepository(database: app.db(.psql))
@@ -276,14 +276,14 @@ func configureServices( // swiftlint:disable:this function_body_length
         downloads
 
         authorization
-        DelegationService(clientPolicy: keycloak?.config.clientPolicy ?? clientPolicy)
+        DelegationService(clientPolicy: keycloak?.config.clientPolicy ?? clientPolicy, recovery: membershipRecovery)
         GroupService(recovery: membershipRecovery)
         studyService
         ComponentService()
         ComponentScheduleService()
         bundles
         StudyValidationService(validator: validator)
-        InvitationCodeService()
+        InvitationCodeService(recovery: membershipRecovery)
         ProfileService()
         SourceBindingService(database: app.db(.psql))
         SourceInstallationService(database: app.db(.psql), keyring: sourceKeyring)

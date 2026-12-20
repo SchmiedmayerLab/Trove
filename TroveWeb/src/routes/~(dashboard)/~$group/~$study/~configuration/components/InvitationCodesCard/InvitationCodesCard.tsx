@@ -41,7 +41,9 @@ export const InvitationCodesCard = ({ studyId }: InvitationCodesCardProps) => {
       id: "code",
       header: "Code",
       cell: (cellContext) => (
-        <span className="font-mono text-sm">{cellContext.getValue()}</span>
+        <span className="font-mono text-sm">
+          {cellContext.row.original.used ? "Redacted" : cellContext.getValue()}
+        </span>
       ),
     }),
     columnHelper.accessor("used", {

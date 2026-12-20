@@ -13,6 +13,12 @@ import SQLKit
 
 /// All access uses the caller's study-locked transaction; no independent authority store.
 enum DelegationRepository {
+    struct Times: Sendable {
+        let created: Int64
+        let expires: Int64
+        let revoked: Int64?
+    }
+
     static func find(id: UUID, studyID: UUID, on transaction: any Database) async throws -> DelegationGrant? {
         let sql = try requireTransaction(transaction)
         return try await sql.raw("SELECT * FROM study_delegations WHERE id = \(bind: id) AND study_id = \(bind: studyID)")
@@ -49,13 +55,71 @@ enum DelegationRepository {
 
     static func create(_ grant: DelegationGrant, on transaction: any Database) async throws {
         let sql = try requireTransaction(transaction)
+        guard let membership = try await TeamAuthority.membership(of: grant.grantor, in: grant.groupID, on: transaction),
+              membership.id == grant.grantorMembershipID, grant.createdAt >= membership.since,
+              try await !hasRevocation(id: grant.id, on: transaction) else { throw ServerError.forbidden }
         try await sql.raw("""
             INSERT INTO study_delegations
-                (id, study_id, grantor_issuer, grantor_subject, client_id, preset, created_at, expires_at)
-            VALUES (\(bind: grant.id), \(bind: grant.studyID), \(bind: grant.grantor.issuer), \(bind: grant.grantor.subject),
+                (id, study_id, group_id, grantor_membership_id, grantor_issuer, grantor_subject, client_id, preset, created_at, expires_at)
+            VALUES (\(bind: grant.id), \(bind: grant.studyID), \(bind: grant.groupID), \(bind: grant.grantorMembershipID),
+                \(bind: RedactedSQLBind(value: grant.grantor.issuer)), \(bind: RedactedSQLBind(value: grant.grantor.subject)),
                 \(bind: grant.clientID), \(bind: grant.preset.rawValue), \(bind: grant.createdAt), \(bind: grant.expiresAt))
             """)
             .run()
+    }
+
+    /// Revocation audit survives the loss of its native grant row, and prevents any later reuse of that UUID.
+    static func hasRevocation(id: UUID, on transaction: any Database) async throws -> Bool {
+        let sql = try requireTransaction(transaction)
+        return try await !sql.raw("""
+            SELECT id FROM audit_events WHERE action = 'delegation.revoked'
+                AND lower(CAST(target_id AS TEXT)) = \(bind: id.uuidString.lowercased()) LIMIT 1
+            """)
+            .all().isEmpty
+    }
+
+    private static func micros(_ column: String, on sql: any SQLDatabase) -> SQLQueryString {
+        if sql.dialect.name == "sqlite" {
+            return "CAST(round(\(ident: column) * 1000000) AS BIGINT)"
+        }
+        return "(extract(epoch FROM \(ident: column)) * 1000000)::bigint"
+    }
+
+    static func times(_ id: UUID, on transaction: any Database) async throws -> Times {
+        let sql = try requireTransaction(transaction)
+        guard let row = try await sql.raw("""
+            SELECT \(micros("created_at", on: sql)) AS created, \(micros("expires_at", on: sql)) AS expires,
+                \(micros("revoked_at", on: sql)) AS revoked FROM study_delegations WHERE id = \(bind: id)
+            """)
+            .first() else { throw RecoveryGateError.missingTarget }
+        return try .init(
+            created: row.decode(column: "created", as: Int64.self),
+            expires: row.decode(column: "expires", as: Int64.self),
+            revoked: row.decode(column: "revoked", as: Int64?.self)
+        )
+    }
+
+    static func revocationVersion(membership: UUID, created: Int64, expires: Int64, revoked: Int64) -> String {
+        "\(membership.uuidString.lowercased()):\(created):\(expires):\(revoked)"
+    }
+
+    static func revocationVersion(_ grant: DelegationGrant, on transaction: any Database) async throws -> String {
+        let times = try await times(grant.id, on: transaction)
+        guard let revoked = times.revoked else { throw RecoveryGateError.mismatch }
+        return revocationVersion(membership: grant.grantorMembershipID, created: times.created, expires: times.expires, revoked: revoked)
+    }
+
+    static func verifyRevocation(_ grant: DelegationGrant, on transaction: any Database, auditID: UUID? = nil) async throws {
+        let sql = try requireTransaction(transaction)
+        let version = try await revocationVersion(grant, on: transaction)
+        let original: SQLQueryString = auditID.map { "AND id = \(bind: $0)" } ?? ""
+        guard try await sql.raw("""
+            SELECT id FROM audit_events WHERE action = 'delegation.revoked'
+                AND lower(CAST(target_id AS TEXT)) = \(bind: grant.id.uuidString.lowercased())
+                AND study_id = \(bind: grant.studyID) AND group_id = \(bind: grant.groupID)
+                AND target_version = \(bind: version) AND outcome = 'succeeded' \(original)
+            """)
+            .all().count == 1 else { throw RecoveryGateError.mismatch }
     }
 
     static func revoke(_ grant: DelegationGrant, at date: Date, on transaction: any Database) async throws -> DelegationGrant {

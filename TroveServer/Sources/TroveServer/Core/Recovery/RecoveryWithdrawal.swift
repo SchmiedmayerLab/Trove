@@ -24,7 +24,7 @@ extension RecoveryWithdrawal {
     static func capture(
         _ enrollment: Enrollment, principalID: UUID, at time: Date, on transaction: any Database
     ) async throws -> Self {
-        guard let study = try await Study.find(enrollment.$study.id, on: transaction), let created = enrollment.createdAt else {
+        guard let study = try await Study.find(enrollment.$study.id, on: transaction), enrollment.createdAt != nil else {
             throw RecoveryGateError.missingTarget
         }
         let timeline = try await ConsentCollectionTimeline.load(enrollment: enrollment, on: transaction, asOf: time)
@@ -39,13 +39,14 @@ extension RecoveryWithdrawal {
                 acceptedAt: try GroupService.microseconds(acceptance.acceptedAt)
             )
         }
+        let (created, _) = try await RecoveryInvitationCode.enrollmentTimes(enrollment.requireID(), on: transaction)
         return try Self(
             teamID: study.$group.id,
             studyID: enrollment.$study.id,
             participantID: enrollment.$participant.id,
             principalID: principalID,
             enrollmentID: enrollment.requireID(),
-            createdAtMicroseconds: GroupService.microseconds(created),
+            createdAtMicroseconds: created,
             predecessorVersion: enrollment.stateVersion,
             revision: enrollment.currentRevision,
             adoptions: history

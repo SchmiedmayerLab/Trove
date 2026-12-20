@@ -123,6 +123,9 @@ enum RecoveryRestriction: Codable, Equatable, Sendable {
     case membership(RecoveryMembershipOperation)
     case withdrawal(RecoveryWithdrawal)
     case studyGrant(RecoveryStudyGrantRestriction)
+    case invitationCode(RecoveryInvitationCode)
+    case delegation(RecoveryDelegationRevocation)
+    case artifactDiscard(RecoveryArtifactDiscard)
 
     var membership: RecoveryMembershipOperation {
         get throws {
@@ -137,8 +140,14 @@ enum RecoveryRestriction: Codable, Equatable, Sendable {
             self = .membership(request)
         } else if let request = try? container.decode(RecoveryWithdrawal.self) {
             self = .withdrawal(request)
+        } else if let request = try? container.decode(RecoveryStudyGrantRestriction.self) {
+            self = .studyGrant(request)
+        } else if let request = try? container.decode(RecoveryInvitationCode.self) {
+            self = .invitationCode(request)
+        } else if let request = try? container.decode(RecoveryDelegationRevocation.self) {
+            self = .delegation(request)
         } else {
-            self = .studyGrant(try container.decode(RecoveryStudyGrantRestriction.self))
+            self = .artifactDiscard(try container.decode(RecoveryArtifactDiscard.self))
         }
     }
 
@@ -147,6 +156,9 @@ enum RecoveryRestriction: Codable, Equatable, Sendable {
         case .membership(let request): try request.encode(to: encoder)
         case .withdrawal(let request): try request.encode(to: encoder)
         case .studyGrant(let request): try request.encode(to: encoder)
+        case .invitationCode(let request): try request.encode(to: encoder)
+        case .delegation(let request): try request.encode(to: encoder)
+        case .artifactDiscard(let request): try request.encode(to: encoder)
         }
     }
 
@@ -155,19 +167,31 @@ enum RecoveryRestriction: Codable, Equatable, Sendable {
     }
 
     func validate(_ scopes: RecoveryJournalScopes) throws {
+        let expected: RecoveryJournalScopes
         switch self {
         case .membership(let request):
             try request.validate()
             try scopes.validate(team: request.teamID)
+            return
         case .studyGrant(let request):
             try request.validate()
-            guard scopes == request.scopes else { throw RecoveryJournalError.invalidRecord }
+            expected = request.scopes
+        case .invitationCode(let request):
+            try request.validate(journal: true)
+            expected = request.scopes
+        case .delegation(let request):
+            try request.validate()
+            expected = request.scopes
+        case .artifactDiscard(let request):
+            try request.validate()
+            expected = request.scopes
         case .withdrawal(let request):
             guard request.predecessorVersion > 0, request.predecessorVersion < Int64.max,
-                  request.validHistory,
-                  request.createdAtMicroseconds > 0, scopes == request.scopes else {
+                  request.validHistory, request.createdAtMicroseconds > 0 else {
                 throw RecoveryJournalError.invalidRecord
             }
+            expected = request.scopes
         }
+        guard scopes == expected else { throw RecoveryJournalError.invalidRecord }
     }
 }

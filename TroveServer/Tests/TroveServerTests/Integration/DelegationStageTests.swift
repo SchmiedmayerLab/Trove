@@ -315,13 +315,13 @@ extension DelegationStageTests {
             let group = try await GroupFixtures.createGroup(on: app.db)
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
             let studyID = try study.requireId()
-            if denial != .removedMembership {
-                try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "grantor")
-            }
+            try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "grantor")
             let expired = denial == .expired
             let grant = DelegationGrant(
                 id: UUID(),
                 studyID: studyID,
+                groupID: try group.requireID(),
+                grantorMembershipID: try await TeamFixtures.membership(of: "grantor", in: group.requireID(), on: app.db),
                 grantor: .init(issuer: TestApp.researcherIssuer, subject: "grantor"),
                 clientID: "trove-draft-editor",
                 preset: .editStudyDraft,
@@ -330,11 +330,15 @@ extension DelegationStageTests {
                 expiresAt: Date().addingTimeInterval(expired ? 0.05 : 600)
             )
             try await app.db.transaction { transaction in
+                try await TeamRows.useReadCommitted(on: transaction)
                 _ = try await app.grove[StudyRepository.self].lockStudy(id: studyID, on: transaction)
                 try await DelegationRepository.create(grant, on: transaction)
                 if denial == .revoked {
                     _ = try await DelegationRepository.revoke(grant, at: Date(), on: transaction)
                 }
+            }
+            if denial == .removedMembership {
+                try await TeamFixtures.removeMembership(from: group.requireID(), on: app.db, of: "grantor")
             }
             try await Task.sleep(for: .milliseconds(expired ? 100 : 0))
             try await body(app, keys, study, grant)

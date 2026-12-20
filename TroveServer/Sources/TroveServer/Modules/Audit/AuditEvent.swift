@@ -53,6 +53,8 @@ struct AuditEvent: Sendable {
         case collectionReconciliationIssued = "collection.reconciliation.issued"
         case collectionReconciliationCompleted = "collection.reconciliation.completed"
         case enrollmentWithdrawn = "enrollment.withdrawn"
+        case invitationCodeDeleted = "study.invitation-code.deleted"
+        case invitationCodeRedeemed = "study.invitation-code.redeemed"
         case studyPublished = "study.published"
         case studyPublicationDisclosure = "study.publication.disclosure"
         case studyDraftDeleted = "study.draft.deleted"
@@ -74,6 +76,7 @@ struct AuditEvent: Sendable {
         case delegationDisclosure = "delegation.disclosure"
         case studyBundleDisclosure = "study.bundle.disclosure"
         case artifactDiscardScheduled = "artifact.discard.scheduled"
+        case artifactCleanupDispatchReconciled = "artifact.cleanup.dispatch.reconciled"
         case recordingTransferDeclared = "recording.transfer.declared"
         case recordingTransferStored = "recording.transfer.stored"
         case recordingTransferReceiptDisclosure = "recording.transfer.receipt.disclosure"
@@ -156,7 +159,7 @@ struct AuditEvent: Sendable {
                  .teamDirectorySearched: .group
             case .inferencePlatformDefaultChanged, .inferenceDefaultEligibilityChanged,
                  .platformIntegrationCredentialCreated, .platformIntegrationCredentialRevoked, .platformIntegrationCredentialActivated,
-                 .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked: .platform
+                 .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked, .artifactCleanupDispatchReconciled: .platform
             case .providerRegistrationChanged: .providerRegistration
             case .providerRegistrationDisclosure, .providerLinkStarted, .providerLinkDispatched, .providerLinkCompleted,
                  .providerConnectionDisconnected, .providerRefreshDispatched, .providerCredentialRotated,
@@ -179,7 +182,7 @@ struct AuditEvent: Sendable {
                  .studyEnrollmentsDisclosure, .studyDraftCreated, .studyDraftEdited, .studyDraftValidated,
                  .studyDraftDisclosure, .delegationCreated, .delegationRevoked, .delegationDisclosure,
                  .studyLanguageApproved, .studyLanguageApprovalRevoked, .accountAttributeDisclosed,
-                 .studyAccessGranted, .studyAccessRevoked: .study
+                 .studyAccessGranted, .studyAccessRevoked, .invitationCodeDeleted, .invitationCodeRedeemed: .study
             }
         }
 
@@ -193,7 +196,7 @@ struct AuditEvent: Sendable {
             case .inferencePlatformDefaultChanged, .inferenceDefaultEligibilityChanged,
                  .integrationCredentialCreated, .integrationCredentialRevoked, .integrationCredentialActivated,
                  .platformIntegrationCredentialCreated, .platformIntegrationCredentialRevoked, .platformIntegrationCredentialActivated,
-                 .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked: false
+                 .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked, .artifactCleanupDispatchReconciled: false
             case .teamCreated, .teamSettingsChanged, .teamMemberAdded, .teamMemberRoleChanged, .teamMemberRemoved,
                  .teamInvitationCreated, .teamInvitationRevoked, .teamInvitationAccepted, .teamInitialRecorded,
                  .teamDirectorySearched, .studyAccessGranted, .studyAccessRevoked: false
@@ -217,7 +220,8 @@ struct AuditEvent: Sendable {
                  .clinicalEventAccepted, .clinicalEventAttributed, .clinicalRetractionReversed,
                  .exportCreated, .exportPreparationRequested, .exportExecuted, .studyDataGranted,
                  .collectionOmissionAccepted, .studyDraftCreated, .studyDraftEdited, .studyDraftValidated, .delegationCreated, .delegationRevoked,
-                 .studyLanguageApproved, .studyLanguageApprovalRevoked, .accountAttributeObserved: false
+                 .studyLanguageApproved, .studyLanguageApprovalRevoked, .accountAttributeObserved,
+                 .invitationCodeDeleted, .invitationCodeRedeemed: false
             }
         }
     }
@@ -272,7 +276,10 @@ struct AuditEvent: Sendable {
     let action: Action
     let scope: Scope
     let target: Target
+}
 
+
+extension AuditEvent {
     func validate() throws {
         guard action.scopeKind == scope.kind else {
             throw AuditError.invalidScope

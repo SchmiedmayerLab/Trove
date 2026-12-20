@@ -160,10 +160,16 @@ extension AuthorizationService {
     /// grant on the study, read on `database`. An effect passes its own transaction.
     static func requireStudyEditAccess(_ study: Study, of actor: AuditActor, on database: any Database) async throws {
         try await RecoveryStudyGrantRestriction.requireAvailable(study.requireID(), on: database)
+        try await requireStudyEditAuthority(study, of: actor, on: database)
+    }
+
+    /// The native editing authority. Effects establish the scope fence and hold the team lock before using it.
+    static func requireStudyEditAuthority(_ study: Study, of actor: AuditActor, on database: any Database) async throws {
         if try await TeamAuthority.role(of: actor, in: study.$group.id, on: database) == .admin {
             return
         }
-        guard try await TeamAuthority.holdsStudyGrant(of: actor, among: AuthContext.StudyGrant.studyEditing, study: study, on: database) else {
+        let grants = try await TeamAuthority.studyGrants(of: actor, study: study, on: database)
+        guard !grants.isDisjoint(with: AuthContext.StudyGrant.studyEditing) else {
             throw ServerError.forbidden
         }
     }

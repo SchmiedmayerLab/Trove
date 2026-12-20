@@ -58,11 +58,13 @@ final class RecordingTransferService: Module, Sendable {
     let database: any Database
     let storage: ObjectStorageService
     let limits: Limits
+    let recovery: RecoveryMembershipMode
 
-    init(database: any Database, storage: ObjectStorageService, limits: Limits) {
+    init(database: any Database, storage: ObjectStorageService, limits: Limits, recovery: RecoveryMembershipMode = .inactive) {
         self.database = database
         self.storage = storage
         self.limits = limits
+        self.recovery = recovery
     }
 
     func upload(

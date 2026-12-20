@@ -16,6 +16,17 @@ extension RecordingTransferService {
     func abandon(_ attempt: Attempt) async throws {
         let context = try AuthContext.checkIsParticipant()
         guard case .participantSource(let scope) = attempt.reference.scope else { throw ServerError.unexpectedError }
+        if case .active(let runtime) = recovery {
+            try await RecoveryArtifactDiscard.schedule(
+                attempt.reference, declarationID: attempt.declarationID, now: Date(), context: context.auditContext, runtime: runtime
+            ) { transaction in
+                let source = try await ClinicalEventStore(database: transaction).lockSourceOwner(
+                    sourceID: scope.sourceBindingID, context: context, on: transaction, requireActive: false
+                )
+                guard source.participantID == scope.participantID else { throw RecoveryGateError.mismatch }
+            }
+            return
+        }
         try await database.transaction { transaction in
             let source = try await ClinicalEventStore(database: transaction).lockSourceOwner(
                 sourceID: scope.sourceBindingID, context: context, on: transaction, requireActive: false
@@ -23,6 +34,7 @@ extension RecordingTransferService {
             guard source.participantID == scope.participantID, let sql = transaction as? any SQLDatabase else {
                 throw ServerError.unexpectedError
             }
+            guard try await RecoveryWithdrawal.inactive(on: sql) else { throw RecoveryGateError.inactive }
             let row = try await sql.raw("""
                 UPDATE stored_artifacts SET state = 'discarding', cleanup_after = \(bind: Date())
                 WHERE id = \(bind: attempt.reference.id) AND purpose = 'recording' AND state IN ('staging', 'ready')
