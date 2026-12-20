@@ -111,15 +111,17 @@ class OpenTofuContractTests(unittest.TestCase):
         self.assertNotIn('data "aws_lambda_functions"', source)
         self.assertRegex(source, r'check "deploy_function_not_blocked" \{\s+data "aws_lambda_function" "deploy" \{\s+function_name = local\.deploy_function')
         self.assertIn("data.aws_lambda_function.deploy.reserved_concurrent_executions != 0", source)
-        # The server refuses a versioned artifact bucket; only the backup bucket is versioned.
+        # The server refuses a versioned artifact bucket; independent recovery buckets are versioned.
         self.assertEqual(re.findall(r'^resource "aws_s3_bucket_versioning" "[a-z_]+" \{\n\s+bucket = (\S+)', source, re.MULTILINE),
-                         ["aws_s3_bucket.backups.id"])
+                         ["aws_s3_bucket.backups.id", "aws_s3_bucket.recovery_journal.id"])
         roles = re.findall(r'^resource "aws_iam_role" "[a-z_]+" \{\n(.*?)^\}', source, re.MULTILINE | re.DOTALL)
         self.assertEqual(len(roles), 5)
         for role in roles:
             self.assertIn("permissions_boundary = local.permissions_boundary", role)
             if "local.workload_role_names" in role:
-                self.assertRegex(role, r'name\s+= local\.workload_role_names\[each\.key\]')
+                self.assertIn('name = each.key == "certificate-publisher" ? (', role)
+                self.assertIn('sha256("${var.certificate_publisher_generation}:${local.oidc_issuer}")', role)
+                self.assertIn(') : local.workload_role_names[each.key]', role)
                 self.assertRegex(role, r'path\s+= "/"')
             else:
                 self.assertRegex(role, r'name\s+= "\$\{local\.name\}-')
@@ -177,6 +179,7 @@ class OpenTofuContractTests(unittest.TestCase):
         intentional = {
             "stale_root_candidate_refuses_activation": {'data.kubernetes_resource.certificate_candidate["root"]'},
             "stale_publisher_image_refuses_activation": {'data.kubernetes_resource.certificate_candidate["publisher"]'},
+            "stale_publisher_service_account_refuses_activation": {'data.kubernetes_resource.certificate_candidate["service_account"]'},
             "stale_non_server_digest_refuses_activation": {'data.kubernetes_resource.certificate_candidate["root"]'},
         }
         for path in (TERRAFORM / "aws-cluster/tests").glob("*.tftest.hcl"):

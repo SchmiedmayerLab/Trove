@@ -12,6 +12,7 @@ from pathlib import Path
 import struct
 import sys
 import tarfile
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -25,6 +26,52 @@ from test_recovery_catalog import BINDING, Fixture, ID, SIZE, SYSTEM, proof_of, 
 
 CONTROL = struct.pack("<QII", SYSTEM, 1800, 202506291) + bytes(8192 - 16)
 VERIFIED = base.VerifiedControl("sha256:" + hashlib.sha256(CONTROL).hexdigest(), SYSTEM, SIZE)
+
+
+class NativeControlTests(unittest.TestCase):
+    report = (f"pg_control version number: 1800\nCatalog version number: 202506291\n"
+              f"Database system identifier: {SYSTEM}\nDatabase block size: 8192\nWAL block size: 8192\n"
+              "Blocks per segment of large relation: 131072\n"
+              f"Maximum data alignment: 8\nBytes per WAL segment: {SIZE}\n").encode()
+
+    def run_mock(self, report=None, stderr=b"", version=b"pg_controldata (PostgreSQL) 18.7\n", code=0):
+        with TemporaryDirectory() as directory:
+            executable = Path(directory) / "pg_controldata"
+            marker = Path(directory) / "metadata-path"
+            executable.write_text(f"#!{sys.executable}\n"
+                                  "from pathlib import Path\nimport os, sys\n"
+                                  f"if sys.argv[1] == '--version':\n    sys.stdout.buffer.write({version!r})\n    sys.exit(0)\n"
+                                  "path = Path(sys.argv[1]) / 'global' / 'pg_control'\n"
+                                  f"Path({str(marker)!r}).write_text(str(path.parent.parent))\n"
+                                  f"assert path.read_bytes() == {CONTROL!r}\n"
+                                  "assert path.stat().st_mode & 0o777 == 0o600\n"
+                                  "assert os.environ['LC_ALL'] == 'C' and os.environ['TZ'] == 'UTC'\n"
+                                  f"sys.stdout.buffer.write({(self.report if report is None else report)!r})\n"
+                                  f"sys.stderr.buffer.write({stderr!r})\nsys.exit({code})\n")
+            executable.chmod(0o700)
+            try:
+                return base.verify_native_control(CONTROL, executable)
+            finally:
+                if marker.exists():
+                    self.assertFalse(Path(marker.read_text()).exists())
+
+    def test_native_control_binds_bytes_and_geometry(self):
+        self.assertEqual(self.run_mock(), VERIFIED)
+
+    def test_native_control_refuses_mismatches_and_never_discloses_reader_diagnostic(self):
+        for options in ({"stderr": b"PRIVATE CRC diagnostic"}, {"code": 1},
+                        {"version": b"pg_controldata (PostgreSQL) 18.6\n"},
+                        {"report": self.report.replace(b"WAL block size: 8192", b"WAL block size: 4096")},
+                        {"report": self.report.replace(b"Blocks per segment of large relation: 131072", b"Blocks per segment of large relation: 65536")},
+                        {"report": self.report.replace(b"Blocks per segment of large relation: 131072\n", b"")},
+                        {"report": self.report.replace(str(SYSTEM).encode(), b"123")},
+                        {"report": self.report + b"Database block size: 8192\n"},
+                        {"report": self.report.replace(str(SIZE).encode(), b"123")},
+                        {"report": b"PRIVATE" * 10000}, {"stderr": b"PRIVATE" * 10000},
+                        {"report": b"PRIVATE unreadable data"}):
+            with self.subTest(options=options), self.assertRaises(Refusal) as error:
+                self.run_mock(**options)
+            self.assertNotIn("PRIVATE", str(error.exception))
 
 
 def archive(*entries):

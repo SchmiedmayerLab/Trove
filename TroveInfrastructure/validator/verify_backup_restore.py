@@ -18,12 +18,17 @@ import os
 from pathlib import Path
 import re
 import socket
+import sys
 import time
 from typing import Literal, TypedDict
 import uuid
 
 from verify_process_restart import Checkpoint, add_stack_arguments, require, run_verification
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import recovery_artifacts
+
+DATABASE_EVIDENCE = Path(__file__).with_name("database_evidence.sql")
 MAX_OBJECTS = 16
 MAX_OBJECT_BYTES = 4 * 1024 * 1024
 MAX_DUMP_BYTES = 64 * 1024 * 1024
@@ -269,15 +274,63 @@ class RestoreCheckpoint(Checkpoint):
             probe.settimeout(1)
             require(probe.connect_ex(("127.0.0.1", self.args.server_port)) != 0, "Serving is not fenced")
 
+    def prepare_stores(self):
+        super().prepare_stores()
+        system = self.sql("SELECT system_identifier FROM pg_control_system();", database="postgres")
+        require(re.fullmatch(r"[1-9][0-9]{0,19}", system) and system != getattr(self, "system_id", None),
+                "Expected a fresh disposable PostgreSQL cluster")
+        self.system_id = system
+        self.database_identity = None
+
     def table_digests(self) -> dict[str, str]:
-        tables = self.sql("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename;").splitlines()
-        require(bool(tables), "No application tables to verify")
+        require(re.fullmatch(r"trove_restart_[0-9a-f]{12}", self.name), "Unexpected synthetic database")
+        output = self.sql(f"\\set expected_database {self.name}\n\\set expected_system {self.system_id}\n"
+                          "\\set replay ''\n" + DATABASE_EVIDENCE.read_text())
+        lines = output.splitlines()
+        header = lines[0].split("|") if lines else []
+        require(len(header) == 6 and header[:2] == [self.system_id, self.name] and header[3] == "public"
+                and all(re.fullmatch(r"[1-9][0-9]{0,9}", header[i]) for i in (2, 4, 5))
+                and 1 <= int(header[5]) <= 256 and len(lines) == int(header[5]) + 5,
+                "Incomplete or misdirected database observation")
+        require(self.database_identity in (None, header[:5]), "Database or schema identity changed")
+        catalog_rows = 0
+        for category, line in zip(("grants", "memberships", "roles", "schema"), lines[1:5]):
+            entry = re.fullmatch(category + r"\|([0-9]{1,5})\|[0-9a-f]{64}", line)
+            require(entry and (category == "memberships" or int(entry[1]) > 0), "Missing catalog evidence")
+            catalog_rows += int(entry[1])
+        require(catalog_rows <= 16384, "Catalog evidence exceeds the fixture bound")
         result = {}
-        for table in tables:
-            require(re.fullmatch(r"[a-z_][a-z0-9_]*", table) is not None, "Unexpected fixture table identifier")
-            raw = self.sql(f"SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text), '[]'::jsonb) FROM public.\"{table}\" t;")
-            result[table] = hashlib.sha256(raw.encode()).hexdigest()
+        for line in lines[5:]:
+            match = re.fullmatch(r"table\|([a-z_][a-z0-9_]{0,62})\|([0-9]{1,6})\|([0-9a-f]{64})", line)
+            require(match and match[1] not in result and int(match[2]) <= 100000, "Invalid table evidence")
+            result[match[1]] = match[3]
+        # Logical restore deliberately replaces cluster identity and grants.
+        # Pin the first source schema independently of the stale-row refusal.
+        observations = self.summary.setdefault("databaseObservations", [])
+        require(not observations or observations[0][4] == lines[4], "Authority schema changed")
+        self.database_identity = header[:5]
+        observations.append(lines)
         return result
+
+    def retained_objects(self, objects: list[BackupObject],
+                         interrupted: tuple[InterruptedArtifact, ...]) -> list[BackupObject]:
+        """Qualify retained bytes against the recovered database before object restore."""
+        self.assert_stopped()
+        required = recovery_artifacts.collect(self.sql)
+        by_key = {item["key"]: item for item in objects}
+        require(len(by_key) == len(objects), "Duplicate logical backup object")
+        retained = []
+        for artifact in required:
+            item = by_key.get(artifact.logical_key)
+            require(item is not None and item["bytes"] == artifact.content.size
+                    and "sha256:" + item["sha256"] == artifact.content.sha256
+                    and item["contentType"] == artifact.content.content_type
+                    and item["metadata"] == {}, "Retained artifact differs from recovered database")
+            retained.append(item)
+        interrupted_keys = {item.key for item in interrupted if item.has_object}
+        require(set(by_key) == {item["key"] for item in retained} | interrupted_keys,
+                "Synthetic backup has an unowned or missing fixture object")
+        return retained
 
     def restore_objects(self, backup: Path, objects: list[BackupObject]) -> None:
         self.assert_stopped()
@@ -353,7 +406,12 @@ class RestoreCheckpoint(Checkpoint):
         restored = self.table_digests()
         require(restored == tables, "Restored application rows differ from the backup")
         self.authorize_replacement(restored, current)
+        retained = self.retained_objects(objects, interrupted)
         self.restore_objects(backup, objects)
+        self.summary["retainedArtifactEvidence"] = {
+            "objects": len(retained), "bytes": sum(item["bytes"] for item in retained),
+            "source": "recovered-stored-artifacts-and-accepted-references",
+        }
         self.provision_runtime()  # Reapply reviewed permissions; never restore old role grants.
         require(self.sql(f"SELECT has_table_privilege('{self.name}', 'audit_events', 'UPDATE') OR "
                          f"has_table_privilege('{self.name}', 'clinical_events', 'DELETE') OR "
@@ -362,9 +420,8 @@ class RestoreCheckpoint(Checkpoint):
         self.assert_stopped()
         require(all(not item["State"]["Running"] for item in json.loads(self.run(["docker", "inspect", *originals]))),
                 "Original stores are still available")
-        interrupted_keys = {item.key for item in interrupted}
         cleanup_login = self.provision_database_login(self.name + "_cleanup", "synthetic-" + uuid.uuid4().hex, cleanup=True)
-        self.check_artifact_cleanup(interrupted, [item for item in objects if item["key"] not in interrupted_keys],
+        self.check_artifact_cleanup(interrupted, retained,
                                     cleanup_env={**self.env, **cleanup_login})
         self.assert_stopped()
         self.summary["restore"] = {"databaseSHA256": digest, "databaseBytes": dump.stat().st_size,

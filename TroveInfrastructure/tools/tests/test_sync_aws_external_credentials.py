@@ -75,6 +75,18 @@ class FixtureStore(credentials.Store):
 
 
 class ExternalCredentialTests(unittest.TestCase):
+    def test_standalone_command_only_compares(self):
+        args = ["--environment", "dev", "--account", "123456789012", "--region", "us-west-2",
+                "--source", "identity", "fixture-service", "fixture-account"]
+        with patch.object(credentials, "Store") as store, patch.object(credentials, "synchronize") as sync:
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                credentials.main([*args, "--apply"])
+            self.assertEqual(error.exception.code, 2)
+            store.assert_not_called()
+            sync.assert_not_called()
+            self.assertEqual(credentials.main(args), 0)
+            sync.assert_called_once_with(store.return_value, [args[-3:]], None, apply=False)
+
     def sync(self, store, *, apply=False, value="synthetic-key-only", kind="identity"):
         with patch.object(credentials, "keychain", return_value=value), contextlib.redirect_stdout(io.StringIO()) as output:
             result = credentials.synchronize(store, [(kind, "fixture-service", "fixture-account")], None, apply=apply)

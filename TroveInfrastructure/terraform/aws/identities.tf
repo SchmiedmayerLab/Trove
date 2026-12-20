@@ -99,7 +99,7 @@ locals {
         },
         {
           Effect   = "Allow"
-          Action   = ["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
+          Action   = ["s3:PutObject", "s3:GetObject", "s3:AbortMultipartUpload"]
           Resource = "${aws_s3_bucket.backups.arn}/databases/${cluster}*"
         },
       ]
@@ -114,7 +114,7 @@ locals {
     # granted here and is denied by the bucket policy.
     server = jsonencode({
       Version = "2012-10-17"
-      Statement = [
+      Statement = concat([
         {
           Effect   = "Allow"
           Action   = ["s3:ListBucket", "s3:GetBucketVersioning"]
@@ -132,7 +132,20 @@ locals {
           Action   = ["secretsmanager:CreateSecret", "secretsmanager:PutSecretValue", "secretsmanager:GetSecretValue"]
           Resource = local.inference_platform_secrets
         },
-      ]
+        ], local.recovery_journal_open ? [
+        {
+          Effect    = "Allow"
+          Action    = "s3:ListBucket"
+          Resource  = aws_s3_bucket.recovery_journal.arn
+          Condition = { StringEquals = { "s3:prefix" = local.recovery_journal_prefix } }
+        },
+        ] : [], local.recovery_journal_open ? [
+        {
+          Effect   = "Allow"
+          Action   = ["s3:GetObject", "s3:PutObject"]
+          Resource = local.recovery_journal_keys
+        },
+      ] : [])
     })
 
     # Reads the inference provider's key, creates the platform credential that
@@ -261,6 +274,20 @@ locals {
           "secretsmanager:UpdateSecretVersionStage",
         ]
         Resource = data.aws_secretsmanager_secret.certificate[0].arn
+        Condition = {
+          StringEquals = {
+            "aws:ResourceTag/Environment"      = var.environment
+            "aws:ResourceTag/Hostname"         = local.hostname
+            "aws:ResourceTag/managed-by"       = "external-secrets"
+            "aws:ResourceTag/ActiveGeneration" = var.certificate_publisher_generation
+          }
+          StringLike = {
+            "aws:ResourceTag/BootstrapIntent" = [
+              "registered:${var.certificate_publisher_generation}:*:empty",
+              "registered:${var.certificate_publisher_generation}:*:ready",
+            ]
+          }
+        }
       }]
     })
   }) : {}
@@ -408,7 +435,11 @@ data "aws_iam_policy_document" "workload_trust" {
 resource "aws_iam_role" "workload" {
   for_each = local.runtime_workloads
 
-  name                 = local.workload_role_names[each.key]
+  # Only the certificate identity changes across generations. The name binds
+  # the allocated generation to the cluster's independent OIDC issuer.
+  name = each.key == "certificate-publisher" ? (
+    "${local.name}-certpub-${substr(sha256("${var.certificate_publisher_generation}:${local.oidc_issuer}"), 0, 32)}"
+  ) : local.workload_role_names[each.key]
   path                 = "/"
   assume_role_policy   = data.aws_iam_policy_document.workload_trust[each.key].json
   permissions_boundary = local.permissions_boundary

@@ -2,17 +2,24 @@
 # SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 # SPDX-License-Identifier: MIT
 
-"""Run the secret writer against a local stand-in for the AWS CLI."""
+"""Exercise the setup credential writer with synthetic in-memory AWS responses."""
 
 import base64
+import ctypes
+import io
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
-import tempfile
-import textwrap
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import setup_aws_environment as setup
+import write_aws_secrets as writer
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "write_aws_secrets.py"
@@ -28,120 +35,159 @@ NAMES = (
 )
 
 
-def certificate_tags(environment="dev"):
-    return [{"Key": "managed-by", "Value": "external-secrets"}, {"Key": "Environment", "Value": environment}]
+class VersionStore:
+    """In-memory store with both AWS first-version label behaviors and an optional concurrent writer."""
+    def __init__(self, auto_current=True, race=False, name=writer.KEYRING):
+        self.name = name
+        self.value = None
+        self.account = "123456789012"
+        self.region = "us-west-2"
+        self.environment = "dev"
+        self.arn = f"arn:aws:secretsmanager:{self.region}:{self.account}:secret:{self.name}-ABC123"
+        self.history = {}
+        self.tags = [{"Key": "Project", "Value": "Trove"}, {"Key": "Environment", "Value": "dev"}]
+        self.auto_current = auto_current
+        self.race = race
+        self.calls = []
+
+    def call(self, service, operation, *arguments, stdin=None):
+        self.calls.append((service, operation, *arguments))
+        if operation == "describe-secret":
+            return {"ARN": self.arn, "Name": self.name, "Tags": self.tags,
+                    "VersionIdsToStages": {item: stages for item, stages in self.history.items() if stages}}
+        if operation == "list-secret-version-ids":
+            return {"Versions": [{"VersionId": version, "VersionStages": stages[:]} for version, stages in self.history.items()]}
+        if operation == "put-secret-value":
+            token = arguments[arguments.index("--client-request-token") + 1]
+            stage = arguments[arguments.index("--version-stages") + 1]
+            assert stdin is not None and token not in self.history
+            self.value = stdin
+            if self.race:
+                self.history["concurrent"] = ["AWSCURRENT"]
+            self.history[token] = [stage] + (["AWSCURRENT"] if self.auto_current and not self.history else [])
+            return {}
+        if operation == "update-secret-version-stage":
+            stage = arguments[arguments.index("--version-stage") + 1]
+            if "--move-to-version-id" in arguments:
+                assert not any(stage in values for values in self.history.values())
+                token = arguments[arguments.index("--move-to-version-id") + 1]
+                self.history[token].append(stage)
+            else:
+                token = arguments[arguments.index("--remove-from-version-id") + 1]
+                self.history[token].remove(stage)
+            return {}
+        raise AssertionError(operation)
+
+    def inspect(self):
+        return writer.inspect_secret(self.call, self.name, account=self.account, region=self.region, environment=self.environment)
+
+    def initialize(self, approved):
+        writer.initialize_approved(self.call, self.name, approved, account=self.account, region=self.region,
+                                   environment=self.environment,
+                                   before_generate=lambda *args: self.calls.append(("guard", "reserve", *args[:1])),
+                                   before_write=lambda *args: self.calls.append(("guard", "write-started", *args[:1])))
 
 
-# Keeps secrets in a JSON file and records every invocation's arguments.
-FAKE_AWS = textwrap.dedent("""\
-    #!{python}
-    import json, os, sys
-    store_path, log_path = os.environ["FAKE_AWS_STORE"], os.environ["FAKE_AWS_LOG"]
-    arguments = sys.argv[1:]
-    with open(log_path, "a") as log:
-        log.write(json.dumps(arguments) + "\\n")
-    store = json.load(open(store_path))
-    if "create-secret" in arguments:
-        name = arguments[arguments.index("--name") + 1]
-        assert name not in store and "--secret-string" not in arguments
-        store[name] = []
-        tags = arguments[arguments.index("--tags") + 1:arguments.index("--query")]
-        store.setdefault("__tags__", {{}})[name] = [dict(piece.split("=", 1) for piece in tag.split(",")) for tag in tags]
-        json.dump(store, open(store_path, "w"))
-        print(json.dumps(name))
-        sys.exit(0)
-    name = arguments[arguments.index("--secret-id") + 1]
-    if name not in store:
-        print("ResourceNotFoundException", file=sys.stderr)
-        sys.exit(254)
-    if "Tags[?Key=='Environment'].Value" in arguments:
-        assert name == "source-identity-keyring"
-        print(json.dumps(store.get("__environment__", ["dev"])))
-    elif "describe-secret" in arguments and name == "tls-certificate":
-        tags = store.get("__tags__", {{}}).get(name)
-        print(json.dumps({{"tags": tags,
-                          "versions": {{"example": ["AWSCURRENT"]}} if store[name] else {{}},
-                          "deleted": store.get("__deleted__", {{}}).get(name)}}))
-    elif "describe-secret" in arguments:
-        versions = {{str(index): ["AWSCURRENT"] for index, _ in enumerate(store[name][-1:])}}
-        print(json.dumps(versions or None))
-    elif "put-secret-value" in arguments:
-        assert arguments[arguments.index("--secret-string") + 1] == "file:///dev/stdin"
-        value = sys.stdin.read()
-        failure = os.environ.get("FAKE_WRITE_FAILURE")
-        if failure:
-            fragment = value if name == "inference-provider-key" else json.loads(value)["password"]
-            diagnostic = json.dumps(value) if failure == "escaped" else fragment[:8]
-            print(diagnostic, file=sys.stderr)
-            print(diagnostic)
-            sys.exit(254)
-        store[name].append(value)
-        json.dump(store, open(store_path, "w"))
-        print(json.dumps(["AWSCURRENT"]))
-    else:
-        sys.exit(2)
-""")
-
-
-class WriteAwsSecretsTests(unittest.TestCase):
+class ApprovedInitializationTests(unittest.TestCase):
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory(prefix="trove-aws-secrets-")
-        root = Path(self.directory.name)
-        (root / "bin").mkdir()
-        fake = root / "bin" / "aws"
-        fake.write_text(FAKE_AWS.format(python=sys.executable))
-        fake.chmod(0o755)
-        self.store = root / "store.json"
-        self.log = root / "log.jsonl"
-        store = {name: [] for name in NAMES}
-        store["tls-certificate"] = ["stored-certificate"]
-        store["__tags__"] = {"tls-certificate": certificate_tags()}
-        self.store.write_text(json.dumps(store))
-        self.environment = {**os.environ, "TROVE_ENVIRONMENT": "dev", "PATH": f"{root / 'bin'}{os.pathsep}{os.environ['PATH']}",
-                            "FAKE_AWS_STORE": str(self.store), "FAKE_AWS_LOG": str(self.log)}
+        for name in ("run", "call", "Popen"):
+            guard = patch.object(subprocess, name, side_effect=AssertionError(f"Unexpected real {name}"))
+            guard.start()
+            self.addCleanup(guard.stop)
+        guard = patch.object(ctypes, "CDLL", side_effect=AssertionError("Unexpected framework/Keychain access"))
+        guard.start()
+        self.addCleanup(guard.stop)
 
-    def tearDown(self):
-        self.directory.cleanup()
+    def test_no_standalone_access_even_with_old_writer_flags(self):
+        for environment in (None, "dev", "tlsrehearsal"):
+            env = {"TROVE_ENVIRONMENT": environment} if environment else {}
+            for args in ([], ["--initialize-certificate"], ["--require-registered-certificate"],
+                         ["--replace", "server-credentials"], ["--replace", "source-identity-keyring"],
+                         ["--approved-initialization", "untrusted.json"], ["--inference-provider-key"]):
+                with self.subTest(environment=environment, args=args), patch.dict(os.environ, env, clear=True):
+                    argv = [str(SCRIPT), "--region", "us-west-2", "--environment", environment or "dev", *args]
+                    with patch.object(sys, "argv", argv), patch.object(sys, "stdin", io.StringIO("synthetic")) as stream:
+                        with self.assertRaisesRegex(SystemExit, "setup_aws_environment.py"):
+                            runpy.run_path(str(SCRIPT), run_name="__main__")
+                        self.assertEqual(stream.tell(), 0)
 
-    def run_script(self, *arguments, environment="dev"):
-        selection = [] if environment is None else ["--environment", environment]
-        return self.run_with_input("", *selection, *arguments)
+    def test_only_generated_credentials_can_be_initialized(self):
+        self.assertEqual(writer.NAMES, NAMES)
+        store = VersionStore()
+        for name in ("tls-certificate", "inference-provider-key", "identity-provider-credentials", "directory-credentials"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Only generated"):
+                writer.initialize_approved(store.call, name, {}, account=store.account, region=store.region,
+                                           environment=store.environment)
+        self.assertEqual(store.calls, [])
 
-    def values(self):
-        store = json.loads(self.store.read_text())
-        return {name: versions for name, versions in store.items() if not name.startswith("__") and name != "tls-certificate"}
+    def test_scope_and_complete_history_are_required_before_generation(self):
+        for attribute, value in (("account", "000000000000"), ("region", "us-east-1"), ("environment", "staging"),
+                                 ("environment", ""), ("tags", [])):
+            store = VersionStore()
+            approved = store.inspect()
+            setattr(store, attribute, value)
+            with self.subTest(attribute=attribute, value=value), self.assertRaises(ValueError):
+                store.initialize(approved)
+            self.assertIsNone(store.value)
+        store = VersionStore()
+        store.tags.append({"Key": "Environment", "Value": "dev"})
+        with self.assertRaisesRegex(ValueError, "Environment tag"):
+            store.inspect()
+        for response in ({}, {"Versions": [], "NextToken": "more"}, {"Versions": [], "ARN": "different"}):
+            store = VersionStore()
+            with patch.object(store, "call", side_effect=[store.call("secretsmanager", "describe-secret"), response]):
+                with self.assertRaisesRegex(ValueError, "incomplete credential history"):
+                    store.inspect()
 
-    def certificate(self):
-        store = json.loads(self.store.read_text())
-        return store.get("tls-certificate"), store.get("__tags__", {}).get("tls-certificate")
+    def test_retained_reference_cannot_read_another_account(self):
+        store = VersionStore()
+        with self.assertRaisesRegex(ValueError, "unexpected retained credential ARN"):
+            writer.inspect_secret(store.call, "identity-provider-client-secret", account=store.account,
+                                  region=store.region, environment=store.environment,
+                                  retained_arn="arn:aws:secretsmanager:us-west-2:000000000000:secret:identity-provider-client-secret-ABC123")
+        self.assertFalse(store.calls)
 
-    def assert_not_disclosed(self, result):
-        values = [value for versions in self.values().values() for value in versions]
-        disclosed = result.stdout + result.stderr + self.log.read_text()
-        for value in values:
-            for part in [value, *[str(item) for item in json.loads(value).values() if isinstance(item, str)]]:
-                if part not in ("trove", "trove_runtime", "trove_cleanup", "keycloak", "admin"):
-                    self.assertNotIn(part, disclosed)
+    def test_setup_refuses_missing_or_mismatched_operator_scope_before_aws(self):
+        site = SimpleNamespace(name="dev", region="us-west-2", account="123456789012")
+        env = {"AWS_CONFIG_FILE": os.devnull, "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
+               "AWS_REGION": site.region, "AWS_DEFAULT_REGION": site.region,
+               "AWS_SESSION_TOKEN": "synthetic", "TROVE_ENVIRONMENT": site.name}
+        for key in env:
+            with self.subTest(key=key), patch.dict(os.environ, {**env, key: ""}, clear=True):
+                with self.assertRaisesRegex(setup.Stop, "provisioning operator wrapper"):
+                    setup.Setup(site, setup.Commands(site)).preflight()
+        with patch.dict(os.environ, {**env, "TROVE_ENVIRONMENT": "staging"}, clear=True):
+            with self.assertRaisesRegex(setup.Stop, "provisioning operator wrapper"):
+                setup.Setup(site, setup.Commands(site)).preflight()
 
-    def test_rebuild_stops_before_any_write_if_certificate_was_lost(self):
-        for exists in (False, True):
-            with self.subTest(exists=exists):
-                store = {name: [] for name in NAMES}
-                if exists:
-                    store["tls-certificate"] = []
-                    store["__tags__"] = {"tls-certificate": certificate_tags()}
-                self.store.write_text(json.dumps(store))
-                self.assertNotEqual(self.run_script().returncode, 0)
-                self.assertEqual(json.loads(self.store.read_text()), store)
+    def test_failed_setup_write_does_not_echo_cli_diagnostics(self):
+        store = VersionStore()
+        with patch.dict(os.environ, {}, clear=True):
+            commands = setup.Commands(store)
+        result = subprocess.CompletedProcess([], 1, stdout=b"synthetic output", stderr=b"synthetic diagnostic")
+        with patch.object(subprocess, "run", return_value=result) as run:
+            with self.assertRaises(setup.Stop) as error:
+                commands.aws("secretsmanager", "put-secret-value", "--secret-id", store.arn,
+                             "--secret-string", "file:///dev/stdin", stdin="synthetic input")
+        self.assertEqual(run.call_args.kwargs["input"], b"synthetic input")
+        self.assertTrue(run.call_args.kwargs["capture_output"])
+        self.assertNotIn("synthetic", str(run.call_args.args))
+        self.assertNotIn("synthetic", str(error.exception))
 
-    def test_first_run_writes_every_secret_in_the_documented_format(self):
-        self.store.write_text(json.dumps({name: [] for name in NAMES}))
-        result = self.run_script("--initialize-certificate")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(),
-                         [f"{name}: written" for name in NAMES] + ["tls-certificate: created without a value"])
-        self.assertEqual(self.certificate(), ([], certificate_tags()))
-        current = {name: json.loads(versions[-1]) for name, versions in self.values().items()}
+    def test_generated_formats_and_stdin_only_writes(self):
+        current = {}
+        for name in NAMES:
+            store = VersionStore(name=name)
+            store.initialize(store.inspect())
+            current[name] = json.loads(store.value)
+            write, = [call for call in store.calls if call[1] == "put-secret-value"]
+            self.assertEqual(write[write.index("--secret-id") + 1], store.arn)
+            self.assertEqual(write[write.index("--secret-string") + 1], "file:///dev/stdin")
+            self.assertNotIn(store.value, str(store.calls))
+            self.assertNotIn("tls-certificate", str(store.calls))
+            with self.assertRaisesRegex(ValueError, "approved empty container changed"):
+                store.initialize(store.inspect())
+            self.assertEqual(sum(call[1] == "put-secret-value" for call in store.calls), 1)
         self.assertEqual(current["server-db-credentials"]["username"], "trove")
         self.assertEqual(current["server-runtime-db-credentials"]["username"], "trove_runtime")
         self.assertEqual(current["server-cleanup-db-credentials"]["username"], "trove_cleanup")
@@ -159,209 +205,72 @@ class WriteAwsSecretsTests(unittest.TestCase):
             self.assertEqual([key["id"] for key in keyring["keys"]], [keyring["currentKeyID"]])
             self.assertEqual(len(base64.b64decode(keyring["keys"][0]["keyBase64"], validate=True)), 32)
         self.assertNotEqual(current["source-identity-keyring"]["keys"], current["inference-keyring"]["keys"])
-        self.assert_not_disclosed(result)
 
-    def test_rerun_keeps_every_value(self):
-        self.run_script()
-        before = self.values()
-        result = self.run_script()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), [f"{name}: kept" for name in NAMES] + ["tls-certificate: kept"])
-        self.assertEqual(self.values(), before)
+    def test_keyring_function_requires_custody_callbacks(self):
+        store = VersionStore()
+        approved = store.inspect()
+        with self.assertRaisesRegex(ValueError, "reviewed custody guard"):
+            writer.initialize_approved(store.call, store.name, approved, account=store.account, region=store.region,
+                                       environment=store.environment)
+        self.assertFalse(any(call[1] == "put-secret-value" for call in store.calls))
 
-    def test_long_lived_environments_require_a_persisted_certificate(self):
-        for environment in ("dev", "staging", "prod"):
-            with self.subTest(environment=environment):
-                self.environment["TROVE_ENVIRONMENT"] = environment
-                store = {name: [] for name in NAMES}
-                store["__environment__"] = [environment]
-                self.store.write_text(json.dumps(store))
-                self.assertNotEqual(self.run_script(environment=environment).returncode, 0)
-                self.assertEqual(json.loads(self.store.read_text()), store)
-                store["tls-certificate"] = ["persisted"]
-                store["__tags__"] = {"tls-certificate": certificate_tags(environment)}
-                self.store.write_text(json.dumps(store))
-                result = self.run_script(environment=environment)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("tls-certificate: kept", result.stdout)
-                self.assertEqual(self.certificate()[0], ["persisted"])
+    def test_first_put_auto_current_or_explicit_promotion(self):
+        for auto_current in (True, False):
+            with self.subTest(auto_current=auto_current):
+                store = VersionStore(auto_current=auto_current)
+                approved = store.inspect()
+                with patch.object(writer, "generate", return_value="synthetic"):
+                    store.initialize(approved)
+                final = store.inspect()
+                self.assertIsNotNone(final["current"])
+                self.assertEqual(final["versions"], {final["current"]: ["AWSCURRENT"]})
+                writes = [call for call in store.calls if call[1] == "put-secret-value"]
+                self.assertEqual(len(writes), 1)
+                self.assertIn("--client-request-token", writes[0])
+                self.assertIn("--version-stages", writes[0])
+                self.assertEqual(any("--move-to-version-id" in call for call in store.calls), not auto_current)
 
-    def test_rehearsal_never_even_describes_the_certificate(self):
-        self.environment["TROVE_ENVIRONMENT"] = "tlsrehearsal"
-        for exists in (False, True):
-            with self.subTest(exists=exists):
-                store = {name: [] for name in NAMES}
-                store["__environment__"] = ["tlsrehearsal"]
-                if exists:
-                    store["tls-certificate"] = ["untouched"]
-                self.store.write_text(json.dumps(store))
-                result = self.run_script(environment="tlsrehearsal")
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertNotEqual(self.run_script("--initialize-certificate", environment="tlsrehearsal").returncode, 0)
-                self.assertNotIn("tls-certificate", self.log.read_text())
-                self.assertEqual(self.certificate()[0], store.get("tls-certificate"))
+    def test_concurrent_initialization_never_moves_other_current(self):
+        store = VersionStore(race=True)
+        approved = store.inspect()
+        with patch.object(writer, "generate", return_value="synthetic"):
+            with self.assertRaisesRegex(ValueError, "another credential version"):
+                store.initialize(approved)
+        self.assertEqual(store.history["concurrent"], ["AWSCURRENT"])
+        self.assertFalse(any("--move-to-version-id" in call for call in store.calls))
+        with self.assertRaisesRegex(ValueError, "history requires explicit recovery"):
+            store.inspect()
 
-    def test_wrapper_default_does_not_select_the_intended_environment(self):
-        before = self.store.read_bytes()
-        for environment in (None, "", "staging", "tlsrehearsal"):
-            for arguments in ((), ("--initialize-certificate",), ("--replace", "server-credentials")):
-                with self.subTest(environment=environment, arguments=arguments):
-                    result = self.run_script(*arguments, environment=environment)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertFalse(self.log.exists())
-                    self.assertEqual(self.store.read_bytes(), before)
+    def test_approved_snapshot_or_tags_differ_before_any_write(self):
+        store = VersionStore()
+        approved = store.inspect()
+        store.history["existing"] = ["AWSCURRENT"]
+        with self.assertRaisesRegex(ValueError, "approved empty container changed"):
+            store.initialize(approved)
+        self.assertFalse(any(call[1] == "put-secret-value" for call in store.calls))
+        store.tags[0]["Value"] = "Unrelated"
+        with self.assertRaisesRegex(ValueError, "unexpected Project tag"):
+            store.inspect()
 
-    def test_absent_operator_environment_stops_before_any_aws_access(self):
-        del self.environment["TROVE_ENVIRONMENT"]
-        store = json.loads(self.store.read_text())
-        store["inference-provider-key"] = []
-        self.store.write_text(json.dumps(store))
-        for arguments in ((), ("--initialize-certificate",), ("--replace", "server-credentials"),
-                          ("--inference-provider-key",)):
-            with self.subTest(arguments=arguments):
-                result = self.run_with_input("synthetic-input", "--environment", "dev", *arguments)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("TROVE_ENVIRONMENT", result.stderr)
-                self.assertFalse(self.log.exists())
-                self.assertEqual(json.loads(self.store.read_text()), store)
+    def test_external_pending_history_must_be_exactly_one_proven_setup_stage(self):
+        store = VersionStore()
+        options = dict(account=store.account, region=store.region, environment=store.environment, allow_pending=True)
+        for history in ({"old": []}, {"old": ["AWSPREVIOUS"]}, {"old": [writer.SETUP_STAGE + "different"]},
+                        {"old": [], "other": [writer.SETUP_STAGE + "other"]}):
+            store.history = history
+            with self.subTest(history=history), self.assertRaisesRegex(ValueError, "history|staging"):
+                writer.inspect_secret(store.call, store.name, **options)
+        store.history = {"known": [writer.SETUP_STAGE + "known"]}
+        self.assertEqual(writer.inspect_secret(store.call, store.name, **options)["current"], None)
 
-    def test_ambiguous_environment_stops_before_writes_and_certificate_access(self):
-        for tags in (None, [], [""], ["staging"], ["dev", "staging"]):
-            with self.subTest(tags=tags):
-                store = {name: [] for name in NAMES}
-                store["__environment__"] = tags
-                self.store.write_text(json.dumps(store))
-                self.assertNotEqual(self.run_script().returncode, 0)
-                self.assertNotIn("tls-certificate", self.log.read_text())
-                self.assertNotIn("put-secret-value", self.log.read_text())
-
-    def test_retained_store_needs_one_matching_environment_tag_even_on_initialization(self):
-        for tags in (certificate_tags()[:1], certificate_tags("staging"), certificate_tags() * 2):
-            for arguments in ((), ("--initialize-certificate",)):
-                with self.subTest(tags=tags, arguments=arguments):
-                    store = json.loads(self.store.read_text())
-                    store["__tags__"]["tls-certificate"] = tags
-                    self.store.write_text(json.dumps(store))
-                    result = self.run_script(*arguments)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("Environment tag", result.stderr)
-                    self.assertEqual(json.loads(self.store.read_text()), store)
-                    self.assertTrue(all("describe-secret" in json.loads(line) for line in self.log.read_text().splitlines()))
-
-    def test_stored_certificate_is_kept_and_never_read(self):
-        result = self.run_script()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines()[-1], "tls-certificate: kept")
-        self.assertEqual(self.certificate()[0], ["stored-certificate"])
-        for line in self.log.read_text().splitlines():
-            arguments = json.loads(line)
-            if "tls-certificate" in arguments:
-                self.assertTrue({"describe-secret"} & set(arguments) and "get-secret-value" not in arguments)
-
-    def test_certificate_secret_that_external_secrets_cannot_use_stops_before_writing(self):
-        for change in ({"__tags__": {"tls-certificate": certificate_tags()[1:]}},
-                       {"__tags__": {"tls-certificate": certificate_tags()},
-                        "__deleted__": {"tls-certificate": "2026-12-19T00:00:00Z"}}):
-            with self.subTest(change=change):
-                store = {name: [] for name in NAMES}
-                store["tls-certificate"] = []
-                store.update(change)
-                self.store.write_text(json.dumps(store))
-                result = self.run_script()
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("tls-certificate:", result.stderr)
-                self.assertEqual(self.values(), {name: [] for name in NAMES})
-
-    def test_rerun_writes_only_a_secret_without_value(self):
-        self.run_script()
-        store = json.loads(self.store.read_text())
-        store["server-cleanup-db-credentials"] = []
-        self.store.write_text(json.dumps(store))
-        store = self.values()
-        result = self.run_script()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), [
-            f"{name}: {'written' if name == 'server-cleanup-db-credentials' else 'kept'}" for name in NAMES] + ["tls-certificate: kept"])
-        after = self.values()
-        self.assertEqual(json.loads(after["server-cleanup-db-credentials"][-1])["username"], "trove_cleanup")
-        self.assertEqual({name: versions for name, versions in after.items() if name != "server-cleanup-db-credentials"},
-                         {name: versions for name, versions in store.items() if name != "server-cleanup-db-credentials"})
-        self.assert_not_disclosed(result)
-
-    def test_replacing_a_named_secret_changes_only_that_secret(self):
-        self.run_script()
-        before = self.values()
-        result = self.run_script("--replace", "server-credentials")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        after = self.values()
-        self.assertEqual(len(after["server-credentials"]), 2)
-        self.assertNotEqual(after["server-credentials"][-1], before["server-credentials"][-1])
-        self.assertEqual({name: versions for name, versions in after.items() if name != "server-credentials"},
-                         {name: versions for name, versions in before.items() if name != "server-credentials"})
-        self.assert_not_disclosed(result)
-
-    def test_keyrings_are_never_replaced(self):
-        self.run_script()
-        before = self.values()
-        for name in ("source-identity-keyring", "inference-keyring"):
-            result = self.run_script("--replace", name)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(self.values(), before)
-
-    def run_with_input(self, value, *arguments):
-        return subprocess.run([sys.executable, "-B", str(SCRIPT), "--region", "us-west-2", *arguments],
-                              input=value, capture_output=True, text=True, env=self.environment, timeout=60)
-
-    def test_failed_writes_never_echo_escaped_or_partial_input(self):
-        store = json.loads(self.store.read_text())
-        store["inference-provider-key"] = []
-        self.store.write_text(json.dumps(store))
-        for failure in ("escaped", "partial"):
-            self.environment["FAKE_WRITE_FAILURE"] = failure
-            for name in ("server-db-credentials", "inference-provider-key"):
-                with self.subTest(failure=failure, name=name):
-                    if name == "inference-provider-key":
-                        result = self.run_with_input(r'synthetic"quoted\input', "--inference-provider-key")
-                    else:
-                        result = self.run_script()
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertTrue(result.stderr == f"{name}: put-secret-value failed.\n" and not result.stdout,
-                                    "Unexpected output after a failed secret write")
-                    self.assertTrue(json.loads(self.store.read_text()) == store)
-
-    def test_provider_key_is_written_alone_from_standard_input(self):
-        store = self.values()
-        store["inference-provider-key"] = []
-        self.store.write_text(json.dumps(store))
-        result = self.run_with_input("sk-synthetic-provider-key\n", "--inference-provider-key")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ["inference-provider-key: written"])
-        after = self.values()
-        self.assertEqual(after["inference-provider-key"], ["sk-synthetic-provider-key"])
-        self.assertEqual({name: versions for name, versions in after.items() if name != "inference-provider-key"},
-                         {name: [] for name in NAMES})
-        self.assertNotIn("sk-synthetic-provider-key", result.stdout + result.stderr + self.log.read_text())
-        for invalid in ("", "\n", "two words\n", "x" * 4097):
-            refused = self.run_with_input(invalid, "--inference-provider-key")
-            self.assertNotEqual(refused.returncode, 0)
-            self.assertNotIn("two words", refused.stdout + refused.stderr)
-        self.assertEqual(self.values()["inference-provider-key"], ["sk-synthetic-provider-key"])
-
-    def test_missing_secret_stops_before_writing(self):
-        store = self.values()
-        del store["server-credentials"]
-        self.store.write_text(json.dumps(store))
-        result = self.run_script()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Apply the OpenTofu configuration first", result.stderr)
-        self.assertEqual(self.values(), {name: [] for name in NAMES if name != "server-credentials"})
-
-    def test_values_are_passed_on_standard_input_only(self):
-        self.run_script()
-        for line in self.log.read_text().splitlines():
-            arguments = json.loads(line)
-            if "put-secret-value" in arguments:
-                self.assertEqual(arguments[arguments.index("--secret-string") + 1], "file:///dev/stdin")
+    def test_unlabeled_and_previous_only_history_is_never_empty(self):
+        for labels in ([], ["AWSPREVIOUS"], ["AWSCURRENT", "AWSPREVIOUS"]):
+            with self.subTest(labels=labels):
+                store = VersionStore()
+                store.history["old"] = labels
+                with self.assertRaisesRegex(ValueError, "history"):
+                    store.inspect()
+                self.assertFalse(any(call[1] == "put-secret-value" for call in store.calls))
 
 
 if __name__ == "__main__":

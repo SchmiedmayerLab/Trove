@@ -9,9 +9,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
+import os
+from pathlib import Path
 import re
+import selectors
 import struct
+import subprocess
 import tarfile
+from tempfile import TemporaryDirectory
+import time
 from typing import BinaryIO, Callable, Iterator
 import zlib
 
@@ -57,6 +63,78 @@ class VerifiedControl:
     sha256: str
     system_identifier: int
     wal_segment_size: int
+
+
+def verify_native_control(control: bytes, executable: Path) -> VerifiedControl:
+    """Read exact control bytes with the trusted PostgreSQL 18.7 pg_controldata.
+
+    The caller identifies the executable from its verified native engine image.
+    The private directory contains only the control file and is removed on every
+    exit. pg_controldata can report a bad CRC without a failing exit status, so
+    its diagnostic stream must also be empty.
+    """
+    _require(type(control) is bytes and len(control) == CONTROL_BYTES, "Invalid control-file bytes")
+    _require(executable.is_absolute(), "An absolute trusted control reader path is required")
+    environment = {"LC_ALL": "C", "TZ": "UTC"}
+
+    def read(*arguments: str) -> str:
+        process = None
+        try:
+            process = subprocess.Popen([str(executable), *arguments], env=environment, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            received = bytearray()
+            deadline = time.monotonic() + 30
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ, False)
+                selector.register(process.stderr, selectors.EVENT_READ, True)
+                while selector.get_map():
+                    remaining = deadline - time.monotonic()
+                    _require(remaining > 0, "PostgreSQL control reader timed out")
+                    for key, _ in selector.select(remaining):
+                        chunk = os.read(key.fd, 4096)
+                        if not chunk:
+                            selector.unregister(key.fileobj)
+                        else:
+                            _require(not key.data and len(received) + len(chunk) <= 32768,
+                                     "PostgreSQL control reader reported an error or excessive output")
+                            received.extend(chunk)
+            _require(process.wait(timeout=max(0, deadline - time.monotonic())) == 0,
+                     "PostgreSQL control reader reported an error")
+            return received.decode("ascii", errors="strict")
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            raise checkpoint.Refusal("Could not execute PostgreSQL control reader") from None
+        finally:
+            if process is not None:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+                process.stdout.close()
+                process.stderr.close()
+
+    _require(read("--version").strip() == "pg_controldata (PostgreSQL) 18.7", "Unexpected PostgreSQL control reader version")
+    with TemporaryDirectory(prefix="trove-control-") as directory:
+        path = Path(directory) / "global"
+        path.mkdir(mode=0o700)
+        with os.fdopen(os.open(path / "pg_control", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as stream:
+            stream.write(control)
+        output = read(directory)
+
+    def field(name: str) -> int:
+        matches = re.findall(rf"^{re.escape(name)}:\s*([0-9]+)$", output, re.MULTILINE)
+        _require(len(matches) == 1 and len(matches[0]) <= 20, "Incomplete or ambiguous PostgreSQL control reader output")
+        return int(matches[0])
+
+    system_identifier = field("Database system identifier")
+    segment_size = field("Bytes per WAL segment")
+    native_header = (system_identifier, field("pg_control version number"), field("Catalog version number"))
+    _require(native_header == struct.unpack_from("<QII", control) and native_header[1:] == (1800, 202506291),
+             "PostgreSQL control identity or engine layout differs")
+    _require(field("Database block size") == 8192 and field("WAL block size") == 8192 and
+             field("Blocks per segment of large relation") == 131072 and
+             field("Maximum data alignment") == 8 and 1 << 20 <= segment_size <= 1 << 30 and
+             not segment_size & (segment_size - 1), "Unsupported PostgreSQL block geometry")
+    checkpoint._integer(system_identifier, 1)
+    return VerifiedControl("sha256:" + hashlib.sha256(control).hexdigest(), system_identifier, segment_size)
 
 
 def _decoded(stream: BinaryIO, content: checkpoint.Content, remaining: int) -> Iterator[bytes]:

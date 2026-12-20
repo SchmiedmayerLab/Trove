@@ -5,6 +5,7 @@
 
 import hashlib
 import io
+import json
 from pathlib import Path
 import tempfile
 import time
@@ -175,6 +176,35 @@ class BackupRestoreTests(unittest.TestCase):
         identifier = uuid.UUID("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
         artifact = InterruptedArtifact(identifier, owner, "staging", False)
         self.assertEqual(artifact.key, "artifacts/consents/AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA/BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB")
+
+    def test_retained_objects_use_recovered_domain_ownership_before_object_restore(self):
+        owner = uuid.UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+        identifier = uuid.UUID("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+        abandoned = InterruptedArtifact(uuid.uuid4(), owner, "ready", True)
+        key = InterruptedArtifact(identifier, owner, "ready", True).key
+        digest = hashlib.sha256(b"retained").hexdigest()
+        scope = {"study_id": str(uuid.uuid4()), "group_id": str(uuid.uuid4()),
+                 "participant_id": None, "source_binding_id": None}
+        identity = dict(scope, owner_id=str(owner), purpose="consent", digest=digest)
+        registry = [dict(identity, id=str(identifier), byte_count=8, state="retained",
+                         cleanup_after=None, last_deleted_at=None),
+                    dict(identity, id=str(abandoned.identifier), byte_count=8, state="ready",
+                         cleanup_after="synthetic", last_deleted_at=None)]
+        reference = dict(identity, artifact_id=str(identifier), key=key, valid=True, byte_count=None)
+        snapshot = dict(registry=registry, references=[reference], completed_exports=0)
+        retained = dict(key=key, sha256=digest, bytes=8, contentType="application/pdf", metadata={}, file="object-0.bin")
+        transient = dict(retained, key=abandoned.key, file="object-1.bin")
+        checkpoint = object.__new__(RestoreCheckpoint)
+        checkpoint.assert_stopped = Mock()
+        checkpoint.sql = Mock(return_value=json.dumps(snapshot))
+        checkpoint.s3 = Mock()
+        self.assertEqual(checkpoint.retained_objects([transient, retained], (abandoned,)), [retained])
+        for objects in ([transient], [retained], [transient, dict(retained, sha256="0" * 64)],
+                        [transient, dict(retained, metadata={"extra": "synthetic"})],
+                        [transient, retained, dict(retained, key="unowned")]):
+            with self.subTest(), self.assertRaises(RuntimeError):
+                checkpoint.retained_objects(objects, (abandoned,))
+        checkpoint.s3.assert_not_called()
 
     def test_cleanup_verification_requires_locators_audits_and_unchanged_retained_objects(self):
         artifacts = tuple(InterruptedArtifact(uuid.uuid4(), uuid.uuid4(), "discarding", True) for _ in range(4))

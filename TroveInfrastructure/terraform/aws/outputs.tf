@@ -151,6 +151,11 @@ output "recovery_policy" {
   value       = var.recovery_policy
 }
 
+output "archive_generation" {
+  description = "Persistent approved database archive generation, independent of the runtime lifetime."
+  value       = var.archive_generation
+}
+
 output "backup_bucket" {
   description = "Name of the backup bucket for the database archives and the artifact copies."
   value       = aws_s3_bucket.backups.id
@@ -207,9 +212,24 @@ output "certificate_secret_arn" {
 }
 
 output "certificate_publisher_role_arn" {
-  description = "Role of the trusted certificate publisher service account, absent in tlsrehearsal."
+  description = "Generation-specific role of the trusted certificate publisher service account, absent in tlsrehearsal and while the runtime is off."
   value       = try(aws_iam_role.workload["certificate-publisher"].arn, null)
   depends_on  = [aws_iam_role_policy.workload]
+}
+
+output "recovery_journal_bucket" {
+  description = "Persistent bucket for independent restriction history."
+  value       = aws_s3_bucket.recovery_journal.id
+}
+
+output "certificate_publisher_role_id" {
+  description = "Immutable IAM role ID used by the retained store policy. A recreated role has a different ID."
+  value       = try(aws_iam_role.workload["certificate-publisher"].unique_id, null)
+}
+
+output "certificate_publisher_generation" {
+  description = "Independently allocated generation bound to the publisher role."
+  value       = var.certificate_publisher_generation
 }
 
 output "runtime_enabled" {
@@ -220,14 +240,32 @@ output "runtime_enabled" {
     condition = var.runtime_enabled ? true : try(
       var.runtime_access_fenced &&
       jsondecode(data.aws_s3_bucket_policy.runtime_fence["artifacts"].policy) == jsondecode(data.aws_iam_policy_document.artifacts.json) &&
-      jsondecode(data.aws_s3_bucket_policy.runtime_fence["backups"].policy) == jsondecode(data.aws_iam_policy_document.backups.json),
+      jsondecode(data.aws_s3_bucket_policy.runtime_fence["backups"].policy) == jsondecode(data.aws_iam_policy_document.backups.json) &&
+      jsondecode(data.aws_s3_bucket_policy.runtime_fence["recovery_journal"].policy) == jsondecode(data.aws_iam_policy_document.recovery_journal.json),
       false
     )
-    error_message = "Before disabling the runtime, apply and verify the artifact and backup bucket write fences with the runtime still enabled."
+    error_message = "Before disabling the runtime, apply and verify the artifact, backup and recovery journal bucket fences with the runtime still enabled."
+  }
+
+  precondition {
+    condition = var.runtime_enabled || var.environment == "tlsrehearsal" ? true : try(
+      jsondecode(data.aws_secretsmanager_secret.certificate[0].policy) == jsondecode(jsonencode({
+        Version = "2012-10-17"
+        Statement = [{
+          Sid       = "FenceCertificateStore"
+          Effect    = "Deny"
+          Principal = "*"
+          Action    = "secretsmanager:*"
+          Resource  = var.certificate_secret_arn
+          Condition = { ArnNotEquals = { "aws:PrincipalArn" = local.provisioning_role_arn } }
+        }]
+      })), false
+    )
+    error_message = "Before disabling the runtime, verify the retained certificate store has its provisioning-only fence."
   }
 }
 
 output "runtime_access_fenced" {
-  description = "Whether the runtime DNS and automated deployment access are withheld and persistent S3 writes restricted to provisioning."
+  description = "Whether runtime DNS and automated deployment access are withheld, artifact and backup writes restricted to provisioning, and journal workload access closed."
   value       = var.runtime_access_fenced
 }

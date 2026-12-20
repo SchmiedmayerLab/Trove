@@ -14,16 +14,20 @@ the listing, not the bytes of the objects. Multipart part sizes are not listed.
 """
 
 import argparse
+from contextlib import ExitStack
+import fcntl
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 from urllib.parse import unquote_to_bytes
 
+import archive_generation
 from recovery_checkpoint import ObjectRef, digest
 
 
@@ -101,14 +105,15 @@ def _require(condition: bool, message: str) -> None:
         raise Refusal(message)
 
 
-def _target(environment: str, bucket: str, account: str) -> _Target:
+def _target(environment: str, bucket: str, account: str, *, journal=False) -> _Target:
     _require(type(environment) is str and re.fullmatch(r"[a-z][a-z0-9]{1,15}", environment) is not None,
              "Invalid expected environment")
     _require(type(account) is str and re.fullmatch(r"[0-9]{12}", account) is not None,
              "Invalid expected account")
+    suffix = "journal-[a-z0-9-]+" if journal else "backups-[a-z0-9]+"
     _require(type(bucket) is str and len(bucket) <= 63
-             and re.fullmatch(rf"trove-{environment}-backups-[a-z0-9]+", bucket) is not None
-             and not bucket.endswith(("-s3alias", "-an")), "Expected an ordinary environment backup bucket")
+             and re.fullmatch(rf"trove-{environment}-{suffix}", bucket) is not None
+             and not bucket.endswith(("-s3alias", "-an", "-")), "Expected an ordinary environment recovery bucket")
 
     region = os.environ.get("AWS_REGION", "")
     _require(re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-[0-9]+", region) is not None, "AWS_REGION is required")
@@ -202,7 +207,7 @@ def _entries(page: dict, name: str) -> list[dict]:
     return values
 
 
-def _pages(target: _Target, *, multipart: bool):
+def _pages(target: _Target, *, multipart: bool, prefix="", max_pages=None):
     """Yield service pages and exact decoded request/continuation marker pairs."""
     operation = "list-multipart-uploads" if multipart else "list-object-versions"
     bucket_field = "Bucket" if multipart else "Name"
@@ -210,15 +215,21 @@ def _pages(target: _Target, *, multipart: bool):
     limit_field = "MaxUploads" if multipart else "MaxKeys"
     marker = None
     seen_markers = set()
+    pages = 0
     while True:
+        _require(max_pages is None or pages < max_pages, "Recovery listing page limit exceeded")
+        pages += 1
         parameters = {limit_field: PAGE_SIZE, "EncodingType": "url"}
+        if prefix:
+            parameters["Prefix"] = prefix
         if marker is not None:
             parameters.update({"KeyMarker": marker[0], id_field: marker[1]})
         page = target.s3(operation, **parameters)
         _require(page.get(bucket_field) == target.bucket and page.get("EncodingType") == "url",
                  "Listing bucket or encoding mismatch")
         _require(type(page.get("IsTruncated")) is bool, "Missing or invalid truncation flag")
-        _require(page.get("Prefix", "") == "" and page.get("Delimiter", "") == ""
+        observed_prefix = _key(page.get("Prefix")) if prefix else page.get("Prefix", "")
+        _require(observed_prefix == prefix and page.get("Delimiter", "") == ""
                  and page.get("CommonPrefixes", []) == [] and
                  not any(field in page for field in ("NextToken", "ContinuationToken", "NextContinuationToken")),
                  "Listing unexpectedly filtered or automatically paginated")
@@ -240,7 +251,8 @@ def _pages(target: _Target, *, multipart: bool):
         next_id = page.get("Next" + id_field, "")
         if page["IsTruncated"]:
             following = (_key(next_key), _identifier(next_id))
-            _require(following not in seen_markers and (marker is None or following[0] >= marker[0]),
+            _require(following[0].startswith(prefix) and following not in seen_markers
+                     and (marker is None or following[0] >= marker[0]),
                      "Repeated or backward continuation marker")
             seen_markers.add(following)
         else:
@@ -265,14 +277,14 @@ def _version(entry: dict, bucket: str, delete_marker: bool) -> VersionObservatio
     return VersionObservation(ref, _timestamp(entry.get("LastModified")), latest, delete_marker, size)
 
 
-def _versions(target: _Target) -> tuple[VersionObservation, ...]:
+def _versions(target: _Target, *, prefix="", max_pages=None, max_entries=None) -> tuple[VersionObservation, ...]:
     observed = {}
     version_ids = set()
     groups = {}
     previous_key = None
     boundary_time = None
     pending_marker = False
-    for page, marker, following in _pages(target, multipart=False):
+    for page, marker, following in _pages(target, multipart=False, prefix=prefix, max_pages=max_pages):
         rows = []
         # The AWS CLI groups object versions and delete markers into separate
         # arrays, so their relative order at equal timestamps is not available.
@@ -281,6 +293,8 @@ def _versions(target: _Target) -> tuple[VersionObservation, ...]:
             for entry in _entries(page, name):
                 version = _version(entry, target.bucket, is_marker)
                 ref = version.ref
+                _require(ref.key.startswith(prefix), "Object version outside requested prefix")
+                _require(max_entries is None or len(observed) < max_entries, "Recovery listing entry limit exceeded")
                 _require(ref not in observed, "Duplicate object version reference")
                 # A literal null is a legacy unversioned entry. Preserve it for
                 # leftover accounting, but it cannot be an immutable planner ref.
@@ -342,16 +356,18 @@ def _versions(target: _Target) -> tuple[VersionObservation, ...]:
     return tuple(observed[ref] for ref in sorted(observed))
 
 
-def _uploads(target: _Target) -> tuple[MultipartUpload, ...]:
+def _uploads(target: _Target, *, prefix="", max_pages=None, max_entries=None) -> tuple[MultipartUpload, ...]:
     observed = {}
     upload_ids = set()
     previous = None
     pending_marker = False
-    for page, marker, following in _pages(target, multipart=True):
+    for page, marker, following in _pages(target, multipart=True, prefix=prefix, max_pages=max_pages):
         rows = []
         for entry in _entries(page, "Uploads"):
             upload = MultipartUpload(_key(entry.get("Key")), _identifier(entry.get("UploadId")),
                                      _timestamp(entry.get("Initiated")))
+            _require(upload.key.startswith(prefix), "Multipart upload outside requested prefix")
+            _require(max_entries is None or len(observed) < max_entries, "Recovery listing entry limit exceeded")
             if previous is not None:
                 _require((upload.key, upload.initiated) >= (previous.key, previous.initiated),
                          "Multipart uploads are out of listing order")
@@ -380,9 +396,7 @@ def _uploads(target: _Target) -> tuple[MultipartUpload, ...]:
     return tuple(observed[identity] for identity in sorted(observed))
 
 
-def collect(environment: str, bucket: str, expected_account: str) -> BackupInventory:
-    """Validate the operator and bucket, then return only complete traversals."""
-    target = _target(environment, bucket, expected_account)
+def _validate_target(target: _Target) -> None:
     identity = _aws(target.region, "sts", "get-caller-identity")
     arn = identity.get("Arn")
     _require(identity.get("Account") == target.account and type(arn) is str
@@ -398,8 +412,111 @@ def collect(environment: str, bucket: str, expected_account: str) -> BackupInven
         region = "eu-west-1"
     _require(region == target.region, "Backup bucket region mismatch")
     _require(target.s3("get-bucket-versioning").get("Status") == "Enabled", "Backup bucket versioning is not enabled")
+
+
+def collect(environment: str, bucket: str, expected_account: str) -> BackupInventory:
+    """Validate the operator and bucket, then return only complete traversals."""
+    target = _target(environment, bucket, expected_account)
+    _validate_target(target)
     return BackupInventory(target.environment, target.account, target.region, target.bucket,
                            _versions(target), _uploads(target))
+
+
+def fresh_archive_generation(environment, bucket, expected_account, generation, *, cluster_data_dir=None):
+    """Read prerequisite evidence while the canonical runtime and cluster are stopped and fenced.
+
+    This check issues no generation binding and authorizes no reset or setup.
+    The operator holds environment-wide exclusion for the entire read.
+    """
+    import verify_aws_runtime_plan as runtime
+
+    try:
+        _require(generation is not None, "An explicit new archive generation is required")
+        names = archive_generation.names(generation)
+        target = _target(environment, bucket, expected_account)
+        _require(environment == "dev", "Archive generation qualification is for bounded dev recovery")
+        _require(not any(name.startswith(("TF_CLI_ARGS", "TOFU_CLI_ARGS", "TF_LOG", "TOFU_LOG"))
+                         for name in os.environ), "Unexpected OpenTofu argument or logging override")
+        directory = Path(__file__).resolve().parents[1] / "terraform/aws"
+        cluster = directory.parent / "aws-cluster"
+        cluster_env = runtime.peer_environment(cluster_data_dir)
+
+        def stopped():
+            binding = runtime.operator_binding(directory, environment)
+            identity, backend = binding["identity"], binding["backend"]
+            _require(identity["account"] == target.account and identity["region"] == target.region
+                     and backend["workspace"] == "default" and backend["key"] == "aws/terraform.tfstate",
+                     "Unexpected provisioning backend")
+            current = runtime.command_json(["tofu", f"-chdir={directory}", "state", "pull"])
+            _require(type(current.get("version")) is int and current["version"] == 4
+                     and type(current.get("lineage")) is str and bool(current["lineage"])
+                     and type(current.get("serial")) is int and current["serial"] >= 0,
+                     "Unknown infrastructure state identity")
+            outputs = {name: item["value"] for name, item in current["outputs"].items()}
+            archive_generation.validate(generation, environment, outputs["recovery_policy"])
+            archive_generation.validate(outputs.get("archive_generation"), environment, outputs["recovery_policy"])
+            _require(outputs.get("archive_generation") != generation and outputs.get("runtime_enabled") is False
+                     and outputs.get("runtime_access_fenced") is True and not outputs.get("cluster_name")
+                     and type(outputs.get("certificate_secret_arn")) is str and bool(outputs["certificate_secret_arn"]),
+                     "Fresh archive targets require a different generation and a stopped, fenced runtime")
+            managed = set()
+            for resource in runtime.raw_state_resources(current["resources"]):
+                if resource["mode"] != "managed" or not resource["instances"]:
+                    continue
+                address = f'{resource["type"]}.{resource["name"]}'
+                _require("module" not in resource, "Unknown stopped resource inventory")
+                for instance in resource["instances"]:
+                    key = instance.get("index_key")
+                    _require(type(instance.get("attributes")) is dict, "Unknown stopped resource instance")
+                    entry = address if "index_key" not in instance else f"{address}[{json.dumps(key)}]"
+                    _require(entry not in managed and "deposed" not in instance and "status" not in instance,
+                             "Ambiguous stopped resource inventory")
+                    managed.add(entry)
+            _require(managed == runtime.PERSISTENT_INSTANCES, "Stopped runtime retains unexpected managed resources")
+            runtime.applied_journal_identity(current, outputs)
+            _require(runtime.applied_backup_bucket(current, outputs, environment) == target.bucket,
+                     "Unexpected applied backup bucket")
+            peer = runtime.backend_binding(cluster, identity, environment, env=cluster_env)
+            cluster_state = runtime.cluster_state_evidence(cluster, backend, peer, env=cluster_env)
+            # A missing output alone does not establish that the EKS cluster is gone.
+            clusters = _aws(target.region, "eks", "list-clusters")
+            _require(type(clusters.get("clusters")) is list and all(type(name) is str for name in clusters["clusters"])
+                     and not clusters.get("nextToken") and not clusters.get("NextToken")
+                     and f"trove-{environment}" not in clusters["clusters"], "Runtime cluster absence is unknown")
+            fence = runtime.live_fence_evidence(outputs, identity, environment)
+            lifecycle = target.s3("get-bucket-lifecycle-configuration")
+            runtime.verify_s3_backup_rules(lifecycle)
+            runtime.absent_bucket_configuration(["aws", "--region", target.region, "--output", "json"], target.bucket,
+                                                target.account, "get-bucket-replication", "GetBucketReplication",
+                                                "ReplicationConfigurationNotFoundError")
+            return {"backend": binding, "lineage": current["lineage"], "serial": current["serial"],
+                    "cluster_state": cluster_state, "fence": fence, "policy": outputs["recovery_policy"],
+                    "backup_lifecycle": lifecycle}
+
+        def empty_targets():
+            _validate_target(target)
+            for name in names.values():
+                # Include the bare key and any suffix collision, not only descendants.
+                prefix = f"databases/{name}"
+                _require(not _versions(target, prefix=prefix, max_pages=1, max_entries=1)
+                         and not _uploads(target, prefix=prefix, max_pages=1, max_entries=1),
+                         "Archive target contains a version, marker or multipart upload")
+
+        # Match the local saved-plan lock. The environment-wide exclusion still
+        # belongs to the operator, since other checkouts can use the same backend.
+        with ExitStack() as locks:
+            for path in sorted((directory, cluster)):
+                descriptor = os.open(path, os.O_RDONLY)
+                locks.callback(os.close, descriptor)
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            before = stopped()
+            empty_targets()
+            empty_targets()
+            _require(stopped() == before, "Stopped runtime or provisioning fence changed")
+        return {"empty_archive_prefixes": len(names),
+                "observation_digest": "sha256:" + runtime.digest_json({"generation": generation, "archive_names": names, "evidence": before})}
+    except Exception:
+        raise Refusal("Could not verify fresh archive targets under the stopped provisioning fence") from None
 
 
 class _ArgumentParser(argparse.ArgumentParser):
@@ -414,10 +531,17 @@ def main(arguments=None) -> int:
     parser.add_argument("--environment", required=True)
     parser.add_argument("--bucket", required=True)
     parser.add_argument("--expected-account", required=True)
+    parser.add_argument("--fresh-archive-generation", help="Read-only check of both candidate archive prefixes while stopped and fenced")
+    parser.add_argument("--cluster-data-dir", help="Peer cluster backend directory for the fresh archive check")
     options = parser.parse_args(arguments)
     try:
-        inventory = collect(options.environment, options.bucket, options.expected_account)
-        print(json.dumps(inventory.summary(), sort_keys=True))
+        if options.fresh_archive_generation is not None:
+            summary = fresh_archive_generation(options.environment, options.bucket, options.expected_account,
+                                               options.fresh_archive_generation, cluster_data_dir=options.cluster_data_dir)
+        else:
+            _require(options.cluster_data_dir is None, "Cluster backend is used only for a fresh archive observation")
+            summary = collect(options.environment, options.bucket, options.expected_account).summary()
+        print(json.dumps(summary, sort_keys=True))
     except Refusal as error:
         print(f"Inventory refused: {error}", file=sys.stderr)
         return 1

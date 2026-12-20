@@ -12,6 +12,7 @@
 mock_provider "aws" {
   mock_data "aws_secretsmanager_secret" {
     defaults = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
         ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -21,7 +22,10 @@ mock_provider "aws" {
     }
   }
   mock_data "aws_eks_cluster" {
-    defaults = { certificate_authority = [{ data = "Q0E=" }] }
+    defaults = { certificate_authority = [{ data = "Q0E=" }], identity = [{ oidc = [{ issuer = "https://oidc.eks.eu-central-1.amazonaws.com/id/EXAMPLE" }] }] }
+  }
+  mock_data "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::111122223333:role/trove-test-certpub-c21429afce25c451bf09e5f697c5398e", unique_id = "AROA11111111111111111", assume_role_policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Principal\":{\"Federated\":\"arn:aws:iam::111122223333:oidc-provider/oidc.eks.eu-central-1.amazonaws.com/id/EXAMPLE\"},\"Condition\":{\"StringEquals\":{\"oidc.eks.eu-central-1.amazonaws.com/id/EXAMPLE:sub\":\"system:serviceaccount:trove:trove-certificate-publisher\",\"oidc.eks.eu-central-1.amazonaws.com/id/EXAMPLE:aud\":\"sts.amazonaws.com\"}}}]}" }
   }
 }
 
@@ -42,7 +46,9 @@ override_data {
       server_role_arn                   = "arn:aws:iam::111122223333:role/trove-test-server"
       secret_reader_identity            = "arn:aws:iam::111122223333:role/trove-test-secret-reader"
       certificate_secret_arn            = "arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf"
-      certificate_publisher_role_arn    = "arn:aws:iam::111122223333:role/trove-test-certificate-publisher"
+      certificate_publisher_role_arn    = "arn:aws:iam::111122223333:role/trove-test-certpub-c21429afce25c451bf09e5f697c5398e"
+      certificate_publisher_role_id     = "AROA11111111111111111"
+      certificate_publisher_generation  = "generation-1"
       cert_manager_role_arn             = "arn:aws:iam::111122223333:role/trove-test-cert-manager"
       load_balancer_controller_role_arn = "arn:aws:iam::111122223333:role/trove-test-load-balancer-controller"
       artifact_bucket                   = "trove-test-artifacts-20260101"
@@ -111,6 +117,17 @@ override_data {
     serviceAccountName = "trove-certificate-publisher"
     containers         = [{ image = "ghcr.io/schmiedmayerlab/trove-server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", command = ["./TroveServer", "publish-certificate"] }]
   } } } } } } }
+}
+
+override_data {
+  target = data.kubernetes_resource.certificate_candidate["service_account"]
+  values = { object = {
+    apiVersion = "v1", kind = "ServiceAccount"
+    metadata = {
+      name        = "trove-certificate-publisher", namespace = "trove"
+      annotations = { "eks.amazonaws.com/role-arn" = "arn:aws:iam::111122223333:role/trove-test-certpub-c21429afce25c451bf09e5f697c5398e" }
+    }
+  } }
 }
 
 variables {
@@ -185,10 +202,11 @@ run "creates_the_root_with_the_site_values" {
   assert {
     condition = (
       terraform_data.site_values.input.recovery_mode == "bounded" &&
-      terraform_data.site_values.input.recovery_window == "14d" &&
-      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "value: \"14d\"")
+      !contains(keys(terraform_data.site_values.input), "recovery_window") &&
+      !strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "retentionPolicy") &&
+      !strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "value: \"14d\"")
     )
-    error_message = "Infrastructure state without a recovery policy keeps the existing 14-day bounded database recovery."
+    error_message = "Infrastructure state without a recovery policy selects bounded recovery without a plugin retention rule."
   }
 
   assert {
@@ -245,6 +263,61 @@ run "later_applies_change_only_the_site_values" {
     )
     error_message = "The patches follow the new overlay."
   }
+}
+
+run "archive_generation_requires_independently_applied_matching_state" {
+  command = plan
+  variables {
+    state_bucket       = "trove-dev-tofu-state-111122223333"
+    archive_generation = "20000000-0000-0000-0000-000000000002"
+  }
+
+  override_data {
+    target = data.terraform_remote_state.infrastructure
+    values = {
+      outputs = {
+        cluster_name                      = "trove-dev"
+        cluster_endpoint                  = "https://EXAMPLE.gr7.eu-central-1.eks.amazonaws.com"
+        region                            = "eu-central-1"
+        hostname                          = "dev.trove.example.net"
+        vpc_id                            = "vpc-0a1b2c3d4e5f60718"
+        hosted_zone_id                    = "Z0123456789EXAMPLE"
+        server_role_arn                   = "arn:aws:iam::111122223333:role/trove-dev-server"
+        secret_reader_identity            = "arn:aws:iam::111122223333:role/trove-dev-secret-reader"
+        certificate_secret_arn            = "arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf"
+        certificate_publisher_role_arn    = "arn:aws:iam::111122223333:role/trove-dev-certpub-c21429afce25c451bf09e5f697c5398e"
+        certificate_publisher_role_id     = "AROA11111111111111111"
+        certificate_publisher_generation  = "generation-1"
+        cert_manager_role_arn             = "arn:aws:iam::111122223333:role/trove-dev-cert-manager"
+        load_balancer_controller_role_arn = "arn:aws:iam::111122223333:role/trove-dev-load-balancer-controller"
+        artifact_bucket                   = "trove-dev-artifacts-20260101"
+        backup_bucket                     = "trove-dev-backups-20260101"
+        trove_db_backup_role_arn          = "arn:aws:iam::111122223333:role/trove-dev-trove-db-backup"
+        keycloak_db_backup_role_arn       = "arn:aws:iam::111122223333:role/trove-dev-keycloak-db-backup"
+        artifact_backup_role_arn          = "arn:aws:iam::111122223333:role/trove-dev-artifact-backup"
+        artifact_cleanup_role_arn         = "arn:aws:iam::111122223333:role/trove-dev-artifact-cleanup"
+        load_balancer_subnet_ids          = ["subnet-0aaaaaaaaaaaaaaaa", "subnet-0bbbbbbbbbbbbbbbb"]
+        deployment_group                  = "trove-deployment"
+        load_balancer_allocation_ids      = ["eipalloc-0aaaaaaaaaaaaaaaa", "eipalloc-0bbbbbbbbbbbbbbbb"]
+        load_balancer_addresses           = ["16.0.0.10", "16.0.0.11"]
+        kubernetes_service_ip             = "172.20.0.1"
+        kubernetes_api_private_ips        = ["10.20.32.10", "10.20.64.10"]
+        storage_endpoint_ips              = ["10.20.32.20", "10.20.32.21", "10.20.64.20", "10.20.64.21"]
+        sts_endpoint_ips                  = ["10.20.32.21", "10.20.64.21"]
+        secrets_manager_endpoint_ips      = ["10.20.32.30", "10.20.64.30"]
+        source_identity_keyring_secret    = "source-identity-keyring"
+        account_id                        = "111122223333"
+        database_operator_role_arn        = "arn:aws:iam::111122223333:role/trove-dev-database-operator"
+        inference_provider_key_secret     = "inference-provider-key"
+        inference_platform_namespace      = "trove-dev-inference-platform"
+        tags                              = { Project = "Trove", Environment = "dev" }
+        recovery_policy                   = { mode = "bounded", window_days = 14 }
+        archive_generation                = "30000000-0000-0000-0000-000000000003"
+      }
+    }
+  }
+
+  expect_failures = [terraform_data.site_values]
 }
 
 run "initial_revision_is_a_commit_hash" {
@@ -646,7 +719,7 @@ run "missing_registration_refuses_activation" {
   }
   override_data {
     target = data.aws_secretsmanager_secret.certificate[0]
-    values = { tags = { Environment = "test", Hostname = "test.trove.example.net" } }
+    values = { policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}", tags = { Environment = "test", Hostname = "test.trove.example.net" } }
   }
   expect_failures = [data.aws_secretsmanager_secret.certificate]
 }
@@ -668,6 +741,7 @@ run "registered_empty_bootstrap_activates_publication" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
         ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -679,6 +753,7 @@ run "registered_empty_bootstrap_activates_publication" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate_at_activation[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
         ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -706,6 +781,7 @@ run "missing_bootstrap_state_refuses_activation" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment     = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
         ClusterUID      = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -725,6 +801,7 @@ run "invalid_bootstrap_state_refuses_activation" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
         ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -744,6 +821,7 @@ run "extra_registration_tag_refuses_activation" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
         ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -763,6 +841,7 @@ run "wrong_management_tag_refuses_activation" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
         ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -782,6 +861,7 @@ run "missing_bootstrap_intent_refuses_activation" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
         ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -800,6 +880,7 @@ run "pending_bootstrap_intent_refuses_activation" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
         ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -819,6 +900,7 @@ run "wrong_generation_bootstrap_intent_refuses_activation" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
         ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -838,6 +920,7 @@ run "wrong_cluster_bootstrap_intent_refuses_activation" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
         ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -857,6 +940,7 @@ run "wrong_serving_bootstrap_intent_refuses_activation" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
         ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -945,7 +1029,7 @@ run "empty_registration_cannot_open_consumers" {
   }
   override_data {
     target = data.aws_secretsmanager_secret.certificate[0]
-    values = { tags = {
+    values = { policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}", tags = {
       Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
       ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
       BootstrapIntent  = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:empty"
@@ -1016,6 +1100,7 @@ run "changed_bootstrap_after_plan_refuses_ready_apply" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate_at_activation[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test"
         Hostname         = "test.trove.example.net"
@@ -1040,6 +1125,7 @@ run "extra_registration_tag_after_plan_refuses_ready_apply" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate_at_activation[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test"
         Hostname         = "test.trove.example.net"
@@ -1065,6 +1151,7 @@ run "missing_intent_after_plan_refuses_ready_apply" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate_at_activation[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test"
         Hostname         = "test.trove.example.net"
@@ -1088,6 +1175,7 @@ run "changed_intent_after_plan_refuses_ready_apply" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate_at_activation[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test"
         Hostname         = "test.trove.example.net"
@@ -1112,6 +1200,7 @@ run "changed_cluster_uid_after_plan_refuses_ready_apply" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate_at_activation[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test"
         Hostname         = "test.trove.example.net"
@@ -1136,6 +1225,7 @@ run "changed_serving_uid_after_plan_refuses_ready_apply" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate_at_activation[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test"
         Hostname         = "test.trove.example.net"
@@ -1160,6 +1250,7 @@ run "changed_generation_after_plan_refuses_ready_apply" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate_at_activation[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test"
         Hostname         = "test.trove.example.net"
@@ -1202,6 +1293,7 @@ run "activation_sequence_issuance_plan" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
         ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -1213,6 +1305,7 @@ run "activation_sequence_issuance_plan" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate_at_activation[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
         ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -1240,6 +1333,7 @@ run "activation_sequence_issuance_apply" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
         ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -1251,6 +1345,7 @@ run "activation_sequence_issuance_apply" {
   override_data {
     target = data.aws_secretsmanager_secret.certificate_at_activation[0]
     values = {
+      policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"FenceCertificateStore\",\"Effect\":\"Deny\",\"Principal\":\"*\",\"Action\":\"secretsmanager:*\",\"Resource\":\"arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf\",\"Condition\":{\"ArnNotEquals\":{\"aws:PrincipalArn\":\"arn:aws:iam::111122223333:role/trove-test-deployer\"},\"StringNotLike\":{\"aws:userid\":\"AROA11111111111111111:*\"}}}]}"
       tags = {
         Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
         ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -1355,4 +1450,78 @@ run "activation_sequence_ordinary_apply" {
     )
     error_message = "The in-place activation update refreshes the candidate and registration during apply."
   }
+}
+
+run "retained_policy_fails_closed_at_planning" {
+  command = plan
+  variables {
+    certificate_generation = "generation-1"
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = {
+      policy = "{}"
+      tags = {
+        Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:ready"
+        ServingBootstrap = "ready", managed-by = "external-secrets"
+      }
+    }
+  }
+  expect_failures = [terraform_data.site_values]
+}
+
+run "retained_policy_change_fails_closed_at_apply" {
+  command = apply
+  variables {
+    certificate_generation = "generation-1"
+  }
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate_at_activation[0]
+    values = {
+      policy = "{}"
+      tags = {
+        Environment      = "test", Hostname = "test.trove.example.net", ActiveGeneration = "generation-1"
+        ClusterUID       = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", ServingSecretUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        BootstrapIntent  = "registered:generation-1:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:ready"
+        ServingBootstrap = "ready", managed-by = "external-secrets"
+      }
+    }
+  }
+  expect_failures = [data.aws_secretsmanager_secret.certificate_at_activation]
+}
+
+run "recreated_publisher_id_fails_closed_at_apply" {
+  command = apply
+  variables {
+    certificate_generation = "generation-1"
+  }
+  override_data {
+    target = data.aws_iam_role.certificate_at_activation[0]
+    values = {
+      arn                = "arn:aws:iam::111122223333:role/trove-test-certpub-c21429afce25c451bf09e5f697c5398e"
+      unique_id          = "AROA22222222222222222"
+      assume_role_policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Principal\":{\"Federated\":\"arn:aws:iam::111122223333:oidc-provider/oidc.eks.eu-central-1.amazonaws.com/id/EXAMPLE\"},\"Condition\":{\"StringEquals\":{\"oidc.eks.eu-central-1.amazonaws.com/id/EXAMPLE:sub\":\"system:serviceaccount:trove:trove-certificate-publisher\",\"oidc.eks.eu-central-1.amazonaws.com/id/EXAMPLE:aud\":\"sts.amazonaws.com\"}}}]}"
+    }
+  }
+  expect_failures = [data.aws_iam_role.certificate_at_activation]
+}
+
+run "stale_publisher_service_account_refuses_activation" {
+  command = apply
+  variables {
+    certificate_generation = "generation-1"
+  }
+  override_data {
+    target = data.kubernetes_resource.certificate_candidate["service_account"]
+    values = { object = {
+      apiVersion = "v1", kind = "ServiceAccount"
+      metadata = {
+        name        = "trove-certificate-publisher", namespace = "trove"
+        annotations = { "eks.amazonaws.com/role-arn" = "arn:aws:iam::111122223333:role/trove-test-certificate-publisher" }
+      }
+    } }
+  }
+  expect_failures = [terraform_data.site_values]
 }

@@ -18,6 +18,7 @@ from cryptography.x509.verification import Store
 
 from aws_certificate import (CertificateStore, GENERATION, INTENT, ISSUED, ISSUER, REGISTRATION, Refused, SERVING, UID,
                              VERSION, confirmed_registration_intent, require, unique_fields)
+from certificate_publisher_identity import ROLE_ID_PATTERN, issuer_name, verify_identity, verify_retained_policy
 
 
 class Reader:
@@ -103,14 +104,31 @@ def cluster_uid():
     return metadata["uid"]
 
 
-def verify(store, version, *, stored_only=False, legacy_migration=False, cluster_uid_pin=None):
+def verify_publisher(reader, store, registration, role_id):
+    require(re.fullmatch(ROLE_ID_PATTERN, role_id or ""), "Pin the immutable generation-specific publisher role ID.")
+    region, account = store.arn.split(":")[3:5]
+    cluster_name = f"trove-{store.environment}"
+    cluster = reader._read("eks", "describe-cluster", "--name", cluster_name)["cluster"]
+    require(cluster.get("arn") == f"arn:aws:eks:{region}:{account}:cluster/{cluster_name}"
+            and cluster.get("name") == cluster_name and cluster.get("status") == "ACTIVE",
+            "Unexpected publisher EKS cluster.")
+    try:
+        issuer = issuer_name(region, cluster["identity"]["oidc"]["issuer"])
+        verify_identity(reader._read, arn=store.arn, environment=store.environment, hostname=store.hostname,
+                        generation=registration["ActiveGeneration"], issuer=issuer, role_id=role_id)
+        verify_retained_policy(reader._read, arn=store.arn, environment=store.environment, role_id=role_id)
+    except (KeyError, TypeError, ValueError):
+        raise Refused("The generation-specific publisher identity or retained store fence differs.") from None
+
+
+def verify(store, version, *, stored_only=False, legacy_migration=False, cluster_uid_pin=None, publisher_role_id=None):
     reader = Reader(store)
     if stored_only:
-        require(not legacy_migration and cluster_uid_pin is None, "Stored-only verification has no cluster target.")
+        require(not legacy_migration and cluster_uid_pin is None and publisher_role_id is None, "Stored-only verification has no cluster target.")
         return store.read(reader, version).fingerprint
     registration = reader.registration
     if legacy_migration:
-        require(not registration, "Legacy migration requires an unregistered certificate store.")
+        require(not registration and publisher_role_id is None, "Legacy migration requires an unregistered certificate store.")
         require(cluster_uid_pin and re.fullmatch(UID, cluster_uid_pin),
                 "Legacy migration requires an independently recorded cluster UID.")
     else:
@@ -122,6 +140,8 @@ def verify(store, version, *, stored_only=False, legacy_migration=False, cluster
         require(cluster_uid_pin is None or cluster_uid_pin == registration["ClusterUID"], "Unexpected registered cluster UID.")
         cluster_uid_pin = registration["ClusterUID"]
     require(cluster_uid() == cluster_uid_pin, "Unexpected Kubernetes cluster UID.")
+    if not legacy_migration:
+        verify_publisher(reader, store, registration, publisher_role_id)
     certificate = cluster_get("certificate", "trove-main-tls-cert")
     spec = certificate["spec"]
     require(spec["issuerRef"].get("group") == "cert-manager.io"
@@ -141,6 +161,8 @@ def verify(store, version, *, stored_only=False, legacy_migration=False, cluster
     require(cluster_uid() == cluster_uid_pin, "Cluster changed during verification.")
     require(reader.read_registration() == registration and store.read(reader, version) == current,
             "Certificate store changed during verification.")
+    if not legacy_migration:
+        verify_publisher(reader, store, registration, publisher_role_id)
     return current.fingerprint
 
 
@@ -155,12 +177,13 @@ def main():
     scope.add_argument("--stored-only", action="store_true", help="Validate the pinned version before a cluster rebuild.")
     scope.add_argument("--legacy-migration", action="store_true", help="Verify an unregistered legacy serving target before migration.")
     parser.add_argument("--cluster-uid", help="Independently recorded kube-system UID (required for legacy migration).")
+    parser.add_argument("--publisher-role-id", help="Independently pinned IAM role ID for registered verification.")
     args = parser.parse_args()
     try:
         roots = Store(x509.load_pem_x509_certificates(args.trust_roots.read_bytes()))
         store = CertificateStore(args.arn, args.hostname, roots, args.environment)
         fingerprint = verify(store, args.version, stored_only=args.stored_only, legacy_migration=args.legacy_migration,
-                             cluster_uid_pin=args.cluster_uid)
+                             cluster_uid_pin=args.cluster_uid, publisher_role_id=args.publisher_role_id)
     except Refused as error:
         sys.exit(str(error))
     except Exception:

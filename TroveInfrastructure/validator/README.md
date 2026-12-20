@@ -367,6 +367,43 @@ used for receipt retries and a new post-restore revocation, so these are distinc
 checks. This proves retention of a restriction already present in the backup,
 not reconciliation of a restriction created afterward.
 
+Before restoring objects, the harness queries the recovered application database
+for the retained artifact registry and accepted domain references. It derives
+object keys using the case-sensitive `ArtifactReference.key` convention, checks
+owner and study/source custody, and compares the required bytes, SHA-256 and
+content type against the backup manifest. The only additional objects permitted
+in this synthetic fixture are the known interrupted writes. The full object
+readback checks still compare the actual restored objects to the manifest.
+
+The native PostgreSQL artifact-query fixture exercises the production SQL against
+a disposable database populated with synthetic consent, publication, confirmed
+task and recording evidence. It mirrors the relevant migration columns and types
+and can seed inconsistent states to verify refusals. The full logical restore
+harness above runs against application migrations. To execute the small native
+query fixture with installed PostgreSQL 18.7 binaries, use:
+
+```sh
+TROVE_RECOVERY_POSTGRES_BIN=/absolute/path/to/postgresql/bin \
+  python3 -B -m unittest discover -s TroveInfrastructure/tools/tests -p test_recovery_artifact_sql.py -v
+```
+
+The host fixture starts its own Unix-socket-only database in a temporary
+directory. Alternatively, use the same digest-pinned, locally cached PostgreSQL
+18.7 / TimescaleDB image as the process-restart fixture:
+
+```sh
+TROVE_RECOVERY_POSTGRES_DOCKER=1 \
+  python3 -B -m unittest discover -s TroveInfrastructure/tools/tests -p test_recovery_artifact_sql.py -v
+```
+
+Choose one mode. The Docker fixture requires a local Unix Docker endpoint and
+refuses a missing image without pulling. It runs a uniquely named, automatically
+removed container with networking disabled, a read-only root filesystem and
+private temporary files and database socket. It checks PostgreSQL 18.7 before
+loading data, bounds the container lifetime to ten minutes with a ten-second
+termination grace, and removes the exact owned container when the tests finish.
+Without either explicit mode, the native cases are skipped.
+
 The same fixture includes four interrupted artifact records: a PUT that never
 completed, an uploaded but unverified object, a verified but unaccepted object,
 and a deletion followed by a late PUT. After exact restoration, the restricted
@@ -419,3 +456,115 @@ backup retention or production RPO/RTO. A real restore must remain isolated from
 participants and outbound workers until restrictions newer than the snapshot are
 reconciled. If their authoritative history is unavailable, do not resume serving.
 An old database alone cannot establish that its permissions are still valid.
+
+### Synthetic database observations
+
+Both restore fixtures run `database_evidence.sql` in one read-only, repeatable-read
+transaction per database. Each observation records the PostgreSQL system identifier,
+database and public schema names and OIDs, role attributes, memberships and grants
+as catalog counts and digests, and public table counts and digests. PostgreSQL
+hashes each JSONB row as UTF-8, sorts the fixed-width SHA-256 hashes including
+duplicates, then hashes their concatenation. Only aggregates and identifiers leave
+the database. The logical fixture requires token-bearing tables to be empty.
+The logical fixture compares table digests and a schema digest across fresh
+clusters and provisions permissions separately. The schema digest covers public
+table columns and defaults, constraints, triggers and their enablement, row
+security and policies, public routines and trigger functions. It uses names and
+definitions to compare objects across clusters with different OIDs.
+The physical fixture checks expected rows, restriction history, effective grants,
+role restrictions and the application hypertable within each observation. It
+compares the complete observation at the named target and checks that disabling
+a history trigger changes only the schema digest.
+
+The bounds are 256 tables, 100,000 rows per table, 16,384 catalog entries and
+60 seconds per observation. Exceeding a bound fails the check. The two independent
+transactions rely on the fixture's stopped writers. They cannot establish a shared
+fence or current authority for a live Trove and Keycloak pair.
+
+### Offline paired physical restore
+
+`verify_paired_physical_restore.py` exercises native PostgreSQL base backup and
+archived WAL recovery using two independently initialized synthetic clusters.
+The application database has participant/study grants and a TimescaleDB
+measurement hypertable. The realm-like database has account/team memberships.
+Both include synthetic PostgreSQL role identities and grants.
+
+Run from the repository root with the pinned PostgreSQL 18.7 / TimescaleDB
+2.32.3 Apache image already cached locally. The runner requires a local Unix
+Docker socket and uses an empty temporary Docker client configuration. Its
+900-second execution timeout is followed by bounded cleanup attempts against
+the exact container identity. The container has no network or image pull, a
+read-only root filesystem and a 768 MiB temporary filesystem. It uses private
+Unix sockets, has no host mounts
+or external service dependencies and creates no application login.
+
+```sh
+python3 -B -m unittest discover -s TroveInfrastructure/validator -p test_paired_physical_restore.py -v
+python3 -B TroveInfrastructure/validator/verify_paired_physical_restore.py
+```
+
+Retain the command's stdout, stderr, and exit status in the local evidence
+record. The physical check validates each `pg_basebackup` manifest with
+`pg_verifybackup`, commits changes after the base backups, and records a named
+restore point and a later restriction in separate archived WAL segments for
+each cluster. Both sources are stopped and removed before either clone starts.
+Native recovery must read the target WAL from the archive, pause on timeline 1
+at the exact recorded replay LSN, and retain each original system identifier.
+The identifiers must differ across the pair. The fixture compares target and
+clone rows, database and role identifiers, memberships, ACLs and effective
+privileges, including the synthetic measurements and later restriction audit.
+The existing current-state gate must refuse unknown and stale authority for
+the complete pair and for either stale member. Neither clone is promoted.
+
+A successful run establishes paired named-target recovery and refusal of stale
+synthetic authority in this local fixture. Production archive capture and
+retention, real Keycloak recovery, object restoration, restriction
+reconciliation, and operational recovery objectives require separate evidence.
+
+### Offline Keycloak realm physical restore
+
+This separate fixture uses the pinned deployment Keycloak 26.8.3 image and
+PostgreSQL 18.7 image above. Cache both exact images locally before running it.
+It creates a synthetic realm, user, direct realm role and login session using
+Keycloak's administration CLI and token endpoint. Both containers share a
+network namespace with only loopback, without published ports or external
+services. A local Unix Docker socket and Python 3 are required. Run it with the
+shared heavy-build lock and sufficient disk and memory headroom.
+
+```sh
+python3 -B -m unittest discover -s TroveInfrastructure/validator -p test_realm_physical_restore.py -v
+python3 -B TroveInfrastructure/validator/verify_realm_physical_restore.py
+```
+
+The fixture verifies the native base backup, archives an exact named target
+and later restriction in separate WAL segments, and observes aggregate counts
+and fingerprints of the synthetic identity, enabled state, role, direct role
+mapping, online user session and corresponding online `fixture-login` client
+session. The fixture checks the granted role in the access token issued by the
+private Keycloak token endpoint with the OpenID and profile scopes. It checks
+the opaque token subject against the independently observed user ID fingerprint,
+then checks its opaque session identifier against both native session columns'
+character limits. Any reported session fields must agree byte for byte. The
+exact UTF-8 digest must match the independent online user-session and client-session
+fingerprints. The access token and token response are inspected only in memory; diagnostics identify
+failed fields without including their values.
+After the target it logs out and verifies that the user remains enabled and the
+role remains granted while both session records disappear. An independent
+count of records for the unchanged fixture client must also be zero, even if
+the user-session row was removed first. Only then does the fixture remove the
+role and disable the user. It stops and removes Keycloak before restoring the
+physical database on a private Unix socket with replay paused at the target.
+The historical observation must match the target; the current-state gate must
+refuse the later and unknown authority. No Keycloak process serves the restored
+database. Only the pinned image identities, validated recovery marker and
+aggregate evidence are emitted. Each run removes its own containers, including
+on failure or interruption. Both containers have a 30-minute independent
+lifetime limit, including if the launcher terminates abruptly. The fixture
+stores its database and WAL in a disposable tmpfs.
+
+The observation covers one synthetic direct realm role and its online user and client session.
+It does not validate effective composite/client roles, groups, federation,
+Stanford sign-in, token revocation at downstream services, production archive
+retention, paired application data, or a reconciled release. The offline unit
+checks validate the comparison and orchestration; a successful real-image run
+is required to qualify the provider schema and recovery behavior.

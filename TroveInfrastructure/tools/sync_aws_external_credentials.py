@@ -3,11 +3,11 @@
 # SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 # SPDX-License-Identifier: MIT
 
-"""Initialize external credentials once from the operator's approved secret sources.
+"""Compare external credentials in memory through aws/account/aws-operator.sh.
 
-Run through aws/account/aws-operator.sh. The default compares values in memory.
-Apply initializes empty containers and preserves matching values. Existing
-different values require the documented credential rotation procedure.
+Only the external-credentials stage of setup_aws_environment.py initializes
+credentials after checking version history and verifying setup approval.
+Different current values require the documented credential rotation procedure.
 """
 
 import argparse
@@ -239,14 +239,13 @@ def main(arguments=None):
     parser.add_argument("--source", metavar=("KIND", "SERVICE", "ACCOUNT"), nargs=3, action="append", default=[],
                         help="Keychain source; kinds are identity, inference, directory")
     parser.add_argument("--retained-identity-arn", help="Exact ARN of a retained identity-provider-client-secret")
-    parser.add_argument("--apply", action="store_true")
     args = parser.parse_args(arguments)
     try:
         require(re.fullmatch(r"[a-z][a-z0-9]{1,15}", args.environment) is not None
                 and re.fullmatch(r"[0-9]{12}", args.account) is not None
                 and re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-[0-9]+", args.region) is not None, "Invalid deployment identity")
         store = Store(args.environment, args.account, args.region)
-        return 0 if synchronize(store, args.source, args.retained_identity_arn, apply=args.apply) else 1
+        return 0 if synchronize(store, args.source, args.retained_identity_arn, apply=False) else 1
     except (Refused, KeyError, TypeError, AttributeError, UnicodeError) as error:
         print(str(error) if isinstance(error, Refused) else "Invalid credential setup response", file=sys.stderr)
         return 1

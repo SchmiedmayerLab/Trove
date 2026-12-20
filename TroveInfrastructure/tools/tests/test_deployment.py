@@ -95,7 +95,7 @@ def render_source(tree, source):
 SITE_VALUES = {
     "infrastructure_overlay": "aws-dev",
     "recovery_mode": "bounded",
-    "recovery_window": "14d",
+    "archive_generation": "",
     "apps_overlay": "aws-dev",
     "consumers_ready": "true",
     "certificate_publisher_suspended": "false",
@@ -174,14 +174,19 @@ SITE_TEMPLATE = ROOT / "terraform/aws-cluster/site-patches.yaml.tftpl"
 
 
 def site_patches(values):
-    """Render the site template's recovery conditional and plain interpolations."""
+    """Render the site template's nested recovery conditions and plain interpolations."""
+    template, generation_count = re.subn(
+        r'^%\{ if archive_generation != "" }\n(.*?)^%\{ endif }\n',
+        lambda match: match[1] if values["archive_generation"] else "",
+        SITE_TEMPLATE.read_text(), flags=re.MULTILINE | re.DOTALL,
+    )
     template, count = re.subn(
         r'^%\{ if recovery_mode == "bounded" }\n(.*?)^%\{ endif }\n',
         lambda match: match[1] if values["recovery_mode"] == "bounded" else "",
-        SITE_TEMPLATE.read_text(), flags=re.MULTILINE | re.DOTALL,
+        template, flags=re.MULTILINE | re.DOTALL,
     )
-    if count != 1 or "%{" in template:
-        raise AssertionError("The template uses one recovery conditional and plain interpolations")
+    if generation_count != 1 or count != 1 or "%{" in template:
+        raise AssertionError("Unexpected site template conditions")
     return yaml.safe_load(re.sub(r"\$\{([a-z_]+)\}", lambda match: values[match.group(1)], template))
 
 
@@ -931,7 +936,7 @@ class DeploymentContractTests(unittest.TestCase):
         configuration = store["spec"]["configuration"]
         self.assertRegex(configuration["destinationPath"], r"^s3://[a-z0-9-]+/databases$")
         self.assertEqual(configuration["s3Credentials"], {"inheritFromIAMRole": True})
-        self.assertEqual(store["spec"]["retentionPolicy"], "14d")
+        self.assertNotIn("retentionPolicy", store["spec"])
         policy = named(infrastructure, "NetworkPolicy", "allow-backup-to-aws-storage")["spec"]
         self.assertEqual(policy["policyTypes"], ["Egress"])
         self.assertEqual(policy["egress"][0]["ports"], [{"port": 443, "protocol": "TCP"}])
@@ -962,7 +967,7 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(plugin["spec"]["source"]["repoURL"], operator["spec"]["source"]["repoURL"])
         self.assertEqual(plugin["spec"]["destination"]["namespace"], operator["spec"]["destination"]["namespace"])
         for image in plugin["spec"]["source"]["helm"]["valuesObject"].values():
-            self.assertRegex(image["tag"], r"^v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$")
+            self.assertRegex(image["tag"], r"^v0\.16\.0@sha256:[0-9a-f]{64}$")
         waves = {item["metadata"]["name"]: int(item["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"])
                  for item in applications}
         self.assertLess(max(waves["cert-manager"], waves["cnpg-operator"]), waves["barman-cloud-plugin"])
@@ -1355,6 +1360,18 @@ class DeploymentContractTests(unittest.TestCase):
                 # Only revisions and digests differ; chart versions stay as committed.
                 self.assertEqual(after, before)
 
+    def test_archive_generation_renders_only_the_two_barman_names(self):
+        generation = "12345678-1234-4234-8234-123456789abc"
+        _, _, legacy = render_site(SITE_VALUES, deployment_annotations())
+        _, _, named_archives = render_site(SITE_VALUES | {"archive_generation": generation}, deployment_annotations())
+        for database in ("trove-db", "keycloak-db"):
+            previous = named(legacy["infrastructure"], "Cluster", database)
+            current = named(named_archives["infrastructure"], "Cluster", database)
+            parameters = current["spec"]["plugins"][0]["parameters"]
+            self.assertEqual(parameters.pop("serverName"), f"{database}-{generation}")
+            self.assertEqual(current, previous)
+        self.assertEqual(named_archives, legacy)
+
     def test_aws_site_values_and_a_deployment_leave_no_placeholder(self):
         template = SITE_TEMPLATE.read_text()
         variables = set(re.findall(r"\$\{([a-z_]+)\}", template)) | set(re.findall(r"%\{ if ([a-z_]+) ==", template))
@@ -1450,15 +1467,15 @@ class DeploymentContractTests(unittest.TestCase):
         for overlay, values in (("aws", SITE_VALUES), ("aws-dev", configured)):
             with self.subTest(overlay=overlay):
                 dev_values = {name: value.replace("trove-test", "trove-dev") for name, value in values.items()}
-                bounded = {**dev_values, "apps_overlay": overlay, "infrastructure_overlay": overlay, "recovery_window": "21d",
+                bounded = {**dev_values, "apps_overlay": overlay, "infrastructure_overlay": overlay,
                            "hostname": "dev.trove.example.net", "default_tags": json.dumps({"Environment": "dev", "Project": "Trove"})}
                 disposable = {**bounded, "infrastructure_overlay": f"{overlay}-disposable",
-                              "recovery_mode": "disposable", "recovery_window": "disabled"}
+                              "recovery_mode": "disposable"}
                 bounded_children = render_site(bounded, deployment_annotations())[2]
                 root, applications, disposable_children = render_site(disposable, deployment_annotations())
                 self.assertEqual(bounded_children["apps"], disposable_children["apps"])
                 infrastructure = bounded_children["infrastructure"]
-                self.assertEqual(named(infrastructure, "ObjectStore", "trove-backup")["spec"]["retentionPolicy"], "21d")
+                self.assertNotIn("retentionPolicy", named(infrastructure, "ObjectStore", "trove-backup")["spec"])
                 expected = []
                 removed = set()
                 for document in infrastructure:

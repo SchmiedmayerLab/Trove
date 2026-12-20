@@ -30,7 +30,7 @@ variable "runtime_enabled" {
 }
 
 variable "runtime_access_fenced" {
-  description = "Withhold the public DNS record and deployment-function cluster access, and restrict artifact and backup bucket writes to the provisioning role."
+  description = "Withhold the public DNS record and deployment-function cluster access, restrict artifact and backup bucket writes to the provisioning role, and close recovery journal workload access."
   type        = bool
   default     = false
   nullable    = false
@@ -54,6 +54,42 @@ variable "recovery_policy" {
       ), false
     )
     error_message = "Bounded recovery requires a positive whole number of days. Disposable recovery is available only in dev and has no recovery window."
+  }
+}
+
+# This candidate binding is for isolated qualification only. The operator
+# refuses a bound journal until independently verified activation is supported.
+variable "recovery_journal_binding" {
+  description = "Exact journal namespace for bounded development qualification. Null keeps every workload excluded."
+  type = object({
+    environment_id     = string
+    dataset_generation = string
+  })
+  default = null
+
+  validation {
+    condition = var.recovery_journal_binding == null ? true : (
+      var.environment == "dev" && var.recovery_policy.mode == "bounded" &&
+      alltrue([
+        for value in [var.recovery_journal_binding.environment_id, var.recovery_journal_binding.dataset_generation] :
+        can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", value))
+      ])
+    )
+    error_message = "A journal binding requires two canonical lowercase UUIDs and bounded development recovery."
+  }
+}
+
+variable "archive_generation" {
+  description = "Persistent archive generation approved in a separate bounded dev recovery transition. Null preserves legacy names."
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.archive_generation == null ? true : (
+      var.environment == "dev" && var.recovery_policy.mode == "bounded" &&
+      can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.archive_generation))
+    )
+    error_message = "An archive generation requires a canonical lowercase UUID and bounded dev recovery."
   }
 }
 
@@ -148,5 +184,19 @@ variable "certificate_secret_arn" {
       can(regex("^arn:aws:secretsmanager:${var.region}:[0-9]{12}:secret:tls-certificate-[A-Za-z0-9]{6}$", var.certificate_secret_arn))
     )
     error_message = "Trusted environments require an exact certificate store ARN in the configured region; tlsrehearsal must omit it."
+  }
+}
+
+variable "certificate_publisher_generation" {
+  description = "Independently allocated certificate generation for this EKS runtime. Allocate a fresh generation for each replacement. Omit only in tlsrehearsal."
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.environment == "tlsrehearsal" ? var.certificate_publisher_generation == null : try(
+      can(regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", var.certificate_publisher_generation)) &&
+      lower(var.certificate_publisher_generation) != "disabled", false
+    )
+    error_message = "Trusted infrastructure requires a fresh, independently allocated certificate publisher generation; tlsrehearsal must omit it."
   }
 }

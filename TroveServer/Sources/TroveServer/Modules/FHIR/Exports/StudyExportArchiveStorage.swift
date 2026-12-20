@@ -16,6 +16,7 @@ enum StudyExportArchiveStorage {
         case invalidDescriptor
         case archiveSizeOverflow
         case integrityMismatch
+        case recoveryBudgetExceeded
     }
 
     struct Scope: Codable, Equatable, Sendable {
@@ -31,6 +32,15 @@ enum StudyExportArchiveStorage {
         func segmentKey(_ index: UInt64) -> String { "\(prefix)/segments/\(index)" }
 
         func proofKey(level: Int, index: UInt64) -> String { "\(prefix)/proofs/\(level)/\(index)" }
+    }
+
+    /// The authenticated key, length and digest of one required archive object. Version
+    /// identities belong to the recovery inventory, which must bind these keys
+    /// and digests to unambiguous, immutable readback independently.
+    struct ObjectEvidence: Equatable, Sendable {
+        let key: String
+        let byteCount: Int
+        let sha256: String
     }
 
     /// Persist all fields in the trusted ready-job record. In particular, never recover
@@ -49,6 +59,41 @@ enum StudyExportArchiveStorage {
         func download(
             from storage: ObjectStorageService, beforeYield: (@Sendable () async throws -> Void)? = nil
         ) throws -> HTTPBody {
+            try validate()
+            if byteCount == 0 {
+                return HTTPBody(Data())
+            }
+            let length = Int64(exactly: byteCount).map(HTTPBody.Length.known) ?? .unknown
+            let download = Download(storage: storage, descriptor: self, beforeYield: beforeYield, collectEvidence: false)
+            return HTTPBody(download, length: length, iterationBehavior: .single)
+        }
+
+        /// Closed recovery only. The caller must supply the trusted ready-job
+        /// descriptor and isolated readback. No archive bytes or partial evidence
+        /// leave this method, and matching historical bytes do not authorize release.
+        /// The byte budget includes roots and proofs, not just archive content.
+        func recoveryEvidence(
+            from storage: ObjectStorageService, maximumObjects: Int, maximumStoredBytes: UInt64
+        ) async throws -> [ObjectEvidence] {
+            try validate()
+            try Task.checkCancellation()
+            let expectedObjects = try recoveryObjectCount(maximumObjects: maximumObjects, maximumStoredBytes: maximumStoredBytes)
+            guard expectedObjects > 0 else {
+                return []
+            }
+            let download = Download(storage: storage, descriptor: self, beforeYield: nil, collectEvidence: true)
+            var iterator = download.makeAsyncIterator()
+            while try await iterator.next() != nil {
+                // Consume the same authenticated stream as the live download.
+            }
+            try Task.checkCancellation()
+            guard iterator.remaining == 0, iterator.pending.isEmpty, iterator.objectEvidence.count == expectedObjects else {
+                throw Failure.integrityMismatch
+            }
+            return iterator.objectEvidence.values.sorted { $0.key < $1.key }
+        }
+
+        private func validate() throws {
             guard (1...StudyExportArchiveStorage.segmentSize).contains(segmentSize),
                   rootsSHA256.count == StudyExportArchiveStorage.digestSize else {
                 throw Failure.invalidDescriptor
@@ -59,11 +104,27 @@ enum StudyExportArchiveStorage {
                 guard contentSHA256 == digest.map({ String(format: "%02x", $0) }).joined() else {
                     throw Failure.integrityMismatch
                 }
-                return HTTPBody(Data())
             }
-            let length = Int64(exactly: byteCount).map(HTTPBody.Length.known) ?? .unknown
-            let download = Download(storage: storage, descriptor: self, beforeYield: beforeYield)
-            return HTTPBody(download, length: length, iterationBehavior: .single)
+        }
+
+        private func recoveryObjectCount(maximumObjects: Int, maximumStoredBytes: UInt64) throws -> Int {
+            guard maximumObjects >= 0 else { throw Failure.recoveryBudgetExceeded }
+            guard byteCount > 0 else {
+                return 0
+            }
+            let segments = (byteCount - 1) / UInt64(segmentSize) + 1
+            let roots = UInt64(segments.nonzeroBitCount)
+            // Each complete binary tree with n leaves has n-1 internal nodes.
+            let proofs = segments - roots
+            let (nodes, countOverflow) = segments.addingReportingOverflow(proofs)
+            let (proofBytes, sizeOverflow) = proofs.multipliedReportingOverflow(by: UInt64(2 * digestSize))
+            let rootBytes = roots * UInt64(digestSize)
+            guard !countOverflow, nodes < UInt64(maximumObjects), !sizeOverflow,
+                  byteCount <= maximumStoredBytes, rootBytes <= maximumStoredBytes - byteCount,
+                  proofBytes <= maximumStoredBytes - byteCount - rootBytes else {
+                throw Failure.recoveryBudgetExceeded
+            }
+            return Int(nodes + 1) // One roots object, plus the proof and segment nodes.
         }
     }
 
@@ -80,6 +141,8 @@ enum StudyExportArchiveStorage {
             let storage: ObjectStorageService
             let descriptor: Descriptor
             let beforeYield: (@Sendable () async throws -> Void)?
+            let collectEvidence: Bool
+            var objectEvidence: [String: ObjectEvidence] = [:]
             var pending: [Node] = []
             var remaining: UInt64
             var finished = false
@@ -155,12 +218,20 @@ enum StudyExportArchiveStorage {
                 throw StudyExportArchiveStorage.Failure.integrityMismatch
             }
 
-            private func verifiedObject(key: String, size: Int, digest: Data) async throws -> Data {
+            private mutating func verifiedObject(key: String, size: Int, digest: Data) async throws -> Data {
+                if collectEvidence, objectEvidence[key] != nil { throw StudyExportArchiveStorage.Failure.integrityMismatch }
                 let bytes = try await storage.download(key: key, maximumBytes: size)
-                guard bytes.count == size, Data(SHA256.hash(data: bytes)) == digest else {
+                guard bytes.count == size else { throw StudyExportArchiveStorage.Failure.integrityMismatch }
+                let actual = Data(SHA256.hash(data: bytes))
+                guard actual == digest else {
                     throw StudyExportArchiveStorage.Failure.integrityMismatch
                 }
                 try Task.checkCancellation()
+                if collectEvidence {
+                    objectEvidence[key] = ObjectEvidence(
+                        key: key, byteCount: size, sha256: actual.map { String(format: "%02x", $0) }.joined()
+                    )
+                }
                 return bytes
             }
         }
@@ -169,9 +240,16 @@ enum StudyExportArchiveStorage {
         let descriptor: Descriptor
 
         let beforeYield: (@Sendable () async throws -> Void)?
+        let collectEvidence: Bool
 
         func makeAsyncIterator() -> AsyncIterator {
-            AsyncIterator(storage: storage, descriptor: descriptor, beforeYield: beforeYield, remaining: descriptor.byteCount)
+            AsyncIterator(
+                storage: storage,
+                descriptor: descriptor,
+                beforeYield: beforeYield,
+                collectEvidence: collectEvidence,
+                remaining: descriptor.byteCount
+            )
         }
     }
 

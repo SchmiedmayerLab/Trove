@@ -59,6 +59,14 @@ class Scope:
 class RetentionPolicy:
     window_days: int
 
+    @classmethod
+    def from_recovery_policy(cls, policy: dict) -> RetentionPolicy:
+        """Read the applied recovery_policy output without inferring a legacy window."""
+        _require(type(policy) is dict and set(policy) == {"mode", "window_days"} and policy["mode"] == "bounded",
+                 "Retention planning requires an explicit bounded recovery policy")
+        _integer(policy["window_days"], 1, 999999999)
+        return cls(policy["window_days"])
+
 
 @dataclass(frozen=True, order=True)
 class ObjectRef:
@@ -102,7 +110,7 @@ class ObjectVersion:
 
 @dataclass(frozen=True)
 class KeyIdentity:
-    purpose: Literal["source-identity", "inference", "platform-credential"]
+    purpose: Literal["source-identity", "inference", "platform-credential", "inference-credential"]
     key_id: str
 
 
@@ -200,7 +208,7 @@ class Artifact:
 
 @dataclass(frozen=True)
 class RequiredKey:
-    purpose: Literal["source-identity", "inference", "platform-credential"]
+    purpose: Literal["source-identity", "inference", "platform-credential", "inference-credential"]
     key_id: str
     ref: KeyRef
 
@@ -420,7 +428,7 @@ def _key_ref(ref: KeyRef) -> None:
 
 
 def _key_identity(purpose: str, key_id: str) -> None:
-    _require(type(purpose) is str and purpose in ("source-identity", "inference", "platform-credential"),
+    _require(type(purpose) is str and purpose in ("source-identity", "inference", "platform-credential", "inference-credential"),
              "Unknown key purpose")
     _text(key_id)
 
@@ -650,10 +658,10 @@ class _Point:
     keys: frozenset[KeyRef]
 
 
-def _point(published: PublishedCheckpoint, inventory: Inventory, policy: RetentionPolicy,
-           objects: dict, keys: dict, archives: dict, receipts: dict,
-           paired_targets: dict[str, PairedTargetObservation]) -> _Point:
-    manifest = published.manifest
+def _manifest_dependencies(manifest: Manifest, inventory: Inventory, policy: RetentionPolicy,
+                           objects: dict, keys: dict, archives: dict, receipts: dict,
+                           paired_targets: dict[str, PairedTargetObservation]) -> tuple[frozenset[ObjectRef], frozenset[KeyRef]]:
+    """Validate the recovery content independently of final manifest publication."""
     _record(manifest, Manifest)
     _scope(manifest.scope, inventory.scope)
     _integer(manifest.format_version, 1, 1)
@@ -730,6 +738,14 @@ def _point(published: PublishedCheckpoint, inventory: Inventory, policy: Retenti
     _require(realm == RealmObservation(manifest.attempt, manifest.writer_epoch, journal.watermark,
                                        journal.realm_authority_revision), "Independent realm observation mismatch")
 
+    return frozenset(versions), frozenset(required_keys)
+
+
+def _point(published: PublishedCheckpoint, inventory: Inventory, policy: RetentionPolicy,
+           objects: dict, keys: dict, archives: dict, receipts: dict,
+           paired_targets: dict[str, PairedTargetObservation]) -> _Point:
+    manifest = published.manifest
+    versions, required_keys = _manifest_dependencies(manifest, inventory, policy, objects, keys, archives, receipts, paired_targets)
     final = _object(objects, published.ref, "manifest", manifest.attempt)
     _require(final.latest and final.created_at >= manifest.cut and final.content.content_type == "application/json"
              and final.content.size == len(canonical_bytes(manifest)) and final.content.sha256 == digest(manifest),
@@ -737,8 +753,7 @@ def _point(published: PublishedCheckpoint, inventory: Inventory, policy: Retenti
     _require(all(objects[ref].created_at <= final.created_at for ref in versions)
              and all(keys[ref].created_at <= final.created_at for ref in required_keys),
              "Dependency created after final manifest publication")
-    versions.add(published.ref)
-    return _Point(published, frozenset(versions), frozenset(required_keys))
+    return _Point(published, versions | {published.ref}, required_keys)
 
 
 def _validate_objects(versions: tuple[ObjectVersion, ...], scope: Scope, observed_at: datetime) -> tuple[dict, dict]:
@@ -776,6 +791,24 @@ def _validate_objects(versions: tuple[ObjectVersion, ...], scope: Scope, observe
     return objects, groups
 
 
+def validate_key_versions(versions: tuple[KeyVersion, ...], scope: Scope, observed_at: datetime) -> dict[KeyRef, KeyVersion]:
+    """Check scoped version metadata shared by qualification and retention planning."""
+    _scope(scope, scope)
+    _time(observed_at)
+    keys = _unique(versions, KeyVersion, lambda item: item.ref)
+    for version in keys.values():
+        _scope(version.scope, scope)
+        _key_ref(version.ref)
+        _time(version.created_at)
+        _require(version.created_at <= observed_at, "Key observation predates version")
+        for identity in _unique(version.identities, KeyIdentity, lambda item: (item.purpose, item.key_id)).values():
+            _key_identity(identity.purpose, identity.key_id)
+        for flag in (version.active, version.pinned, version.retirement_ready):
+            _boolean(flag)
+        _require(not (version.active and version.retirement_ready), "Active key marked ready for retirement")
+    return keys
+
+
 def _validate_inventory(inventory: Inventory, policy: RetentionPolicy) -> tuple:
     _record(inventory, Inventory)
     _record(policy, RetentionPolicy)
@@ -787,17 +820,7 @@ def _validate_inventory(inventory: Inventory, policy: RetentionPolicy) -> tuple:
              "Partial inventory or unresolved shared roots")
     objects, groups = _validate_objects(inventory.objects, inventory.scope, inventory.observed_at)
 
-    keys = _unique(inventory.keys, KeyVersion, lambda item: item.ref)
-    for version in keys.values():
-        _scope(version.scope, inventory.scope)
-        _key_ref(version.ref)
-        _time(version.created_at)
-        _require(version.created_at <= inventory.observed_at, "Key observation predates version")
-        for identity in _unique(version.identities, KeyIdentity, lambda item: (item.purpose, item.key_id)).values():
-            _key_identity(identity.purpose, identity.key_id)
-        for flag in (version.active, version.pinned, version.retirement_ready):
-            _boolean(flag)
-        _require(not (version.active and version.retirement_ready), "Active key marked ready for retirement")
+    keys = validate_key_versions(inventory.keys, inventory.scope, inventory.observed_at)
 
     archives = _unique(inventory.archives, Archive, lambda item: item.server_name)
     systems = {}
