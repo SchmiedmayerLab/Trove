@@ -99,6 +99,14 @@ class VerificationInputTests(unittest.TestCase):
                 runtime = (ROOT / path).read_text().split(stage, 1)[1]
                 self.assertLess(runtime.index("apk upgrade --no-cache"), runtime.index("apk add --no-cache"))
 
+    def test_server_runtime_verifies_dynamic_dependencies(self):
+        runtime = (ROOT / "TroveServer/Dockerfile").read_text().split("# Run image", 1)[1]
+        self.assertIn('"so:libxml2.so.2"', runtime)
+        self.assertIn('LD_TRACE_LOADED_OBJECTS=1 ./TroveServer', runtime)
+        self.assertIn('case "$dependencies" in *"not found"*) exit 1 ;; esac', runtime)
+        self.assertLess(runtime.index("USER vapor:vapor"), runtime.index("LD_TRACE_LOADED_OBJECTS=1"))
+        self.assertLess(runtime.index("LD_TRACE_LOADED_OBJECTS=1"), runtime.index("ENTRYPOINT"))
+
     def test_web_runtime_stops_nginx_gracefully(self):
         # nginx finishes open requests on SIGQUIT; the default SIGTERM drops them.
         runtime = (ROOT / "TroveWeb/Dockerfile").read_text().split("# ---- Serve stage ----", 1)[1]
