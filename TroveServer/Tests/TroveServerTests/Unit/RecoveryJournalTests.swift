@@ -11,7 +11,7 @@ import Testing
 @testable import TroveServer
 
 
-private actor JournalTestStore: RecoveryJournalStore, RecoveryReservationAuthority {
+actor JournalTestStore: RecoveryJournalStore, RecoveryReservationAuthority {
     enum Failure: Error, Equatable {
         case alreadyExists
         case beforeWrite

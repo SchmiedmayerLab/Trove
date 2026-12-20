@@ -62,6 +62,7 @@ func configurePostgresMigrations(for app: Application, taskObservationFinalizati
     // Frozen study export jobs and their written files.
     app.migrations.add(CreateStudyExports())
     app.migrations.add(CreateStudyExportBrowserDownloads())
+    app.migrations.add(CreateRecoveryGates())
     if taskObservationFinalization {
         app.migrations.add(CreateTaskObservationFinalization())
     }
