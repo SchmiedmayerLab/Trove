@@ -1029,7 +1029,14 @@ byte count, segment size, roots SHA-256, full content SHA-256 and attempt owners
 Read the exact versions of the roots, proof nodes and segments under that attempt,
 verify the authenticated binary forest and segment lengths in stream order as
 `StudyExportArchiveStorage.Descriptor.download` does, and verify the final content
-hash. Include those object versions in the closure before qualifying exports.
+hash. The internal `RecoveryExportVersionReader` accepts an independently bound
+backup bucket, account and exact version inventory. It verifies version headers,
+lengths and descriptor-authenticated bytes with one reader call per required
+object. Both inventory and readback must have empty custom metadata, as native
+exports are written without it. Integration must supply the trusted descriptor and inventory for
+the recovery generation and a read-only S3 transport with a verified endpoint,
+no redirects or retries, and unambiguous response headers. The SQL reader still
+refuses completed exports until this evidence is integrated into the checkpoint.
 The artifact reader alone does not qualify a complete recovery checkpoint or
 establish current authorization.
 

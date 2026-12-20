@@ -42,8 +42,8 @@ struct S3RecoveryJournalConfiguration: Sendable {
         self.binding = binding
     }
 
-    /// Restrict journal buckets to ordinary dotless DNS names for the regional virtual-hosted TLS endpoint.
-    private static func isOrdinaryBucket(_ name: String) -> Bool {
+    /// Restrict recovery buckets to ordinary dotless DNS names for the regional virtual-hosted TLS endpoint.
+    static func isOrdinaryBucket(_ name: String) -> Bool {
         let alphanumerics = Set("abcdefghijklmnopqrstuvwxyz0123456789".utf8)
         let reservedPrefixes = ["xn--", "sthree-", "amzn-s3-demo-"]
         let reservedSuffixes = ["-s3alias", "--ol-s3", "--x-s3", "--table-s3", "-an"]
