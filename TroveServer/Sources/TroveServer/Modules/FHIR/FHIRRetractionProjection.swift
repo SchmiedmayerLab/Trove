@@ -16,7 +16,10 @@ import ModelsR4
 enum FHIRRetractionProjection {
     static func project(bytes: Data, validatorIdentity: String) throws -> ValidatedExchangeEvent {
         let graph = try ExchangeGraph(validating: bytes, kind: .retraction)
-        let record = try ExchangeRecord(validating: bytes)
+        let records = try graph.records()
+        guard records.count == 1, let record = records.first else {
+            throw ExchangeGraphError.invalidEntries("A record states exactly one lifecycle Provenance")
+        }
         try FHIRPointSupportBoundary.validateExtensionLocations(in: bytes)
         guard record.kind == .retraction, record.outputFullURLs.isEmpty,
               let entries = graph.bundle.entry, (1...512).contains(entries.count) else { throw FHIRValidationClient.invalid }
