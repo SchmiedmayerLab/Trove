@@ -307,25 +307,29 @@ extension RecoveryBrowserCloseTests {
         try await TestApp.withApp { app, _ in
             let fixture = try await Fixture(app)
             let id = try await fixture.ready()
-            let sql = fixture.sql
-            await #expect(throws: (any Error).self) {
-                try await sql.raw("UPDATE browser_export_transfers SET state = 'released' WHERE id = \(bind: id)").run()
-            }
-            await #expect(throws: (any Error).self) {
-                try await sql.raw("UPDATE browser_export_session_fences SET closed = true").run()
-            }
+            let session = try Downloads.Session(fixture.actor)
+            let close: SQLQueryString = """
+                UPDATE browser_export_session_fences SET closed = true WHERE session_key = \(bind: session.key) AND NOT closed
+                """
+            try await Self.expectBrowserDenial(
+                "UPDATE browser_export_transfers SET state = 'released' WHERE id = \(bind: id) AND state = 'ready'",
+                on: app.db,
+                message: "Missing browser disclosure"
+            )
+            try await Self.expectBrowserDenial(close, on: app.db, message: "Browser close requires its recovery decision")
             await #expect(throws: (any Error).self) { try await fixture.release(id, as: Self.actor()) }
             #expect(try await fixture.state(id) == "ready")
             try await fixture.release(id, as: fixture.actor)
             // Even without remaining cancellable grants a bare close must have its own decision.
-            await #expect(throws: (any Error).self) {
-                try await sql.raw("UPDATE browser_export_session_fences SET closed = true").run()
-            }
+            try await Self.expectBrowserDenial(close, on: app.db, message: "Browser close requires its recovery decision")
             try await fixture.downloads.closeSession(fixture.actor)
             #expect(try await fixture.state(id) == "released")
-            await #expect(throws: (any Error).self) {
-                try await sql.raw("UPDATE browser_export_transfers SET state = 'awaiting' WHERE id = \(bind: id)").run()
-            }
+            try await Self.expectBrowserDenial(
+                "UPDATE browser_export_transfers SET state = 'awaiting' WHERE id = \(bind: id) AND state = 'released'",
+                on: app.db,
+                message: "Invalid browser transition"
+            )
+            #expect(try await fixture.state(id) == "released")
         }
     }
 }

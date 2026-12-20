@@ -65,6 +65,22 @@ extension RecoveryBrowserCloseTests {
         return try Attachment(controller: controller, actor: actor, study: study, job: job, id: grant.downloadId, body: response.ok.body.binary)
     }
 
+    /// Force the deferred browser checks before the driver completes the transaction.
+    static func expectBrowserDenial(_ update: SQLQueryString, on database: any Database, message: String) async throws {
+        do {
+            let _: Void = try await database.transaction { transaction in
+                let sql = try await Downloads.transactionSQL(transaction)
+                let changed = try await sql.raw("\(update) RETURNING 1").all()
+                try #require(changed.count == 1)
+                try await sql.raw("SET CONSTRAINTS public.browser_transfer_commit, public.browser_session_commit IMMEDIATE").run()
+                // Roll back even if the guard unexpectedly allowed the change.
+                throw RecoveryGateError.mismatch
+            }
+        } catch let error as PSQLError where error.serverInfo?[.sqlState] == "P0001" && error.serverInfo?[.message] == message {
+            return
+        }
+    }
+
     @Test(arguments: [false, true])
     func controllerFencesTheReleasedTailUntilWriterSettlement(revokeSession: Bool) async throws {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
@@ -163,20 +179,19 @@ extension RecoveryBrowserCloseTests {
                 try await sql.raw("SELECT id FROM public.recovery_browser_transfers").run()
             } throws: { ($0 as? PSQLError)?.serverInfo?[.sqlState] == "42501" }
             @Sendable
-            func denied(_ state: String) async {
-                await #expect {
-                    try await sql.raw("""
-                        UPDATE browser_export_transfers SET state = \(bind: state) WHERE id = \(bind: grant.id)
-                        """)
-                        .run()
-                } throws: { ($0 as? PSQLError)?.serverInfo?[.sqlState] == "P0001" }
+            func denied(_ state: String, from previous: String, message: String) async throws {
+                try await Self.expectBrowserDenial(
+                    "UPDATE browser_export_transfers SET state = \(bind: state) WHERE id = \(bind: grant.id) AND state = \(bind: previous)",
+                    on: pair.database,
+                    message: message
+                )
+                #expect(try await fixture.state(grant.id) == previous)
             }
-            await denied("streaming")
+            try await denied("streaming", from: "awaiting", message: "Browser transfer authorization required")
             let transfer = try await fixture.downloads.redeem(target: fixture.target, capability: grant.capability)
-            await denied("ready")
+            try await denied("ready", from: "streaming", message: "Browser transfer authorization required")
             try await fixture.downloads.ready(transfer)
-            await denied("released")
-            #expect(try await fixture.state(grant.id) == "ready")
+            try await denied("released", from: "ready", message: "Missing browser disclosure")
             try await fixture.release(grant.id, as: fixture.actor)
         }
     }
