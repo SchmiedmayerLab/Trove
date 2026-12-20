@@ -65,36 +65,52 @@ def publisher_policy(arn, environment, hostname, generation):
     }]}
 
 
-def publisher_trust(account, issuer):
+def workload_trust(account, issuer, service_account):
     return {"Version": "2012-10-17", "Statement": [{
         "Effect": "Allow", "Action": "sts:AssumeRoleWithWebIdentity",
         "Principal": {"Federated": f"arn:aws:iam::{account}:oidc-provider/{issuer}"},
         "Condition": {"StringEquals": {
-            issuer + ":sub": "system:serviceaccount:trove:trove-certificate-publisher",
+            issuer + ":sub": f"system:serviceaccount:trove:{service_account}",
             issuer + ":aud": "sts.amazonaws.com",
         }},
     }]}
+
+
+def publisher_trust(account, issuer):
+    return workload_trust(account, issuer, "trove-certificate-publisher")
 
 
 def verify_identity(read, *, arn, environment, hostname, generation, issuer, role_id):
     """Read the exact role and its only identity policy. Return the expected ARN."""
     account = arn.split(":")[4]
     name = publisher_role_name(environment, generation, issuer)
+    return verify_workload_identity(read, account=account, environment=environment, name=name, role_id=role_id,
+                                    trust=publisher_trust(account, issuer), policy_name="certificate-publisher",
+                                    document=publisher_policy(arn, environment, hostname, generation))
+
+
+def verify_workload_identity(read, *, account, environment, name, role_id, trust, policy_name, document):
     role_arn = f"arn:aws:iam::{account}:role/{name}"
-    role = read("iam", "get-role", "--role-name", name)["Role"]
+    response = read("iam", "get-role", "--role-name", name)
+    if set(response) != {"Role"}:
+        raise ValueError("Ambiguous workload role response.")
+    role = response["Role"]
     inline = read("iam", "list-role-policies", "--role-name", name, "--no-paginate")
     attached = read("iam", "list-attached-role-policies", "--role-name", name, "--no-paginate")
-    policy = read("iam", "get-role-policy", "--role-name", name, "--policy-name", "certificate-publisher")
+    policy = read("iam", "get-role-policy", "--role-name", name, "--policy-name", policy_name)
     if (role.get("Arn") != role_arn or role.get("RoleName") != name or role.get("Path") != "/"
             or role.get("RoleId") != role_id or not re.fullmatch(ROLE_ID_PATTERN, role_id or "")
-            or role.get("AssumeRolePolicyDocument") != publisher_trust(account, issuer)
+            or role.get("AssumeRolePolicyDocument") != trust
+            or role.get("PermissionsBoundary", {}).get("PermissionsBoundaryType", "Policy") != "Policy"
             or role.get("PermissionsBoundary", {}).get("PermissionsBoundaryArn") !=
             f"arn:aws:iam::{account}:policy/trove-{environment}-boundary"
-            or inline.get("PolicyNames") != ["certificate-publisher"] or inline.get("IsTruncated") is not False
+            or set(inline) != {"PolicyNames", "IsTruncated"} or set(attached) != {"AttachedPolicies", "IsTruncated"}
+            or inline.get("PolicyNames") != [policy_name] or inline.get("IsTruncated") is not False
             or attached.get("AttachedPolicies") != [] or attached.get("IsTruncated") is not False
-            or policy.get("RoleName") != name or policy.get("PolicyName") != "certificate-publisher"
-            or policy.get("PolicyDocument") != publisher_policy(arn, environment, hostname, generation)):
-        raise ValueError("The generation-specific publisher role, trust or exact permissions differ.")
+            or set(policy) != {"RoleName", "PolicyName", "PolicyDocument"}
+            or policy.get("RoleName") != name or policy.get("PolicyName") != policy_name
+            or policy.get("PolicyDocument") != document):
+        raise ValueError("The workload role, trust or exact permissions differ.")
     return role_arn
 
 

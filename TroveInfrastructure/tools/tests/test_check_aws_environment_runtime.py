@@ -82,6 +82,7 @@ class RuntimeTests(unittest.TestCase):
         self.service_account = fixtures.publisher_account()
         self.fake.state_versions["aws-cluster"] = None
         self.resources = []
+        self.infrastructure_resources = []
         self.objects = {}
         self.config = self.e.work / "kubeconfig.json"
         self.files[self.config] = setup.encode({
@@ -146,7 +147,8 @@ class RuntimeTests(unittest.TestCase):
             if operation == "get-object":
                 self.assertEqual(args[-1], "/dev/stdout")
                 key = args[args.index("--key") + 1]
-                state = {"outputs": {name: {"value": value} for name, value in self.fake.values.items()}}
+                state = {"outputs": {name: {"value": value} for name, value in self.fake.values.items()},
+                         "resources": self.infrastructure_resources}
                 if key == setup.STATE_KEYS["aws-cluster"]:
                     state = {"resources": self.resources}
                 return setup.encode(state) + setup.encode({"ETag": "etag", "VersionId": args[args.index("--version-id") + 1]})
@@ -165,10 +167,12 @@ class RuntimeTests(unittest.TestCase):
                 api = base.removeprefix("/apis/").removeprefix("/api/")
                 if not plural:
                     api, plural = api.rsplit("/", 1)
+                if plural.startswith("trove/serviceaccounts/"):
+                    return setup.encode(self.objects["serviceaccounts"].get(plural.split("/")[-1], {}))
                 plural = plural.split("/")[-1]
                 kind = {"customresourcedefinitions": "CustomResourceDefinition", "statefulsets": "StatefulSet",
                         "replicasets": "ReplicaSet", "daemonsets": "DaemonSet", "ingresses": "Ingress",
-                        "ingressroutes": "IngressRoute", "cronjobs": "CronJob"}.get(plural, plural[:-1].title())
+                        "ingressroutes": "IngressRoute", "cronjobs": "CronJob", "objectstores": "ObjectStore"}.get(plural, plural[:-1].title())
                 return setup.encode({"apiVersion": api, "kind": kind + "List", "metadata": {},
                                      "items": self.objects.get(plural, [])})
             if args[4] == "serviceaccount":
@@ -404,6 +408,83 @@ class RuntimeTests(unittest.TestCase):
         for stage, phase in (("cluster-closed", "verify"), ("candidate-staging", "prepare")):
             with self.assertRaisesRegex(setup.Stop, "Root absence"):
                 self.observe(stage, phase)
+
+    def barman_fixture(self):
+        bucket = f"trove-{self.e.name}-backups-example"
+        self.fake.values.update(backup_bucket=bucket, artifact_bucket="artifacts", recovery_journal_bucket="journal")
+        self.infrastructure_resources = [resource("aws_s3_bucket", "backups", {
+            "id": bucket, "bucket": bucket, "arn": f"arn:aws:s3:::{bucket}", "region": self.e.region})]
+        store = item("trove-backup", kind="ObjectStore", apiVersion="barmancloud.cnpg.io/v1", spec={
+            "configuration": {"destinationPath": f"s3://{bucket}/databases", "s3Credentials": {"inheritFromIAMRole": True},
+                              "wal": {"compression": "gzip"}, "data": {"compression": "gzip"}},
+            "instanceSidecarConfiguration": {"resources": {"requests": {"cpu": "10m", "memory": "64Mi"},
+                                                           "limits": {"cpu": "500m", "memory": "512Mi"}}}})
+        self.objects["objectstores"] = [store]
+        plugin = {"name": "barman-cloud.cloudnative-pg.io", "isWALArchiver": True, "parameters": {"barmanObjectName": "trove-backup"}}
+        clusters = self.objects["clusters"] = [item(name, spec={"plugins": [plugin]}) for name in ("trove-db", "keycloak-db")]
+        accounts = self.objects["serviceaccounts"] = {}
+        annotation = "eks.amazonaws.com/role-arn"
+        for index, (cluster, uid) in enumerate(zip(clusters, (JOB_UID, POD_UID))):
+            name = cluster["metadata"]["name"]
+            cluster.update(kind="Cluster", apiVersion="postgresql.cnpg.io/v1")
+            cluster["metadata"]["uid"] = uid
+            role = f"arn:aws:iam::{self.e.account}:role/trove-{self.e.name}-{name}-backup"
+            self.fake.values[name.replace("-", "_") + "_backup_role_arn"] = role
+            cluster["spec"]["serviceAccountTemplate"] = {"metadata": {"annotations": {annotation: role}}}
+            account = accounts[name] = item(name, kind="ServiceAccount", apiVersion="v1")
+            account["metadata"].update(uid=f"00000000-0000-0000-0000-{index:012d}", annotations={annotation: role})
+        return store, plugin, clusters, accounts
+
+    def test_barman_requires_fresh_exact_protected_configuration(self):
+        store, plugin, clusters, accounts = self.barman_fixture()
+        state = {"outputs": {key: {"value": value} for key, value in self.fake.values.items()},
+                 "resources": self.infrastructure_resources}
+
+        def observe():
+            return runtime.barman_evidence(self.operator, self.config, state)
+
+        self.assertRegex(observe(), "^[a-f0-9]{64}$")
+        for obj in (store, *clusters, *accounts.values()):
+            for field in ("kind", "apiVersion"):
+                with self.subTest(field=field, kind=obj["kind"]), patch.dict(obj), self.assertRaises(setup.Stop):
+                    del obj[field]
+                    observe()
+        for cluster in clusters:
+            name = cluster["metadata"]["name"]
+            other = next(account for key, account in accounts.items() if key != name)
+            for meta in (cluster["spec"]["serviceAccountTemplate"]["metadata"], accounts[name]["metadata"]):
+                for annotations in ({}, other["metadata"]["annotations"]):
+                    with patch.dict(meta, annotations=annotations), self.assertRaises(setup.Stop):
+                        observe()
+            with patch.dict(accounts), self.assertRaises(setup.Stop):
+                del accounts[name]
+                observe()
+        original = self.commands.run.side_effect
+        def replaced(*args):
+            result = original(*args)
+            if args[-1].endswith("/serviceaccounts/trove-db"):
+                accounts["trove-db"]["metadata"]["uid"] = ISSUED_UID
+            return result
+        with patch.object(self.commands.run, "side_effect", replaced), self.assertRaisesRegex(setup.Stop, "changed"):
+            observe()
+        accounts["trove-db"]["metadata"]["uid"] = "00000000-0000-0000-0000-000000000000"
+        for target, change in (
+                (store, {"kind": "Other"}), (store["metadata"], {"namespace": "other"}),
+                (store["metadata"], {"deletionTimestamp": "now"}), (store["metadata"], {"resourceVersion": ""}),
+                (store["spec"], {"retentionPolicy": None}), (store["spec"], {"retentionPolicy": "7d"}),
+                (store["spec"]["configuration"], {"destinationPath": "s3://wrong/databases"}),
+                (store["spec"]["configuration"], {"s3Credentials": {"inheritFromIAMRole": 1}}),
+                (store["spec"]["configuration"], {"endpointURL": "other"}),
+                (clusters[0]["spec"], {"backup": {"retentionPolicy": "1d"}}),
+                (plugin, {"isWALArchiver": False}), (plugin["parameters"], {"barmanObjectName": "other"})):
+            with self.subTest(change=change), patch.dict(target, change), self.assertRaises(setup.Stop):
+                observe()
+        changed = deepcopy(store)
+        changed["metadata"]["uid"] = ISSUED_UID
+        observed = {c["metadata"]["name"]: c for c in clusters}
+        with patch.object(runtime, "inventory", side_effect=[{"trove-backup": store}, observed,
+                                                             {"trove-backup": changed}, observed]), self.assertRaises(setup.Stop):
+            observe()
 
     def test_wrong_cluster_config_rejected_before_kubectl(self):
         self.files[self.config] = self.files[self.config].replace(b"mock-ca", b"other-ca")
@@ -821,6 +902,7 @@ class RuntimeTests(unittest.TestCase):
 
     def ready_runtime(self):
         self.retained(issuing=True)
+        self.barman_fixture()
         self.node()
         self.resources[-2]["instances"][0]["attributes"]["input"]["ready"] = True
         self.objects["cronjobs"][0]["spec"]["suspend"] = False

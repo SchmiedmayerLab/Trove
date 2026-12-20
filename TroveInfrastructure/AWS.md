@@ -962,10 +962,14 @@ Changing the window or switching to disposable mode preserves all earlier histor
 The backup bucket lifecycle aborts incomplete multipart uploads after seven days. Complete uploads before that deadline.
 Completed versions and delete markers have no automatic expiry. The ObjectStore omits `retentionPolicy`.
 
+Recovery policy changes and ordinary bounded plans for an existing open runtime check the backup bucket, versioning, lifecycle, replication absence, bucket policy and three backup roles. The infrastructure verifier uses the reviewed plan. The cluster verifier uses the applied infrastructure state. Both record hashes and repeat the reads before apply. Initial infrastructure creation needs no existing bucket or writers.
+
+In bounded mode the cluster and deployment checks read the ObjectStore, both database archive targets and their ServiceAccounts twice. Each Cluster template and its ServiceAccount must identify the same applied backup role. A changed identity, unexpected configuration or incomplete read blocks verification. These observations do not establish archive completeness or restore readiness.
+
 **Existing environments.** Inventory legacy versions and markers separately. Earlier expiration or deletion may already have removed dependencies.
 The [plan verifier](tools/verify_aws_runtime_plan.py) accepts the legacy transition for offline review only. Ordinary plans reject it.
 Review an isolated in-place replacement of the two legacy rules with the upload rule at `aws_s3_bucket_lifecycle_configuration.backups`, the bucket policy update and the two database role policy updates. Keep runtime access open and unchanged.
-Require separate approval and a guarded execution path. Verify the effective rules, versioning and denies before reconciling the ObjectStore. Check the pinned plugin's retention behavior, archive writes, reads and aborts. Re-inventory exact versions and verify a restore before relying on any point.
+Transition apply is disabled. It requires verified prerequisites, a separate guarded execution path and explicit owner approval. Verify the effective rules, versioning and denies before reconciling the ObjectStore. Check the pinned plugin's retention behavior, archive writes, reads and aborts. Re-inventory exact versions and verify a restore before relying on any point.
 
 Physical pruning is disabled. Require a complete version and marker inventory, durable holds across generations, verified base and WAL dependencies, artifact and key pins, an approved exact plan and an executor that rechecks under exclusion and verifies the result. Preserve active archives and journal history.
 

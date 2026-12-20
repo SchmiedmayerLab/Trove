@@ -345,6 +345,182 @@ def retention_plan():
     return plan
 
 
+def protected_fixture():
+    plan = existing_setup_plan()
+    outputs = plan["planned_values"]["outputs"]
+    outputs.update(cluster_name={"value": "trove-dev"}, cluster_endpoint={"value": "https://cluster.example.org"})
+    bucket = BUCKET_OUTPUTS["backup_bucket"]
+    arn = f"arn:aws:s3:::{bucket}"
+    attrs = resource_values(plan, validator.BACKUP_BUCKET)
+    attrs.update(bucket=bucket, region=REGION)
+    issuer = f"oidc.eks.{REGION}.amazonaws.com/id/EXAMPLE"
+    keyring = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:source-identity-keyring-AbCd12"
+    resource_values(plan, 'aws_secretsmanager_secret.deployment["source-identity-keyring"]')["arn"] = keyring
+    responses = {
+        "get-bucket-location": {"LocationConstraint": REGION},
+        "get-bucket-versioning": {"Status": "Enabled"},
+        "get-bucket-policy": {"Policy": resource_values(plan, validator.BACKUP_POLICY)["policy"]},
+        "get-bucket-lifecycle-configuration": {"Rules": [{"ID": "abort-incomplete-uploads", "Status": "Enabled",
+            "Filter": {}, "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7}}]},
+        "describe-cluster": {"cluster": {"arn": f"arn:aws:eks:{REGION}:{ACCOUNT}:cluster/trove-dev",
+            "endpoint": outputs["cluster_endpoint"]["value"], "identity": {"oidc": {"issuer": "https://" + issuer}}}},
+    }
+    instances = []
+    policies = []
+    for index, service in enumerate(("trove-db", "keycloak-db", "trove-artifact-backup")):
+        workload = service + "-backup" if index < 2 else "artifact-backup"
+        name = "trove-dev-" + workload
+        role_id = "AROA" + str(index) * 17
+        role_arn = f"arn:aws:iam::{ACCOUNT}:role/{name}"
+        outputs[workload.replace("-", "_") + "_role_arn"] = {"value": role_arn}
+        boundary = f"arn:aws:iam::{ACCOUNT}:policy/trove-dev-boundary"
+        trust = validator.workload_trust(ACCOUNT, issuer, service)
+        policy = (validator.database_backup_policy(arn, service) if index < 2 else
+                  validator.artifact_backup_policy(arn, "arn:aws:s3:::" + BUCKET_OUTPUTS["artifact_bucket"], keyring))
+        responses[name] = {
+            "get-role": {"Role": {"Arn": role_arn, "RoleName": name, "Path": "/", "RoleId": role_id,
+                "AssumeRolePolicyDocument": trust, "PermissionsBoundary": {"PermissionsBoundaryArn": boundary}}},
+            "get-role-policy": {"RoleName": name, "PolicyName": workload, "PolicyDocument": policy},
+            "list-role-policies": {"IsTruncated": False, "PolicyNames": [workload]},
+            "list-attached-role-policies": {"IsTruncated": False, "AttachedPolicies": []},
+        }
+        for kind, values in (
+                ("aws_iam_role", dict(name=name, path="/", arn=role_arn, unique_id=role_id,
+                                      permissions_boundary=boundary, assume_role_policy=json.dumps(trust))),
+                ("aws_iam_role_policy", dict(name=workload, role=name, policy=json.dumps(policy)))):
+            target = instances if kind == "aws_iam_role" else policies
+            target.append({"index_key": workload, "attributes": values.copy()})
+            address = f'{kind}.workload["{workload}"]'
+            plan["planned_values"]["root_module"]["resources"].append({"address": address, "mode": "managed", "values": values})
+            plan["resource_changes"].append({"address": address, "mode": "managed",
+                                             "change": {"actions": ["no-op"], "before": values, "after": values}})
+    plan["prior_state"]["values"] = copy.deepcopy(plan["planned_values"])
+    state = {"version": 4, "lineage": "fixture", "serial": 1, "outputs": copy.deepcopy(outputs),
+             "resources": [{"mode": "managed", "type": "aws_iam_role", "name": "workload", "instances": instances},
+                           {"mode": "managed", "type": "aws_s3_bucket", "name": "backups",
+                            "instances": [{"attributes": attrs.copy()}]}]}
+    state["resources"].append({"mode": "managed", "type": "aws_iam_role_policy", "name": "workload", "instances": policies})
+    for address in (validator.BACKUP_LIFECYCLE, validator.BACKUP_VERSIONING, validator.BACKUP_POLICY,
+                    "aws_s3_bucket.artifacts", 'aws_secretsmanager_secret.deployment["source-identity-keyring"]'):
+        kind, name = address.split(".")
+        instance = {"attributes": copy.deepcopy(resource_values(plan, address))}
+        if "[" in name:
+            name = "deployment"
+            instance["index_key"] = "source-identity-keyring"
+        state["resources"].append({"mode": "managed", "type": kind, "name": name, "instances": [instance]})
+    return plan, state, responses
+
+
+class BackupEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.plan, self.state, self.reads = protected_fixture()
+        self.resources = validator.root_resources(self.plan["planned_values"])
+        self.identity = {"account": ACCOUNT, "role": PROVISIONING, "region": REGION}
+        self.absent = "ReplicationConfigurationNotFoundError"
+
+    def read(self, service, operation, *args):
+        if service == "s3api":
+            self.assertEqual(args, ("--bucket", BUCKET_OUTPUTS["backup_bucket"], "--expected-bucket-owner", ACCOUNT))
+        if service == "iam":
+            self.assertEqual(args[0], "--role-name")
+            if operation.startswith("list-"):
+                self.assertEqual(args[-1], "--no-paginate")
+            return self.reads[args[1]][operation]
+        return self.reads[operation]
+
+    def evidence(self, **options):
+        def absence(bucket, account):
+            self.assertEqual((bucket, account), (BUCKET_OUTPUTS["backup_bucket"], ACCOUNT))
+            return self.absent
+        return validator.backup_retention_evidence(self.read, absence, self.state, self.identity, "dev", self.resources, **options)
+
+    def test_exact_observations_and_bounded_receipt(self):
+        receipt = self.evidence()
+        self.assertEqual(receipt, self.evidence())
+        self.assertIs(receipt.pop("legacy"), False)
+        self.assertEqual(set(receipt), {"bucket_sha256", "configuration_sha256", "workloads_sha256"})
+        for value in receipt.values():
+            self.assertRegex(value, "^[a-f0-9]{64}$")
+
+    def test_rejects_ambiguous_or_incomplete_observations(self):
+        for change in (
+                lambda: self.identity.update(account="999900001111"),
+                lambda: self.state["resources"].append(self.state["resources"][1]),
+                lambda: self.state["resources"][1]["instances"][0].update(deposed="old"),
+                lambda: self.state["resources"][1]["instances"][0]["attributes"].update(arn="other"),
+                lambda: self.state["resources"][0]["instances"][0]["attributes"].update(unique_id="AROA" + "Z"*17),
+                lambda: self.reads["get-bucket-location"].update(LocationConstraint="us-east-1"),
+                lambda: self.reads["get-bucket-versioning"].update(Status="Suspended"),
+                lambda: self.reads["get-bucket-policy"].update(Policy='{"Statement":[],"Statement":[]}'),
+                lambda: self.reads["get-bucket-policy"].update(Policy=json.dumps(fenced_policy("backups", BUCKET_OUTPUTS["backup_bucket"]))),
+                lambda: self.reads["get-bucket-lifecycle-configuration"].update(NextToken="more"),
+                lambda: setattr(self, "absent", "AccessDenied"),
+                lambda: setattr(self, "absent", {}),
+                lambda: self.resources[validator.BACKUP_BUCKET]["values"].update(id="wrong"),
+                lambda: self.resources['aws_iam_role_policy.workload["trove-db-backup"]']["values"].update(policy="{}")):
+            with self.subTest(change=change.__code__.co_firstlineno):
+                self.setUp()
+                change()
+                with self.assertRaises(ValueError):
+                    self.evidence()
+
+    def test_all_backup_roles_require_exact_identity_and_complete_permissions(self):
+        for name in ("trove-db-backup", "keycloak-db-backup", "artifact-backup"):
+            role = self.reads["trove-dev-" + name]
+            for operation, change in (
+                    ("list-role-policies", {"IsTruncated": 0}),
+                    ("list-role-policies", {"PolicyNames": [name, "another"]}),
+                    ("list-attached-role-policies", {"Marker": "more"}),
+                    ("list-attached-role-policies", {"AttachedPolicies": [{}]}),
+                    ("get-role-policy", {"PolicyDocument": {}}),
+                    ("get-role-policy", {"RoleName": "other"})):
+                with self.subTest(name=name, op=operation), patch.dict(role[operation], change), self.assertRaises(ValueError):
+                    self.evidence()
+            for key in ("PermissionsBoundary", "AssumeRolePolicyDocument", "Arn", "RoleId"):
+                with patch.dict(role["get-role"]["Role"], {key: {}}), self.assertRaises(ValueError):
+                    self.evidence()
+
+    def test_applied_state_must_be_canonical_and_stable_across_observations(self):
+        backend = {"key": "aws/terraform.tfstate", "workspace": "default"}
+        binding = {"identity": self.identity, "backend": backend}
+
+        def inspect():
+            validator.runtime_backup_evidence(self.plan, ROOT / "terraform/aws", binding, "dev")
+
+        with patch.object(validator, "command_json", side_effect=AssertionError("unexpected read")):
+            for change in ({"key": "aws-cluster/terraform.tfstate"}, {"workspace": "other"}):
+                with patch.dict(backend, change), self.assertRaises(ValueError):
+                    inspect()
+        with patch.object(validator, "command_json", side_effect=[self.state, self.state | {"serial": 2}]), \
+                patch.object(validator, "backup_retention_evidence", return_value={}), self.assertRaisesRegex(ValueError, "changed"):
+            inspect()
+
+    def test_strict_lifecycle_and_offline_legacy_shape(self):
+        response = self.reads["get-bucket-lifecycle-configuration"]
+        rule = response["Rules"][0]
+        for change in ({"Filter": {"Prefix": "databases/"}}, {"Status": "Disabled"}, {"Expiration": {"Days": 1}},
+                       {"NoncurrentVersionExpiration": {"NoncurrentDays": 7}}, {"Transition": []},
+                       {"AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7.0}}):
+            with patch.dict(rule, change), self.assertRaises(ValueError):
+                self.evidence()
+        rule.update(ID="expire-noncurrent-versions", NoncurrentVersionExpiration={"NoncurrentDays": 7})
+        response["Rules"].append({"ID": "remove-expired-delete-markers", "Status": "Enabled",
+                                  "Filter": {"Prefix": ""}, "Expiration": {"ExpiredObjectDeleteMarker": True}})
+        legacy = validator.root_resources(retention_plan()["prior_state"]["values"])
+        for address in (validator.BACKUP_LIFECYCLE, validator.BACKUP_POLICY, *validator.DATABASE_POLICIES):
+            self.resources[address] = legacy[address]
+        self.reads["get-bucket-policy"]["Policy"] = legacy[validator.BACKUP_POLICY]["values"]["policy"]
+        for address, cluster in validator.DATABASE_POLICIES.items():
+            self.reads[f"trove-dev-{cluster}-backup"]["get-role-policy"]["PolicyDocument"] = json.loads(
+                legacy[address]["values"]["policy"])
+        self.assertIs(self.evidence(legacy=True)["legacy"], True)
+        with self.assertRaises(ValueError):
+            self.evidence()
+        response["Rules"][1]["Expiration"]["ExpiredObjectDeleteMarker"] = 1
+        with self.assertRaises(ValueError):
+            self.evidence(legacy=True)
+
+
 class RuntimePlanTests(unittest.TestCase):
     def test_backup_inline_lifecycle_is_readback_only(self):
         address = validator.BACKUP_BUCKET
@@ -1198,7 +1374,7 @@ class RuntimePlanTests(unittest.TestCase):
         binding = {"identity": {"account": ACCOUNT, "region": REGION, "role": PROVISIONING},
                    "backend": backend | {"key": "aws-cluster/terraform.tfstate"}}
         journal = outputs["recovery_journal_bucket"]
-        state = {"lineage": "fixture", "serial": 1, "outputs": {name: {"value": value} for name, value in outputs.items()},
+        state = {"version": 4, "lineage": "fixture", "serial": 1, "outputs": {name: {"value": value} for name, value in outputs.items()},
                  "resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "recovery_journal", "instances": [
                      {"attributes": {"id": journal, "arn": f"arn:aws:s3:::{journal}"}},
                  ]}]}
@@ -1221,6 +1397,7 @@ class RuntimePlanTests(unittest.TestCase):
             with patch.object(validator, "backend_binding", return_value=backend), \
                     patch.object(validator, "command_json", side_effect=read), \
                     patch.object(validator, "live_fence_evidence", return_value={"verified": "fixture"}), \
+                    patch.object(validator, "live_backup_evidence", return_value={"verified": "fixture"}), \
                     patch.object(validator, "live_journal_evidence", return_value={"verified": "fixture"}):
                 return validator.verify_cluster_plan(candidate, Path("/fixture/aws-cluster"), binding, "dev", teardown=teardown)
 
@@ -1443,6 +1620,22 @@ args = sys.argv[1:]
 if args[0] == 'sts':
     result = {"Account": os.environ.get("MOCK_ACCOUNT", "111122223333"),
               "Arn": os.environ.get("MOCK_ROLE", "arn:aws:sts::111122223333:assumed-role/trove-dev-deployer/test")}
+elif os.environ.get('BACKUP_READS') and ('trove-dev-backups-example' in args or 'describe-cluster' in args or
+        any(arg.endswith('-backup') for arg in args)):
+    reads = json.loads(Path(os.environ['BACKUP_READS']).read_text())
+    service = next(s for s in ('iam', 's3api', 'eks') if s in args)
+    operation = args[args.index(service) + 1]
+    if operation == os.environ.get('DENIED_BACKUP_READ'):
+        sys.exit(254)
+    if service == 's3api':
+        assert args[args.index('--expected-bucket-owner') + 1] == '111122223333'
+        assert args[args.index('--bucket') + 1] == 'trove-dev-backups-example'
+        if operation == 'get-bucket-replication':
+            print('An error occurred (ReplicationConfigurationNotFoundError) when calling the GetBucketReplication operation: synthetic', file=sys.stderr)
+            sys.exit(254)
+    if service == 'iam':
+        reads = reads[args[args.index('--role-name') + 1]]
+    result = reads[operation]
 elif any(operation in args for operation in ('describe-cluster', 'get-role', 'list-role-policies',
                                              'list-attached-role-policies', 'get-role-policy')):
     operation = next(operation for operation in ('describe-cluster', 'get-role', 'list-role-policies',
@@ -1878,7 +2071,23 @@ fi
             resource_values(plan, "aws_lambda_function.deploy")["source_code_hash"] = "wrong"
             generate(plan, setup=True, expected=1)
             self.assertFalse(receipt.exists())
-            generate(refresh_plan(), setup=True, refresh=True)
+            plan, protected, reads = protected_fixture()
+            protected["resources"].extend(applied_state["resources"])
+            state_file.write_text(json.dumps(protected))
+            backup_reads = Path(directory) / "backup-reads.json"
+            backup_reads.write_text(json.dumps(reads))
+            env["BACKUP_READS"] = str(backup_reads)
+            generate(plan, setup=True, expected=1, environment=env | {"DENIED_BACKUP_READ": "get-bucket-versioning"})
+            self.assertFalse(receipt.exists())
+            generate(plan, setup=True)
+            self.assertIn("backup_retention", json.loads(receipt.read_text()))
+            with patch.dict(reads["get-bucket-lifecycle-configuration"], TransitionDefaultMinimumObjectSize="all_storage_classes_128K"):
+                backup_reads.write_text(json.dumps(reads))
+                run(["--setup", "apply", "fixture.tfplan"], expected=1)
+                self.assertNotIn("apply", calls.read_text().splitlines())
+            backup_reads.write_text(json.dumps(reads))
+            plan.pop("resource_changes")
+            generate(plan, setup=True, refresh=True)
             run(["--setup", "apply", "fixture.tfplan"])
             self.assertEqual(calls.read_text().splitlines(), ["plan", "show", "show", "apply"])
             generate(refresh_plan(), setup=True, expected=1)
@@ -1902,7 +2111,7 @@ fi
             generate(plan, setup=True, expected=1)
             self.assertFalse(receipt.exists())
 
-            plan = existing_setup_plan()
+            plan = protected_fixture()[0]
             plan["variables"]["recovery_policy"]["value"] = DESIRED_POLICY
             plan["planned_values"]["outputs"]["recovery_policy"]["value"] = DESIRED_POLICY
             plan["output_changes"]["recovery_policy"]["after"] = DESIRED_POLICY
@@ -1914,7 +2123,15 @@ fi
             run(desired + ["plan", "-out=fixture.tfplan"])
             self.assertEqual(json.loads(receipt.read_text())["desired_policy"], omitted_policy)
             run(wrong + ["apply", "fixture.tfplan"], expected=1)
+            self.assertFalse(json.loads(receipt.read_text())["backup_retention"]["legacy"])
+            with patch.dict(reads["get-bucket-versioning"], Status="Suspended"):
+                backup_reads.write_text(json.dumps(reads))
+                run(desired + ["apply", "fixture.tfplan"], expected=1)
+                self.assertTrue(receipt.exists())
+            backup_reads.write_text(json.dumps(reads))
             run(desired + ["apply", "fixture.tfplan"])
+            del env["BACKUP_READS"]
+            state_file.write_text(json.dumps(applied_state))
 
             # Certificate publisher creation must read the fence at issuance,
             # on apply validation, and again immediately before invoking apply.
@@ -1955,15 +2172,15 @@ fi
                 source_file.parent.mkdir(parents=True, exist_ok=True)
                 source_file.write_text("fixture")
             state_file = Path(directory) / "infra-state.json"
-            cluster_env = env | {"INFRA_STATE": str(state_file)}
+            cluster_env = env | {"INFRA_STATE": str(state_file), "BACKUP_READS": str(backup_reads)}
             command = ["bash", str(account / "tofu-operator.sh"), str(cluster)]
             receipt = cluster / "fixture.tfplan.trove-receipt"
-            outputs = applied_outputs | {"runtime_access_fenced": False, "cluster_endpoint": "https://fixture.example.org"}
+            outputs = applied_outputs | {key: item["value"] for key, item in protected["outputs"].items()}
 
             def state(serial, values, resources=None):
-                state_file.write_text(json.dumps({"lineage": "fixture-lineage", "serial": serial,
+                state_file.write_text(json.dumps({"version": 4, "lineage": "fixture-lineage", "serial": serial,
                                                   "outputs": {name: {"value": value} for name, value in values.items()},
-                                                  "resources": applied_state["resources"] if resources is None else resources}))
+                                                  "resources": protected["resources"] if resources is None else resources}))
 
             def cluster_plan(values, *, teardown=False):
                 remote = {"address": "data.terraform_remote_state.infrastructure", "mode": "data", "values": {
@@ -1986,6 +2203,15 @@ fi
                 generate(cluster_plan(outputs), expected=1, environment=cluster_env)
                 self.assertFalse(receipt.exists())
             state(1, outputs)
+            generate(cluster_plan(outputs), expected=1, environment=cluster_env | {"DENIED_BACKUP_READ": "get-role-policy"})
+            self.assertFalse(receipt.exists())
+            generate(cluster_plan(outputs), environment=cluster_env)
+            self.assertIn("workloads_sha256", json.loads(receipt.read_text())["infrastructure"]["backup_retention"])
+            with patch.dict(reads["trove-dev-trove-db-backup"]["list-role-policies"], IsTruncated=True):
+                backup_reads.write_text(json.dumps(reads))
+                run(["apply", "fixture.tfplan"], expected=1, environment=cluster_env)
+                self.assertNotIn("apply", calls.read_text().splitlines())
+            backup_reads.write_text(json.dumps(reads))
             # Exercise setup's isolated backend directories and exact receipt with the real verifier.
             setup_env = cluster_env | {"SETUP_WORK": str(work), "TF_DATA_DIR": str(work / "data-aws-cluster")}
             saved = work / "bootstrap.tfplan"
@@ -2106,6 +2332,8 @@ fi
             run(["apply", "fixture.tfplan"], environment=cluster_env)
             self.assertIn("apply", calls.read_text().splitlines())
 
+            del cluster_env["BACKUP_READS"]
+            del setup_env["BACKUP_READS"]
             fenced = outputs | {"runtime_access_fenced": True}
             teardown = cluster_plan(fenced, teardown=True)
             nested = {"address": validator.INFERENCE_TEAMS, "mode": "managed", "values": {"id": "teams"}}

@@ -22,7 +22,8 @@ import sys
 # module, without inheriting PYTHONPATH or the caller's working directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from certificate_publisher_identity import (GENERATION_PATTERN, ROLE_ID_PATTERN, issuer_name, publisher_policy,
-                                            publisher_role_name, publisher_trust, retained_policy, verify_identity, verify_retained_policy)
+                                            publisher_role_name, publisher_trust, retained_policy, verify_identity, verify_retained_policy,
+                                            verify_workload_identity, workload_trust)
 
 
 PERSISTENT_RESOURCES = {
@@ -285,7 +286,7 @@ def verify_fenced_document(document, name, bucket, provisioning, *, fenced=True,
     def normalize(value):
         if isinstance(value, str):
             return {value}
-        if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        if isinstance(value, list) and all(isinstance(item, str) for item in value) and len(set(value)) == len(value):
             return set(value)
         raise ValueError
 
@@ -718,6 +719,16 @@ def verify_backup_lifecycle(plan, prior, planned, by_address, drift, *, initial,
         raise ValueError("The protected backup lifecycle requires a separate exact transition.")
 
 
+def database_backup_policy(arn, cluster, *, legacy=False):
+    actions = ["s3:PutObject", "s3:GetObject", "s3:AbortMultipartUpload"]
+    if legacy:
+        actions.insert(2, "s3:DeleteObject")
+    return {"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": arn},
+        {"Effect": "Allow", "Action": actions, "Resource": f"{arn}/databases/{cluster}*"},
+    ]}
+
+
 def verify_retention_transition(plan, prior, planned, by_address, flags, before):
     """Offline review only. No operator mode or apply receipt authorizes this change."""
     expected = PERSISTENT_INSTANCES | expected_runtime(plan, fenced=False)
@@ -750,20 +761,14 @@ def verify_retention_transition(plan, prior, planned, by_address, flags, before)
     if (not re.fullmatch(rf"trove-{environment}-backups-[a-z0-9-]+", bucket) or
             plan["planned_values"]["outputs"]["backup_bucket"]["value"] != bucket):
         raise ValueError("Expected the existing versioned backup bucket.")
-    verify_fenced_document(json.loads(prior[BACKUP_POLICY]["values"]["policy"]), "backups", arn,
+    verify_fenced_document(strict_json(prior[BACKUP_POLICY]["values"]["policy"]), "backups", arn,
                            f"arn:aws:iam::{account}:role/trove-{environment}-deployer", fenced=False, legacy=True)
     for address, cluster in DATABASE_POLICIES.items():
         for inventory in (prior, planned):
             values = inventory[address]["values"]
-            actions = ["s3:PutObject", "s3:GetObject", "s3:AbortMultipartUpload"]
-            if inventory is prior:
-                actions.insert(2, "s3:DeleteObject")
-            policy = {"Version": "2012-10-17", "Statement": [
-                {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": arn},
-                {"Effect": "Allow", "Action": actions, "Resource": f"{arn}/databases/{cluster}*"},
-            ]}
+            policy = database_backup_policy(arn, cluster, legacy=inventory is prior)
             if (values["role"] != f"trove-{environment}-{cluster}-backup" or values["name"] != f"{cluster}-backup" or
-                    json.loads(values["policy"]) != policy):
+                    strict_json(values["policy"]) != policy):
                 raise ValueError("Unexpected database archive permissions.")
 
 
@@ -1150,8 +1155,21 @@ def supersede_receipts(ledger, plan_file):
             consume_receipt(ledger, record, "superseded")
 
 
+def strict_json(data):
+    def unique(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("Ambiguous JSON response.")
+        return fields
+
+    def invalid(_):
+        raise ValueError("Invalid JSON constant.")
+
+    return json.loads(data, object_pairs_hook=unique, parse_constant=invalid)
+
+
 def command_json(command, *, env=None):
-    return json.loads(subprocess.run(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout)
+    return strict_json(subprocess.run(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout)
 
 
 def provisioning_identity(environment):
@@ -1255,14 +1273,18 @@ def journal_configuration_absence(aws, bucket, account, *, env=None):
     for operation, api, code in (
             ("get-bucket-lifecycle-configuration", "GetBucketLifecycleConfiguration", "NoSuchLifecycleConfiguration"),
             ("get-bucket-replication", "GetBucketReplication", "ReplicationConfigurationNotFoundError")):
-        result = subprocess.run(aws + ["s3api", operation, "--bucket", bucket, "--expected-bucket-owner", account],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **({"env": env} if env is not None else {}))
-        error = rf"\s*An error occurred \({code}\) when calling the {api} operation: [^\r\n]+\s*"
-        if (result.returncode not in (254, 255) or result.stdout.strip() or
-                not re.fullmatch(error, result.stderr)):
-            raise ValueError(f"The recovery journal must have no existing configuration for {api}; absence could not be verified.")
-        evidence[operation] = code
+        evidence[operation] = absent_bucket_configuration(aws, bucket, account, operation, api, code, env=env)
     return evidence
+
+
+def absent_bucket_configuration(aws, bucket, account, operation, api, code, *, env=None):
+    result = subprocess.run(aws + ["s3api", operation, "--bucket", bucket, "--expected-bucket-owner", account],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **({"env": env} if env is not None else {}))
+    error = rf"\s*An error occurred \({code}\) when calling the {api} operation: [^\r\n]+\s*"
+    if (result.returncode not in (254, 255) or result.stdout.strip() or
+            not re.fullmatch(error, result.stderr)):
+        raise ValueError(f"The bucket must have no existing configuration for {api}; absence could not be verified.")
+    return code
 
 
 def live_journal_evidence(outputs, identity, environment, *, expected=None, env=None):
@@ -1300,13 +1322,219 @@ def applied_journal_identity(current, outputs):
         raise ValueError("The recovery journal output differs from the applied bucket identity.")
 
 
+def applied_backup_bucket(current, outputs, environment):
+    bucket = outputs["backup_bucket"]
+    resources = [r for r in current["resources"] if r["mode"] == "managed" and
+                 r["type"] == "aws_s3_bucket" and r["name"] == "backups"]
+    if (not re.fullmatch(r"[a-z][a-z0-9]{1,15}", environment) or not isinstance(bucket, str) or len(bucket) > 63
+            or any(not isinstance(outputs[key], str) or not outputs[key] for key in PERSISTENT_BUCKETS.values())
+            or not re.fullmatch(rf"trove-{environment}-backups-[a-z0-9]+", bucket)
+            or len({outputs[key] for key in PERSISTENT_BUCKETS.values()}) != 3
+            or current["outputs"]["backup_bucket"]["value"] != bucket
+            or len(resources) != 1 or "module" in resources[0] or len(resources[0]["instances"]) != 1):
+        raise ValueError("Expected one distinct applied environment backup bucket.")
+    instance = resources[0]["instances"][0]
+    attrs = instance["attributes"]
+    if (any(key in instance for key in ("index_key", "deposed", "status")) or
+            attrs["id"] != bucket or attrs["bucket"] != bucket or attrs["arn"] != f"arn:aws:s3:::{bucket}"
+            or attrs["region"] != outputs["region"] or attrs.get("replication_configuration")):
+        raise ValueError("Unexpected applied backup bucket identity.")
+    return bucket
+
+
+def verify_s3_backup_rules(response, *, legacy=False):
+    """Translate only the supported S3 fields. Never drop an unknown action or filter."""
+    if (not isinstance(response, dict) or set(response) - {"Rules", "TransitionDefaultMinimumObjectSize"} or
+            response.get("TransitionDefaultMinimumObjectSize", "all_storage_classes_128K") not in
+            ("all_storage_classes_128K", "varies_by_storage_class") or
+            not isinstance(response.get("Rules"), list) or len(response["Rules"]) != (2 if legacy else 1)):
+        raise ValueError("Unexpected S3 backup lifecycle response.")
+    fields = {"AbortIncompleteMultipartUpload": ("abort_incomplete_multipart_upload", "DaysAfterInitiation", "days_after_initiation"),
+              "NoncurrentVersionExpiration": ("noncurrent_version_expiration", "NoncurrentDays", "noncurrent_days"),
+              "Expiration": ("expiration", "ExpiredObjectDeleteMarker", "expired_object_delete_marker")}
+    rules = []
+    for item in response["Rules"]:
+        if (not isinstance(item, dict) or set(item) - {"ID", "Status", "Filter", *fields}
+                or item.get("Filter") not in ({}, {"Prefix": ""})):
+            raise ValueError("Unexpected S3 backup lifecycle filter or action.")
+        rule = {"id": item.get("ID"), "status": item.get("Status"), "filter": [{}]}
+        for key, (block, member, attribute) in fields.items():
+            if key in item:
+                if not isinstance(item[key], dict) or set(item[key]) != {member}:
+                    raise ValueError("Ambiguous S3 backup lifecycle action.")
+                rule[block] = [{attribute: item[key][member]}]
+        rules.append(rule)
+    verify_backup_rules(rules, legacy=legacy)
+
+
+def artifact_backup_policy(arn, artifacts, keyring):
+    return {"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": [artifacts, arn]},
+        {"Effect": "Allow", "Action": "s3:GetObject", "Resource": artifacts + "/*"},
+        {"Effect": "Allow", "Action": ["s3:PutObject", "s3:AbortMultipartUpload"],
+         "Resource": [arn + "/artifacts/*", arn + "/keyring-versions/*"]},
+        {"Effect": "Allow", "Action": "secretsmanager:DescribeSecret", "Resource": keyring},
+    ]}
+
+
+def backup_retention_evidence(read, replication_absence, current, identity, environment, resources, *, legacy=False):
+    """Compare an open runtime with reviewed resources. Legacy observations are for offline review only."""
+    outputs = {key: item["value"] for key, item in current["outputs"].items()}
+    bucket = applied_backup_bucket(current, outputs, environment)
+    arn = f"arn:aws:s3:::{bucket}"
+    account, region = identity["account"], identity["region"]
+    prefix = f"trove-{environment}"
+    iam = f"arn:aws:iam::{account}"
+    if (type(legacy) is not bool or not re.fullmatch("[0-9]{12}", account)
+            or not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-[0-9]+", region)
+            or identity["role"] != f"{iam}:role/{prefix}-deployer"
+            or outputs["account_id"] != account or outputs["region"] != region or outputs["cluster_name"] != prefix
+            or outputs["runtime_enabled"] is not True or outputs["runtime_access_fenced"] is not False
+            or resources[BACKUP_BUCKET]["values"]["id"] != bucket or resources[BACKUP_BUCKET]["values"]["arn"] != arn
+            or resources[BACKUP_BUCKET]["values"]["bucket"] != bucket or resources[BACKUP_BUCKET]["values"].get("replication_configuration")
+            or any(resources[key]["values"]["bucket"] != bucket for key in (BACKUP_LIFECYCLE, BACKUP_VERSIONING, BACKUP_POLICY))):
+        raise ValueError("Backup evidence requires the exact open runtime and reviewed bucket.")
+    verify_backup_rules(resources[BACKUP_LIFECYCLE]["values"]["rule"], legacy=legacy)
+    configuration = resources[BACKUP_VERSIONING]["values"]["versioning_configuration"]
+    if len(configuration) != 1 or configuration[0]["status"] != "Enabled":
+        raise ValueError("Backup versioning differs from the reviewed configuration.")
+
+    def s3(operation):
+        return read("s3api", operation, "--bucket", bucket, "--expected-bucket-owner", account)
+
+    location = s3("get-bucket-location")
+    versioning = s3("get-bucket-versioning")
+    lifecycle = s3("get-bucket-lifecycle-configuration")
+    policy = s3("get-bucket-policy")
+    absent = replication_absence(bucket, account)
+    actual_region = location.get("LocationConstraint")
+    actual_region = {None: "us-east-1", "EU": "eu-west-1"}.get(actual_region, actual_region)
+    if (set(location) != {"LocationConstraint"} or actual_region != region or versioning != {"Status": "Enabled"}
+            or set(policy) != {"Policy"} or absent != "ReplicationConfigurationNotFoundError"):
+        raise ValueError("Backup location, versioning, policy or replication evidence differs.")
+    verify_s3_backup_rules(lifecycle, legacy=legacy)
+    document = strict_json(policy["Policy"])
+    verify_fenced_document(document, "backups", arn, identity["role"], fenced=False, legacy=legacy)
+    if document != strict_json(resources[BACKUP_POLICY]["values"]["policy"]):
+        raise ValueError("The live backup bucket policy differs from the reviewed policy.")
+
+    observed = read("eks", "describe-cluster", "--name", prefix)
+    if set(observed) != {"cluster"}:
+        raise ValueError("Ambiguous backup cluster response.")
+    cluster = observed["cluster"]
+    if (not isinstance(outputs["cluster_endpoint"], str) or not outputs["cluster_endpoint"].startswith("https://") or
+            cluster["arn"] != f"arn:aws:eks:{region}:{account}:cluster/{prefix}" or
+            cluster["endpoint"] != outputs["cluster_endpoint"]):
+        raise ValueError("Unexpected backup cluster identity.")
+    issuer = issuer_name(region, cluster["identity"]["oidc"]["issuer"])
+    keyring = resources['aws_secretsmanager_secret.deployment["source-identity-keyring"]']["values"]["arn"]
+    artifacts = outputs["artifact_bucket"]
+    if (not re.fullmatch(rf"arn:aws:secretsmanager:{re.escape(region)}:{account}:secret:source-identity-keyring-[A-Za-z0-9]{{6}}", keyring)
+            or not re.fullmatch(rf"{prefix}-artifacts-[a-z0-9]+", artifacts) or resources["aws_s3_bucket.artifacts"]["values"]["id"] != artifacts):
+        raise ValueError("Unexpected artifact backup sources.")
+    applied = [r for r in current["resources"] if r["mode"] == "managed" and
+               r["type"] == "aws_iam_role" and r["name"] == "workload"]
+    if len(applied) != 1 or "module" in applied[0]:
+        raise ValueError("Expected one applied workload role inventory.")
+    roles = {}
+    for workload, service_account in (("trove-db-backup", "trove-db"), ("keycloak-db-backup", "keycloak-db"),
+                                      ("artifact-backup", "trove-artifact-backup")):
+        role = resources[f'aws_iam_role.workload["{workload}"]']["values"]
+        inline = resources[f'aws_iam_role_policy.workload["{workload}"]']["values"]
+        name = f"{prefix}-{workload}"
+        trust = workload_trust(account, issuer, service_account)
+        expected = (artifact_backup_policy(arn, f"arn:aws:s3:::{artifacts}", keyring) if workload == "artifact-backup"
+                    else database_backup_policy(arn, service_account, legacy=legacy))
+        instances = [item for item in applied[0]["instances"] if item.get("index_key") == workload]
+        if (len(instances) != 1 or "deposed" in instances[0] or "status" in instances[0]
+                or any(instances[0]["attributes"][key] != role[key] for key in ("arn", "name", "unique_id"))
+                or role["name"] != name or role["path"] != "/" or role["arn"] != f"{iam}:role/{name}"
+                or role["arn"] != outputs[workload.replace("-", "_") + "_role_arn"]
+                or role["permissions_boundary"] != f"{iam}:policy/{prefix}-boundary"
+                or strict_json(role["assume_role_policy"]) != trust or inline["name"] != workload or inline["role"] != name
+                or strict_json(inline["policy"]) != expected):
+            raise ValueError("Unexpected reviewed backup role or permissions.")
+        verify_workload_identity(read, account=account, environment=environment, name=name, role_id=role["unique_id"],
+                                 trust=trust, policy_name=workload, document=expected)
+        roles[workload] = [role["unique_id"], role["arn"], role["permissions_boundary"], trust, expected]
+    if len({role[0] for role in roles.values()}) != 3 or s3("get-bucket-location") != location:
+        raise ValueError("Unstable backup identity.")
+    return {"legacy": legacy, "bucket_sha256": digest_json([account, region, arn, location]),
+            "configuration_sha256": digest_json([versioning, lifecycle, absent, document]),
+            "workloads_sha256": digest_json(roles)}
+
+
+def applied_backup_resources(current):
+    """Project the canonical infrastructure state into the plan verifier's resource format."""
+    resources = {}
+    for resource in current["resources"]:
+        if resource["mode"] != "managed":
+            continue
+        address = f"{resource['type']}.{resource['name']}"
+        if address not in (BACKUP_BUCKET, BACKUP_LIFECYCLE, BACKUP_VERSIONING, BACKUP_POLICY,
+                           "aws_s3_bucket.artifacts", "aws_secretsmanager_secret.deployment",
+                           "aws_iam_role.workload", "aws_iam_role_policy.workload"):
+            continue
+        for instance in resource["instances"]:
+            key = instance.get("index_key")
+            if key is not None and key not in ("source-identity-keyring", "trove-db-backup", "keycloak-db-backup", "artifact-backup"):
+                continue
+            target = address if key is None else f'{address}["{key}"]'
+            if ("module" in resource or target in resources or "deposed" in instance or "status" in instance or
+                    ("index_key" in instance) != (address.endswith((".workload", ".deployment"))) or
+                    ("index_key" in instance and key is None)):
+                raise ValueError("Ambiguous applied backup resource.")
+            resources[target] = {"values": instance["attributes"]}
+    return resources
+
+
+def live_backup_evidence(current, identity, environment, resources):
+    aws = ["aws", "--region", identity["region"], "--output", "json"]
+    return backup_retention_evidence(
+        lambda *args: command_json(aws + list(args)),
+        lambda bucket, account: absent_bucket_configuration(aws, bucket, account, "get-bucket-replication",
+                                                           "GetBucketReplication", "ReplicationConfigurationNotFoundError"),
+        current, identity, environment, resources)
+
+
+def requires_backup_readback(plan):
+    # The initial creation has no applied bucket or writers. The subsequent
+    # refresh and cluster bootstrap can inspect AWS before any CRDs exist.
+    changes = plan["output_changes"]
+    return (changes["runtime_enabled"]["before"] is True and changes["runtime_enabled"]["after"] is True and
+            changes["runtime_access_fenced"]["before"] is False and changes["runtime_access_fenced"]["after"] is False and
+            changes["recovery_policy"]["after"]["mode"] == "bounded")
+
+
+def runtime_backup_evidence(plan, directory, binding, environment):
+    backend = binding["backend"]
+    if backend["key"] != "aws/terraform.tfstate" or backend["workspace"] != "default":
+        raise ValueError("Backup review requires the canonical default infrastructure workspace.")
+    state = ["tofu", f"-chdir={directory}", "state", "pull"]
+    current = command_json(state)
+    identity = binding["identity"]
+    outputs = plan["planned_values"]["outputs"]
+    if (type(current["version"]) is not int or current["version"] != 4 or
+            not isinstance(current["lineage"], str) or not current["lineage"].strip() or
+            type(current["serial"]) is not int or current["serial"] < 0 or
+            current["outputs"]["recovery_policy"]["value"] != plan["output_changes"]["recovery_policy"]["before"] or
+            any(current["outputs"][key]["value"] != outputs[key]["value"] for key in
+                (*PERSISTENT_BUCKETS.values(), "cluster_endpoint", "cluster_name", "account_id", "region",
+                 "trove_db_backup_role_arn", "keycloak_db_backup_role_arn", "artifact_backup_role_arn"))):
+        raise ValueError("Recovery policy review requires stable applied infrastructure.")
+    evidence = live_backup_evidence(current, identity, environment, root_resources(plan["planned_values"]))
+    if digest_json(command_json(state)) != digest_json(current):
+        raise ValueError("Applied infrastructure changed during backup inspection.")
+    return evidence | {"state_sha256": digest_json([current["lineage"], current["serial"]])}
+
+
 def runtime_journal_evidence(plan, directory, binding, environment):
     current = command_json(["tofu", f"-chdir={directory}", "state", "pull"])
     outputs = {name: value["value"] for name, value in current["outputs"].items()}
     applied_journal_identity(current, outputs)
     values = root_resources(plan["planned_values"])["aws_s3_bucket_policy.recovery_journal"]["values"]
     if values.get("bucket") is not None:
-        expected = (values["bucket"], json.loads(values["policy"]))
+        expected = (values["bucket"], strict_json(values["policy"]))
     else:
         # The generated name was absent from the reviewed plan. Identify it
         # from the newly applied managed bucket, in addition to its output.
@@ -1427,7 +1655,7 @@ def runtime_removal_evidence(plan, directory, binding, environment, *, cluster_d
     policies = {}
     for name in PERSISTENT_BUCKETS:
         values = resources[f"aws_s3_bucket_policy.{name}"]["values"]
-        policies[name] = (values["bucket"], json.loads(values["policy"]))
+        policies[name] = (values["bucket"], strict_json(values["policy"]))
     fence = live_fence_evidence(outputs, binding["identity"], environment, expected_policies=policies)
     if certificate_persistence_enabled(plan) and outputs.get("runtime_enabled"):
         fence["publisher"] = publisher_removal_identity(plan, outputs, binding["identity"])
@@ -1573,7 +1801,13 @@ def verify_cluster_plan(plan, directory, binding, environment, *, teardown, infr
              resource["change"]["actions"] not in (["create"], ["update"], ["no-op"])
              for resource in managed + [resource for resource in drift if resource["mode"] == "managed"]):
         raise ValueError("Ordinary cluster setup cannot remove, replace or adopt managed resources.")
+    backup = None
+    if not teardown and outputs.get("recovery_policy") != {"mode": "disposable", "window_days": None}:
+        if type(current.get("version")) is not int or current["version"] != 4:
+            raise ValueError("Unknown infrastructure state format for backup review.")
+        backup = live_backup_evidence(current, identity, environment, applied_backup_resources(current))
     return {"backend": backend, "state_lineage": lineage, "state_serial": serial, "outputs_sha256": digest_json(outputs),
+            "backup_retention": backup,
             "interrupted_bootstrap": bootstrap, "publisher": publisher,
             "fence": live_fence_evidence(outputs, identity, environment) if teardown else None,
             "journal": live_journal_evidence(outputs, identity, environment) if not teardown else None}
@@ -1670,7 +1904,7 @@ def operator_plan_locked(args, directory, plan_file):
     if args.operator == "apply" and any(receipt.get(key) != value for key, value in record.items()):
         raise ValueError("The saved plan or its variable inputs do not match its private validation receipt. Create and review a new plan.")
     shown = subprocess.run(tofu + ["show", "-json", str(plan_file)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
-    plan = json.loads(shown.stdout)
+    plan = strict_json(shown.stdout)
     if cluster:
         record["infrastructure"] = cluster_evidence(plan)
     else:
@@ -1679,6 +1913,8 @@ def operator_plan_locked(args, directory, plan_file):
         verify_infrastructure_identity(plan, binding, environment)
         journal_creation = verify_runtime_plan(plan, setup=args.mode == "setup", policy_change=args.mode == "policy-change",
                                                desired_policy=args.desired_policy)
+        if args.mode == "policy-change" or requires_backup_readback(plan):
+            record["backup_retention"] = runtime_backup_evidence(plan, directory, binding, environment)
         record["archive"] = archive_binding(plan, directory)
         record["removal_fence"] = removal_evidence(plan)
         record["journal"] = None
@@ -1713,6 +1949,8 @@ def operator_plan_locked(args, directory, plan_file):
             raise ValueError("The infrastructure changed immediately before cluster apply.")
     elif archive_binding(plan, directory) != record["archive"]:
         raise ValueError("The deployment Lambda archive changed immediately before apply.")
+    if "backup_retention" in record and runtime_backup_evidence(plan, directory, binding, environment) != record["backup_retention"]:
+        raise ValueError("Backup protection changed immediately before infrastructure apply.")
     if not cluster and removal_evidence(plan) != record["removal_fence"]:
         raise ValueError("The applied infrastructure or live fence changed immediately before removal.")
     if not cluster and not journal_creation and record["removal_fence"] is None and (
@@ -1761,7 +1999,7 @@ def main():
             if not args.configuration or not args.plan_file:
                 raise ValueError("The operator requires a configuration and saved-plan path.")
             return operator_plan(args)
-        journal_creation = verify_runtime_plan(json.load(sys.stdin), setup=args.mode == "setup", policy_change=args.mode == "policy-change",
+        journal_creation = verify_runtime_plan(strict_json(sys.stdin.read()), setup=args.mode == "setup", policy_change=args.mode == "policy-change",
                                                desired_policy=args.desired_policy)
         if journal_creation:
             print("Recovery journal creation requires successful operator readback after apply.")
