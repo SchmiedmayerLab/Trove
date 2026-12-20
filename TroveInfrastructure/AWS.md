@@ -1067,6 +1067,28 @@ When `trove-db` or `keycloak-db` loses its data, Argo CD creates the cluster aga
 The new cluster's archiver then finds the earlier archive under the same server name, refuses to archive into a non-empty archive, and the cluster runs without backups while its WAL fills the volume.
 Keep service access fenced during recovery. Before restoring either database or any artifacts, independently verify the selected base backup and WAL object versions, the exact artifact keys, version IDs, digests and metadata required by the selected database state, and the retained secret and keyring versions needed for decryption. Verify current restrictions and deletion state against the retained recovery journal.
 
+#### Journal Evidence
+
+Run the read-only [journal evidence collector](tools/recovery_journal_evidence.py) from the repository root with the initialized canonical AWS backend and the [hash-pinned recovery SDK environment](validator/README.md). Hold provisioning exclusion across the environment for the entire read, including across worktrees.
+
+```sh
+TROVE_ENVIRONMENT="$ENVIRONMENT" TroveInfrastructure/aws/account/aws-operator.sh \
+  /private/tmp/trove-recovery-tools/bin/python -I -B TroveInfrastructure/tools/recovery_journal_evidence.py \
+  --environment "$ENVIRONMENT" --authority "$AUTHORITY_FILE" --authority-digest "$TRUSTED_AUTHORITY_DIGEST"
+```
+
+The operator-owned JSON authority file must have no group or other access and match the `sha256:`-prefixed digest retained independently of the file and journal being inspected. The following fields define the version-one format.
+
+- `format_version` (1), `environment`, `account`, `region`, `bucket`, `state_lineage`, `state_serial` and `window_days` identify the exact reviewed applied bounded recovery configuration.
+- `scope` (`environment` and `generation` UUIDs) and `writer_epoch` identify the independently verified dataset and current writer. `epoch_starts` lists the authorized transitions with `epoch` and `first_sequence` fields in order.
+- `minimum` contains the retained checkpoint's own `scope`, `writer_epoch` and `journal` (`genesis_digest`, `watermark`, `reserved_through`, `receipt_digest` and `realm_authority_revision`). Obtain these from the independently verified checkpoint manifest or equivalent trusted baseline, including when the watermark is zero.
+
+The closed infrastructure configuration has no applied dataset UUID or writer epoch. Establish the scoped authority and digest independently before collection, even for an empty journal. The collector has no authority issuance function. It checks the canonical provisioning backend, pinned state lineage and serial, applied bounded policy, protected journal configuration and exact closed journal policy, including a fresh check after collection. It compares complete scoped version and multipart listings, and reads exact version HEAD metadata and raw bytes. Only ordinary AES256 objects with matching single PUT ETags and no reported part count or composite checksum qualify. Multipart ETags (including one part) and ambiguous metadata are refused. Upload provenance beyond the observed S3 metadata and bytes requires independent verification. Limits are 100,000 objects, 2,000 pages per listing, 4 MiB per record and 64 MiB of history.
+
+The command emits only `evidence_digest` and `receipt_digest`. The evidence digest binds the independently pinned authority to the closed policy, exact version inventory and ordered raw receipt hashes. Access denial, missing authority, unknown inputs or changes prevent a result. Raw records remain in memory.
+
+For checkpoint integration, `read_journal` returns the scoped `JournalEvidence` with its ordered `JournalReceipt` values. Populate `JournalInventory` with those receipts and independently obtained realm authority and checkpoint realm observations. `journal_receipt_digest` supplies the prefix digest for `JournalCheckpoint`. Native replay must compare the exact raw hashes and run Swift canonical decoding and domain validation of reservations and results under the retained fence. Activation requires the remaining independent recovery and realm checks.
+
 The following overlay illustrates the plugin configuration for replacement. Execute a recovery only after an independently verified version-aware restore procedure establishes the exact archive inputs and a safe activation plan:
 
 1. Append a patch for the cluster as the last entry of `patches` in [`infrastructure/aws/kustomization.yaml`](infrastructure/aws/kustomization.yaml): `bootstrap` with `initdb: null` and `recovery: {source: origin}`, an `externalClusters` entry `origin` that reads the earlier archive, and a new `serverName` for the cluster's own archive. Placed before the patch that adds the plugin to both clusters, the new `serverName` is replaced without an error, and the recovered cluster archives into the earlier, non-empty archive. For `trove-db`:

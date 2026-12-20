@@ -101,14 +101,15 @@ def _require(condition: bool, message: str) -> None:
         raise Refusal(message)
 
 
-def _target(environment: str, bucket: str, account: str) -> _Target:
+def _target(environment: str, bucket: str, account: str, *, journal=False) -> _Target:
     _require(type(environment) is str and re.fullmatch(r"[a-z][a-z0-9]{1,15}", environment) is not None,
              "Invalid expected environment")
     _require(type(account) is str and re.fullmatch(r"[0-9]{12}", account) is not None,
              "Invalid expected account")
+    suffix = "journal-[a-z0-9-]+" if journal else "backups-[a-z0-9]+"
     _require(type(bucket) is str and len(bucket) <= 63
-             and re.fullmatch(rf"trove-{environment}-backups-[a-z0-9]+", bucket) is not None
-             and not bucket.endswith(("-s3alias", "-an")), "Expected an ordinary environment backup bucket")
+             and re.fullmatch(rf"trove-{environment}-{suffix}", bucket) is not None
+             and not bucket.endswith(("-s3alias", "-an", "-")), "Expected an ordinary environment recovery bucket")
 
     region = os.environ.get("AWS_REGION", "")
     _require(re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-[0-9]+", region) is not None, "AWS_REGION is required")
@@ -202,7 +203,7 @@ def _entries(page: dict, name: str) -> list[dict]:
     return values
 
 
-def _pages(target: _Target, *, multipart: bool):
+def _pages(target: _Target, *, multipart: bool, prefix="", max_pages=None):
     """Yield service pages and exact decoded request/continuation marker pairs."""
     operation = "list-multipart-uploads" if multipart else "list-object-versions"
     bucket_field = "Bucket" if multipart else "Name"
@@ -210,15 +211,21 @@ def _pages(target: _Target, *, multipart: bool):
     limit_field = "MaxUploads" if multipart else "MaxKeys"
     marker = None
     seen_markers = set()
+    pages = 0
     while True:
+        _require(max_pages is None or pages < max_pages, "Recovery listing page limit exceeded")
+        pages += 1
         parameters = {limit_field: PAGE_SIZE, "EncodingType": "url"}
+        if prefix:
+            parameters["Prefix"] = prefix
         if marker is not None:
             parameters.update({"KeyMarker": marker[0], id_field: marker[1]})
         page = target.s3(operation, **parameters)
         _require(page.get(bucket_field) == target.bucket and page.get("EncodingType") == "url",
                  "Listing bucket or encoding mismatch")
         _require(type(page.get("IsTruncated")) is bool, "Missing or invalid truncation flag")
-        _require(page.get("Prefix", "") == "" and page.get("Delimiter", "") == ""
+        observed_prefix = _key(page.get("Prefix")) if prefix else page.get("Prefix", "")
+        _require(observed_prefix == prefix and page.get("Delimiter", "") == ""
                  and page.get("CommonPrefixes", []) == [] and
                  not any(field in page for field in ("NextToken", "ContinuationToken", "NextContinuationToken")),
                  "Listing unexpectedly filtered or automatically paginated")
@@ -240,7 +247,8 @@ def _pages(target: _Target, *, multipart: bool):
         next_id = page.get("Next" + id_field, "")
         if page["IsTruncated"]:
             following = (_key(next_key), _identifier(next_id))
-            _require(following not in seen_markers and (marker is None or following[0] >= marker[0]),
+            _require(following[0].startswith(prefix) and following not in seen_markers
+                     and (marker is None or following[0] >= marker[0]),
                      "Repeated or backward continuation marker")
             seen_markers.add(following)
         else:
@@ -265,14 +273,14 @@ def _version(entry: dict, bucket: str, delete_marker: bool) -> VersionObservatio
     return VersionObservation(ref, _timestamp(entry.get("LastModified")), latest, delete_marker, size)
 
 
-def _versions(target: _Target) -> tuple[VersionObservation, ...]:
+def _versions(target: _Target, *, prefix="", max_pages=None, max_entries=None) -> tuple[VersionObservation, ...]:
     observed = {}
     version_ids = set()
     groups = {}
     previous_key = None
     boundary_time = None
     pending_marker = False
-    for page, marker, following in _pages(target, multipart=False):
+    for page, marker, following in _pages(target, multipart=False, prefix=prefix, max_pages=max_pages):
         rows = []
         # The AWS CLI groups object versions and delete markers into separate
         # arrays, so their relative order at equal timestamps is not available.
@@ -281,6 +289,8 @@ def _versions(target: _Target) -> tuple[VersionObservation, ...]:
             for entry in _entries(page, name):
                 version = _version(entry, target.bucket, is_marker)
                 ref = version.ref
+                _require(ref.key.startswith(prefix), "Object version outside requested prefix")
+                _require(max_entries is None or len(observed) < max_entries, "Recovery listing entry limit exceeded")
                 _require(ref not in observed, "Duplicate object version reference")
                 # A literal null is a legacy unversioned entry. Preserve it for
                 # leftover accounting, but it cannot be an immutable planner ref.
@@ -342,16 +352,18 @@ def _versions(target: _Target) -> tuple[VersionObservation, ...]:
     return tuple(observed[ref] for ref in sorted(observed))
 
 
-def _uploads(target: _Target) -> tuple[MultipartUpload, ...]:
+def _uploads(target: _Target, *, prefix="", max_pages=None, max_entries=None) -> tuple[MultipartUpload, ...]:
     observed = {}
     upload_ids = set()
     previous = None
     pending_marker = False
-    for page, marker, following in _pages(target, multipart=True):
+    for page, marker, following in _pages(target, multipart=True, prefix=prefix, max_pages=max_pages):
         rows = []
         for entry in _entries(page, "Uploads"):
             upload = MultipartUpload(_key(entry.get("Key")), _identifier(entry.get("UploadId")),
                                      _timestamp(entry.get("Initiated")))
+            _require(upload.key.startswith(prefix), "Multipart upload outside requested prefix")
+            _require(max_entries is None or len(observed) < max_entries, "Recovery listing entry limit exceeded")
             if previous is not None:
                 _require((upload.key, upload.initiated) >= (previous.key, previous.initiated),
                          "Multipart uploads are out of listing order")
@@ -380,9 +392,7 @@ def _uploads(target: _Target) -> tuple[MultipartUpload, ...]:
     return tuple(observed[identity] for identity in sorted(observed))
 
 
-def collect(environment: str, bucket: str, expected_account: str) -> BackupInventory:
-    """Validate the operator and bucket, then return only complete traversals."""
-    target = _target(environment, bucket, expected_account)
+def _validate_target(target: _Target) -> None:
     identity = _aws(target.region, "sts", "get-caller-identity")
     arn = identity.get("Arn")
     _require(identity.get("Account") == target.account and type(arn) is str
@@ -398,6 +408,12 @@ def collect(environment: str, bucket: str, expected_account: str) -> BackupInven
         region = "eu-west-1"
     _require(region == target.region, "Backup bucket region mismatch")
     _require(target.s3("get-bucket-versioning").get("Status") == "Enabled", "Backup bucket versioning is not enabled")
+
+
+def collect(environment: str, bucket: str, expected_account: str) -> BackupInventory:
+    """Validate the operator and bucket, then return only complete traversals."""
+    target = _target(environment, bucket, expected_account)
+    _validate_target(target)
     return BackupInventory(target.environment, target.account, target.region, target.bucket,
                            _versions(target), _uploads(target))
 
