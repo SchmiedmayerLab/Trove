@@ -21,6 +21,7 @@ from recovery_inventory import VersionObservation  # noqa: E402
 
 
 NOW = datetime(2026, 12, 19, 12, tzinfo=timezone.utc)
+OBSERVED = NOW + timedelta(seconds=1)
 SCOPE = checkpoint.Scope("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222")
 SIZE = 16 * 1024 * 1024
 SYSTEM = 7649384389411234341
@@ -100,7 +101,7 @@ class Fixture:
         proof = catalog.BaseVerification(info.listing.ref, tuple(proof_of(row) for row in (info, *proof_payload)),
                                          SYSTEM, self.binding.wal_segment_size, 180007, self.label, self.end)
         pairs = self.wal + extra_wal
-        return catalog.ArchiveObservation(self.binding, NOW, True, False,
+        return catalog.ArchiveObservation(self.binding, OBSERVED, True, False,
                                           (info, *payload, *(row for row, _ in pairs), *extras),
                                           (proof,), tuple(proof for _, proof in pairs))
 
@@ -120,7 +121,7 @@ class CatalogTests(unittest.TestCase):
         result = self.adapt(observation)
         base, = result.archive.bases
         self.assertEqual((base.base_id, base.start_lsn, base.end_lsn, base.completed_at),
-                         (ID, self.fixture.start, self.fixture.end, NOW))
+                         (ID, self.fixture.start, self.fixture.end, OBSERVED))
         self.assertTrue(base.complete)
         self.assertEqual(len(base.files), 3)
         self.assertEqual(result.archive.system_identifier, SYSTEM)
@@ -128,7 +129,7 @@ class CatalogTests(unittest.TestCase):
         self.assertIn(old.listing.ref, {item.ref for item in result.objects})
         target = checkpoint.DatabaseTarget("trove", SYSTEM, "trove-db", ID, 1, "mark", self.fixture.end,
                                            "schema-1", "18.7", "2.32.3")
-        digest = checkpoint.database_inventory_digest(target, result.archive, result.objects, NOW, NOW)
+        digest = checkpoint.database_inventory_digest(target, result.archive, result.objects, OBSERVED, OBSERVED)
         self.assertRegex(digest, r"^sha256:[0-9a-f]{64}$")
         self.assertEqual(result, self.adapt(replace(observation, objects=tuple(reversed(observation.objects)))))
 
@@ -161,6 +162,18 @@ class CatalogTests(unittest.TestCase):
         for status in ("STARTED", "FAILED", "WAITING_FOR_WALS"):
             with self.subTest(status=status), self.assertRaises(checkpoint.Refusal):
                 self.adapt(self.fixture.observation(fields={"status": status}))
+
+    def test_second_precision_archive_metadata_and_fractional_pg_completion(self):
+        snapshot = self.fixture.observation(fields={"end_time": "2026-12-19 12:00:00.420+00:00"})
+        observed = replace(snapshot, observed_at=NOW + timedelta(seconds=1))
+        result = self.adapt(observed)
+        self.assertEqual(result.archive.bases[0].completed_at, OBSERVED)
+        target = checkpoint.DatabaseTarget("trove", SYSTEM, "trove-db", ID, 1, "mark", self.fixture.end,
+                                           "schema-1", "18.7", "2.32.3")
+        with self.assertRaisesRegex(checkpoint.Refusal, "Base completed after checkpoint cut"):
+            checkpoint.database_inventory_digest(target, result.archive, result.objects, NOW + timedelta(milliseconds=500), OBSERVED)
+        with self.assertRaises(checkpoint.Refusal):
+            self.adapt(self.fixture.observation(fields={"end_time": "2026-12-19 12:00:01.420+00:00"}))
 
     def test_reject_invalid_catalog_geometry_and_physical_identity(self):
         for name, value in (("systemid", str(SYSTEM + 1)), ("xlog_segment_size", str(SIZE * 2)),
@@ -226,7 +239,7 @@ class CatalogTests(unittest.TestCase):
             self.adapt(self.fixture.observation(payload=(self.fixture.data, missing)))
 
     def test_payload_must_belong_to_completed_backup_interval(self):
-        for created in (NOW - timedelta(hours=2), NOW + timedelta(seconds=1)):
+        for created in (NOW - timedelta(hours=2), OBSERVED + timedelta(seconds=1)):
             stale = replace(self.fixture.data, listing=replace(self.fixture.data.listing, last_modified=created))
             with self.subTest(created=created), self.assertRaises(checkpoint.Refusal):
                 self.adapt(self.fixture.observation(payload=(stale, self.fixture.split)))
@@ -262,7 +275,7 @@ class CatalogTests(unittest.TestCase):
                          [(2, 1, fork), (4, 2, second_fork)])
         target = checkpoint.DatabaseTarget("trove", SYSTEM, "trove-db", ID, 4, "mark", second_fork + 64,
                                            "schema-1", "18.7", "2.32.3")
-        self.assertRegex(checkpoint.database_inventory_digest(target, result.archive, result.objects, NOW, NOW),
+        self.assertRegex(checkpoint.database_inventory_digest(target, result.archive, result.objects, OBSERVED, OBSERVED),
                          r"^sha256:[0-9a-f]{64}$")
         for bad in (history(4, ((1, location(fork + 1), "branch"), (2, location(second_fork), "again"))),
                     history(4, ((1, location(fork), "branch"), (2, location(fork - 1), "again"))),
@@ -289,7 +302,7 @@ class CatalogTests(unittest.TestCase):
         target = checkpoint.DatabaseTarget("trove", SYSTEM, "trove-db", ID, 2, "mark", 4 * SIZE + 64,
                                            "schema-1", "18.7", "2.32.3")
         with self.assertRaisesRegex(checkpoint.Refusal, "Missing WAL segment"):
-            checkpoint.database_inventory_digest(target, result.archive, result.objects, NOW, NOW)
+            checkpoint.database_inventory_digest(target, result.archive, result.objects, OBSERVED, OBSERVED)
 
     def test_invalid_history_bytes_and_duplicate_encodings(self):
         good = history(2, ((1, "0/3000028", "branch"),))

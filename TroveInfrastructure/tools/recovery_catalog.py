@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
 from io import BytesIO
@@ -393,11 +393,18 @@ def _base(binding: ArchiveBinding, base_id: str, members: tuple[Readback, ...],
     expected_names = {"data.tar.gz"} | {f"data_{index:04d}.tar.gz" for index in range(1, len(payload_names))}
     _require(payload_names == expected_names, "Missing or conflicting split base archive parts")
     began_at = _timestamp(fields["begin_time"])
-    completed_at = info.listing.last_modified  # DONE is uploaded after the payload closes.
-    _require(began_at <= _timestamp(fields["end_time"]) <= completed_at
-             and all(began_at <= row.listing.last_modified <= completed_at for row in members),
+    ended_at = _timestamp(fields["end_time"])
+    # S3 lists object modification times at second precision, including multipart
+    # initiation times. Completion is independently attested, never inferred from these timestamps.
+    listed_at = info.listing.last_modified
+    began_second = began_at.replace(microsecond=0)
+    completed_second = listed_at.replace(microsecond=0)
+    _require(began_at <= ended_at and ended_at.replace(microsecond=0) <= completed_second
+             and all(began_second <= row.listing.last_modified.replace(microsecond=0) <= completed_second for row in members),
              "Base file or backup completion time is inconsistent")
-    return checkpoint.BaseBackup(base_id, timeline, start, end, completed_at, True, tuple(sorted(verified)))
+    # The final metadata object can be uploaded later within its listing second.
+    # Use the conservative upper bound when selecting a backup for a checkpoint cut.
+    return checkpoint.BaseBackup(base_id, timeline, start, end, completed_second + timedelta(seconds=1), True, tuple(sorted(verified)))
 
 
 def adapt_archive(expected: ArchiveBinding, observation: ArchiveObservation) -> Catalog:
