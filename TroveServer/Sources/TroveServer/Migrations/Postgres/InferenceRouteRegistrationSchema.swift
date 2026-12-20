@@ -33,6 +33,8 @@ extension InferenceRouteRegistrationSchema {
                 IF NEW.generation IS DISTINCT FROM 1::bigint THEN
                     RAISE EXCEPTION 'Inference route registration must start at generation 1' USING ERRCODE = '23514';
                 END IF;
+            ELSIF NEW.id IS DISTINCT FROM OLD.id THEN
+                RAISE EXCEPTION 'Inference route registration identity must be retained' USING ERRCODE = '23514';
             ELSIF NEW.route_id IS DISTINCT FROM OLD.route_id OR NEW.generation - 1 IS DISTINCT FROM OLD.generation THEN
                 RAISE EXCEPTION 'Inference route registration must advance one generation' USING ERRCODE = '23514';
             END IF;
@@ -100,14 +102,14 @@ extension InferenceRouteRegistrationSchema {
         """
         CREATE TRIGGER inference_route_registration_initial BEFORE INSERT ON inference_route_registrations
         WHEN NEW.generation IS NOT 1
-            OR EXISTS (SELECT 1 FROM inference_route_registrations WHERE route_id = NEW.route_id)
+            OR EXISTS (SELECT 1 FROM inference_route_registrations WHERE route_id = NEW.route_id OR id = NEW.id)
         BEGIN SELECT RAISE(ABORT, 'Inference route registration must start at generation 1 and be retained'); END
         """,
         """
         CREATE TRIGGER inference_route_registration_advance BEFORE UPDATE ON inference_route_registrations
-        WHEN NEW.route_id IS NOT OLD.route_id OR NEW.generation - 1 IS NOT OLD.generation
-            OR NEW.upstream_allowance_id IS NOT OLD.upstream_allowance_id
-        BEGIN SELECT RAISE(ABORT, 'Inference route registration must advance one generation and retain its allowance'); END
+        WHEN NEW.id COLLATE BINARY IS NOT OLD.id OR NEW.route_id IS NOT OLD.route_id
+            OR NEW.generation - 1 IS NOT OLD.generation OR NEW.upstream_allowance_id IS NOT OLD.upstream_allowance_id
+        BEGIN SELECT RAISE(ABORT, 'Inference route registration must advance one generation and retain its identity and allowance'); END
         """,
         """
         CREATE TRIGGER inference_route_registration_preserve BEFORE DELETE ON inference_route_registrations
@@ -120,6 +122,10 @@ extension InferenceRouteRegistrationSchema {
 
 extension InferenceRouteRegistrationSchema {
     static func registrationTable(forPostgres: Bool, tableStorage: SQLQueryString) -> SQLQueryString {
+        let registrationIDType: SQLQueryString = forPostgres ? "UUID" : "UUID COLLATE NOCASE"
+        let registrationIDCheck: SQLQueryString = forPostgres ? "" : """
+            CHECK (typeof(id) = 'text' AND instr(id, char(0)) = 0 AND id GLOB \(literal: CreateInferenceConnections.sqliteUUIDPattern))
+            """
         let generationType: SQLQueryString = forPostgres ? "BIGINT" : "BLOB"
         let generationCheck: SQLQueryString = forPostgres ? "" : "AND typeof(generation) = 'integer'"
         let registrationDigestCheck: SQLQueryString = forPostgres ? """
@@ -142,6 +148,7 @@ extension InferenceRouteRegistrationSchema {
             """
         return """
         CREATE TABLE inference_route_registrations (
+            id \(registrationIDType) NOT NULL UNIQUE \(registrationIDCheck),
             route_id TEXT PRIMARY KEY NOT NULL CHECK (length(route_id) BETWEEN 1 AND 120),
             generation \(generationType) NOT NULL CHECK (generation > 0 \(generationCheck)),
             route_revision TEXT NOT NULL CHECK (length(route_revision) BETWEEN 1 AND 128),

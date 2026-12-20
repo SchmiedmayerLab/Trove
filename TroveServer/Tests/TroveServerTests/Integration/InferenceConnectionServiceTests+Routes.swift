@@ -25,8 +25,8 @@ extension InferenceConnectionServiceTests {
             let digest = String(repeating: "a", count: 64)
             for routeID in [configured, unconfigured] {
                 try await sql.raw("""
-                    INSERT INTO inference_route_registrations (route_id, generation, route_revision, evidence_sha256, upstream_allowance_id)
-                    VALUES (\(bind: routeID), 1, 'approved-revision', \(bind: digest), 'synthetic-pool')
+                    INSERT INTO inference_route_registrations (id, route_id, generation, route_revision, evidence_sha256, upstream_allowance_id)
+                    VALUES (\(bind: UUID()), \(bind: routeID), 1, 'approved-revision', \(bind: digest), 'synthetic-pool')
                     """)
                     .run()
             }
