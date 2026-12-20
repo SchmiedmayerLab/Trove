@@ -99,7 +99,7 @@ locals {
         },
         {
           Effect   = "Allow"
-          Action   = ["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
+          Action   = ["s3:PutObject", "s3:GetObject", "s3:AbortMultipartUpload"]
           Resource = "${aws_s3_bucket.backups.arn}/databases/${cluster}*"
         },
       ]

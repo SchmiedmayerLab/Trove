@@ -95,7 +95,6 @@ def render_source(tree, source):
 SITE_VALUES = {
     "infrastructure_overlay": "aws-dev",
     "recovery_mode": "bounded",
-    "recovery_window": "14d",
     "apps_overlay": "aws-dev",
     "consumers_ready": "true",
     "certificate_publisher_suspended": "false",
@@ -931,7 +930,7 @@ class DeploymentContractTests(unittest.TestCase):
         configuration = store["spec"]["configuration"]
         self.assertRegex(configuration["destinationPath"], r"^s3://[a-z0-9-]+/databases$")
         self.assertEqual(configuration["s3Credentials"], {"inheritFromIAMRole": True})
-        self.assertEqual(store["spec"]["retentionPolicy"], "14d")
+        self.assertNotIn("retentionPolicy", store["spec"])
         policy = named(infrastructure, "NetworkPolicy", "allow-backup-to-aws-storage")["spec"]
         self.assertEqual(policy["policyTypes"], ["Egress"])
         self.assertEqual(policy["egress"][0]["ports"], [{"port": 443, "protocol": "TCP"}])
@@ -962,7 +961,7 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(plugin["spec"]["source"]["repoURL"], operator["spec"]["source"]["repoURL"])
         self.assertEqual(plugin["spec"]["destination"]["namespace"], operator["spec"]["destination"]["namespace"])
         for image in plugin["spec"]["source"]["helm"]["valuesObject"].values():
-            self.assertRegex(image["tag"], r"^v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$")
+            self.assertRegex(image["tag"], r"^v0\.16\.0@sha256:[0-9a-f]{64}$")
         waves = {item["metadata"]["name"]: int(item["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"])
                  for item in applications}
         self.assertLess(max(waves["cert-manager"], waves["cnpg-operator"]), waves["barman-cloud-plugin"])
@@ -1450,15 +1449,15 @@ class DeploymentContractTests(unittest.TestCase):
         for overlay, values in (("aws", SITE_VALUES), ("aws-dev", configured)):
             with self.subTest(overlay=overlay):
                 dev_values = {name: value.replace("trove-test", "trove-dev") for name, value in values.items()}
-                bounded = {**dev_values, "apps_overlay": overlay, "infrastructure_overlay": overlay, "recovery_window": "21d",
+                bounded = {**dev_values, "apps_overlay": overlay, "infrastructure_overlay": overlay,
                            "hostname": "dev.trove.example.net", "default_tags": json.dumps({"Environment": "dev", "Project": "Trove"})}
                 disposable = {**bounded, "infrastructure_overlay": f"{overlay}-disposable",
-                              "recovery_mode": "disposable", "recovery_window": "disabled"}
+                              "recovery_mode": "disposable"}
                 bounded_children = render_site(bounded, deployment_annotations())[2]
                 root, applications, disposable_children = render_site(disposable, deployment_annotations())
                 self.assertEqual(bounded_children["apps"], disposable_children["apps"])
                 infrastructure = bounded_children["infrastructure"]
-                self.assertEqual(named(infrastructure, "ObjectStore", "trove-backup")["spec"]["retentionPolicy"], "21d")
+                self.assertNotIn("retentionPolicy", named(infrastructure, "ObjectStore", "trove-backup")["spec"])
                 expected = []
                 removed = set()
                 for document in infrastructure:

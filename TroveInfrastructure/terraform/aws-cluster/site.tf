@@ -52,7 +52,6 @@ locals {
   site_values = {
     infrastructure_overlay            = local.infrastructure_overlay
     recovery_mode                     = local.recovery_mode
-    recovery_window                   = try("${local.recovery_policy.window_days}d", "disabled")
     apps_overlay                      = local.consumers_ready ? var.overlay : "closed"
     consumers_ready                   = tostring(local.consumers_ready)
     certificate_publisher_suspended   = tostring(!local.consumers_ready || !local.certificate_active)

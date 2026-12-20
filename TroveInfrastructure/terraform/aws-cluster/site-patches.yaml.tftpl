@@ -230,9 +230,6 @@
                 - op: replace
                   path: /spec/configuration/destinationPath
                   value: "s3://${backup_bucket}/databases"
-                - op: replace
-                  path: /spec/retentionPolicy
-                  value: "${recovery_window}"
             - patch: |
                 apiVersion: postgresql.cnpg.io/v1
                 kind: Cluster

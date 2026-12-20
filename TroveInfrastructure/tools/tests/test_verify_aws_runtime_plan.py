@@ -62,8 +62,8 @@ def fenced_policy(name, bucket, *, provisioning_role=PROVISIONING):
              "s3:PutReplicationConfiguration", "s3:PutEncryptionConfiguration", "s3:PutBucketPublicAccessBlock",
              "s3:PutBucketOwnershipControls", "s3:DeleteBucket"], arn, None)
     else:
-        deny("WritesByBackupRolesOnly", ["s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"], objects, provisioning)
-        deny("VersionDeletionByProvisioningRoleOnly", "s3:DeleteObjectVersion", objects, provisioning)
+        deny("WritesByBackupRolesOnly", ["s3:PutObject", "s3:AbortMultipartUpload"], objects, provisioning)
+        deny("VersionDeletionByProvisioningRoleOnly", ["s3:DeleteObject", "s3:DeleteObjectVersion"], objects, provisioning)
     deny("TransportSecurity", "s3:*", [arn, objects], {"Bool": {"aws:SecureTransport": "false"}})
     return {"Version": "2012-10-17", "Statement": statements}
 
@@ -94,6 +94,9 @@ def removal_plan():
         }})
     plan = {
         "errored": False,
+        "configuration": {"root_module": {"resources": [
+            {"address": validator.BACKUP_BUCKET, "mode": "managed", "expressions": {"force_destroy": {"constant_value": False}}},
+        ]}},
         "variables": {name: {"value": value} for name, value in outputs.items()} | {"environment": {"value": "dev"}, "api_access": {"value": "development"}, "region": {"value": REGION}},
         "output_changes": {name: {"before": POLICY if name == "recovery_policy" else True, "after": value, "after_unknown": False} for name, value in outputs.items()},
         "planned_values": {"outputs": {name: {"value": value} for name, value in outputs.items()} | {"account_id": {"value": ACCOUNT}, "region": {"value": REGION}},
@@ -112,6 +115,14 @@ def removal_plan():
              "values": {"bucket": bucket, "policy": policy}},
             {"address": f"data.aws_iam_policy_document.{name}", "mode": "data", "values": {"json": policy}},
         ])
+    backup = BUCKET_OUTPUTS["backup_bucket"]
+    resource_values(plan, validator.BACKUP_LIFECYCLE).update(id=backup, bucket=backup, rule=[{
+        "id": "abort-incomplete-uploads", "status": "Enabled", "filter": [{"prefix": None, "and": []}],
+        "abort_incomplete_multipart_upload": [{"days_after_initiation": 7}],
+        "expiration": [], "noncurrent_version_expiration": [], "transition": [], "noncurrent_version_transition": [],
+    }])
+    resource_values(plan, "aws_s3_bucket_versioning.backups").update(
+        bucket=backup, versioning_configuration=[{"status": "Enabled"}])
     journal = BUCKET_OUTPUTS["recovery_journal_bucket"]
     resource_values(plan, "aws_s3_bucket.recovery_journal").update(
         bucket_prefix="trove-dev-journal-", force_destroy=False, object_lock_enabled=False)
@@ -134,11 +145,21 @@ def removal_plan():
     return plan
 
 
+def open_backup_policy(plan):
+    values = resource_values(plan, validator.BACKUP_POLICY)
+    document = json.loads(values["policy"])
+    document["Statement"][0]["Condition"]["ArnNotEquals"]["aws:PrincipalArn"] = [PROVISIONING] + [
+        f"arn:aws:iam::{ACCOUNT}:role/trove-dev-{role}" for role in ("trove-db-backup", "keycloak-db-backup", "artifact-backup")]
+    values["policy"] = json.dumps(document)
+    resource_values(plan, "data.aws_iam_policy_document.backups")["json"] = values["policy"]
+
+
 def setup_plan():
     plan = removal_plan()
     set_flag(plan, "runtime_enabled", True, None)
     set_flag(plan, "runtime_access_fenced", False, None)
     plan.pop("prior_state")
+    open_backup_policy(plan)
     plan["output_changes"]["recovery_policy"]["before"] = None
     for name in RUNTIME_OUTPUTS:
         plan["output_changes"].pop(name)
@@ -284,12 +305,195 @@ def refresh_plan():
     plan = restoration_plan()
     set_flag(plan, "runtime_enabled", True, True)
     set_flag(plan, "runtime_access_fenced", False, False)
-    plan["prior_state"]["values"] = copy.deepcopy(plan["planned_values"])
     plan.pop("resource_changes")
+    open_backup_policy(plan)
+    plan["prior_state"]["values"] = copy.deepcopy(plan["planned_values"])
+    return plan
+
+
+def retention_plan():
+    plan = reopening_plan()
+    set_flag(plan, "runtime_access_fenced", False, False)
+    arn = "arn:aws:s3:::" + BUCKET_OUTPUTS["backup_bucket"]
+    for address, cluster in validator.DATABASE_POLICIES.items():
+        policy = {"Version": "2012-10-17", "Statement": [
+            {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": arn},
+            {"Effect": "Allow", "Action": ["s3:PutObject", "s3:GetObject", "s3:AbortMultipartUpload"],
+             "Resource": f"{arn}/databases/{cluster}*"},
+        ]}
+        resource_values(plan, address).update(role=f"trove-dev-{cluster}-backup", name=f"{cluster}-backup",
+                                              policy=json.dumps(policy))
+    plan["prior_state"]["values"] = copy.deepcopy(plan["planned_values"])
+    prior = validator.root_resources(plan["prior_state"]["values"])
+    rules = prior[validator.BACKUP_LIFECYCLE]["values"]["rule"]
+    rules[0].update(id="expire-noncurrent-versions", noncurrent_version_expiration=[{"noncurrent_days": 7}])
+    rules.append({"id": "remove-expired-delete-markers", "filter": [{}], "status": "Enabled",
+                  "expiration": [{"expired_object_delete_marker": True, "days": None}]})
+    for address in {validator.BACKUP_POLICY, *validator.DATABASE_POLICIES}:
+        values = prior[address]["values"]
+        policy = json.loads(values["policy"])
+        if address == validator.BACKUP_POLICY:
+            policy["Statement"][0]["Action"].append("s3:DeleteObject")
+            policy["Statement"][1]["Action"] = "s3:DeleteObjectVersion"
+        else:
+            policy["Statement"][1]["Action"].insert(2, "s3:DeleteObject")
+        values["policy"] = json.dumps(policy)
+    for resource in plan["resource_changes"]:
+        address = resource["address"]
+        old, new = prior[address]["values"], resource_values(plan, address)
+        resource["change"].update(actions=["update" if old != new else "no-op"], before=old, after=new)
     return plan
 
 
 class RuntimePlanTests(unittest.TestCase):
+    def test_backup_inline_lifecycle_is_readback_only(self):
+        address = validator.BACKUP_BUCKET
+        readback = [{"id": "abort-incomplete-uploads", "enabled": True,
+                     "abort_incomplete_multipart_upload_days": 7}]
+        for factory in (existing_setup_plan, refresh_plan, retention_plan):
+            options = {"retention_transition": True} if factory is retention_plan else {}
+            plan = factory()
+            planned = resource_values(plan, address)
+            previous = validator.root_resources(plan["prior_state"]["values"])[address]["values"]
+            planned["lifecycle_rule"] = copy.deepcopy(readback)
+            previous["lifecycle_rule"] = copy.deepcopy(readback)
+            for resource in plan.get("resource_changes", []):
+                if resource["address"] == address:
+                    resource["change"].update(before=previous, after=planned)
+            validator.verify_runtime_plan(plan, **options)
+            for defect in ("configured", "missing-config", "changed", "missing-readback", "drift", "unknown", "inconsistent"):
+                if factory is refresh_plan and defect in ("unknown", "inconsistent"):
+                    continue
+                candidate = copy.deepcopy(plan)
+                config = candidate["configuration"]["root_module"]["resources"][0]
+                values = resource_values(candidate, address)
+                change = next((resource["change"] for resource in candidate.get("resource_changes", [])
+                               if resource["address"] == address), {})
+                if defect == "configured":
+                    config["expressions"]["lifecycle_rule"] = [{"expiration": {"constant_value": [{"days": 1}]}}]
+                elif defect == "missing-config":
+                    candidate.pop("configuration")
+                elif defect == "changed":
+                    values["lifecycle_rule"] = [{"id": "expire", "expiration": [{"days": 1}]}]
+                    if change:
+                        change["after"] = values
+                elif defect == "missing-readback":
+                    values.pop("lifecycle_rule")
+                elif defect == "drift":
+                    candidate["resource_drift"] = [{"address": address, "mode": "managed"}]
+                elif defect == "unknown":
+                    change["after_unknown"] = {"lifecycle_rule": True}
+                else:
+                    change["after"] = {"lifecycle_rule": []}
+                with self.subTest(factory=factory.__name__, defect=defect), self.assertRaises(ValueError):
+                    validator.verify_runtime_plan(candidate, **options)
+
+        plan = setup_plan()
+        change = next(resource["change"] for resource in plan["resource_changes"] if resource["address"] == address)
+        change["after_unknown"] = {"lifecycle_rule": True}
+        validator.verify_runtime_plan(plan, setup=True)
+        for defect in ("configured", "planned", "partial-unknown"):
+            candidate = copy.deepcopy(plan)
+            if defect == "configured":
+                candidate["configuration"]["root_module"]["resources"][0]["expressions"]["lifecycle_rule"] = []
+            elif defect == "planned":
+                resource_values(candidate, address)["lifecycle_rule"] = readback
+            else:
+                next(r["change"] for r in candidate["resource_changes"] if r["address"] == address)["after_unknown"] = {
+                    "lifecycle_rule": [{"expiration": True}]}
+            with self.subTest(defect=defect), self.assertRaises(ValueError):
+                validator.verify_runtime_plan(candidate, setup=True)
+
+    def test_retention_transition_is_offline_and_exact(self):
+        validator.verify_runtime_plan(retention_plan(), retention_transition=True)
+        for options in ({}, {"setup": True}, {"retention_transition": True, "setup": True}):
+            with self.assertRaises(ValueError):
+                validator.verify_runtime_plan(retention_plan(), **options)
+        for defect in ("legacy", "marker", "filter", "extra", "missing", "unknown", "move", "import",
+                       "policy", "role", "drift", "output", "bucket", "fenced", "delete", "versioning"):
+            plan = retention_plan()
+            changes = {r["address"]: r for r in plan["resource_changes"]}
+            entry = changes[validator.BACKUP_LIFECYCLE]
+            change = entry["change"]
+            role = changes['aws_iam_role_policy.workload["trove-db-backup"]']["change"]
+            if defect == "legacy":
+                change["before"]["rule"][0]["noncurrent_version_expiration"][0]["noncurrent_days"] = 6
+            elif defect == "marker":
+                change["after"]["rule"][0]["expiration"] = [{"expired_object_delete_marker": True}]
+            elif defect == "filter":
+                change["before"]["rule"][1]["filter"] = [{"prefix": "elsewhere/"}]
+            elif defect == "extra":
+                changes["aws_eks_cluster.this"]["change"]["actions"] = ["update"]
+            elif defect == "missing":
+                plan["resource_changes"].remove(entry)
+            elif defect == "unknown":
+                change["after_unknown"] = {"rule": [{"expiration": True}]}
+            elif defect == "move":
+                entry["previous_address"] = "aws_s3_bucket_lifecycle_configuration.other"
+            elif defect == "import":
+                change["importing"] = {"id": "other"}
+            elif defect == "policy":
+                changes[validator.BACKUP_POLICY]["change"]["before"]["policy"] = "{}"
+            elif defect == "role":
+                role["after"]["role"] = "wrong"
+            elif defect == "drift":
+                plan["resource_drift"] = [entry]
+            elif defect == "output":
+                plan["output_changes"]["hostname"]["after"] = "other"
+            elif defect == "bucket":
+                change["after"]["bucket"] = "other"
+            elif defect == "fenced":
+                set_flag(plan, "runtime_access_fenced", True, True)
+            elif defect == "delete":
+                role["after"]["policy"] = role["before"]["policy"]
+            else:
+                resource_values(plan, "aws_s3_bucket_versioning.backups")["versioning_configuration"] = []
+            with self.subTest(defect=defect), self.assertRaises(ValueError):
+                validator.verify_runtime_plan(plan, retention_transition=True)
+
+    def test_initial_backup_bucket_name_can_be_deferred_but_rules_cannot(self):
+        plan = setup_plan()
+        resource_values(plan, "aws_s3_bucket.backups").pop("id")
+        resource_values(plan, validator.BACKUP_VERSIONING).pop("bucket")
+        resource_values(plan, validator.BACKUP_LIFECYCLE).pop("bucket")
+        change = next(r["change"] for r in plan["resource_changes"] if r["address"] == validator.BACKUP_LIFECYCLE)
+        change.update(after=dict(change["after"], bucket=None), after_unknown={"bucket": True, "id": True})
+        validator.verify_runtime_plan(plan, setup=True)
+        change["after_unknown"]["rule"] = [{"expiration": True}]
+        with self.assertRaises(ValueError):
+            validator.verify_runtime_plan(plan, setup=True)
+
+    def test_open_backup_protection_cannot_be_weakened(self):
+        for address in (validator.BACKUP_POLICY, validator.BACKUP_VERSIONING, validator.BACKUP_LIFECYCLE):
+            for action in ("delete", "update", "forget"):
+                plan = existing_setup_plan()
+                change = next(r["change"] for r in plan["resource_changes"] if r["address"] == address)
+                change["actions"] = [action]
+                with self.subTest(address=address, action=action), self.assertRaises(ValueError):
+                    validator.verify_runtime_plan(plan)
+        plan = existing_setup_plan()
+        document = json.loads(resource_values(plan, validator.BACKUP_POLICY)["policy"])
+        document["Statement"][1]["Action"] = "s3:DeleteObjectVersion"
+        resource_values(plan, validator.BACKUP_POLICY)["policy"] = json.dumps(document)
+        resource_values(plan, "data.aws_iam_policy_document.backups")["json"] = json.dumps(document)
+        with self.assertRaisesRegex(ValueError, "exact reopened access"):
+            validator.verify_runtime_plan(plan, setup=True)
+
+    def test_ordinary_plans_refuse_backup_expiry_and_drift(self):
+        for factory in (setup_plan, existing_setup_plan, refresh_plan, removal_plan, restoration_plan):
+            for defect in ("expire", "drift", "abort"):
+                plan = factory()
+                rule = resource_values(plan, validator.BACKUP_LIFECYCLE)["rule"][0]
+                if defect == "expire":
+                    rule["noncurrent_version_expiration"] = [{"noncurrent_days": 7}]
+                elif defect == "drift":
+                    plan["resource_drift"] = [{"address": validator.BACKUP_LIFECYCLE, "mode": "managed",
+                                               "change": {"actions": ["update"]}}]
+                else:
+                    rule["abort_incomplete_multipart_upload"] = []
+                with self.subTest(factory=factory.__name__, defect=defect), self.assertRaises(ValueError):
+                    validator.verify_runtime_plan(plan, setup=factory in (setup_plan, existing_setup_plan))
+
     def test_open_tofu_plan_time_data_reads_can_exist_only_in_prior_state(self):
         for factory in (removal_plan, restoration_plan, initial_fence_plan):
             plan = factory()
@@ -510,7 +714,7 @@ class RuntimePlanTests(unittest.TestCase):
         for actions in (["no-op"], ["update"]):
             plan = existing_setup_plan()
             for resource in plan["resource_changes"]:
-                if resource["address"] not in validator.JOURNAL_INSTANCES:
+                if resource["address"] not in validator.JOURNAL_INSTANCES | {validator.BACKUP_LIFECYCLE, validator.BACKUP_POLICY, validator.BACKUP_VERSIONING}:
                     resource["change"]["actions"] = actions
             validator.verify_runtime_plan(plan, setup=True)
         for change in ({"actions": ["delete"]}, {"actions": ["delete", "create"]},
@@ -714,10 +918,7 @@ class RuntimePlanTests(unittest.TestCase):
 
     def test_open_runtime_and_initial_fence_reject_destructive_runtime_changes(self):
         for actions in (["delete"], ["delete", "create"], ["create", "delete"], ["forget"]):
-            plan = setup_plan()
-            set_flag(plan, "runtime_enabled", True, True)
-            set_flag(plan, "runtime_access_fenced", False, False)
-            plan["output_changes"]["recovery_policy"]["before"] = POLICY
+            plan = existing_setup_plan()
             next(resource for resource in plan["resource_changes"] if resource["address"] == "aws_eks_cluster.this")["change"]["actions"] = actions
             with self.subTest(actions=actions), self.assertRaisesRegex(ValueError, "verified runtime-removal plan"):
                 validator.verify_runtime_plan(plan)
@@ -749,6 +950,7 @@ class RuntimePlanTests(unittest.TestCase):
         for resource in plan["resource_changes"]:
             change = resource["change"]
             change.update(actions=["no-op"], before=change["after"])
+        plan["prior_state"]["values"] = copy.deepcopy(plan["planned_values"])
         change_policy(plan)
         with self.assertRaisesRegex(ValueError, "separate policy-change plan"):
             validator.verify_runtime_plan(plan, setup=True)

@@ -279,7 +279,7 @@ def verify_retained_inventory(prior, planned, by_address, drift, *, refresh_only
             raise ValueError(f"The fenced plan contains drift on an unknown resource: {address}.")
 
 
-def verify_fenced_document(document, name, bucket, provisioning, *, fenced=True):
+def verify_fenced_document(document, name, bucket, provisioning, *, fenced=True, legacy=False):
     # IAM serializes a single action, resource or condition value as either a
     # string or an array. Require precisely the existing denies in either form.
     def normalize(value):
@@ -312,10 +312,13 @@ def verify_fenced_document(document, name, bucket, provisioning, *, fenced=True)
         }
     else:
         expected = {
-            "WritesByBackupRolesOnly": ({"s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"},
+            "WritesByBackupRolesOnly": ({"s3:PutObject", "s3:AbortMultipartUpload"},
                                          {object_arn}, "ArnNotEquals", "aws:PrincipalArn", provisioning),
-            "VersionDeletionByProvisioningRoleOnly": ({"s3:DeleteObjectVersion"}, {object_arn}, "ArnNotEquals", "aws:PrincipalArn", provisioning),
+            "VersionDeletionByProvisioningRoleOnly": ({"s3:DeleteObject", "s3:DeleteObjectVersion"}, {object_arn}, "ArnNotEquals", "aws:PrincipalArn", provisioning),
         }
+        if legacy:
+            expected["WritesByBackupRolesOnly"][0].add("s3:DeleteObject")
+            expected["VersionDeletionByProvisioningRoleOnly"][0].remove("s3:DeleteObject")
     if not fenced:
         if name == "artifacts":
             expected.pop("WritesByProvisioningRoleOnlyWhileFenced")
@@ -326,7 +329,8 @@ def verify_fenced_document(document, name, bucket, provisioning, *, fenced=True)
     expected["TransportSecurity"] = ({"s3:*"}, {bucket, object_arn}, "Bool", "aws:SecureTransport", "false")
     statements = document.get("Statement")
     try:
-        if document.get("Version") != "2012-10-17" or not isinstance(statements, list) or len(statements) != len(expected):
+        if (name == "backups" and set(document) != {"Version", "Statement"} or
+                document.get("Version") != "2012-10-17" or not isinstance(statements, list) or len(statements) != len(expected)):
             raise ValueError
         for statement in statements:
             actions, resources, test, variable, value = expected.pop(statement["Sid"])
@@ -602,7 +606,168 @@ def verify_initial_fence(plan, prior, planned, resource_changes, by_address, dri
     verify_bucket_fences(plan, planned, by_address, readback=False, transition_prior=prior)
 
 
-def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_policy=None):
+BACKUP_LIFECYCLE = "aws_s3_bucket_lifecycle_configuration.backups"
+BACKUP_BUCKET = "aws_s3_bucket.backups"
+BACKUP_POLICY = "aws_s3_bucket_policy.backups"
+BACKUP_VERSIONING = "aws_s3_bucket_versioning.backups"
+DATABASE_POLICIES = {f'aws_iam_role_policy.workload["{cluster}-backup"]': cluster
+                     for cluster in ("trove-db", "keycloak-db")}
+
+
+def has_unknown(value):
+    if isinstance(value, dict):
+        return any(map(has_unknown, value.values()))
+    if isinstance(value, list):
+        return any(map(has_unknown, value))
+    return value is not False
+
+
+def verify_backup_rules(rules, *, legacy=False):
+    # The provider serializes absent optional blocks as empty arrays and
+    # unset optional attributes as null. An empty filter covers every key.
+    abort = [{"days_after_initiation": 7}]
+    expected = {"abort-incomplete-uploads": {"abort_incomplete_multipart_upload": abort}}
+    if legacy:
+        expected = {
+            "expire-noncurrent-versions": {"abort_incomplete_multipart_upload": abort,
+                                          "noncurrent_version_expiration": [{"noncurrent_days": 7}]},
+            "remove-expired-delete-markers": {"expiration": [{"expired_object_delete_marker": True}]},
+        }
+
+    def configured(value):
+        if isinstance(value, list):
+            return [configured(item) for item in value]
+        if isinstance(value, dict):
+            return {key: configured(item) for key, item in value.items()
+                    if item is not None and item != [] and not (key == "prefix" and item == "")}
+        return value
+
+    try:
+        for rule in rules:
+            actions = expected.pop(rule["id"])
+            if digest_json(configured(rule)) != digest_json({
+                    "id": rule["id"], "status": "Enabled", "filter": [{}], **actions}):
+                raise ValueError
+        if expected:
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("Unexpected backup lifecycle rules or filters.") from None
+
+
+def verify_backup_lifecycle(plan, prior, planned, by_address, drift, *, initial, refresh_only, transition):
+    address = BACKUP_LIFECYCLE
+    change = by_address.get(address, {})
+    values = planned.get(address, {}).get("values", {})
+    previous = prior.get(address, {}).get("values")
+    if BACKUP_BUCKET not in managed_addresses(planned):
+        raise ValueError("The persistent resource inventory requires the backup bucket.")
+    # The standalone resource owns lifecycle configuration. The deprecated
+    # inline field is also provider-computed when no inline block is declared.
+    # Permit unchanged readback, but require configuration and plan evidence
+    # that the bucket itself is not managing or changing the lifecycle.
+    configured = [resource for resource in plan.get("configuration", {}).get("root_module", {}).get("resources", [])
+                  if resource.get("address") == BACKUP_BUCKET]
+    bucket_change = by_address.get(BACKUP_BUCKET, {})
+    inline = planned[BACKUP_BUCKET]["values"].get("lifecycle_rule")
+    previous_inline = prior.get(BACKUP_BUCKET, {}).get("values", {}).get("lifecycle_rule")
+    if (len(configured) != 1 or configured[0].get("mode") != "managed" or
+            not isinstance(configured[0].get("expressions"), dict) or
+            "lifecycle_rule" in configured[0]["expressions"] or
+            any(item["address"] == BACKUP_BUCKET for item in drift)):
+        raise ValueError("The backup bucket must have no competing inline lifecycle configuration and be free of drift.")
+    if refresh_only:
+        if inline != previous_inline:
+            raise ValueError("Refresh cannot change the backup bucket's inline lifecycle readback.")
+    else:
+        unknown = bucket_change.get("after_unknown", {})
+        if (not bucket_change or not isinstance(unknown, dict) or
+                (bucket_change.get("before") or {}).get("lifecycle_rule") != previous_inline or
+                (bucket_change.get("after") or {}).get("lifecycle_rule") != inline or
+                (initial and (previous_inline is not None or inline not in (None, []) or
+                              type(unknown.get("lifecycle_rule", False)) is not bool)) or
+                (not initial and (inline != previous_inline or has_unknown(unknown.get("lifecycle_rule", False))))):
+            raise ValueError("The backup bucket cannot change its inline lifecycle readback.")
+    bucket = planned[BACKUP_BUCKET]["values"].get("id")
+    versioning = planned.get(BACKUP_VERSIONING, {}).get("values", {})
+    configuration = versioning.get("versioning_configuration") or []
+    if (len(configuration) != 1 or configuration[0].get("status") != "Enabled" or
+            versioning.get("bucket") != bucket or BACKUP_VERSIONING not in managed_addresses(planned)):
+        raise ValueError("The backup bucket must retain versioning.")
+    if (address not in managed_addresses(planned) or
+            any(item["address"] in (address, BACKUP_VERSIONING, BACKUP_POLICY) for item in drift) or
+            any(item["address"] in (address, BACKUP_VERSIONING, BACKUP_POLICY) and
+                (item.get("previous_address") or item.get("deposed") or item["mode"] != "managed" or
+                 item["change"].get("importing") is not None) for item in plan.get("resource_changes", [])) or
+            values.get("bucket") != bucket or
+            (not initial and (not bucket or address not in managed_addresses(prior) or
+                              prior.get("aws_s3_bucket.backups", {}).get("values", {}).get("id") != bucket))):
+        raise ValueError("The protected backup lifecycle must retain its address and bucket without drift.")
+    verify_backup_rules(values.get("rule"))
+    if refresh_only:
+        if previous != values:
+            raise ValueError("Refresh cannot change the backup lifecycle.")
+        return
+    action = "create" if initial else "update" if transition else "no-op"
+    unknown = change.get("after_unknown", {})
+    after = change.get("after") or {}
+    if (change.get("actions") != [action] or change.get("before") != previous or
+            not isinstance(unknown, dict) or has_unknown(unknown.get("rule", False)) or
+            after.get("rule") != values["rule"] or after.get("bucket") != bucket or
+            (initial and not bucket and unknown.get("bucket") is not True) or
+            (not initial and (has_unknown(unknown) or after != values or previous != values and not transition))):
+        raise ValueError("The protected backup lifecycle requires a separate exact transition.")
+
+
+def verify_retention_transition(plan, prior, planned, by_address, flags, before):
+    """Offline review only. No operator mode or apply receipt authorizes this change."""
+    expected = PERSISTENT_INSTANCES | expected_runtime(plan, fenced=False)
+    edits = {BACKUP_LIFECYCLE, BACKUP_POLICY, *DATABASE_POLICIES}
+    if (plan.get("complete", True) is not True or plan.get("deferred_changes") or
+            flags != before or flags != {"runtime_enabled": True, "runtime_access_fenced": False} or
+            plan.get("resource_drift") or any(not unchanged_output(c) for c in plan["output_changes"].values()) or
+            managed_addresses(prior) != expected or managed_addresses(planned) != expected or
+            {r["address"] for r in plan["resource_changes"] if r["mode"] == "managed"} != expected):
+        raise ValueError("Retention transition requires the complete unchanged open runtime without drift.")
+    for resource in plan["resource_changes"]:
+        address, change = resource["address"], resource["change"]
+        if (resource.get("previous_address") or resource.get("deposed") or change.get("importing") is not None or
+                has_unknown(change.get("after_unknown", {})) or
+                change["actions"] != (["update"] if address in edits else ["no-op"])):
+            raise ValueError("Only the four reviewed retention updates are permitted.")
+        if address not in expected:
+            continue
+        old, new = prior[address]["values"], planned[address]["values"]
+        field = "rule" if address == BACKUP_LIFECYCLE else "policy"
+        if (change["before"] != old or change["after"] != new or
+                old != (new | {field: old[field]} if address in edits else new)):
+            raise ValueError("Retention transition changed an unrelated field or identity.")
+
+    verify_backup_rules(prior[BACKUP_LIFECYCLE]["values"]["rule"], legacy=True)
+    bucket = planned["aws_s3_bucket.backups"]["values"]["id"]
+    environment = plan["variables"]["environment"]["value"]
+    account = plan["planned_values"]["outputs"]["account_id"]["value"]
+    arn = f"arn:aws:s3:::{bucket}"
+    if (not re.fullmatch(rf"trove-{environment}-backups-[a-z0-9-]+", bucket) or
+            plan["planned_values"]["outputs"]["backup_bucket"]["value"] != bucket):
+        raise ValueError("Expected the existing versioned backup bucket.")
+    verify_fenced_document(json.loads(prior[BACKUP_POLICY]["values"]["policy"]), "backups", arn,
+                           f"arn:aws:iam::{account}:role/trove-{environment}-deployer", fenced=False, legacy=True)
+    for address, cluster in DATABASE_POLICIES.items():
+        for inventory in (prior, planned):
+            values = inventory[address]["values"]
+            actions = ["s3:PutObject", "s3:GetObject", "s3:AbortMultipartUpload"]
+            if inventory is prior:
+                actions.insert(2, "s3:DeleteObject")
+            policy = {"Version": "2012-10-17", "Statement": [
+                {"Effect": "Allow", "Action": "s3:ListBucket", "Resource": arn},
+                {"Effect": "Allow", "Action": actions, "Resource": f"{arn}/databases/{cluster}*"},
+            ]}
+            if (values["role"] != f"trove-{environment}-{cluster}-backup" or values["name"] != f"{cluster}-backup" or
+                    json.loads(values["policy"]) != policy):
+                raise ValueError("Unexpected database archive permissions.")
+
+
+def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_policy=None, retention_transition=False):
     """Validate the plan and report whether it creates a journal needing readback."""
     if plan.get("errored") is not False:
         raise ValueError("The AWS infrastructure plan is errored or incomplete.")
@@ -667,6 +832,12 @@ def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_polic
         verify_retained_inventory(prior, planned, by_address, drift, refresh_only=True)
     verify_recovery_policy(plan, before, flags, refresh_only=refresh_only, policy_change=policy_change,
                            desired_policy=desired_policy, prior=prior)
+    verify_backup_lifecycle(plan, prior, planned, by_address, drift, initial=before["runtime_enabled"] is None,
+                            refresh_only=refresh_only, transition=retention_transition)
+    if retention_transition:
+        if setup or policy_change or refresh_only:
+            raise ValueError("Retention transition requires a separate plan.")
+        verify_retention_transition(plan, prior, planned, by_address, flags, before)
     if setup or policy_change:
         if not flags["runtime_enabled"] or flags["runtime_access_fenced"] or before["runtime_access_fenced"] is True:
             raise ValueError("Normal setup requires an enabled runtime with its access fence already open, or initial provisioning.")
@@ -777,6 +948,17 @@ def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_polic
             raise ValueError("The runtime-off fence precondition must have passed during planning.")
         return False
     else:
+        if before["runtime_enabled"] is not None:
+            verify_bucket_fences(plan, planned, by_address, readback=False, opening=True, bucket_names=("backups",))
+            for address in (BACKUP_VERSIONING, BACKUP_POLICY):
+                if retention_transition and address == BACKUP_POLICY:
+                    continue
+                old = prior.get(address, {}).get("values")
+                change = by_address.get(address, {})
+                if (not old or old != planned[address]["values"] or
+                        not refresh_only and (change.get("actions") != ["no-op"] or
+                                              change.get("before") != old or change.get("after") != old)):
+                    raise ValueError("Ordinary plans cannot change backup protection.")
         return verify_open_journal_plan(plan, prior, planned, by_address, drift, setup=setup, refresh_only=refresh_only)
 
 

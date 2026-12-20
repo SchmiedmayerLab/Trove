@@ -17,8 +17,6 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "-1"
 spec:
-  # Base backups and WAL needed to recover to any point in the last 14 days.
-  retentionPolicy: 14d
   configuration:
     destinationPath: s3://trove-backups-replace-me/databases
     s3Credentials:

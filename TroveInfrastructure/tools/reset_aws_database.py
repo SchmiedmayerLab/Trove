@@ -15,11 +15,10 @@ for example from aws/account:
       --environment dev --candidate Trove-Published-Candidate/candidate.json \\
       --artifact-bucket ARTIFACT_BUCKET --backup-bucket BACKUP_BUCKET
 
-with the artifact_bucket and backup_bucket outputs of terraform/aws. The
-prefixes it deletes follow from these names alone. The deployed commit's
-manifests name the buckets too; the command fails when they name others or
-lack the backup ObjectStore or the artifact copy, unless --no-backups says
-that backups are not configured.
+Use --backup-bucket for inventory only. Execution requires --no-backups
+and a disposable deployment without archive or copy workloads.
+The initialized infrastructure state in this checkout must explicitly select
+disposable recovery for the verified cluster and artifact bucket.
 
 Without --yes it only lists what it would delete. With --yes, in this order:
 
@@ -30,18 +29,8 @@ Without --yes it only lists what it would delete. With --yes, in this order:
 2. Delete the trove-db Cluster and its volume claims, then for each retained
    volume first its EBS volume and then the PersistentVolume, so that a
    rerun after an interruption still finds what is left.
-3. Delete the Trove database's base backups and WAL in the backup bucket:
-   the server prefixes databases/trove-db/ and databases/trove-db-NUMBER/,
-   the cluster's own and those of earlier archives that a cluster
-   replacement left, such as databases/trove-db-2/. Other prefixes, such as
-   Keycloak's, and the keyring
-   records stay. The bucket is versioned: the deleted objects stay as
-   noncurrent versions until the bucket's lifecycle rule expires them after
-   seven days. Archiving lists only current objects, so they do not keep the
-   new cluster from archiving.
-4. Delete every object in the artifact bucket, then the artifact copy under
-   artifacts/ in the backup bucket.
-5. Set the new revision, digests and validator identity with
+3. Delete every object in the live artifact bucket.
+4. Set the new revision, digests and validator identity with
    set_aws_revision.py, turn automated
    sync on for root-aws again, and wait until its sync of the new commit has
    started. That sync restores the children's sync policy, and Argo CD
@@ -52,6 +41,7 @@ The Keycloak database is kept.
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -61,6 +51,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import set_aws_revision  # noqa: E402
 from set_aws_revision import kubectl  # noqa: E402
+import verify_aws_runtime_plan  # noqa: E402
 
 ENVIRONMENT = "dev"
 NAMESPACE = "trove"
@@ -104,30 +95,101 @@ def bucket(value: str, kind: str, environment: str = ENVIRONMENT) -> str:
     return value
 
 
-def require_development(environment: str) -> None:
+def require_development(environment: str) -> tuple[str, str]:
     """Refuse anything but the dev environment's cluster with the dev provisioning role."""
     if environment != ENVIRONMENT:
         raise RuntimeError(f"the reset deletes data and runs only in the {ENVIRONMENT} environment")
     name = f"trove-{environment}"
     identity = json.loads(aws("sts", "get-caller-identity"))
-    if re.fullmatch(rf"arn:aws:sts::[0-9]{{12}}:assumed-role/{name}-deployer/[^/]+", identity.get("Arn", "")) is None:
+    role = re.fullmatch(rf"arn:aws:sts::([0-9]{{12}}):assumed-role/{name}-deployer/[^/]+", identity.get("Arn", ""))
+    if role is None:
         raise RuntimeError(f"run the reset with the provisioning role {name}-deployer")
     endpoint = json.loads(aws("eks", "describe-cluster", "--name", name))["cluster"]["endpoint"]
     server = kubectl("config", "view", "--minify", "--output", "jsonpath={.clusters[0].cluster.server}").strip()
     if server != endpoint:
         raise RuntimeError(f"the kubeconfig's cluster is not {name}")
+    return role.group(1), endpoint
+
+
+def require_disposable_policy(account: str, endpoint: str, artifact_bucket: str) -> dict:
+    """Bind the disposable policy to one canonical applied infrastructure state."""
+    directory = Path(__file__).resolve().parents[1] / "terraform/aws"
+    for name in list(os.environ):
+        if name in ("TF_CLI_ARGS", "TOFU_CLI_ARGS") or name.startswith(("TF_CLI_ARGS_", "TOFU_CLI_ARGS_")):
+            os.environ.pop(name)
+    try:
+        binding = verify_aws_runtime_plan.operator_binding(directory, ENVIRONMENT)
+        identity, backend = binding["identity"], binding["backend"]
+        if identity["account"] != account or backend["key"] != "aws/terraform.tfstate" or backend["workspace"] != "default":
+            raise ValueError("Reset requires the canonical applied AWS infrastructure backend and default workspace.")
+        state = verify_aws_runtime_plan.command_json(["tofu", f"-chdir={directory}", "state", "pull"])
+        if (state.get("version") != 4 or not isinstance(state.get("lineage"), str) or not state["lineage"] or
+                type(state.get("serial")) is not int or state["serial"] < 0):
+            raise ValueError("Reset requires an identified applied AWS infrastructure state.")
+        outputs = {name: value["value"] for name, value in state["outputs"].items()}
+    except (KeyError, OSError, subprocess.CalledProcessError, TypeError, ValueError) as error:
+        raise RuntimeError(str(error) if type(error) is ValueError else "Could not verify the canonical applied AWS infrastructure state.") from None
+    expected = {"account_id": account, "cluster_name": f"trove-{ENVIRONMENT}",
+                "cluster_endpoint": endpoint, "artifact_bucket": artifact_bucket,
+                "region": identity["region"], "recovery_policy": {"mode": "disposable", "window_days": None}}
+    for name, value in expected.items():
+        if outputs.get(name) != value:
+            raise RuntimeError("Reset requires matching applied disposable recovery policy and cluster identity.")
+    spec = application("infrastructure").get("spec", {})
+    source = spec.get("source", {})
+    if (spec.get("sources") or source.get("repoURL") != set_aws_revision.REPOSITORY or
+            source.get("path") not in ("TroveInfrastructure/infrastructure/aws-disposable",
+                                       "TroveInfrastructure/infrastructure/aws-dev-disposable")):
+        raise RuntimeError("Reset requires the deployed disposable infrastructure overlay.")
+    return {"backend": backend, "lineage": state["lineage"], "serial": state["serial"]}
+
+
+def backup_items(kind: str) -> list[dict]:
+    value = get(kind, "--namespace", NAMESPACE)
+    if not isinstance(value, dict) or not isinstance(value.get("items"), list):
+        raise RuntimeError("Could not verify outstanding backup workloads.")
+    return value["items"]
+
+
+def require_no_backup_workloads() -> None:
+    """Reject schedules and outstanding backups, including jobs left by removed CronJobs."""
+    if backup_items("scheduledbackups.postgresql.cnpg.io"):
+        raise RuntimeError("--no-backups conflicts with deployed backup schedules")
+    for backup in backup_items("backups.postgresql.cnpg.io"):
+        if backup.get("status", {}).get("phase") not in ("completed", "failed"):
+            raise RuntimeError("Reset is blocked by an outstanding database backup.")
+    for job in backup_items("jobs.batch"):
+        metadata = job.get("metadata", {})
+        template = job.get("spec", {}).get("template", {})
+        if (metadata.get("name") == ARTIFACT_BACKUP or metadata.get("name", "").startswith(f"{ARTIFACT_BACKUP}-") or
+                any(ref.get("kind") == "CronJob" and ref.get("name") == ARTIFACT_BACKUP
+                    or ref.get("kind") in ("Backup", "ScheduledBackup")
+                    and ref.get("apiVersion", "").startswith("postgresql.cnpg.io/")
+                    for ref in metadata.get("ownerReferences", [])) or
+                metadata.get("labels", {}).get("troveplatform.org/backup") == "true" or
+                template.get("metadata", {}).get("labels", {}).get("troveplatform.org/backup") == "true" or
+                template.get("spec", {}).get("serviceAccountName") == ARTIFACT_BACKUP):
+            status = job.get("status", {})
+            if status.get("active", 0) or status.get("terminating", 0) or not any(
+                    condition.get("type") in ("Complete", "Failed") and condition.get("status") == "True"
+                    for condition in status.get("conditions", [])):
+                raise RuntimeError("Reset is blocked by an outstanding backup job.")
 
 
 def inventory(artifact_bucket: str, backup_bucket: str | None) -> dict:
-    """What the reset deletes, read before anything changes, with the buckets the manifests name checked.
+    """Check the live bucket and inventory retained archives separately."""
+    def uid(value: dict) -> str:
+        identity = value.get("metadata", {}).get("uid")
+        if not isinstance(identity, str) or not identity:
+            raise RuntimeError("Reset target lacks an immutable Kubernetes identity.")
+        return identity
 
-    The S3 prefixes come from the validated bucket names; the manifests'
-    values only have to agree with them. Without a backup bucket, backups
-    are not configured and nothing in a backup bucket is deleted.
-    """
     cluster = get(f"clusters.postgresql.cnpg.io/{CLUSTER}", "--namespace", NAMESPACE)
     claims = (get("persistentvolumeclaims", "--namespace", NAMESPACE, "--selector", f"cnpg.io/cluster={CLUSTER}")
               or {}).get("items", [])
+    claim_uids = {claim["metadata"]["name"]: uid(claim) for claim in claims}
+    if len(claim_uids) != len(claims):
+        raise RuntimeError("Reset claim inventory contains duplicate identities.")
     # Volumes bound to the Cluster's claims, also after the claims are gone.
     volumes = {}
     for volume in (get("persistentvolumes") or {}).get("items", []):
@@ -137,10 +199,16 @@ def inventory(artifact_bucket: str, backup_bucket: str | None) -> dict:
         handle = (volume["spec"].get("csi") or {}).get("volumeHandle")
         if handle is None or re.fullmatch(r"vol-[0-9a-f]+", handle) is None:
             raise RuntimeError(f"the volume {volume['metadata']['name']} is not an EBS volume")
+        claim_uid = claim.get("uid")
+        if not isinstance(claim_uid, str) or not claim_uid or (claim["name"] in claim_uids and claim_uid != claim_uids[claim["name"]]):
+            raise RuntimeError("Reset volume does not identify the reviewed claim incarnation.")
+        name = volume["metadata"]["name"]
+        if name in volumes:
+            raise RuntimeError("Reset volume inventory contains duplicate identities.")
         if ebs_volume_exists(handle, claim["name"]):
-            volumes[volume["metadata"]["name"]] = {"volume": handle, "claim": claim["name"]}
+            volumes[name] = {"volume": handle, "claim": claim["name"], "uid": uid(volume), "claim_uid": claim_uid}
         else:
-            volumes[volume["metadata"]["name"]] = {"volume": None, "claim": claim["name"]}
+            volumes[name] = {"volume": None, "claim": claim["name"], "uid": uid(volume), "claim_uid": claim_uid}
     config = get("configmap", SERVER_CONFIG, "--namespace", NAMESPACE) or {}
     if config.get("data", {}).get("S3_BUCKET") != artifact_bucket:
         raise RuntimeError(f"{SERVER_CONFIG} names another artifact bucket than {artifact_bucket}")
@@ -149,7 +217,16 @@ def inventory(artifact_bucket: str, backup_bucket: str | None) -> dict:
         check_backup_configuration(cluster, backup_bucket)
         backups = [f"s3://{backup_bucket}/{prefix}" for prefix in database_prefixes(backup_bucket)]
         copy = f"s3://{backup_bucket}/artifacts/"
-    return {"cluster": cluster is not None, "claims": [claim["metadata"]["name"] for claim in claims],
+    elif (get(f"objectstores.barmancloud.cnpg.io/{OBJECT_STORE}", "--namespace", NAMESPACE) is not None or
+          get("cronjob", ARTIFACT_BACKUP, "--namespace", NAMESPACE) is not None or
+          any(plugin.get("name") == BACKUP_PLUGIN
+              for database in (cluster, get("clusters.postgresql.cnpg.io/keycloak-db", "--namespace", NAMESPACE))
+              for plugin in (database or {}).get("spec", {}).get("plugins", []))):
+        raise RuntimeError("--no-backups conflicts with deployed backup resources")
+    else:
+        require_no_backup_workloads()
+    return {"cluster": cluster is not None, "cluster_uid": uid(cluster) if cluster is not None else None,
+            "claims": sorted(claim_uids), "claim_uids": claim_uids,
             "volumes": volumes, "backups": backups, "bucket": artifact_bucket, "artifact_copy": copy}
 
 
@@ -250,15 +327,8 @@ def delete_data(found: dict) -> None:
         delete_ebs_volume(volume["volume"])
         kubectl("delete", "persistentvolume", name, "--ignore-not-found", "--wait=true", "--timeout=300s")
         print(f"Deleted the EBS volume {volume['volume']} and the volume {name}.")
-    # Every server prefix of the Trove database, also of earlier archives after a replacement.
-    for prefix in found["backups"] or []:
-        aws("s3", "rm", prefix, "--recursive", "--only-show-errors")
-        print(f"Deleted the backups in {prefix}.")
     aws("s3", "rm", f"s3://{found['bucket']}", "--recursive", "--only-show-errors")
     print(f"Deleted the objects in the artifact bucket {found['bucket']}.")
-    if found["artifact_copy"]:
-        aws("s3", "rm", found["artifact_copy"], "--recursive", "--only-show-errors")
-        print(f"Deleted the artifact copy in {found['artifact_copy']}.")
 
 
 def delete_ebs_volume(volume: str | None) -> None:
@@ -290,13 +360,15 @@ def main() -> None:
         revision, digests, validator_identity = set_aws_revision.candidate(arguments.candidate)
     except (OSError, ValueError, argparse.ArgumentTypeError) as error:
         parser.error(str(error))
-    require_development(arguments.environment)
+    account, endpoint = require_development(arguments.environment)
     try:
         artifact_bucket = bucket(arguments.artifact_bucket, "artifacts")
         backup_bucket = None if arguments.no_backups else bucket(arguments.backup_bucket, "backups")
     except argparse.ArgumentTypeError as error:
         parser.error(str(error))
     found = inventory(artifact_bucket, backup_bucket)
+    if backup_bucket is None:
+        policy_evidence = require_disposable_policy(account, endpoint, artifact_bucket)
     print(f"Reset of the {arguments.environment} Trove database for {revision}:")
     print(f"  Cluster {CLUSTER}: {'present' if found['cluster'] else 'absent'}")
     print(f"  Claims: {', '.join(found['claims']) or 'none'}")
@@ -305,10 +377,22 @@ def main() -> None:
     print(f"  Backups: {', '.join(found['backups'] or []) or 'none'}")
     print(f"  Artifact bucket: s3://{found['bucket']} (every object)")
     print(f"  Artifact copy: {found['artifact_copy'] or 'none'}")
+    if backup_bucket is not None:
+        if arguments.yes:
+            raise RuntimeError("Reset is blocked with managed backups. Retain archives and use a fresh server name.")
+        print("Inventory only. Managed backups prevent reset.")
+        return
     if not arguments.yes:
         print("Nothing was changed. Run again with --yes to delete these and deploy the new commit.")
         return
     policy = stop_automated_sync()
+    # Recheck after ending any Argo operation that could have recreated a
+    # schedule or started a backup since the first inventory.
+    if require_disposable_policy(account, endpoint, artifact_bucket) != policy_evidence:
+        raise RuntimeError("Applied disposable policy or state identity changed during reset preparation.")
+    refreshed = inventory(artifact_bucket, backup_bucket)
+    if refreshed != found:
+        raise RuntimeError("Reset targets changed after the reviewed inventory; no deletion was started.")
     delete_data(found)
     root = set_aws_revision.Kubectl()
     root.patch(set_aws_revision.patch(revision, digests, validator_identity))

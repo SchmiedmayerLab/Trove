@@ -687,7 +687,7 @@ See [EKS service-account roles](https://docs.aws.amazon.com/eks/latest/userguide
 | `system:serviceaccount:external-secrets:external-secrets-sa` | `secretsmanager:GetSecretValue` on the exact application secret ARNs for this deployment. |
 | `system:serviceaccount:trove:trove-certificate-publisher` | `secretsmanager:DescribeSecret`, `secretsmanager:ListSecretVersionIds`, `secretsmanager:GetSecretValue`, `secretsmanager:PutSecretValue` and `secretsmanager:UpdateSecretVersionStage` on the independently configured exact certificate store ARN, subject to its generation registration and retained role-ID fence. Absent in `tlsrehearsal`. |
 | `system:serviceaccount:cert-manager:cert-manager` | `route53:ChangeResourceRecordSets` on the hosted zone, limited to the TXT record `_acme-challenge.HOSTNAME`, `route53:ListResourceRecordSets` on the hosted zone and `route53:GetChange`. |
-| `system:serviceaccount:trove:trove-db` and `system:serviceaccount:trove:keycloak-db`, one role each | `s3:ListBucket` on the backup bucket, and `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BACKUP_BUCKET/databases/CLUSTER*` of its own cluster. Barman Cloud checks the bucket with HeadBucket, which needs `s3:ListBucket` without a prefix condition, so each role can list the key names of the whole bucket. |
+| `system:serviceaccount:trove:trove-db` and `system:serviceaccount:trove:keycloak-db`, one role each | `s3:ListBucket` on the backup bucket, and `s3:PutObject`, `s3:GetObject` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BACKUP_BUCKET/databases/CLUSTER*` of its own cluster. Barman Cloud checks the bucket with HeadBucket, which needs `s3:ListBucket` without a prefix condition, so each role can list the key names of the whole bucket. |
 | `system:serviceaccount:trove:trove-artifact-cleanup` | `s3:GetBucketVersioning` on `arn:aws:s3:::BUCKET`, `s3:ListBucket` on it limited to the prefixes `study-export-archives/` and `derived/`, and `s3:DeleteObject` on `arn:aws:s3:::BUCKET/artifacts/*`, `arn:aws:s3:::BUCKET/study-export-archives/*` and `arn:aws:s3:::BUCKET/derived/*`. It cannot read or write objects. |
 | `system:serviceaccount:trove:trove-artifact-backup` | `s3:ListBucket` on the artifact and backup buckets, `s3:GetObject` on `arn:aws:s3:::BUCKET/*`, `s3:PutObject` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BACKUP_BUCKET/artifacts/*` and `arn:aws:s3:::BACKUP_BUCKET/keyring-versions/*`, and `secretsmanager:DescribeSecret` on the `source-identity-keyring` secret. |
 
@@ -702,10 +702,10 @@ Use IAM to restrict `s3:PutBucketVersioning` to designated bucket administrators
 The bucket policy from OpenTofu denies it to every principal except the provisioning role and denies requests without TLS.
 
 A second bucket of the same kind holds the backups described under [Backups](#backups).
-Its bucket policy denies writing and deleting objects to every principal except the three backup roles above and the provisioning role, denies version deletion except by the provisioning role, and denies requests without TLS.
+The bucket policy requires TLS and limits writes and multipart aborts to the three backup roles and the provisioning role. Only the provisioning role can delete objects or versions.
 The policy uses the exact account-qualified, root-path IAM role names declared by the configuration, independently of the created workload roles.
 The exceptions only limit the deny; the workload policies still grant the individual actions and prefixes.
-The backup bucket is versioned and keeps noncurrent versions for seven days, as described under [Backups](#backups).
+The backup bucket retains [version history](#backups).
 The S3 interface endpoint's policy admits requests only to the artifact, backup and recovery journal buckets and reads of the ECR image layer bucket `prod-REGION-starport-layer-bucket`, from which nodes pull the EKS add-on images.
 With private DNS, requests in the VPC to the regional S3 names of this region pass the endpoint, and a request to another bucket fails with `403 AccessDenied`, for example an agent update on the Session Manager instance.
 Requests to other names, such as another region's, leave through the NAT gateway, so the limit holds for the pods whose NetworkPolicies admit only the endpoint addresses: the server, the artifact cleanup, the database pods and the artifact copy.
@@ -938,12 +938,20 @@ With bounded recovery, the [infrastructure overlay](infrastructure/aws/backup.ya
 
 Set `recovery_policy` in `terraform/aws` to choose the application recovery configuration.
 The default is `{ mode = "bounded", window_days = 14 }`.
-The same database recovery window applies to both database clusters, independently of the sizing overlay.
+Pass the applied `recovery_policy` output to [`RetentionPolicy.from_recovery_policy`](tools/recovery_checkpoint.py) for offline planning across both clusters. The window sets an age threshold. It neither expires objects nor guarantees a usable restore point.
 Dev alone supports `{ mode = "disposable" }`, which omits the database backup schedules, WAL archiving and the artifact backup CronJob.
 Use this setting for isolated development fixtures.
 Changing the mode keeps the backup bucket, its versioning and key resources in place.
-The existing backup bucket lifecycle continues to expire noncurrent versions after seven days.
-Changing the database recovery window can change Barman's retention of existing archives, so review the retained backups before changing it.
+Changing the window or switching to disposable mode preserves all earlier histories.
+The backup bucket lifecycle aborts incomplete multipart uploads after seven days. Complete uploads before that deadline.
+Completed versions and delete markers have no automatic expiry. The ObjectStore omits `retentionPolicy`.
+
+**Existing environments.** Inventory legacy versions and markers separately. Earlier expiration or deletion may already have removed dependencies.
+The [plan verifier](tools/verify_aws_runtime_plan.py) accepts the legacy transition for offline review only. Ordinary plans reject it.
+Review an isolated in-place replacement of the two legacy rules with the upload rule at `aws_s3_bucket_lifecycle_configuration.backups`, the bucket policy update and the two database role policy updates. Keep runtime access open and unchanged.
+Require separate approval and a guarded execution path. Verify the effective rules, versioning and denies before reconciling the ObjectStore. Check the pinned plugin's retention behavior, archive writes, reads and aborts. Re-inventory exact versions and verify a restore before relying on any point.
+
+Physical pruning is disabled. Require a complete version and marker inventory, durable holds across generations, verified base and WAL dependencies, artifact and key pins, an approved exact plan and an executor that rechecks under exclusion and verifies the result. Preserve active archives and journal history.
 
 The pinned CloudNativePG 1.30.1 (chart 0.29.1) still accepts the built-in `barmanObjectStore` backup, which is deprecated since 1.26 and which the CloudNativePG documentation announces for removal in 1.32.0.
 It runs the Barman Cloud tools of the PostgreSQL image, and the pinned minimal PostgreSQL images do not contain them.
@@ -953,18 +961,16 @@ It adds a sidecar with the Barman Cloud tools to each database pod; the `infrast
 
 | What | Schedule | Where in the backup bucket | Retention |
 | --- | --- | --- | --- |
-| WAL of `trove-db` and `keycloak-db` | Continuously, at least every five minutes while the database writes | `databases/SERVER/wals/` | Configured recovery window (14 days by default) |
-| Base backups of both clusters | Daily at 03:00 (`trove-db`) and 03:15 UTC (`keycloak-db`), and once when the cluster is created | `databases/SERVER/base/` | Configured recovery window: the plugin keeps the base backups and WAL needed to recover to any point in that window |
-| Artifacts | Daily at 04:00 UTC | `artifacts/` | Until the backup bucket is emptied |
-| Version IDs and staging labels of the source identity keyring | Daily at 04:00 UTC, before the copy | `keyring-versions/TIME.json` | Until the backup bucket is emptied |
+| WAL of `trove-db` and `keycloak-db` | Continuously, at least every five minutes while the database writes | `databases/SERVER/wals/` | No automatic deletion |
+| Base backups of both clusters | Daily at 03:00 (`trove-db`) and 03:15 UTC (`keycloak-db`), and once when the cluster is created | `databases/SERVER/base/` | No automatic deletion |
+| Artifacts | Daily at 04:00 UTC | `artifacts/` | No automatic deletion |
+| Version IDs and staging labels of the source identity keyring | Daily at 04:00 UTC, before the copy | `keyring-versions/TIME.json` | No automatic deletion |
 
 `SERVER` is the cluster name, or the name set under [Replacing a Cluster](#replacing-a-cluster).
 Each cluster's service account carries its own role, which can use only the prefixes that start with its cluster name and has no access to the artifact bucket.
 The CronJob `trove-artifact-backup` runs `aws s3 sync` with a role that only reads the artifact bucket and adds objects under `artifacts/` and `keyring-versions/`.
-It copies the objects that are missing in the backup bucket and deletes nothing, so artifacts that the server deletes stay in the backup bucket, and a restore of `artifacts/` brings them back.
-A restore therefore also puts the deleted artifacts and export attempts back into the cleanup queue, as described under [Replacing a Cluster](#replacing-a-cluster).
+It copies artifacts to the versioned backup bucket without deleting earlier copies. The scheduled copy and keyring version record provide inventory inputs for recovery. Recovery requires independently verified object versions and their relationship to the selected database state, as described under [Replacing a Cluster](#replacing-a-cluster).
 S3 replication and AWS Backup need versioning on the artifact bucket, which the server refuses, so the copy is a job.
-The backup bucket itself is versioned: an object that a backup role overwrites or deletes stays as a noncurrent version for seven days, and only the provisioning role may delete versions; the lifecycle rule removes them after the seven days.
 The NetworkPolicy `allow-backup-to-aws-storage` lets the database pods and the job reach the S3 and STS interface endpoints, and `allow-artifact-backup-to-secrets-manager` lets the job reach the Secrets Manager endpoint.
 
 List the base backups and run a backup or a copy outside the schedule:
@@ -1000,8 +1006,8 @@ kubectl get cluster -n trove trove-db keycloak-db \
 A restore needs the version of the `source-identity-keyring` secret that holds the keys of the restored data.
 The keyring is not append-only: it holds one to eight keys, and `rewrap` seals an envelope again under the current key, after which an older key can be removed ([`SourceIdentityKeyring.swift`](../TroveServer/Sources/TroveServer/Modules/Source/SourceIdentityKeyring.swift), `init` and `rewrap`).
 The artifact copy job therefore records, daily before it copies, the secret's version IDs and their staging labels, never its value, from `secretsmanager:DescribeSecret` on that one secret.
-For a restore to a point in time, use the version marked `AWSCURRENT` in the first record after that time, and read it with `aws secretsmanager get-secret-value --secret-id source-identity-keyring --version-id VERSION_ID`.
-Secrets Manager can remove a version without a staging label; after replacing the keyring, keep the earlier version's `AWSPREVIOUS` label, or add a label with `aws secretsmanager update-secret-version-stage`, for as long as backups need it.
+For a restore to a point in time, independently establish the exact keyring versions and required key identifiers from the recovered data. A timestamped version record is supporting evidence. Verify the required versions are retained and can decrypt the recovered envelopes.
+Secrets Manager can remove a version without a staging label. Preserve independently verified retention pins for every required version until all dependent recovery points have been retired.
 
 The keyring is not copied to the backup bucket.
 OpenTofu protects its secret container from destruction. Retained data also depends on preserving the required secret versions.
@@ -1012,7 +1018,7 @@ Production also needs an escrow copy of the keyring outside this deployment.
 
 A restore check starts fresh clusters from the backups, here `trove-db-restore` and `keycloak-db-restore` next to the running clusters.
 Each copies the specification of its source cluster, recovers from the source's base backup and WAL, and archives nothing itself.
-It uses the source cluster's service account, so it reads the backups with the source's role:
+It uses the source cluster's service account, so it reads the backups with the source's role. This prefix-based check exercises the plugin. Qualification of an exact recovery point additionally requires independently verified object versions and recovered state:
 
 ```bash
 for cluster in trove-db keycloak-db; do
@@ -1043,7 +1049,9 @@ kubectl delete cluster -n trove trove-db-restore keycloak-db-restore
 
 When `trove-db` or `keycloak-db` loses its data, Argo CD creates the cluster again with `initdb`.
 The new cluster's archiver then finds the earlier archive under the same server name, refuses to archive into a non-empty archive, and the cluster runs without backups while its WAL fills the volume.
-Replace a lost cluster from its backups instead, through the infrastructure overlay:
+Keep service access fenced during recovery. Before restoring either database or any artifacts, independently verify the selected base backup and WAL object versions, the exact artifact keys, version IDs, digests and metadata required by the selected database state, and the retained secret and keyring versions needed for decryption. Verify current restrictions and deletion state against the retained recovery journal.
+
+The following overlay illustrates the plugin configuration for replacement. Execute a recovery only after an independently verified version-aware restore procedure establishes the exact archive inputs and a safe activation plan:
 
 1. Append a patch for the cluster as the last entry of `patches` in [`infrastructure/aws/kustomization.yaml`](infrastructure/aws/kustomization.yaml): `bootstrap` with `initdb: null` and `recovery: {source: origin}`, an `externalClusters` entry `origin` that reads the earlier archive, and a new `serverName` for the cluster's own archive. Placed before the patch that adds the plugin to both clusters, the new `serverName` is replaced without an error, and the recovered cluster archives into the earlier, non-empty archive. For `trove-db`:
 
@@ -1074,7 +1082,7 @@ Replace a lost cluster from its backups instead, through the infrastructure over
                serverName: trove-db-2
    ```
 
-   The earlier `serverName` is the cluster name, or the name of the previous replacement. The new one is the cluster name followed by `-` and the next number, such as `trove-db-2` and then `trove-db-3`, because the cluster's role may write only below `databases/CLUSTER*` and the [development database reset](#development-database-reset) deletes exactly these names.
+   The earlier `serverName` is the cluster name, or the name of the previous replacement. The new one is the cluster name followed by `-` and the next number, such as `trove-db-2` and then `trove-db-3`, because the cluster's role may write only below `databases/CLUSTER*`. Verify that the new prefix has never been used and preserve the earlier archive prefixes. The [development database reset](#development-database-reset) preserves them.
 2. Deploy the commit as described under [Revision and Image Digests](#revision-and-image-digests), with `--revision` and the digests and validator identity that run.
 3. Delete the cluster, and with it its volume claims; Argo CD creates it again from the recovery bootstrap:
 
@@ -1091,21 +1099,9 @@ Replace a lost cluster from its backups instead, through the infrastructure over
 
 
 Keep the patch: the overlay describes the cluster as it now runs.
-Restore the artifacts with the provisioning role from `TroveInfrastructure/aws/account` if the artifact bucket lost objects:
+Restore only the verified artifact object versions with the provisioning role and reconcile their authorization and cleanup state before exposing the service.
 
-```bash
-./aws-operator.sh aws s3 sync "s3://BACKUP_BUCKET/artifacts" "s3://ARTIFACT_BUCKET" --copy-props metadata-directive
-```
-
-The copy also brings back objects that the cleanup deleted, whose rows have left the cleanup queue.
-Put those rows back into the queue from the primary database pod, so the next cleanup run deletes the objects once more and retires the rows again:
-
-```bash
-kubectl exec -n trove "$(kubectl get pod -n trove -l cnpg.io/cluster=trove-db,cnpg.io/instanceRole=primary -o name)" \
-  -c postgres -- psql -U postgres -d trove -v ON_ERROR_STOP=1 -c "
-  UPDATE stored_artifacts SET cleanup_after = now() WHERE state = 'discarding' AND cleanup_after IS NULL;
-  UPDATE study_export_attempts SET cleanup_after = now() WHERE cleanup_after IS NULL AND last_deleted_at IS NOT NULL;"
-```
+The scheduled artifact copy and its keyring version record alone cannot establish those dependencies. The version-aware restore and reconciliation require a separately reviewed execution procedure and evidence of successful recovery.
 
 ## Argo CD and Site Values
 
@@ -1454,34 +1450,17 @@ The next deployment from `main` replaces a feature-branch commit.
 ## Development Database Reset
 
 Development schemas target fresh databases, so a commit whose schema sources differ from the deployed commit stops the Deploy workflow.
-[`reset_aws_database.py`](tools/reset_aws_database.py) recreates the Trove database at the new commit and deletes its data.
-It refuses every environment other than `dev`, a role other than `trove-dev-deployer` and a kubeconfig for another cluster.
-Run it from `TroveInfrastructure/aws/account` with the `candidate.json` of the new commit and the `artifact_bucket` and `backup_bucket` outputs of the infrastructure configuration.
-The prefixes it deletes follow from these names alone, and it fails when the deployed manifests name other buckets or lack the `trove-backup` ObjectStore or the `trove-artifact-backup` CronJob, so a deployed commit cannot direct it elsewhere.
-In an environment without backups, `--no-backups` replaces `--backup-bucket`, and nothing in a backup bucket is deleted.
-Before it changes anything, it also checks that the EBS CSI driver's tags of each volume name the volume's claim.
-First list what it would delete, then run it with `--yes`:
+[`reset_aws_database.py`](tools/reset_aws_database.py) accepts `--backup-bucket` for inventory only. It refuses execution with managed backups. Reusing a server name with existing WAL is unsafe. Plan a separate replacement with a fresh archive name and preserve all previous prefixes.
+For isolated disposable dev, the command requires the initialized infrastructure state in the checkout to identify the same account, cluster and artifact bucket and specify the applied disposable recovery policy. It verifies the deployed disposable overlay and absence of scheduled or outstanding backup workloads. Verify the candidate and inspect the inventory from `TroveInfrastructure/aws/account`:
 
 ```bash
-reset=(./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/reset_aws_database.py
-  --environment dev --candidate candidate.json
+./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/reset_aws_database.py \
+  --environment dev --candidate candidate.json --no-backups \
   --artifact-bucket "$(./tofu-operator.sh ../../terraform/aws output -raw artifact_bucket)"
-  --backup-bucket "$(./tofu-operator.sh ../../terraform/aws output -raw backup_bucket)")
-"${reset[@]}"         # lists the Cluster, claims, volumes and S3 prefixes
-"${reset[@]}" --yes   # deletes them and deploys the new commit
 ```
 
-It runs these steps in order:
-
-1. Turn off automated sync on `root-aws`, then on `infrastructure` and `apps`, and end their running operations. The root goes first, because its sync restores the children's sync policy, and the self-heal of `infrastructure` would recreate the database at the old commit.
-2. Delete the `trove-db` Cluster and its volume claims, then for each retained volume first its EBS volume and then the PersistentVolume, so a rerun after an interruption still finds what is left.
-3. Delete the base backups and WAL of `trove-db` under `databases/trove-db/` and every `databases/trove-db-NUMBER/` prefix in the backup bucket: the cluster's server name and the names of earlier archives that a replacement under [Replacing a Cluster](#replacing-a-cluster) left, such as `databases/trove-db-2/`. Without them, the new cluster could not archive to a destination that already holds WAL of the same server name.
-   The backup bucket is versioned, so the deleted objects stay as noncurrent versions until its lifecycle rule expires them after seven days; archiving lists only current objects.
-4. Delete every object in the artifact bucket, then the artifact copy under `artifacts/` in the backup bucket.
-5. Set the new commit, digests and validator identity with `set_aws_revision.py` and turn automated sync on for `root-aws` again. Its sync restores the children's sync policy, and Argo CD creates the database and runs the schema Job.
-
-The Keycloak database, its backups under `databases/keycloak-db/` and the keyring records under `keyring-versions/` are kept.
-Run the Deploy workflow again afterwards; it finds the new commit deployed and runs the smoke check.
+Only after separate disposal approval, repeat with `--yes`. The command refuses a configured ObjectStore, archive plugin, backup schedule, copy CronJob or outstanding backup job. It pauses sync, rechecks the policy and backup workloads, deletes the Trove database, claims, associated volumes and live artifacts, then sets the candidate and restores sync. It preserves the backup bucket and its archive prefixes.
+Run the Deploy workflow again after the new commit is serving to verify it.
 
 ## Development Sizing
 
@@ -1750,10 +1729,11 @@ Confirm the prices on those pages before relying on the figures.
 | Network Load Balancer | One load balancer, at most one capacity unit | 0.0225 per hour and 0.006 per capacity unit hour | 0.68 | 20.81 |
 | Public IPv4 addresses | NAT gateway and two load balancer addresses | 0.005 per hour each | 0.36 | 10.95 |
 | Secrets Manager | Twelve secrets and one per platform inference credential, assuming thirteen | 0.40 per secret-month | 0.17 | 5.20 |
-| S3 backups | Base backups and WAL of both databases for 14 days and noncurrent versions for seven more, assuming 4.5 GB, and about 18,000 PUT requests for WAL segments every five minutes | 0.023 per GB-month and 0.005 per 1,000 PUT requests | 0.01 | 0.19 |
+| S3 backups | Example with 4.5 GB average retained storage and 18,000 WAL PUT requests | 0.023 per GB-month and 0.005 per 1,000 PUT requests | 0.01 | 0.19 |
 | Total | | | 10.29 | 313.07 |
 
 A month has 730 hours.
+The example excludes growth. Each additional 100 GB retained for a month adds 2.30 USD at the table rate, plus requests. Count base backups, WAL, artifact copies, legacy and noncurrent versions, markers and incomplete parts. Storage can grow without a fixed ceiling even with a bounded recovery window. Recalculate from measured inventory and growth before approval.
 The account setup bills the hosted zone at 0.50 USD per month and the state bucket's storage, a few cents per month.
 
 The production API setting adds:
@@ -1795,7 +1775,7 @@ Complete history verification currently limits a generation to 100,000 objects, 
 
 The two existing OpenTofu roots and backend keys own the infrastructure and the cluster configuration.
 The `terraform/aws` root protects the artifact, backup and recovery journal buckets and their public access blocks, encryption and policies, the journal ownership controls, both recovery buckets' versioning, the backup lifecycle configuration, and the managed Secrets Manager containers with `prevent_destroy`.
-All three buckets disable forced deletion. The artifact bucket stays unversioned and backup retention is unchanged.
+All three buckets disable forced deletion. The artifact bucket stays unversioned. Backup versions survive runtime removal.
 
 The journal stores independent restriction records under `recovery-journal/ENVIRONMENT_UUID/DATASET_GENERATION_UUID/`, with `reservations/` and `results/` subpaths.
 Workloads have no journal access by default. The provisioning role can inspect retained objects and versions. The bucket policy prohibits object creation when closed, deletion (including versions and delete markers), replication writes, lifecycle expiry, changes to protected bucket settings and unencrypted transport. Every permitted PUT must supply `If-None-Match: *` and `AES256` server-side encryption. Multipart creation and copy cannot bypass those requirements.
@@ -1895,7 +1875,7 @@ Remove them while the cluster still runs, in this order:
 1. Use the isolated backend commands in [Runtime Rebuild](#runtime-rebuild), step 3, to plan and apply the approved cluster teardown. This removes Argo CD so it no longer recreates the applications. Applications whose resources carry the pre-delete finalizer of the Calico chart remain as objects without a controller; they go away with the cluster.
 2. Delete the Certificate, so cert-manager removes the TXT record `_acme-challenge.HOSTNAME` that it created in the hosted zone.
 3. Delete the Traefik Service; the controller deletes the NLB and its security groups within about a minute.
-4. Delete the approved volume claims and retained volumes, and empty the approved artifact and backup buckets. Retire the recovery journal separately as described below.
+4. Delete the approved volume claims and retained volumes, and empty only the approved live artifact bucket. Keep backup history until separately retired. Retire the recovery journal separately as described below.
 5. After retiring dependent data, delete the approved platform inference credentials, which the server and the database operator created outside the state.
 6. Apply the separately reviewed retirement plan in `terraform/aws`.
 
@@ -1919,25 +1899,7 @@ aws ec2 delete-volume --region "$(tofu output -raw region)" --volume-id VOLUME_I
 aws s3 rm "s3://$(tofu output -raw artifact_bucket)" --recursive
 ```
 
-The backup bucket is versioned, so `aws s3 rm` leaves its versions.
-Only the provisioning role may delete versions.
-It removes every version and delete marker in batches of at most 1,000, the limit of `delete-objects`, and stops at the first failed listing or deletion, whose errors it prints:
-
-```bash
-set -o pipefail
-bucket=$(tofu output -raw backup_bucket)
-while aws s3api list-object-versions --bucket "$bucket" --max-items 1000 --output json \
-    --query '{Objects: [Versions, DeleteMarkers][][].{Key: Key, VersionId: VersionId}}' |
-  jq '{Objects: (.Objects // [])[:1000], Quiet: true}' > versions.json &&
-  jq -e '.Objects | length > 0' versions.json > /dev/null; do
-  if ! aws s3api delete-objects --bucket "$bucket" --delete file://versions.json --output json > result.json ||
-    ! jq -s -e '(.[0].Errors // []) | length == 0' result.json > /dev/null; then
-    cat result.json
-    break
-  fi
-done
-rm -f versions.json result.json
-```
+Backup retirement requires the [recovery inventory and pruning controls](#backups). Do not bulk-delete versions or markers. Stop retirement while any dependency or ownership is unresolved.
 
 Verify the deletion inventory against the approved scope. After retiring dependent data, remove the platform inference credentials if the entire credential namespace is approved for deletion:
 
