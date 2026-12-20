@@ -5,7 +5,7 @@
 """Refresh the Wolfi base digest and the validator runtime package pins.
 
 `versions` runs on each architecture and lists the available versions of the pinned
-packages in the given base image. `apply` moves the server, validator and authoring worker
+packages in the given base image. `apply` moves the server, web, validator and authoring worker
 runtimes to that base and each pinned validator package to its newest version available on
 every architecture.
 """
@@ -24,7 +24,8 @@ SERVER = Path("TroveServer/Dockerfile")
 RUNTIME = Path("TroveInfrastructure/validator/runtime/Dockerfile")
 MANIFEST = Path("TroveInfrastructure/validator/manifest.json")
 AUTHORING = Path("TroveInfrastructure/authoring/Dockerfile")
-IMAGES = (SERVER, RUNTIME, AUTHORING)
+WEB = Path("TroveWeb/Dockerfile")
+IMAGES = (SERVER, RUNTIME, AUTHORING, WEB)
 PIN_PATTERN = re.compile(r"^(\s+)([a-z0-9][a-z0-9.+_-]*)=(\S+)( \\)?$", re.MULTILINE)
 ELIGIBLE_PACKAGE_VERSIONS = """
 apk update -q >/dev/null
