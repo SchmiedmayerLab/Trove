@@ -79,6 +79,7 @@ metadata:
 spec:
   secretName: trove-main-tls-secret
   issuerRef:
+    group: cert-manager.io
     name: letsencrypt-prod
     kind: ClusterIssuer
   commonName: trove.example.org

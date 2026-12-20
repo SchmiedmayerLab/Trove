@@ -90,6 +90,12 @@ output "load_balancer_controller_role_arn" {
   value       = aws_iam_role.workload["load-balancer-controller"].arn
 }
 
+output "tls_rehearsal" {
+  description = "The disposable TLS rehearsal omits certificate store access from the secret reader."
+  value       = var.environment == "tlsrehearsal"
+  depends_on  = [aws_iam_role_policy.workload]
+}
+
 output "hostname" {
   description = "Deployment hostname with its A record on the load balancer addresses."
   value       = local.hostname

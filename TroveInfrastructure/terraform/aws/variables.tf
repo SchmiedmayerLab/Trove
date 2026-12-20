@@ -73,6 +73,13 @@ variable "hostname" {
   description = "Deployment hostname in that zone. Defaults to <environment>.<dns_zone_name>."
   type        = string
   default     = null
+
+  validation {
+    condition = var.hostname == null ? true : (
+      var.environment != "tlsrehearsal" && !startswith(lower(var.hostname), "tlsrehearsal.")
+    )
+    error_message = "The disposable tlsrehearsal environment requires its default hostname. Other environments cannot use that hostname."
+  }
 }
 
 variable "secret_recovery_window_days" {

@@ -67,7 +67,7 @@
                   value: "${hostname}"
             - target:
                 kind: Certificate
-                name: trove-main-tls-cert
+                name: trove-(main|rehearsal)-tls-cert
               patch: |
                 - op: replace
                   path: /spec/commonName
@@ -75,7 +75,7 @@
                 - op: replace
                   path: /spec/dnsNames
                   value: ["${hostname}"]
-            # letsencrypt-prod, and letsencrypt-staging with the staging certificate component.
+            # One issuer, selected for this environment.
             - target:
                 kind: ClusterIssuer
               patch: |

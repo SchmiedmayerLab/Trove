@@ -243,18 +243,14 @@ run "production_certificate_by_default" {
   }
 }
 
-run "staging_certificate_selects_the_staging_issuer" {
+run "refuses_the_test_issuer_on_a_trusted_cluster" {
+  command = plan
+
   variables {
     staging_certificate = true
   }
 
-  assert {
-    condition = (
-      jsondecode(terraform_data.site_values.input.infrastructure_components) == ["../components/staging-certificate"] &&
-      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "components: [\"../components/staging-certificate\"]")
-    )
-    error_message = "staging_certificate adds the staging certificate component to the infrastructure."
-  }
+  expect_failures = [terraform_data.site_values]
 }
 
 run "directory_reaches_the_server" {

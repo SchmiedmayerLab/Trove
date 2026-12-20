@@ -581,6 +581,60 @@ run "production" {
   }
 }
 
+run "staging_keeps_trusted_tls_and_a_custom_hostname" {
+  variables {
+    environment = "staging"
+    hostname    = "preview.trove.example.org"
+  }
+
+  assert {
+    condition = (
+      !output.tls_rehearsal && output.hostname == "preview.trove.example.org" &&
+      jsondecode(aws_iam_role_policy.workload["secret-reader"].policy).Statement[1].Resource == local.tls_certificate_secret
+    )
+    error_message = "Trove staging uses the same persistent certificate path as development and production."
+  }
+}
+
+run "staging_refuses_the_rehearsal_hostname" {
+  command = plan
+
+  variables {
+    environment = "staging"
+    hostname    = "TLSREHEARSAL.trove.example.org."
+  }
+
+  expect_failures = [var.hostname]
+}
+
+run "tls_rehearsal_has_no_platform_certificate_access" {
+  variables {
+    environment = "tlsrehearsal"
+  }
+
+  assert {
+    condition = (
+      output.tls_rehearsal && output.hostname == "tlsrehearsal.trove.example.org" &&
+      alltrue([for policy in aws_iam_role_policy.workload : !strcontains(policy.policy, "tls-certificate")]) &&
+      jsondecode(aws_iam_role_policy.workload["secret-reader"].policy).Statement == [
+        { Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [for secret in aws_secretsmanager_secret.deployment : secret.arn] },
+      ]
+    )
+    error_message = "The TLS rehearsal reads only deployment secrets and solves challenges on its own hostname."
+  }
+}
+
+run "tls_rehearsal_refuses_a_hostname_override" {
+  command = plan
+
+  variables {
+    environment = "tlsrehearsal"
+    hostname    = "dev.trove.example.org"
+  }
+
+  expect_failures = [var.hostname]
+}
+
 run "other_environment" {
   variables {
     environment   = "test"

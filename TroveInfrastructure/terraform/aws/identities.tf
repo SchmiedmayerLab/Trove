@@ -207,12 +207,13 @@ locals {
     # value and removes a resource policy, of which the secret has none.
     secret-reader = jsonencode({
       Version = "2012-10-17"
-      Statement = [
+      Statement = concat([
         {
           Effect   = "Allow"
           Action   = "secretsmanager:GetSecretValue"
           Resource = sort([for secret in aws_secretsmanager_secret.deployment : secret.arn])
         },
+        ], var.environment == "tlsrehearsal" ? [] : [
         {
           Effect = "Allow"
           Action = [
@@ -221,7 +222,7 @@ locals {
           ]
           Resource = local.tls_certificate_secret
         },
-      ]
+      ])
     })
 
     # The DNS-01 validation record of the deployment hostname in the one

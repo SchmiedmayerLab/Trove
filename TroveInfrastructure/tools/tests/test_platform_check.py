@@ -77,6 +77,7 @@ class ConnectionProbeTests(unittest.TestCase):
 FAKE_KUBECTL = """#!/bin/sh
 case "$1" in
   get)
+    if [ "$2" = certificate ]; then echo "$5"; fi
     if [ "$2" = pod ]; then printf '%s' "${FAKE_PHASE:-Running}"; else printf 'revision=2 ready=True'; fi ;;
   exec)
     printf '200 verify=0 address=192.0.2.10\\nCertificate:\\n  Subject:CN = trove.example.org\\n'
@@ -114,6 +115,16 @@ class TLSCheckTests(unittest.TestCase):
             )
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.splitlines()
+
+    def test_staging_probes_the_trusted_certificate(self):
+        lines = self.run_check(TROVE_ENVIRONMENT="staging", FAKE_PHASE="Done", FAKE_FORWARD="fail")
+        self.assertIn("Certificate: trove-main-tls-cert", lines)
+        self.assertNotIn("trove-rehearsal-tls-cert", " ".join(lines))
+
+    def test_rehearsal_probes_only_its_certificate(self):
+        lines = self.run_check(TROVE_ENVIRONMENT="tlsrehearsal", FAKE_PHASE="Done", FAKE_FORWARD="fail")
+        self.assertIn("Certificate: trove-rehearsal-tls-cert", lines)
+        self.assertNotIn("trove-main-tls-cert", " ".join(lines))
 
     def test_reports_the_answer_and_first_serial_from_each_reachable_probe_pod(self):
         lines = self.run_check()

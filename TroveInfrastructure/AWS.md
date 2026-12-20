@@ -122,6 +122,9 @@ A real run uses `{"stage": 1}` or `{"stage": 2}` with `--invocation-type Event`,
 It ignores the caller's AWS configuration, credentials files and `AWS_` variables except `AWS_CA_BUNDLE`.
 [`tofu-operator.sh`](aws/account/tofu-operator.sh) and [`kubectl-operator.sh`](aws/account/kubectl-operator.sh) run OpenTofu, kubectl or Helm through it, for example `./tofu-operator.sh DIRECTORY plan` or `./kubectl-operator.sh KUBECONFIG kubectl get nodes`.
 The operator scripts use the environment `dev` unless `TROVE_ENVIRONMENT` names another one.
+For deployment secret provisioning and certificate verification, set `EXPECTED_ENVIRONMENT` from the approved deployment record, independently of the wrapper setting.
+Pass it as `--environment` even for the default environment, for example `--environment dev`.
+For other environments, export the matching `TROVE_ENVIRONMENT` before starting the wrapper.
 
 ### Limits
 
@@ -134,7 +137,7 @@ The operator scripts use the environment `dev` unless `TROVE_ENVIRONMENT` names 
 
 ### Account Removal
 
-1. Remove the deployment as described under [Deployment Removal](#deployment-removal), including the stored certificate `tls-certificate` after its step 6. Resources and roles it created are not part of the stack.
+1. Remove the deployment as described under [Deployment Removal](#deployment-removal), retaining the stored certificate until the environment is retired separately. Resources and roles it created are not part of the stack.
 2. The administrator detaches the stop policy if the spend limit acted, deletes the operator's access keys and deletes the stack:
 
    ```sh
@@ -171,7 +174,7 @@ From `TroveInfrastructure/terraform/aws`, with credentials of the provisioning r
 1. Copy `backend.hcl.example` to `backend.hcl` and `terraform.tfvars.example` to `terraform.tfvars`, and set the state bucket, hosted zone name and allowed API addresses. Git ignores both files.
 2. Run `tofu init -backend-config=backend.hcl`, then `tofu plan -out=deployment.tfplan`, review the plan, and run `tofu apply deployment.tfplan`.
 3. Run `tofu apply -refresh-only` once after the first apply. EKS creates its private API interfaces with the cluster, and the refresh records their addresses in the `kubernetes_api_private_ips` output. Until it has run, a plan of the [cluster configuration](terraform/aws-cluster) stops with `The ../aws outputs lack the API or endpoint addresses; run tofu apply -refresh-only there first.`
-4. Write the secret values with `python3 ../../tools/write_aws_secrets.py --region "$(tofu output -raw region)"`. It also creates the secret of the [stored certificate](#stored-certificate) unless it exists.
+4. Choose the [operator environment](#operator-access) and supply the expected environment from the deployment record. Write the secret values with `python3 ../../tools/write_aws_secrets.py --environment "${EXPECTED_ENVIRONMENT:?}" --region "$(tofu output -raw region)"`. Only for the approved first issuance in a new environment using the production issuer, append `--initialize-certificate`. For a rebuild, check the recorded [stored certificate](#stored-certificate) first. Omit the flag for the disposable TLS rehearsal.
 5. Run the command in the `credentials_command` output to write the kubeconfig.
 
 A plan without changes lists `data.aws_lambda_function.deploy` as read during apply and ends with `Plan: 0 to add, 0 to change, 0 to destroy.`
@@ -184,7 +187,7 @@ The source identity keyring and the inference keyring are never replaced, becaus
 
 The node group runs two on-demand `t3.large` amd64 nodes.
 IAM cannot restrict the instance types of a managed node group, so `eks.tf` fixes the instance type, capacity type and size, and the apply fails when EKS reports other values.
-The dev environment deletes its secrets at once on destroy, so it can be rebuilt the same day; other environments keep deleted secrets recoverable for seven days.
+The dev environment deletes its OpenTofu-managed secrets at once on destroy, so it can be rebuilt the same day; other environments keep deleted secrets recoverable for seven days.
 `secret_recovery_window_days` overrides either default.
 
 ### Kubernetes API Access
@@ -279,7 +282,7 @@ See [EKS service-account roles](https://docs.aws.amazon.com/eks/latest/userguide
 | --- | --- |
 | `system:serviceaccount:trove:trove-server` | `s3:ListBucket` (for HeadBucket) and `s3:GetBucketVersioning` on `arn:aws:s3:::BUCKET`. Grant `s3:PutObject`, `s3:GetObject` and `s3:DeleteObject` on `arn:aws:s3:::BUCKET/*`. `secretsmanager:CreateSecret`, `secretsmanager:PutSecretValue` and `secretsmanager:GetSecretValue` on the platform inference credentials `trove-ENVIRONMENT-inference-platform-*`. |
 | `system:serviceaccount:trove:trove-database-operator` | `secretsmanager:GetSecretValue` on the `inference-provider-key` secret, and `secretsmanager:CreateSecret` and `secretsmanager:GetSecretValue` on `trove-ENVIRONMENT-inference-platform-*`, to carry a key over to the next route generation and to recover a first write whose response was lost. Only the `provision-inference` container of the operator Job receives these credentials, as described under [Inference Provider](#inference-provider). |
-| `system:serviceaccount:external-secrets:external-secrets-sa` | `secretsmanager:GetSecretValue` on the exact AWS Secrets Manager secret ARNs for this deployment. `secretsmanager:GetSecretValue`, `secretsmanager:DescribeSecret`, `secretsmanager:PutSecretValue` and `secretsmanager:DeleteResourcePolicy` on `arn:aws:secretsmanager:REGION:ACCOUNT:secret:tls-certificate-??????`, to restore and save the platform certificate as described below. A customer-managed Secrets Manager key also requires `kms:Decrypt` on that key, and `kms:GenerateDataKey` for the save. |
+| `system:serviceaccount:external-secrets:external-secrets-sa` | `secretsmanager:GetSecretValue` on the exact AWS Secrets Manager secret ARNs for this deployment. `secretsmanager:GetSecretValue`, `secretsmanager:DescribeSecret`, `secretsmanager:PutSecretValue` and `secretsmanager:DeleteResourcePolicy` on `arn:aws:secretsmanager:REGION:ACCOUNT:secret:tls-certificate-??????` except in `tlsrehearsal`, to restore and save the platform certificate. A customer-managed Secrets Manager key also requires `kms:Decrypt` on that key, and `kms:GenerateDataKey` for the save. |
 | `system:serviceaccount:cert-manager:cert-manager` | `route53:ChangeResourceRecordSets` on the hosted zone, limited to the TXT record `_acme-challenge.HOSTNAME`, `route53:ListResourceRecordSets` on the hosted zone and `route53:GetChange`. |
 | `system:serviceaccount:trove:trove-db` and `system:serviceaccount:trove:keycloak-db`, one role each | `s3:ListBucket` on the backup bucket, and `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BACKUP_BUCKET/databases/CLUSTER*` of its own cluster. Barman Cloud checks the bucket with HeadBucket, which needs `s3:ListBucket` without a prefix condition, so each role can list the key names of the whole bucket. |
 | `system:serviceaccount:trove:trove-artifact-cleanup` | `s3:GetBucketVersioning` on `arn:aws:s3:::BUCKET`, `s3:ListBucket` on it limited to the prefixes `study-export-archives/` and `derived/`, and `s3:DeleteObject` on `arn:aws:s3:::BUCKET/artifacts/*`, `arn:aws:s3:::BUCKET/study-export-archives/*` and `arn:aws:s3:::BUCKET/derived/*`. It cannot read or write objects. |
@@ -325,8 +328,8 @@ The shared ExternalSecret definitions map all but `inference-provider-key` to Ku
 | `inference-provider-key` | The inference provider's key as a string. Read only by the database operator with an inference provider and written by the operator, as described under [Inference Provider](#inference-provider). |
 | `directory-credentials` | JSON with `password`, the password of the credential that the institution issued for the directory lookup. Read only with a directory and written by the operator, as described under [Directory Lookup](#directory-lookup). |
 
-cert-manager issues the certificate for the hostname into the `trove-main-tls-secret` Secret, which Traefik, Keycloak, the server and the web pods mount, and renews it after two thirds of its lifetime, 30 days before a 90-day certificate expires.
-It uses the Let's Encrypt production endpoint, because the server and the realm import verify the chain and hostname, which a staging certificate fails.
+With the production issuer, cert-manager issues the certificate for the hostname into the `trove-main-tls-secret` Secret, which Traefik, Keycloak, the server and the web pods mount, and renews it after two thirds of its lifetime, 30 days before a 90-day certificate expires.
+It uses the Let's Encrypt production endpoint, because the server and the realm import verify the chain and hostname, which a certificate from the Let's Encrypt test issuer fails.
 Let's Encrypt issues at most five certificates for the same hostname in seven days; see [Let's Encrypt rate limits](https://letsencrypt.org/docs/rate-limits/).
 A deployment therefore keeps its certificate in Secrets Manager and reuses it when the cluster is built again, as described under [Stored Certificate](#stored-certificate).
 See [Production Transport](README.md#production-transport) for the shared trust and renewal behavior.
@@ -339,52 +342,119 @@ Traefik verifies the chain and hostname of these backends, so it also accepts a 
 
 ### Stored Certificate
 
-External Secrets keeps the issued certificate and its key in the Secrets Manager secret `tls-certificate`, as one JSON value with the keys `tls.crt` and `tls.key`, defined in [`certificate.yaml`](infrastructure/aws/certificate.yaml):
+External Secrets writes the certificate and its key to the Secrets Manager secret `tls-certificate` as one JSON value with the keys `tls.crt` and `tls.key`.
+The [certificate resources](infrastructure/aws/certificate.yaml) control the two transfers.
 
-- [The secret script](tools/write_aws_secrets.py) creates the secret without a value and with the tag `managed-by: external-secrets`, without which External Secrets refuses to write to it, unless the secret exists. It stops when the secret lacks the tag or is scheduled for deletion.
-- The PushSecret `trove-main-tls-save` saves the certificate in the last sync wave, together with Keycloak and the databases and once the Certificate is ready, and then checks every ten minutes, so a renewal is saved within ten minutes. An unchanged certificate writes no new version.
-- On a new cluster, the ExternalSecret `trove-main-tls-restore` writes the stored certificate into `trove-main-tls-secret` one sync wave before the Certificate. It adds the annotations that name the Certificate and its issuer, so cert-manager accepts the certificate and requests no new one. It writes the Secret once and never again, so it does not overwrite a renewal.
-- cert-manager requests a new certificate when the restored one is expired, due for renewal or for another hostname. The save then stores the new one.
-- Without a stored certificate, on the first deployment of an environment, the restore creates the Secret with empty values, and cert-manager issues into it.
+- [The secret script](tools/write_aws_secrets.py) compares `--environment` with the wrapper's `TROVE_ENVIRONMENT` and the `Environment` tag on the source identity keyring. Missing or conflicting values stop it before certificate access or any write.
+- First issuance requires `--initialize-certificate` to create an empty store tagged `managed-by=external-secrets` and `Environment=ENVIRONMENT`. Existing stores must have both matching tags even with that flag. A routine run requires a current version and refuses a store scheduled for deletion.
+- The ExternalSecret `trove-main-tls-restore` runs one wave before the Certificate. Its target carries the issuer annotations. A valid certificate outside its renewal window can avoid a new request.
+- cert-manager writes directly to the serving Secret. The PushSecret `trove-main-tls-save` checks for changes every ten minutes. A renewal can reach clients before persistence. A failed save or interrupted cluster can leave an earlier version current.
 
-OpenTofu does not manage the secret, so it holds no value in the OpenTofu state, and [Deployment Removal](#deployment-removal) keeps it for the next deployment of the environment.
-The restore runs only when the ExternalSecret is created; on a running deployment it replaces the Secret with the stored value, and without a stored value it empties the Secret, so cert-manager issues a new certificate.
-External Secrets and Argo CD report only names and conditions, never the certificate or key.
-A stored value that is not JSON stops the restore with an error, and the `infrastructure` Application then does not progress past it; delete the secret as under [Deployment Removal](#deployment-removal) to issue a new certificate.
+OpenTofu holds no certificate value. Record the full secret ARN, current version ID and leaf fingerprint in the private environment record.
+Keep those records across cluster removal. A replacement store with the same name has a different ARN.
+An empty restore can trigger issuance, and recreating the restore object can overwrite a renewal. Do not recreate it on a running cluster.
+Stop if the store is absent, changed unexpectedly, malformed or scheduled for deletion. Review recovery before further synchronization.
+If a retained store lacks the `Environment` tag, confirm its account, region, ARN, version and hostname against the private record and obtain separate approval to tag that store.
+The scripts never retag an existing store. Verify the recorded fingerprint before proceeding.
 
-Check the stored certificate's dates and names without printing the key:
+### Certificate Verification
+
+After issuance or renewal and before planned removal, compare the stored version with the Kubernetes serving Secret.
+From `aws/account`, use the operator wrapper, Python with the [tooling requirements](tools/requirements.txt), and an independently approved PEM bundle of the production issuer's public roots.
 
 ```bash
-aws secretsmanager get-secret-value --region "$(tofu output -raw region)" --secret-id tls-certificate \
-  --query SecretString --output text | jq -r '."tls.crt"' | openssl x509 -noout -subject -ext subjectAltName -dates
+./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/verify_aws_certificate.py \
+  --environment "${EXPECTED_ENVIRONMENT:?}" \
+  --arn "$CERTIFICATE_ARN" --version "$CERTIFICATE_VERSION" --hostname "$HOSTNAME" \
+  --trust-roots "$ISSUER_ROOTS"
 ```
+
+Before rebuilding the cluster, run the same check with `./aws-operator.sh` in place of `./kubectl-operator.sh "$KUBECONFIG"` and append `--stored-only`.
+The verifier compares `--environment` with the wrapper environment, checks the account, region and provisioning role, then verifies the retained store's ARN and tags.
+Both modes require exactly one `Environment` tag matching the expected environment and exactly one `managed-by` tag with the value `external-secrets`.
+Missing, duplicate or incorrect tags stop verification before any cluster access or secret value read.
+The stored-only check works without a cluster or deployment secrets.
+The cluster check also requires the Certificate to name the `letsencrypt-prod` ClusterIssuer in the `cert-manager.io` group.
+Compare the reported leaf fingerprint with the retained evidence. Stop if they differ.
+
+The [check](tools/verify_aws_certificate.py) requires the recorded version to carry `AWSCURRENT`, verifies the chain, validity, exact hostname and key match, and compares both pairs in memory when the cluster is available and `--stored-only` is absent.
+Record the version and public fingerprint. Compare the certificate served by each endpoint as described under [Certificates and TLS Routes](#certificates-and-tls-routes).
+A mismatch, a changed serving Secret during the check or an unavailable read blocks planned removal.
+A successful check establishes agreement at observation time. It cannot prevent a later write or guarantee recovery after abrupt loss.
 
 ### Certificate Issuer
 
-The site value `staging_certificate` of the [cluster configuration](terraform/aws-cluster) issues the certificate from the Let's Encrypt staging endpoint instead, through the [staging certificate component](infrastructure/components/staging-certificate).
-It is off by default.
-Use it for test rebuilds and quick iterations of the account, network and cluster setup that should not use a production certificate; the staging endpoint has its own, higher limits.
-Browsers and the platform's own clients do not trust staging certificates: the realm import and the server cannot verify Keycloak through the load balancer, so the realm import fails and sign-in does not work.
-With the staging issuer selected, the deployment neither restores nor saves the certificate, so the production certificate in `tls-certificate` stays unchanged.
-A rebuild with the setting back at `false` restores the stored production certificate.
-Setting it back to `false` on a running deployment requests a new production certificate, because the staging certificate's request is still current; the save then stores the new one.
+Development, staging and production use the trusted Let's Encrypt production issuer and retain their certificates in Secrets Manager.
+Trove staging is a long-running prerelease environment with bounded data. Leave `staging_certificate` false there.
+The setting names the Let's Encrypt staging endpoint, which issues untrusted certificates.
+
+Use the [local certificate fixtures](tools/tests/test_aws_certificate.py) for renewal and interruption tests. They keep synthetic certificate material in memory.
+A cloud rehearsal requires a separately approved disposable environment with its own account, hosted zone, cluster and operator.
+The [AWS configuration](terraform/aws) reserves `environment = "tlsrehearsal"` and the hostname `tlsrehearsal.<zone>` for this purpose. Leave `hostname` unset.
+Only that environment accepts and requires `staging_certificate = true` in the [cluster configuration](terraform/aws-cluster).
+The cluster name, hostname and infrastructure output must agree. Use a bootstrap revision and candidate containing both rehearsal components.
+
+The [infrastructure component](infrastructure/components/staging-certificate) removes the production issuer and both certificate transfers.
+It creates `trove-rehearsal-tls-cert` and, together with the [application component](apps/components/staging-certificate), routes all five consumers to `trove-rehearsal-tls-secret`.
+The DNS solver uses the rehearsal hostname. The secret reader has no certificate grant and the provisioning helper skips the persistent certificate store.
+The realm import and server cannot verify Keycloak with the test issuer, so this rehearsal cannot qualify sign-in or trusted certificate persistence.
 
 ### Forced Renewal
 
-A forced renewal counts toward the rate limit.
-First count the certificates issued for exactly the hostname in the last seven days, for example on [crt.sh](https://crt.sh) or with the [Cert Spotter API](https://sslmate.com/help/reference/ct_search_api_v1) at `https://api.certspotter.com/v1/issuances?domain=HOSTNAME`.
-`cmctl renew -n trove trove-main-tls-cert` starts a renewal; without `cmctl`, add the `Issuing` condition that it sets:
+Use the local fixtures for routine tests. A cloud rehearsal requires approval for the isolated deployment and the renewal.
+Run this Bash block from `aws/account` with `TROVE_ENVIRONMENT` explicitly set to `tlsrehearsal` and `CERTIFICATE_NAME` set to `trove-rehearsal-tls-cert`.
+Supply the dedicated kubeconfig path, cluster ARN and hostname from the approved rehearsal record as `REHEARSAL_KUBECONFIG`, `REHEARSAL_CLUSTER_ARN` and `REHEARSAL_HOSTNAME`.
 
 ```bash
-kubectl patch certificate -n trove trove-main-tls-cert --subresource=status --type=json -p "[{\"op\": \"add\",
-  \"path\": \"/status/conditions/-\", \"value\": {\"type\": \"Issuing\", \"status\": \"True\",
-  \"reason\": \"ManuallyTriggered\", \"message\": \"Certificate re-issuance manually triggered\",
-  \"lastTransitionTime\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}}]"
-kubectl get certificate -n trove trove-main-tls-cert -o jsonpath='{.status.revision} {.status.notBefore}{"\n"}'
+(
+  set -euo pipefail
+  [[ ${TROVE_ENVIRONMENT:-} == tlsrehearsal ]] || exit 1
+  [[ ${CERTIFICATE_NAME:-} == trove-rehearsal-tls-cert ]] || exit 1
+  [[ ${REHEARSAL_HOSTNAME:-} == tlsrehearsal.?* ]] || exit 1
+  [[ ${REHEARSAL_CLUSTER_ARN:-} =~ ^arn:aws:eks:[a-z0-9-]+:[0-9]{12}:cluster/trove-tlsrehearsal$ ]] || exit 1
+  [[ -f ${REHEARSAL_KUBECONFIG:?} && $REHEARSAL_KUBECONFIG != *:* ]] || exit 1
+  export TROVE_ENVIRONMENT
+  ./kubectl-operator.sh "$REHEARSAL_KUBECONFIG" bash -euo pipefail -s -- \
+    "$REHEARSAL_CLUSTER_ARN" "$REHEARSAL_HOSTNAME" "$CERTIFICATE_NAME" <<'RENEW'
+context=trove-tlsrehearsal
+[[ $(kubectl config current-context) == "$context" ]] || exit 1
+endpoint=$(aws eks describe-cluster --name "$context" --output json |
+  jq -er --arg arn "$1" '.cluster | select(.arn == $arn and .tags.Environment == "tlsrehearsal") | .endpoint | select(startswith("https://"))')
+[[ $(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}') == "$endpoint" ]] || exit 1
+k=(kubectl --context "$context" --server "$endpoint" -n trove)
+"${k[@]}" get clusterissuer letsencrypt-staging -o json |
+  jq -e '.metadata.name == "letsencrypt-staging" and
+    .spec.acme.server == "https://acme-staging-v02.api.letsencrypt.org/directory"' >/dev/null
+patch=$("${k[@]}" get certificate "$3" -o json | jq -ec --arg host "$2" '
+  select(.metadata.name == "trove-rehearsal-tls-cert" and .metadata.namespace == "trove"
+    and .spec.issuerRef.name == "letsencrypt-staging" and .spec.issuerRef.kind == "ClusterIssuer"
+    and .spec.issuerRef.group == "cert-manager.io"
+    and .spec.secretName == "trove-rehearsal-tls-secret" and .spec.commonName == $host and .spec.dnsNames == [$host]
+    and .metadata.resourceVersion and .metadata.uid
+    and any(.status.conditions[]; .type == "Ready" and .status == "True")
+    and all(.status.conditions[]; .type != "Issuing")) |
+  [{op:"test", path:"/metadata/uid", value:.metadata.uid},
+   {op:"test", path:"/metadata/resourceVersion", value:.metadata.resourceVersion},
+   {op:"add", path:"/status/conditions/-", value:{type:"Issuing", status:"True",
+    reason:"ManuallyTriggered", message:"TLS rehearsal", lastTransitionTime:(now | todateiso8601)}}]')
+"${k[@]}" patch certificate "$3" --subresource=status --type=json -p "$patch"
+RENEW
+)
 ```
 
-The renewal is complete when the revision has increased and the Certificate is Ready again.
-While an earlier authorization of the ACME account for the hostname is still valid, Let's Encrypt reuses it, and the renewal runs no DNS-01 challenge; `kubectl get challenges -n trove` then stays empty.
+The patch fails if the Certificate changes after inspection. Stop and review any mismatch.
+A higher revision and a new Ready condition show issuance. The rehearsal uses no persistent certificate store.
+
+#### Production issuer renewal
+
+Development, staging and production use `trove-main-tls-cert`. Each forced renewal counts toward the production issuer's rate limit.
+Check the issuance history for the exact hostname over the last seven days using [crt.sh](https://crt.sh) or the [Cert Spotter API](https://sslmate.com/help/reference/ct_search_api_v1).
+Obtain separate approval for the environment, account, cluster, hostname and renewal.
+Through that environment's operator wrapper, confirm the approved context and endpoint, the production ClusterIssuer `letsencrypt-prod`, the hostname and the serving Secret `trove-main-tls-secret`.
+Record the current revision and complete [Certificate Verification](#certificate-verification).
+Request renewal of `trove-main-tls-cert` in namespace `trove` with `cmctl renew` using the verified context explicitly.
+Wait for a higher revision and Ready condition, then verify the new stored version and all served fingerprints before recording persistence.
+An existing ACME authorization can allow renewal without another DNS challenge.
 
 ## FHIR Validator and Document Extractor
 
@@ -629,7 +699,7 @@ The committed AWS overlays hold placeholders for every account-specific value.
 The cluster configuration reads the values from the outputs of the infrastructure configuration's state and writes them into the root's `spec.source.kustomize.patches`, rendered from [`site-patches.yaml.tftpl`](terraform/aws-cluster/site-patches.yaml.tftpl): hostname, region, hosted zone, VPC, cluster name, role ARNs, buckets, subnets and Elastic IP allocations, the NetworkPolicy addresses and the overlay paths.
 The variable `overlay` selects `aws-dev`, the development sizing, or `aws`.
 The variable `identity_provider` adds sign-in through an identity provider, as described under [Identity Provider](#identity-provider), the variable `team_invitation_domains` lists the email domains of [team invitations](#team-invitations), and the variable `inference_provider` adds the deployment's [inference provider](#inference-provider).
-The variable `staging_certificate` selects the Let's Encrypt staging issuer for test rebuilds, as described under [Certificate Issuer](#certificate-issuer).
+The variable `staging_certificate` must match the environment, as described under [Certificate Issuer](#certificate-issuer).
 
 From `TroveInfrastructure/terraform/aws-cluster`, with credentials of the provisioning role, after the [provisioning](#provisioning) steps:
 
@@ -791,7 +861,8 @@ The [inference-provider module](terraform/modules/inference-provider) validates 
 The site values add the component [`apps/components/inference-provider`](apps/components/inference-provider), put the route file, the allowance and the key's secret into the ConfigMap `trove-inference-provider`, set the operator role on the ServiceAccount `trove-database-operator`, and write the route file's SHA-256 digest into the annotation `troveplatform.org/inference-routes-digest` of the server's pod template, so a changed route replaces the server pods.
 
 Write the provider's key once, before the first synchronization with the provider, from `TroveInfrastructure/terraform/aws` with credentials of the provisioning role.
-The script reads it from standard input, here from the macOS Keychain, and passes it to the AWS CLI on standard input:
+The provider-only command checks the wrapper environment against the source identity keyring tag. It needs no certificate access or separate `--environment` argument.
+The script reads the key from standard input, here from the macOS Keychain, and passes it to the AWS CLI on standard input.
 
 ```bash
 security find-generic-password -s inference-provider-key -w |
@@ -1090,18 +1161,18 @@ aws iam get-role --role-name trove-ENVIRONMENT-server \
 - The server pod is ready. In web identity mode the server checks the bucket and its versioning before it serves, so readiness shows that these requests succeeded with the role.
 
 The deployment has eleven Secrets Manager secrets from OpenTofu: the eight that the secret script writes, `identity-provider-credentials`, `inference-provider-key` and `directory-credentials`, and one more for each platform inference credential.
-The secret script creates `tls-certificate` for the [stored certificate](#stored-certificate) outside the state.
-Eight ExternalSecrets map seven of the generated secrets, because `keycloak-db-credentials` feeds both `keycloak-db-secret` and `keycloak-postgres-credentials`, and a ninth, `trove-main-tls-restore`, maps `tls-certificate`.
+In development, staging and production, the first deployment creates `tls-certificate` for the [stored certificate](#stored-certificate) outside the state.
+Eight ExternalSecrets map seven of the generated secrets, because `keycloak-db-credentials` feeds both `keycloak-db-secret` and `keycloak-postgres-credentials`, and outside `tlsrehearsal` a ninth, `trove-main-tls-restore`, maps `tls-certificate`.
 With an identity provider, `keycloak-identity-provider-secret` maps `identity-provider-credentials`, with an inference provider, `trove-inference-keyring` maps `inference-keyring`, and with a directory, `trove-directory-credentials` maps `directory-credentials`.
 The store is valid and ready, and every ExternalSecret reports `SecretSynced`:
 
 ```bash
 kubectl get clustersecretstore secret-store
 kubectl get externalsecrets -A
-kubectl get pushsecret -n trove trove-main-tls-save
+kubectl get pushsecret -n trove trove-main-tls-save  # production issuer only
 ```
 
-The PushSecret is ready, and a Certificate that was restored has no CertificateRequest: `kubectl get certificaterequests -n trove` lists none named `trove-main-tls-cert-*`.
+For the production issuer, run [Certificate Verification](#certificate-verification). A restore outside the renewal window should have no new CertificateRequest. `kubectl get certificaterequests -n trove` lists none named `trove-main-tls-cert-*`.
 
 ### Databases and Realm Import
 
@@ -1269,6 +1340,8 @@ The log volume depends on the API traffic; check the log group's ingestion in th
 ## Deployment Removal
 
 `tofu destroy` removes every resource in the OpenTofu state and leaves the account setup, the hosted zone and the state bucket.
+Before step 1, complete [Certificate Verification](#certificate-verification) for the production issuer and preserve the evidence outside the cluster.
+
 Kubernetes controllers create the load balancer, its security groups, the database volumes and the DNS-01 validation record outside the state.
 Remove them while the cluster still runs, in this order:
 
@@ -1279,20 +1352,14 @@ Remove them while the cluster still runs, in this order:
 5. Delete the platform inference credentials, which the server and the database operator created outside the state.
 6. Run `tofu destroy` in `terraform/aws`.
 
-The destroy keeps the [stored certificate](#stored-certificate) `tls-certificate`, which the secret script created outside the state, so a rebuild of the environment with the same hostname reuses the certificate and requests none from Let's Encrypt.
-It costs 0.40 USD per month while it exists.
-For a complete removal, or to have the next deployment request a new certificate, delete it after step 6, when no External Secrets controller can save it again:
+The destroy keeps the [stored certificate](#stored-certificate) outside OpenTofu state.
+It costs 0.40 USD per month while it exists. Retire it only by a separate decision after verifying the exact ARN, the last version, recovery requirements and the absence of consumers.
+
+Set `CERTIFICATE_NAME` to `trove-main-tls-cert` in development, staging and production. Only `tlsrehearsal` uses `trove-rehearsal-tls-cert`.
+Run steps 2 to 5 from `terraform/aws`.
 
 ```bash
-aws secretsmanager delete-secret --region REGION --secret-id tls-certificate --force-delete-without-recovery
-```
-
-Delete it without recovery in every environment: Let's Encrypt can issue the certificate again, and while the secret is scheduled for deletion, the secret script stops and a deployment cannot restore the certificate.
-
-From `terraform/aws`, steps 2 to 5 are:
-
-```bash
-kubectl delete certificate -n trove trove-main-tls-cert   # cert-manager removes the TXT record
+kubectl delete certificate -n trove "${CERTIFICATE_NAME:?set the environment certificate name}"   # cert-manager removes the TXT record
 kubectl delete service -n trove traefik   # the controller deletes the NLB and its security groups
 kubectl delete pvc -n trove --all         # trove-ebs retains the volumes
 aws ec2 describe-volumes --region "$(tofu output -raw region)" \
@@ -1340,6 +1407,6 @@ After the destroy, these keep billing:
 - The hosted zone and the state bucket, which belong to the account setup.
 - EBS volumes, snapshots and objects that were not deleted with the commands above.
 - The TXT record `_acme-challenge.HOSTNAME` in the hosted zone if the Certificate was not deleted first; delete it in Route 53.
-- The stored certificate `tls-certificate` until it is deleted as described above.
+- The stored certificate `tls-certificate` until environment retirement.
 - The artifact and backup buckets while they hold objects; the destroy then stops with an error and leaves them.
 

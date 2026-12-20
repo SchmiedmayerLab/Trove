@@ -35,7 +35,7 @@ variable "overlay" {
 }
 
 variable "staging_certificate" {
-  description = "Issue the platform certificate from the Let's Encrypt staging endpoint instead of production, for test rebuilds, as described in AWS.md under Certificate Issuer. Browsers and the platform's own clients do not trust it. The stored production certificate stays unchanged."
+  description = "Use the untrusted Let's Encrypt staging issuer only in tlsrehearsal. Trove staging uses trusted TLS."
   type        = bool
   default     = false
   nullable    = false

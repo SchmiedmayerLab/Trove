@@ -1057,7 +1057,7 @@ class DeploymentContractTests(unittest.TestCase):
         certificate = named(infrastructure, "Certificate", "trove-main-tls-cert")["spec"]
         host = named(infrastructure, "ServersTransport", "platform-https")["spec"]["serverName"]
         self.assertEqual(certificate["dnsNames"], [host])
-        self.assertEqual(certificate["issuerRef"], {"name": "letsencrypt-prod", "kind": "ClusterIssuer"})
+        self.assertEqual(certificate["issuerRef"], {"name": "letsencrypt-prod", "kind": "ClusterIssuer", "group": "cert-manager.io"})
         # Every consumer of the TLS Secret reads the issued certificate.
         consumers = [route["spec"]["tls"]["secretName"] for route in infrastructure
                      if route["kind"] == "IngressRoute" and "tls" in route["spec"]]
@@ -1128,32 +1128,55 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertNotIn('"tls-certificate"', (ROOT / "terraform/aws/secrets.tf").read_text())
         self.assertIn('CERTIFICATE = "tls-certificate"', (ROOT / "tools/write_aws_secrets.py").read_text())
 
-    def test_aws_staging_certificate_leaves_the_stored_certificate_alone(self):
-        values = {**SITE_VALUES, "infrastructure_components": json.dumps(["../components/staging-certificate"])}
-        without = render_site(SITE_VALUES, deployment_annotations())[2]["infrastructure"]
-        staging = render_site(values, deployment_annotations())[2]["infrastructure"]
-        before = {(item["kind"], item["metadata"]["name"]): item for item in without}
-        after = {(item["kind"], item["metadata"]["name"]): item for item in staging}
-        self.assertEqual(set(after) - set(before), {("ClusterIssuer", "letsencrypt-staging")})
-        self.assertEqual(set(before) - set(after), {("ExternalSecret", "trove-main-tls-restore"),
-                                                     ("PushSecret", "trove-main-tls-save")})
-        self.assertEqual({key for key in after if key in before and before[key] != after[key]},
-                         {("Certificate", "trove-main-tls-cert")})
-        self.assertEqual(named(staging, "Certificate", "trove-main-tls-cert")["spec"]["issuerRef"],
-                         {"name": "letsencrypt-staging", "kind": "ClusterIssuer"})
-        # The restore names the production issuer, so it must not run with the staging issuer.
-        restored = named(without, "ExternalSecret", "trove-main-tls-restore")["spec"]["target"]["template"]["metadata"]
-        self.assertEqual(restored["annotations"]["cert-manager.io/issuer-name"], "letsencrypt-prod")
-        production = named(staging, "ClusterIssuer", "letsencrypt-prod")["spec"]["acme"]
-        issuer = named(staging, "ClusterIssuer", "letsencrypt-staging")
-        self.assertEqual(issuer["spec"]["acme"]["server"], "https://acme-staging-v02.api.letsencrypt.org/directory")
-        self.assertEqual(issuer["spec"]["acme"]["solvers"], production["solvers"])
-        self.assertEqual(production["solvers"][0]["dns01"]["route53"],
-                         {"region": SITE_VALUES["region"], "hostedZoneID": SITE_VALUES["hosted_zone_id"]})
-        self.assertEqual(issuer["metadata"]["annotations"], named(staging, "ClusterIssuer", "letsencrypt-prod")["metadata"]["annotations"])
-        text = yaml.safe_dump_all(staging)
-        for placeholder in PLACEHOLDERS:
-            self.assertNotIn(placeholder, text)
+    def test_long_lived_environments_keep_trusted_issuance_and_persistence(self):
+        for environment in ("dev", "staging", "prod"):
+            with self.subTest(environment=environment):
+                host = f"{environment}.trove.example.net"
+                values = {**SITE_VALUES, "hostname": host, "cluster_name": f"trove-{environment}"}
+                children = render_site(values, deployment_annotations())[2]
+                infra = children["infrastructure"]
+                cert = named(infra, "Certificate", "trove-main-tls-cert")["spec"]
+                self.assertEqual(cert["dnsNames"], [host])
+                self.assertEqual(cert["issuerRef"]["name"], "letsencrypt-prod")
+                self.assertEqual(cert["secretName"], "trove-main-tls-secret")
+                self.assertEqual(named(infra, "ExternalSecret", "trove-main-tls-restore")["spec"]["target"]["name"],
+                                 cert["secretName"])
+                self.assertEqual(named(infra, "PushSecret", "trove-main-tls-save")["spec"]["selector"]["secret"]["name"],
+                                 cert["secretName"])
+                self.assertNotIn("letsencrypt-staging", json.dumps(children))
+                self.assertNotIn("trove-rehearsal-tls-", json.dumps(children))
+
+    def test_rehearsal_isolates_the_issuer_and_all_five_tls_consumers(self):
+        components = json.dumps(["../components/staging-certificate"])
+        for overlay in ("aws", "aws-dev"):
+            with self.subTest(overlay=overlay):
+                values = {**SITE_VALUES, "overlay": overlay, "hostname": "tlsrehearsal.trove.example.net",
+                          "cluster_name": "trove-tlsrehearsal", "infrastructure_components": components,
+                          "apps_components": components}
+                children = render_site(values, deployment_annotations())[2]
+                infrastructure = children["infrastructure"]
+                documents = infrastructure + children["apps"]
+                text = json.dumps(documents)
+                for forbidden in (*PLACEHOLDERS, "letsencrypt-prod", "trove-main-tls-", "tls-certificate",
+                                  "trove-main-tls-restore", "PushSecret", "acme-v02.api.letsencrypt.org"):
+                    self.assertNotIn(forbidden, text)
+                issuer, = [item for item in infrastructure if item["kind"] == "ClusterIssuer"]
+                self.assertEqual(issuer["metadata"]["name"], "letsencrypt-staging")
+                acme = issuer["spec"]["acme"]
+                self.assertEqual(acme["server"], "https://acme-staging-v02.api.letsencrypt.org/directory")
+                self.assertEqual(acme["solvers"], [{"dns01": {"route53": {
+                    "region": values["region"], "hostedZoneID": values["hosted_zone_id"]}}}])
+                certificate = named(infrastructure, "Certificate", "trove-rehearsal-tls-cert")["spec"]
+                self.assertEqual(certificate["issuerRef"], {"name": "letsencrypt-staging", "kind": "ClusterIssuer", "group": "cert-manager.io"})
+                self.assertEqual(certificate["dnsNames"], [values["hostname"]])
+                serving = "trove-rehearsal-tls-secret"
+                self.assertEqual(certificate["secretName"], serving)
+                for route in ("trove-ingress", "auth-ingress"):
+                    self.assertEqual(named(infrastructure, "IngressRoute", route)["spec"]["tls"]["secretName"], serving)
+                for workload in ("trove-server", "trove-web", "keycloak"):
+                    pod = named(documents, "Deployment", workload)["spec"]["template"]["spec"]
+                    volume, = [volume for volume in pod["volumes"] if volume["name"] in ("https", "serving-identity")]
+                    self.assertEqual(volume["secret"]["secretName"], serving)
 
     def test_every_extension_database_runs_the_server_the_extension_image_was_built_for(self):
         # The pinned TimescaleDB extension image is built for PostgreSQL 18.7.
