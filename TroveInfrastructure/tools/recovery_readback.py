@@ -12,6 +12,7 @@ Listing and readback are observations; neither attests upload completeness.
 from contextlib import contextmanager
 import hashlib
 import re
+from types import MappingProxyType
 
 import recovery_catalog as catalog
 import recovery_checkpoint as checkpoint
@@ -36,16 +37,26 @@ class ArchiveVersionReader:
         self.client = client
         self.owner = inventory.account
         self.binding = binding
-        self.versions = {}
+        self._inventory_digest = checkpoint.digest(inventory)
+        versions = {}
         for row in inventory.versions:
             if not row.ref.key.startswith(binding.prefix):
                 continue
             checkpoint._object_ref(row.ref)
-            _require(row.ref.bucket == binding.bucket and row.ref not in self.versions,
+            _require(row.ref.bucket == binding.bucket and row.ref not in versions,
                      "Duplicate or foreign archive version")
             catalog._classify(row.ref.key[len(binding.prefix):], binding.wal_segment_size)
-            self.versions[row.ref] = row
-            _require(len(self.versions) <= catalog.MAX_VERSIONS, "Oversized archive version inventory")
+            versions[row.ref] = row
+            _require(len(versions) <= catalog.MAX_VERSIONS, "Oversized archive version inventory")
+        self._versions = MappingProxyType(versions)
+
+    @property
+    def inventory_digest(self):
+        return self._inventory_digest
+
+    @property
+    def versions(self):
+        return self._versions
 
     @contextmanager
     def _stream(self, row: VersionObservation):
