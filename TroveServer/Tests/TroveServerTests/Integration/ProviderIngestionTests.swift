@@ -196,22 +196,43 @@ struct ProviderIngestionTests {
             )
             worker.shadowObserver = shadow
             let task = Task { [worker] in try await worker.run(connectionID: prepared.connection.id, sourceToken: "getmeas:1") }
+            await #expect(throws: CancellationError.self) { try await task.value }
             let sql = try ProviderSQL.sql(app.db)
+            let exactStagedBytes: Data?
             if path == .providerStage {
-                // The existing drain check runs after the complete page has been staged.
-                await #expect(throws: CancellationError.self) { try await task.value }
-                _ = try await Self.requireStagedRecord(on: sql)
+                // Cancellation preceded complete page validation and the staging transaction.
+                let checkpoint = try #require(try await sql.raw("SELECT status, cursor, accepted_through FROM provider_checkpoints").first())
+                #expect(try checkpoint.decode(column: "status", as: String.self) == "fetching")
+                #expect(try checkpoint.decode(column: "cursor", as: String?.self) == nil)
+                #expect(try checkpoint.decode(column: "accepted_through", as: Date?.self) == nil)
+                #expect(try await sql.raw("SELECT id FROM provider_staged_records").all().isEmpty)
+                #expect(try await sql.raw("SELECT id FROM clinical_events").all().isEmpty)
                 #expect(calls.load(ordering: .relaxed) == 1)
+                exactStagedBytes = nil
             } else {
-                #expect(try await task.value)
-                let row = try #require(try await sql.raw("SELECT record_bytes FROM provider_staged_records WHERE event_id IS NOT NULL").first())
-                let bytes = try row.decode(column: "record_bytes", as: Data.self)
-                try await Self.verifyCustody(on: app, prepared: prepared, exactBytes: bytes, withdrawFirstStudy: false)
+                // Staging completed already, but cancelled drain validation must leave its exact bytes pending.
+                exactStagedBytes = try await Self.requireStagedRecord(on: sql)
                 #expect(calls.load(ordering: .relaxed) == 2)
             }
             #expect(shadow.count(.cancelled, path: path) == 1)
             #expect(shadow.count(.nativeInvalid, path: path) == 0)
             #expect(await upstream.requests == 1)
+            let sourceEvidence = try await Self.sourceEvidence(on: app.db)
+            try await Self.changeEnrollmentAndExpireLease(on: app, prepared: prepared, withdrawFirstStudy: false, recovery: .active)
+            try await TestDatabase.withRestartedApplication(app) { reopened in
+                let recovered = try ProviderIngestionFixture.worker(
+                    on: reopened, prepared: prepared, authorization: authorization, upstream: upstream,
+                    validator: ClinicalEventBatchTests.validator()
+                )
+                #expect(try await recovered.run(connectionID: prepared.connection.id, sourceToken: "getmeas:1"))
+                #expect(await upstream.requests == (path == .providerStage ? 2 : 1))
+                #expect(try await Self.sourceEvidence(on: reopened.db) == sourceEvidence)
+                let recoveredSQL = try ProviderSQL.sql(reopened.db)
+                let row = try #require(try await recoveredSQL.raw("SELECT record_bytes FROM provider_staged_records WHERE event_id IS NOT NULL").first())
+                let acceptedBytes = try row.decode(column: "record_bytes", as: Data.self)
+                if let exactStagedBytes { #expect(acceptedBytes == exactStagedBytes) }
+                try await Self.verifyCustody(on: reopened, prepared: prepared, exactBytes: exactStagedBytes ?? acceptedBytes, withdrawFirstStudy: false)
+            }
         }
     }
 
