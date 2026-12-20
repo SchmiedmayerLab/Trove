@@ -33,6 +33,23 @@ struct RecordingRequestBodyTests {
         }
     }
 
+    @Test(arguments: ["zstd", "gzip", "identity"])
+    func packedBundleRejectsHTTPContentEncodingBeforeReading(encoding: String) async throws {
+        var request = HTTPRequest(method: .post, scheme: "https", authority: "example.test", path: "/")
+        request.headerFields[.contentEncoding] = encoding
+        let encoded = request
+        await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+            await #expect {
+                try await ClinicalRequestBodyMiddleware().intercept(
+                    encoded, body: Self.unreadBody(), metadata: .init(), operationID: Operations.SubmitParticipantRecordBundle.id
+                ) { _, _, _ in
+                    Issue.record("Encoded HTTP body reached packed Bundle handler")
+                    return (.init(status: .ok), nil)
+                }
+            } throws: { ($0 as? TroveServer.ServerError)?.status.code == 400 }
+        }
+    }
+
     @Test(arguments: ["100663297", " 100663297 "])
     func validMetadataPassesAnUnconsumedSingleUseStreamToTheHandler(length: String) async throws {
         var request = HTTPRequest(method: .put, scheme: "https", authority: "example.test", path: "/")

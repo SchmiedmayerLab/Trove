@@ -2141,7 +2141,9 @@ paths:
         a transfer UUID and the unchanged declaration before sending. Replays return the same declaration commitment;
         changing it under the same source/UUID returns 409. The JSON envelope is limited to 64 KiB. Registration is
         audited and does not store recording bytes, accept a clinical record or create study grants. Retain the declaration
-        commitment for matching upload and recovery receipts. Workout consent alone does not authorize route collection.
+        commitment for matching upload and recovery receipts. RecordingTransferContent declares encoding and both stored and source
+        byte counts and digests for the separate octet-stream upload; Bundle-field compression on POST /participant/sources/{sourceId}/record-bundles
+        does not apply to recording bytes. Workout consent alone does not authorize route collection.
       parameters:
       - $ref: '#/components/parameters/SourceInstallationID'
       - $ref: '#/components/parameters/SourceInstallationProof'
@@ -2207,7 +2209,10 @@ paths:
         by readback. An active attempt returns 409; failed attempts can be retried and crashed attempts expire. Late
         attempts cannot replace newer uploads. Recover a lost response before resending bytes. This receipt attests
         stored transport bytes only, not decoded-source validity, FHIR admission or researcher access. Keep the source
-        recording until its clinical record has a custody receipt.
+        recording until its clinical record has a custody receipt. Recover transfer receipts with
+        GET /participant/sources/{sourceId}/recording-transfers/{transferId}/receipt; clinical record admission through
+        POST /participant/sources/{sourceId}/events, POST /participant/sources/{sourceId}/events/batch or
+        POST /participant/sources/{sourceId}/record-bundles references the completed transfer.
       parameters:
       - $ref: '#/components/parameters/SourceInstallationID'
       - $ref: '#/components/parameters/SourceInstallationProof'
@@ -2313,7 +2318,12 @@ paths:
         audit disclosure intent. An unknown or foreign-owned event or an unaccepted payload digest returns 404;
         a different consent/output intent returns 409. Unknown bytes must be submitted for validation.
         A receipt proves past custody only; clients must match its identity and digest
-        to their staged bytes before retirement. The JSON request is limited to 1 MiB.
+        to their staged bytes before retirement. For POST /participant/sources/{sourceId}/events,
+        POST /participant/sources/{sourceId}/events/batch and POST /participant/sources/{sourceId}/record-bundles,
+        the lookup always names one original record's producer event identifier, exact original payload SHA-256 and consent/output intent.
+        For packed Bundles use each member's commitment; no receipt commits the transport Bundle or its Zstandard frame.
+        Recording transfer receipts are recovered separately with GET /participant/sources/{sourceId}/recording-transfers/{transferId}/receipt.
+        The JSON request is limited to 1 MiB.
       requestBody:
         required: true
         content:
@@ -2446,6 +2456,14 @@ paths:
         envelope budget defaults to 6 MiB (hard ceiling 24 MiB), original event bytes
         to 4 MiB (hard ceiling 16 MiB), and normalized target intent to 512 KiB. Base64 preserves exact producer bytes; the server
         never reconstructs the event from decoded FHIR JSON. Sets are order-independent.
+        For independent events use POST /participant/sources/{sourceId}/events/batch; use POST /participant/sources/{sourceId}/record-bundles
+        for supported Grove active or retraction records packed with shared entries and optional Bundle-field Zstandard compression.
+        This single-event endpoint has no Bundle compression descriptor. Recover acceptance of the original event with
+        POST /participant/sources/{sourceId}/event-receipts/lookup. Separate recording bytes use
+        POST /participant/sources/{sourceId}/recording-transfers/{transferId}/declaration and
+        PUT /participant/sources/{sourceId}/recording-transfers/{transferId}/content, with their own RecordingTransferContent encoding.
+        Recover the transfer with GET /participant/sources/{sourceId}/recording-transfers/{transferId}/receipt;
+        only the attachment bindings enter the clinical submission.
       requestBody:
         required: true
         content:
@@ -2526,6 +2544,13 @@ paths:
         accepted members; recover each original receipt before retrying unchanged
         bytes and targets. A receipt is custody evidence, not current study access.
         This is not a background job or a latency guarantee. No clinical payload is returned.
+        Each eventBase64 contains the original event bytes. For compatible Grove records with shared entries and optional Bundle-field
+        Zstandard compression use POST /participant/sources/{sourceId}/record-bundles; this independent-event batch has no Bundle compression descriptor.
+        Recover each original record with POST /participant/sources/{sourceId}/event-receipts/lookup.
+        Separate recording bytes use the RecordingTransferContent encoding declared with
+        POST /participant/sources/{sourceId}/recording-transfers/{transferId}/declaration and uploaded with
+        PUT /participant/sources/{sourceId}/recording-transfers/{transferId}/content. Recover the upload with
+        GET /participant/sources/{sourceId}/recording-transfers/{transferId}/receipt.
       requestBody:
         required: true
         content:
@@ -2585,11 +2610,24 @@ paths:
         The configured JSON envelope budget defaults to 6 MiB (hard ceiling 24 MiB),
         the decoded Bundle budget to 4 MiB plus 1 KiB (hard ceiling 16 MiB plus 1 KiB),
         and each restored record budget to 4 MiB (hard ceiling 16 MiB).
+        Optionally, bundleCompression declares one Zstandard frame in bundleBase64
+        and its exact decoded byte count. Omit the descriptor to carry the original Bundle JSON bytes;
+        an explicit null is invalid. The HTTP body remains application/json without
+        Content-Encoding. Both the transmitted envelope and the canonical identity envelope
+        must fit the configured envelope budget. Compressed and decoded Bundle bytes
+        must fit the Bundle budget. Decoding requires the active source and installation
+        and a single complete frame with a decoder window of at most 8 MiB.
         A malformed Bundle or a mismatch between its lifecycle records and the commitment
         list rejects the envelope before admission. Record-level validation or authorization
         failures do not roll back accepted siblings. Receipts commit the original record
-        bytes, not the transport Bundle's timestamp, grouping or entry order. Recover each
-        uncertain receipt before retrying; remaining records may be packed differently.
+        bytes, not the transport Bundle's timestamp, grouping, entry order or compressed bytes.
+        Recover each uncertain member using its exact original-record commitment with
+        POST /participant/sources/{sourceId}/event-receipts/lookup before retrying; remaining records may be packed differently.
+        POST /participant/sources/{sourceId}/events and POST /participant/sources/{sourceId}/events/batch carry original event bytes independently.
+        Recording attachments use POST /participant/sources/{sourceId}/recording-transfers/{transferId}/declaration,
+        PUT /participant/sources/{sourceId}/recording-transfers/{transferId}/content and
+        GET /participant/sources/{sourceId}/recording-transfers/{transferId}/receipt, with their separate RecordingTransferContent encoding,
+        stored and source byte counts and digests. Packed member metadata references completed transfers through attachment bindings.
         Transport-only framing and rejected records are not retained as accepted custody.
         A record-level 410 with matching eventClosure evidence confirms that every targeted study closed collection.
         A 410 without matching evidence leaves the record pending.
@@ -6367,7 +6405,9 @@ components:
           type: string
           minLength: 4
           maxLength: 22370988
-          description: Canonical RFC 4648 padded base64 of one Grove active or retraction Bundle. The configured decoded budget defaults to 4 MiB plus 1 KiB and cannot exceed 16 MiB plus 1 KiB.
+          description: Canonical RFC 4648 padded base64 of one Grove active or retraction Bundle, or one Zstandard frame when bundleCompression is present. The configured decoded budget defaults to 4 MiB plus 1 KiB and cannot exceed 16 MiB plus 1 KiB.
+        bundleCompression:
+          $ref: '#/components/schemas/RecordBundleCompression'
         records:
           type: array
           minItems: 1
@@ -6375,6 +6415,22 @@ components:
           description: Exactly one commitment per lifecycle record, in response order; entry addresses preserve original record custody. The deployment's packed-record budget defaults to 256, subject to the byte budgets.
           items:
             $ref: '#/components/schemas/RecordBundleMember'
+
+    RecordBundleCompression:
+      description: Optional transport descriptor for the packed Bundle field alone. Omit for identity; explicit null is invalid. Separate recording uploads use RecordingTransferContent.
+      type: object
+      additionalProperties: false
+      required: [encoding, decodedByteCount]
+      properties:
+        encoding:
+          type: string
+          enum: [zstd]
+          description: A single Zstandard frame, without trailing bytes or additional frames.
+        decodedByteCount:
+          type: integer
+          minimum: 1
+          maximum: 16778240
+          description: Exact byte count of the original packed Bundle JSON. The configured decoded Bundle budget also applies.
 
     RecordBundleMember:
       type: object

@@ -21,10 +21,20 @@ private enum ClinicalRecordBundle {
     static func records(
         _ submission: Components.Schemas.RecordBundleSubmission, limits: EventSubmissionLimits.Configuration
     ) throws -> [ExchangeRecord] {
-        guard let bytes = Data(base64Encoded: submission.bundleBase64), !bytes.isEmpty,
-              bytes.base64EncodedString() == submission.bundleBase64 else { throw ServerError.badRequest("Provide canonical Bundle base64") }
-        guard bytes.count <= limits.bundleBytes else { throw FHIRValidationClient.tooLarge }
+        let bytes: Data
+        do {
+            bytes = try RecordBundleTransport.decodedBundle(submission, limits: limits)
+        } catch RecordBundleTransport.Failure.tooLarge {
+            throw FHIRValidationClient.tooLarge
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            throw ServerError.badRequest("Invalid packed Bundle representation")
+        }
+        try Task.checkCancellation()
         let records = try unpack(bytes)
+        try Task.checkCancellation()
         guard records.count == submission.records.count else { throw ServerError.badRequest("Record inventory does not match the Bundle") }
         var indexed: [BusinessIdentifier: ExchangeRecord] = [:]
         for record in records {

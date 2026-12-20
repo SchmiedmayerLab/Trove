@@ -29,6 +29,16 @@ actor BacklogDeliveryTransport: ClientTransport {
         let maximumBatchRecords: Int
     }
 
+    private static var wireLimits: EventSubmissionLimits.Configuration {
+        get throws {
+            try .init(
+                recordBytes: EventSubmissionLimits.maximumEventBytes,
+                bundleBytes: EventSubmissionLimits.maximumBundleBytes,
+                envelopeBytes: EventSubmissionLimits.maximumEnvelopeBytes
+            )
+        }
+    }
+
     private var receipts: [String: Components.Schemas.EventReceipt] = [:]
     private var submittedRecords = 0
     private var duplicateSubmissions = 0
@@ -80,7 +90,7 @@ actor BacklogDeliveryTransport: ClientTransport {
 
     private func submit(_ bytes: Data) throws -> (HTTPResponse, HTTPBody?) {
         let submission = try JSONDecoder().decode(Components.Schemas.RecordBundleSubmission.self, from: bytes)
-        let packed = try #require(Data(base64Encoded: submission.bundleBase64))
+        let packed = try RecordBundleTransport.decodedBundle(submission, limits: Self.wireLimits)
         let graph = try ExchangeGraph(validating: packed, kind: .active)
         let records = try graph.records()
         submittedEnvelopeBytes += bytes.count

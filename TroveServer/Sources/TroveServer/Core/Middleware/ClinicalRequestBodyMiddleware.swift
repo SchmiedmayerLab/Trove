@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import GroveFHIRContract
 import HTTPTypes
 import OpenAPIRuntime
 import TroveAPIServer
@@ -51,6 +52,19 @@ private struct ExportScopePresence: Decodable {
 }
 
 
+/// Check presence without decoding the Bundle or its record commitments a second time.
+private struct RecordBundleCompressionPresence: Decodable {
+    private enum CodingKeys: String, CodingKey { case bundleCompression }
+
+    init(from decoder: any Decoder) throws {
+        let request = try decoder.container(keyedBy: CodingKeys.self)
+        if request.contains(.bundleCompression), try request.decodeNil(forKey: .bundleCompression) {
+            throw ServerError.invalidRequestBody
+        }
+    }
+}
+
+
 /// Bound ingestion envelopes and scenario requests before generated JSON decoding; authentication runs first.
 struct ClinicalRequestBodyMiddleware: ServerMiddleware {
     static let scenarioBytes = 4 * 1024 * 1024
@@ -77,8 +91,9 @@ struct ClinicalRequestBodyMiddleware: ServerMiddleware {
         case Operations.StartTaskSession.id: limit = 4096
         case Operations.DeclareParticipantRecordingTransfer.id:
             limit = RecordingTransferDeclaration.maximumBytes
-        case Operations.PostParticipantSourcesSourceIdEvents.id, Operations.SubmitParticipantEventBatch.id,
-             Operations.SubmitParticipantRecordBundle.id:
+        case Operations.SubmitParticipantRecordBundle.id:
+            return try await next(request, recordBundleBody(request, body: body), metadata)
+        case Operations.PostParticipantSourcesSourceIdEvents.id, Operations.SubmitParticipantEventBatch.id:
             limit = limits.envelopeBytes
         case Operations.LookupParticipantEventReceipt.id, Operations.AttributeParticipantEvent.id: limit = 1024 * 1024
         case Operations.EvaluateQuestionnaireScenarios.id, Operations.PreviewQuestionnaireObservations.id:
@@ -88,11 +103,33 @@ struct ClinicalRequestBodyMiddleware: ServerMiddleware {
         default:
             return try await next(request, body, metadata)
         }
+        return try await next(request, boundedBody(body, limit: limit, participantOnly: participantOnly), metadata)
+    }
+
+    private func boundedBody(_ body: HTTPBody?, limit: Int, participantOnly: Bool) async throws -> HTTPBody {
         if participantOnly {
             _ = try AuthContext.checkIsParticipant()
         }
-        let bytes = try await collect(body, upTo: limit, participantOnly: participantOnly)
-        return try await next(request, HTTPBody(bytes), metadata)
+        return HTTPBody(try await collect(body, upTo: limit, participantOnly: participantOnly))
+    }
+
+    private func recordBundleBody(_ request: HTTPRequest, body: HTTPBody?) async throws -> HTTPBody {
+        _ = try AuthContext.checkIsParticipant()
+        guard request.headerFields[.contentEncoding] == nil else {
+            throw ServerError.badRequest("Packed Bundle submission does not use HTTP Content-Encoding")
+        }
+        let bytes = try await collect(body, upTo: limits.envelopeBytes, participantOnly: true)
+        do {
+            // A duplicate or escaped alias must not hide an explicit null from the generated decoder.
+            try StrictJSONDocument.validate(bytes, rejectCanonicalAliases: true)
+            try Task.checkCancellation()
+            _ = try JSONDecoder().decode(RecordBundleCompressionPresence.self, from: bytes)
+            try Task.checkCancellation()
+        } catch {
+            try Task.checkCancellation()
+            throw ServerError.invalidRequestBody
+        }
+        return HTTPBody(bytes)
     }
 
     private func authoringBody(_ body: HTTPBody?, operationID: String) async throws -> HTTPBody {

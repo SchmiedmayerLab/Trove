@@ -47,6 +47,7 @@ let package = Package(
             dependencies: [
                 .product(name: "OpenAPIRuntime", package: "swift-openapi-runtime"),
                 .product(name: "Crypto", package: "swift-crypto"),
+                .product(name: "GroveFoundation", package: "Grove"),
                 .product(name: "GroveFHIRContract", package: "Grove"),
                 .product(name: "GroveSensorKitFHIR", package: "Grove"),
                 .product(name: "GroveProviderFHIR", package: "Grove"),

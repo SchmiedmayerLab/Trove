@@ -33,6 +33,8 @@ struct EventDeliveryBatch {
     private var packer: ExchangeBundlePacker?
     private var bundleBytes = 0
     private var metadataBytes = 0
+    // The JSON response array's opening and closing brackets.
+    private var successResponseBytes = 2
     private let packedAt: Date
     private let limits: EventSubmissionLimits.Configuration
 
@@ -44,7 +46,26 @@ struct EventDeliveryBatch {
     private static func encoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            var container = encoder.singleValueContainer()
+            try container.encode(TroveDateTranscoder().encode(date))
+        }
         return encoder
+    }
+
+    /// The actual receipt has the same UUID, digest, identifier, node count and fixed-width date fields.
+    /// This bounds an all-success response; a larger problem response remains subject to receipt recovery.
+    private static func successReceiptBytes(_ commitment: EventSubmissionCommitment, encoder: JSONEncoder) throws -> Int {
+        let receipt = Components.Schemas.EventReceipt(
+            eventId: "00000000-0000-0000-0000-000000000000",
+            sourceId: commitment.sourceID.uuidString.lowercased(),
+            producerEventIdentifier: commitment.producerEventIdentifier,
+            payloadSHA256: commitment.payloadSHA256,
+            targetIntentSHA256: commitment.targetIntent.sha256,
+            receivedAt: Date(timeIntervalSince1970: 0),
+            nodeCount: commitment.nodeCount
+        )
+        return try encoder.encode(Components.Schemas.EventBatchResult.EventReceipt(receipt)).count
     }
 
     /// A later version, another kind/source, or the transport bounds starts a new Bundle.
@@ -56,6 +77,11 @@ struct EventDeliveryBatch {
             return false
         }
         let encoder = Self.encoder()
+        let receiptBytes = try Self.successReceiptBytes(member.attempt.commitment, encoder: encoder)
+        let nextResponseBytes = successResponseBytes + receiptBytes + (members.isEmpty ? 0 : 1)
+        guard nextResponseBytes <= EventBatchResponseLimit.maximumBytes else {
+            return false
+        }
         // JSONEncoder writes array members exactly as standalone objects, with a comma between them.
         // Count each commitment once instead of repeatedly serializing the complete growing envelope.
         let existingMetadata = try members.isEmpty
@@ -90,6 +116,7 @@ struct EventDeliveryBatch {
         }
         members.append(member)
         metadataBytes = nextMetadata
+        successResponseBytes = nextResponseBytes
         return true
     }
 
@@ -103,15 +130,14 @@ struct EventDeliveryBatch {
             return nil
         }
         let graph = try packer.bundle(packedAt: packedAt)
-        let submission = Components.Schemas.RecordBundleSubmission(
-            bundleBase64: graph.json.base64EncodedString(), records: members.map(\.submission)
-        )
-        let encodedBytes = try Self.encoder().encode(submission).count
-        guard graph.json.count == bundleBytes,
-              encodedBytes == metadataBytes + ((bundleBytes + 2) / 3) * 4,
-              fits(bundleBytes, metadata: metadataBytes) else {
+        guard graph.json.count == bundleBytes, fits(bundleBytes, metadata: metadataBytes) else {
             throw EventSubmissionCommitment.ValidationError.invalidEnvelope
         }
-        return submission
+        return try RecordBundleTransport.submission(
+            bundle: graph.json,
+            records: members.map(\.submission),
+            limits: limits,
+            expectedIdentityWireBytes: metadataBytes + ((bundleBytes + 2) / 3) * 4
+        )
     }
 }

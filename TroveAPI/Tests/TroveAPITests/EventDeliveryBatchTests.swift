@@ -60,6 +60,7 @@ struct EventDeliveryBatchTests {
             let transport = DeliveryTransport()
             #expect(try await Self.drainer(journal, transport: transport).drain().map(\.status) == [.delivered, .delivered])
             let bundles = await transport.submittedBundleBytes
+            #expect(await transport.compressedBatches == [true])
             try #require(bundles.count == 1)
             let graph = try ExchangeGraph(validating: bundles[0], kind: .active)
             #expect(try graph.records().count == 2)
@@ -218,6 +219,45 @@ struct EventDeliveryBatchTests {
             #expect(await transport.submittedBatches.map { $0.events.count } == [1, 1])
             #expect(await transport.submittedBytes.map(\.count) == [size, size])
             #expect(await transport.batchBodyBytes.allSatisfy { $0 <= 6 * 1024 * 1024 })
+        }
+    }
+
+    @Test
+    func completeSuccessReceiptsConstrainLargerConfiguredPackedBatches() async throws {
+        try await DeliveryFixture.withJournal { journal, _ in
+            var ids: [UUID] = []
+            for _ in 0..<4 { ids += try await Self.stage(journal, count: 128) }
+            let transport = DeliveryTransport()
+            let limits = try EventSubmissionLimits.Configuration(
+                recordBytes: EventSubmissionLimits.maximumEventBytes,
+                bundleBytes: EventSubmissionLimits.maximumBundleBytes,
+                envelopeBytes: EventSubmissionLimits.maximumEnvelopeBytes,
+                packedRecords: 512
+            )
+            let drainer = try EventDeliveryDrainer(
+                journal: journal,
+                scope: DeliveryFixture.scope,
+                client: Client(
+                    serverURL: #require(URL(string: DeliveryFixture.scope.backend)),
+                    configuration: .trove,
+                    transport: transport,
+                    middlewares: [EventBatchResponseLimit()]
+                ),
+                fence: .init(),
+                limits: limits,
+                validateSession: {}
+            )
+            let outcomes = try await drainer.drain()
+            #expect(outcomes.map(\.deliveryID) == ids)
+            #expect(outcomes.allSatisfy { $0.status == .delivered })
+            let batches = await transport.submittedBatches
+            let sizes = await transport.batchResponseBytes
+            #expect(batches.count > 1)
+            #expect(batches.map { $0.events.count }.reduce(0, +) == ids.count)
+            #expect(sizes.count == batches.count)
+            #expect(sizes.allSatisfy { (1...256 * 1024).contains($0) })
+            print("Synthetic packed success receipt arrays (bytes): \(sizes)")
+            #expect(await transport.paths.allSatisfy { $0.hasSuffix("/record-bundles") })
         }
     }
 
