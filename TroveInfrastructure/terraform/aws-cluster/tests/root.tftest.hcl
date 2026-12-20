@@ -119,6 +119,15 @@ run "creates_the_root_with_the_site_values" {
   }
 
   assert {
+    condition = (
+      terraform_data.site_values.input.recovery_mode == "bounded" &&
+      terraform_data.site_values.input.recovery_window == "14d" &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "value: \"14d\"")
+    )
+    error_message = "Infrastructure state without a recovery policy keeps the existing 14-day bounded database recovery."
+  }
+
+  assert {
     condition = alltrue([
       for placeholder in ["trove.example.org", "000000000000", "-REPLACE", "REPLACE_", "replace-me", "us-west-2", "192.0.2.", "198.51.100.", "203.0.113.", "DEPLOYMENT_REVISION"] :
       !strcontains(jsonencode(kubernetes_manifest.root.manifest.spec.source), placeholder)

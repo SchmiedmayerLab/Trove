@@ -1,0 +1,65 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# Disposable development uses the same infrastructure without the backup
+# workloads. The AWS bucket, keyring secrets and IAM roles remain in OpenTofu.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  # These three Cluster fields are introduced by the AWS backup patches.
+  - target:
+      kind: Cluster
+      name: (trove-db|keycloak-db)
+    patch: |
+      - op: remove
+        path: /spec/plugins
+      - op: remove
+        path: /spec/inheritedMetadata
+      - op: remove
+        path: /spec/serviceAccountTemplate
+  - target:
+      kind: ObjectStore
+      name: trove-backup
+    patch: |
+      apiVersion: barmancloud.cnpg.io/v1
+      kind: ObjectStore
+      metadata:
+        name: trove-backup
+      $patch: delete
+  - target:
+      kind: ScheduledBackup
+      name: (trove-db-daily|keycloak-db-daily)
+    patch: |
+      apiVersion: postgresql.cnpg.io/v1
+      kind: ScheduledBackup
+      metadata:
+        name: unused
+      $patch: delete
+  - target:
+      kind: ServiceAccount
+      name: trove-artifact-backup
+    patch: |
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: trove-artifact-backup
+      $patch: delete
+  - target:
+      kind: CronJob
+      name: trove-artifact-backup
+    patch: |
+      apiVersion: batch/v1
+      kind: CronJob
+      metadata:
+        name: trove-artifact-backup
+      $patch: delete
+  - target:
+      kind: NetworkPolicy
+      name: (allow-backup-to-aws-storage|allow-artifact-backup-to-secrets-manager)
+    patch: |
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: unused
+      $patch: delete

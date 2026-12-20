@@ -20,7 +20,7 @@
       name: infrastructure
     spec:
       source:
-        path: TroveInfrastructure/infrastructure/${overlay}
+        path: TroveInfrastructure/infrastructure/${infrastructure_overlay}
         kustomize:
           # The identity provider component, when the site has one.
           components: ${infrastructure_components}
@@ -159,6 +159,7 @@
                 - op: replace
                   path: /spec/egress/0/to
                   value: ${storage_endpoint_peers}
+%{ if recovery_mode == "bounded" }
             - target:
                 kind: NetworkPolicy
                 name: allow-backup-to-aws-storage
@@ -182,6 +183,9 @@
                 - op: replace
                   path: /spec/configuration/destinationPath
                   value: "s3://${backup_bucket}/databases"
+                - op: replace
+                  path: /spec/retentionPolicy
+                  value: "${recovery_window}"
             - patch: |
                 apiVersion: postgresql.cnpg.io/v1
                 kind: Cluster
@@ -232,6 +236,7 @@
                                   value: "${backup_bucket}"
                                 - name: KEYRING_SECRET
                                   value: "${keyring_secret}"
+%{ endif }
 - target:
     kind: Application
     name: apps

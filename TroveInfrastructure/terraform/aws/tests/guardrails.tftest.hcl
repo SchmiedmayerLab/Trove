@@ -522,6 +522,7 @@ run "development" {
       output.inference_provider_key_secret == "inference-provider-key",
       output.inference_platform_namespace == "trove-dev-inference-platform",
       output.secret_recovery_window_days == 0,
+      output.recovery_policy.mode == "bounded" && output.recovery_policy.window_days == 14,
     ])
     error_message = "The shared and site outputs are set."
   }
@@ -642,4 +643,104 @@ run "secret_recovery_window_is_bounded" {
   }
 
   expect_failures = [var.secret_recovery_window_days]
+}
+
+run "disposable_dev_retains_existing_storage_and_keys" {
+  variables {
+    recovery_policy = { mode = "disposable" }
+  }
+
+  assert {
+    condition = (
+      output.recovery_policy.mode == "disposable" && output.recovery_policy.window_days == null &&
+      !aws_s3_bucket.backups.force_destroy &&
+      one(aws_s3_bucket_versioning.backups.versioning_configuration).status == "Enabled" &&
+      [for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : one(rule.noncurrent_version_expiration).noncurrent_days if length(rule.noncurrent_version_expiration) > 0] == [7] &&
+      aws_secretsmanager_secret.deployment["source-identity-keyring"].name == "source-identity-keyring" &&
+      aws_secretsmanager_secret.deployment["inference-keyring"].name == "inference-keyring" &&
+      output.backup_bucket == "trove-dev-backups-example"
+    )
+    error_message = "Disposable mode changes the recovery policy while keeping the existing versioned backup bucket and key resources."
+  }
+}
+
+run "staging_uses_a_configured_bounded_window" {
+  variables {
+    environment     = "staging"
+    recovery_policy = { mode = "bounded", window_days = 21 }
+  }
+
+  assert {
+    condition     = output.recovery_policy.mode == "bounded" && output.recovery_policy.window_days == 21
+    error_message = "Staging must use the configured bounded recovery window."
+  }
+}
+
+run "production_defaults_to_bounded_recovery" {
+  variables {
+    environment = "prod"
+  }
+
+  assert {
+    condition     = output.recovery_policy.mode == "bounded" && output.recovery_policy.window_days == 14
+    error_message = "Production requires bounded recovery."
+  }
+}
+
+run "disposable_staging_is_invalid" {
+  command = plan
+  variables {
+    environment     = "staging"
+    recovery_policy = { mode = "disposable" }
+  }
+  expect_failures = [var.recovery_policy]
+}
+
+run "disposable_production_is_invalid" {
+  command = plan
+  variables {
+    environment     = "prod"
+    recovery_policy = { mode = "disposable" }
+  }
+  expect_failures = [var.recovery_policy]
+}
+
+run "disposable_with_a_window_is_invalid" {
+  command = plan
+  variables {
+    recovery_policy = { mode = "disposable", window_days = 7 }
+  }
+  expect_failures = [var.recovery_policy]
+}
+
+run "bounded_without_a_window_is_invalid" {
+  command = plan
+  variables {
+    recovery_policy = { mode = "bounded" }
+  }
+  expect_failures = [var.recovery_policy]
+}
+
+run "bounded_with_zero_days_is_invalid" {
+  command = plan
+  variables {
+    recovery_policy = { mode = "bounded", window_days = 0 }
+  }
+  expect_failures = [var.recovery_policy]
+}
+
+run "bounded_with_fractional_days_is_invalid" {
+  command = plan
+  variables {
+    recovery_policy = { mode = "bounded", window_days = 1.5 }
+  }
+  expect_failures = [var.recovery_policy]
+}
+
+run "unknown_recovery_mode_is_invalid" {
+  command = plan
+  variables {
+    recovery_policy = { mode = "unknown", window_days = 14 }
+  }
+  expect_failures = [var.recovery_policy]
 }

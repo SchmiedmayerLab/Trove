@@ -453,7 +453,16 @@ A successful run logs one line each for artifacts, export attempts and derived a
 
 ## Backups
 
-The [infrastructure overlay](infrastructure/aws/backup.yaml) backs up both database clusters and the artifacts to the backup bucket from the `backup_bucket` output.
+With bounded recovery, the [infrastructure overlay](infrastructure/aws/backup.yaml) backs up both database clusters and the artifacts to the backup bucket from the `backup_bucket` output.
+
+Set `recovery_policy` in `terraform/aws` to choose the application recovery configuration.
+The default is `{ mode = "bounded", window_days = 14 }`.
+The same database recovery window applies to both database clusters, independently of the sizing overlay.
+Dev alone supports `{ mode = "disposable" }`, which omits the database backup schedules, WAL archiving and the artifact backup CronJob.
+Use this setting for isolated development fixtures.
+Changing the mode keeps the backup bucket, its versioning and key resources in place.
+The existing S3 lifecycle continues to expire noncurrent versions after seven days.
+Changing the database recovery window can change Barman's retention of existing archives, so review the retained backups before changing it.
 
 The pinned CloudNativePG 1.30.1 (chart 0.29.1) still accepts the built-in `barmanObjectStore` backup, which is deprecated since 1.26 and which the CloudNativePG documentation announces for removal in 1.32.0.
 It runs the Barman Cloud tools of the PostgreSQL image, and the pinned minimal PostgreSQL images do not contain them.
@@ -463,8 +472,8 @@ It adds a sidecar with the Barman Cloud tools to each database pod; the `infrast
 
 | What | Schedule | Where in the backup bucket | Retention |
 | --- | --- | --- | --- |
-| WAL of `trove-db` and `keycloak-db` | Continuously, at least every five minutes while the database writes | `databases/SERVER/wals/` | 14 days |
-| Base backups of both clusters | Daily at 03:00 (`trove-db`) and 03:15 UTC (`keycloak-db`), and once when the cluster is created | `databases/SERVER/base/` | 14 days: the plugin keeps the base backups and WAL needed to recover to any point in the last 14 days |
+| WAL of `trove-db` and `keycloak-db` | Continuously, at least every five minutes while the database writes | `databases/SERVER/wals/` | Configured recovery window (14 days by default) |
+| Base backups of both clusters | Daily at 03:00 (`trove-db`) and 03:15 UTC (`keycloak-db`), and once when the cluster is created | `databases/SERVER/base/` | Configured recovery window: the plugin keeps the base backups and WAL needed to recover to any point in that window |
 | Artifacts | Daily at 04:00 UTC | `artifacts/` | Until the backup bucket is emptied |
 | Version IDs and staging labels of the source identity keyring | Daily at 04:00 UTC, before the copy | `keyring-versions/TIME.json` | Until the backup bucket is emptied |
 
