@@ -34,42 +34,6 @@ struct RecoveryJournalBinding: Codable, Equatable, Sendable {
 }
 
 
-/// Stable ancestry and enrollment incarnation are part of the canonical key.
-enum RecoveryScopeID: Codable, Hashable, Comparable, Sendable {
-    case team(UUID)
-    case study(team: UUID, study: UUID)
-    case enrollment(team: UUID, study: UUID, participant: UUID, enrollment: UUID)
-
-    var teamID: UUID {
-        switch self {
-        case .team(let team), .study(let team, _), .enrollment(let team, _, _, _): team
-        }
-    }
-
-    private var studyID: UUID? {
-        switch self {
-        case .team: nil
-        case .study(_, let study), .enrollment(_, let study, _, _): study
-        }
-    }
-
-    static func < (lhs: Self, rhs: Self) -> Bool {
-        if lhs.teamID != rhs.teamID {
-            return lhs.teamID.uuidString < rhs.teamID.uuidString
-        }
-        if lhs.studyID == rhs.studyID {
-            switch (lhs, rhs) {
-            case let (.enrollment(_, _, left, first), .enrollment(_, _, right, second)):
-                return (left.uuidString, first.uuidString) < (right.uuidString, second.uuidString)
-            case (.study, .enrollment): return true
-            default: return false
-            }
-        }
-        return (lhs.studyID?.uuidString ?? "") < (rhs.studyID?.uuidString ?? "")
-    }
-}
-
-
 struct RecoveryJournalScopes: Codable, Equatable, Sendable {
     let read: [RecoveryScopeID]
     let write: [RecoveryScopeID]
@@ -84,10 +48,10 @@ struct RecoveryJournalScopes: Codable, Equatable, Sendable {
               Set(read).count == read.count, Set(write).count == write.count,
               Set(read).isDisjoint(with: write), write.contains(.team(team)),
               (read + write).allSatisfy({
-                  if case .enrollment = $0 {
-                      return false
+                  switch $0 {
+                  case .team(let owner), .study(let owner, _): return owner == team
+                  default: return false
                   }
-                  return $0.teamID == team
               }) else {
             throw RecoveryJournalError.invalidRecord
         }
