@@ -602,7 +602,7 @@ class RuntimePlanTests(unittest.TestCase):
                                      for resource in managed + [nested]]}
 
         def verify(candidate, *, teardown=True, cluster_state=None):
-            def read(command):
+            def read(command, *, env=None):
                 return cluster_state if command[1] == "-chdir=/fixture/aws-cluster" else state
 
             with patch.object(validator, "backend_binding", return_value=backend), \
@@ -660,8 +660,22 @@ class RuntimePlanTests(unittest.TestCase):
         for resources in ([], [helm, helm | {"type": "terraform_data", "name": "site_values"}],
                           [helm | {"module": "module.unknown"}], [helm | {"instances": [{"deposed": "fixture"}]}],
                           [helm | {"instances": [{"index_key": 0}]}]):
-            with self.subTest(resources=resources), self.assertRaisesRegex(ValueError, "Helm-only managed state"):
+            with self.subTest(resources=resources), self.assertRaisesRegex(ValueError, "exact targeted bootstrap managed state"):
                 verify(interrupted, cluster_state=bootstrap_state | {"resources": resources})
+
+        revision = {"mode": "managed", "type": "terraform_data", "name": "initial_revision", "instances": [{}]}
+        for inventory, resources in (({"terraform_data.initial_revision"}, [revision]),
+                                     ({"helm_release.argocd", "terraform_data.initial_revision"}, [helm, revision])):
+            candidate = copy.deepcopy(plan)
+            prior = candidate["prior_state"]["values"]["root_module"]
+            prior["resources"] = [item for item in prior["resources"] if item["address"] in inventory | {remote["address"]}]
+            prior.pop("child_modules")
+            candidate["resource_changes"] = [item for item in candidate["resource_changes"] if item["address"] in inventory]
+            with self.subTest(inventory=inventory):
+                observed = verify(candidate, cluster_state=bootstrap_state | {"resources": resources})["interrupted_bootstrap"]
+                self.assertEqual(observed["managed_inventory"], sorted(inventory))
+                with self.assertRaisesRegex(ValueError, "exact targeted bootstrap managed state"):
+                    verify(candidate, cluster_state=bootstrap_state | {"resources": resources[:-1]})
 
         certificate = copy.deepcopy(plan)
         certificate["variables"]["certificate_generation"] = {"value": "fixture-generation"}
@@ -720,6 +734,18 @@ class RuntimePlanTests(unittest.TestCase):
                               ["plan", "-out=other.tfplan"], ["plan", "-out=other.tfplan", "-out=fixture.tfplan"]):
                 with self.subTest(arguments=arguments), self.assertRaises(ValueError):
                     validator.validate_planning_arguments(arguments, root, plan)
+
+    def test_only_exact_cluster_bootstrap_targets_are_allowed(self):
+        root = Path("/fixture")
+        args = ["plan", "-out=fixture.tfplan"]
+        helm = "-target=helm_release.argocd"
+        revision = "-target=terraform_data.initial_revision"
+        for options in ([helm], [helm, revision]):
+            validator.validate_planning_arguments(args + options, root, root / "fixture.tfplan", mode="cluster")
+        for options in ([revision], [helm, helm], [helm, revision, "-target=kubernetes_manifest.root"],
+                        [helm, "-refresh-only"], [helm, "-exclude=terraform_data.site_values"]):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                validator.validate_planning_arguments(args + options, root, root / "fixture.tfplan", mode="cluster")
 
     def test_lambda_archive_binding_requires_exact_known_plan_hash_and_path(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -824,6 +850,9 @@ print(json.dumps(result))
             tofu.write_text('''#!/usr/bin/env bash
 set -euo pipefail
 cd "${1#-chdir=}"
+if [ -n "${SETUP_WORK:-}" ]; then
+  [ "$TF_DATA_DIR" = "$SETUP_WORK/data-${PWD##*/}" ] || exit 11
+fi
 if [ "$2" = state ]; then
   if [ "${PWD##*/}" = aws-cluster ]; then
     if [ -n "${LATE_CLUSTER_STATE:-}" ]; then
@@ -1172,6 +1201,29 @@ fi
                                                    "after": None if teardown else managed["values"]}}]}
 
             state(1, outputs)
+            # Exercise setup's isolated backend directories and exact receipt with the real verifier.
+            work = Path(directory).resolve()
+            for name, source_backend in (("aws", backend), ("aws-cluster", cluster_backend)):
+                data = work / f"data-{name}"
+                data.mkdir()
+                shutil.copyfile(source_backend, data / "terraform.tfstate")
+            setup_env = cluster_env | {"SETUP_WORK": str(work), "TF_DATA_DIR": str(work / "data-aws-cluster")}
+            saved = work / "bootstrap.tfplan"
+            plan_file.write_text(json.dumps(cluster_plan(outputs)))
+            command = [sys.executable, "-I", "-B", str(tools / "verify_aws_runtime_plan.py"), "--mode", "cluster",
+                       "--configuration", str(cluster), "--infrastructure-data-dir", str(work / "data-aws"),
+                       "--plan-file", str(saved), "--operator"]
+            run(["plan", "plan", f"-out={saved}", "-target=helm_release.argocd", "-target=terraform_data.initial_revision"],
+                environment=setup_env)
+            digest = hashlib.sha256((work / "bootstrap.tfplan.trove-receipt").read_bytes()).hexdigest()
+            calls.write_text("")
+            run(["apply", "--approved-receipt-sha256", "0" * 64], expected=1, environment=setup_env)
+            self.assertNotIn("apply", calls.read_text().splitlines())
+            run(["apply", "--approved-receipt-sha256", digest], environment=setup_env)
+            run(["apply", "--approved-receipt-sha256", digest], expected=1, environment=setup_env)
+            self.assertEqual(calls.read_text().splitlines().count("apply"), 1)
+
+            command = ["bash", str(account / "tofu-operator.sh"), str(cluster)]
             generate(cluster_plan(outputs), environment=cluster_env)
             calls.write_text("")
             manifest = root / "argocd-apps/aws/root-app.yaml"

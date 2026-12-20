@@ -3,48 +3,27 @@
 # SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 # SPDX-License-Identifier: MIT
 
-"""Generate the AWS deployment secret values and write them to Secrets Manager.
+"""Inspect credential history and initialize approved empty containers for AWS setup.
 
-Run with the provisioning role after OpenTofu has created the secrets in
-terraform/aws. Values are generated here and passed to the AWS CLI on standard
-input only; they never appear in OpenTofu state, files, command arguments or
-output. A secret that already has a value is kept unless it is named with
---replace. The keyrings are never replaced, because retained data and
-credentials need them.
-
-Pass --environment explicitly for deployment secrets. It must match the
-operator environment and the Environment tag on the source identity keyring.
-Only --initialize-certificate permits a new or empty tls-certificate outside
-the disposable tlsrehearsal environment. The secret carries the tag
-managed-by=external-secrets and the Environment tag. External Secrets stores the
-platform certificate there (AWS.md, Stored Certificate). It stays outside the
-OpenTofu state, so a rebuild finds the certificate of the previous deployment.
-
-With --inference-provider-key, the script writes only the inference
-provider's key, which it reads from standard input, such as from the macOS
-Keychain with security find-generic-password -w. It removes one trailing line
-break and requires 1 to 4096 printable ASCII characters without spaces. A
-rerun replaces the value; the deployment reads it only for the first
-credential of its route.
+The setup command verifies the provisioning session, certificate store, exact
+inventory and consumed approval before calling this module. Only that command
+owns the first-write ledger for the two keyrings. External provider credentials
+and TLS publication have separate procedures.
 """
 
-import argparse
 import base64
+import hashlib
 import json
-import os
 import re
 import secrets
-import subprocess
-import sys
 import uuid
 
 
 KEYRING = "source-identity-keyring"
 INFERENCE_KEYRING = "inference-keyring"
 KEYRINGS = (KEYRING, INFERENCE_KEYRING)
-PROVIDER_KEY = "inference-provider-key"
 CERTIFICATE = "tls-certificate"
-MANAGED_BY = {"Key": "managed-by", "Value": "external-secrets"}
+SETUP_STAGE = "TROVESETUP-"
 NAMES = (
     "server-db-credentials",
     "server-runtime-db-credentials",
@@ -86,147 +65,109 @@ def generate(name):
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-def aws(region, *arguments, stdin=None):
-    return subprocess.run(
-        ["aws", "--region", region, "--output", "json", *arguments],
-        input=stdin, text=True, check=False,
-        # A failing CLI may echo even a fragment or a transformation of its input.
-        stdout=subprocess.PIPE if stdin is None else subprocess.DEVNULL,
-        stderr=subprocess.PIPE if stdin is None else subprocess.DEVNULL,
-    )
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
 
 
-def has_value(region, name):
-    """Read only the version stages of a secret, never its value."""
-    result = aws(region, "secretsmanager", "describe-secret", "--secret-id", name,
-                 "--query", "VersionIdsToStages")
-    if result.returncode != 0:
-        raise SystemExit(f"{name}: describe-secret failed. Apply the OpenTofu configuration first.")
-    stages = json.loads(result.stdout or "null") or {}
-    return any("AWSCURRENT" in labels for labels in stages.values())
-
-
-def write(region, name, value):
-    # The CLI reads the value from standard input; it is never an argument.
-    result = aws(region, "secretsmanager", "put-secret-value", "--secret-id", name,
-                 "--secret-string", "file:///dev/stdin", "--query", "VersionStages", stdin=value)
-    if result.returncode != 0:
-        raise SystemExit(f"{name}: put-secret-value failed.")
-
-
-def deployment_environment(region, expected):
-    """Require the operator's intended environment before accessing any certificate or writing."""
-    if not re.fullmatch("[a-z][a-z0-9]{1,15}", expected) or os.environ.get("TROVE_ENVIRONMENT") != expected:
-        raise SystemExit("TROVE_ENVIRONMENT must match the intended deployment environment.")
-    result = aws(region, "secretsmanager", "describe-secret", "--secret-id", KEYRING,
-                 "--query", "Tags[?Key=='Environment'].Value")
-    if result.returncode != 0:
-        raise SystemExit("Cannot verify the deployment environment.")
-    tags = json.loads(result.stdout or "null")
-    if tags != [expected]:
-        raise SystemExit("Missing or conflicting deployment environment.")
-    return expected
-
-
-def certificate_exists(region, environment, initialize):
-    """Never infer first use from an absent secret or a missing current version."""
-    result = aws(region, "secretsmanager", "describe-secret", "--secret-id", CERTIFICATE,
-                 "--query", "{tags: Tags, deleted: DeletedDate, versions: VersionIdsToStages}")
-    if result.returncode != 0:
-        if "ResourceNotFoundException" in result.stderr:
-            if initialize:
-                return False
-            raise SystemExit(f"{CERTIFICATE}: missing. Check the environment and recover its certificate before rebuilding.")
-        raise SystemExit(f"{CERTIFICATE}: describe-secret failed.")
-    found = json.loads(result.stdout)
-    if found.get("deleted"):
-        raise SystemExit(f"{CERTIFICATE}: scheduled for deletion. Stop and review recovery; "
-                         "see AWS.md, Deployment Removal.")
-    if MANAGED_BY not in (found.get("tags") or []):
-        raise SystemExit(f"{CERTIFICATE}: lacks the tag managed-by=external-secrets, without which External Secrets "
-                         "cannot save the certificate.")
-    environments = [tag.get("Value") for tag in found["tags"] if tag.get("Key") == "Environment"]
-    if environments != [environment]:
-        raise SystemExit(f"{CERTIFICATE}: missing or conflicting Environment tag. Review the retained store.")
-    versions = found.get("versions")
-    if initialize and versions in (None, {}):
-        return True
-    if (not isinstance(versions, dict) or not all(isinstance(labels, list) for labels in versions.values())
-            or sum("AWSCURRENT" in labels for labels in versions.values()) != 1):
-        raise SystemExit(f"{CERTIFICATE}: missing or ambiguous current version. Check recovery before rebuilding.")
-    return True
-
-
-def create_certificate(region, environment):
-    result = aws(region, "secretsmanager", "create-secret", "--name", CERTIFICATE,
-                 "--description", "Platform certificate, saved and restored by External Secrets",
-                 "--tags", f"Key={MANAGED_BY['Key']},Value={MANAGED_BY['Value']}",
-                 f"Key=Environment,Value={environment}", "--query", "Name")
-    if result.returncode != 0:
-        raise SystemExit(f"{CERTIFICATE}: create-secret failed.")
-
-
-def provider_key(stream):
-    """Return the key from standard input without one trailing line break, or stop."""
-    value = stream.read(4099)
-    for ending in ("\r\n", "\n"):
-        if value.endswith(ending):
-            value = value[:-len(ending)]
-            break
-    if not 1 <= len(value) <= 4096 or not all(33 <= ord(character) <= 126 for character in value):
-        raise SystemExit(f"{PROVIDER_KEY}: expected 1 to 4096 printable ASCII characters without spaces on standard input.")
-    return value
-
-
-def main(arguments=None):
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--region", required=True, help="Region of the secrets, as in the OpenTofu output region.")
-    parser.add_argument("--environment", help="Expected deployment environment. Required except for a provider key alone.")
-    parser.add_argument("--replace", action="append", default=[], choices=[name for name in NAMES if name not in KEYRINGS],
-                        metavar="NAME", help="Replace the value of this secret. Repeat for several.")
-    parser.add_argument("--initialize-certificate", action="store_true",
-                        help="First deployment only. Allow creation of an empty certificate secret for initial issuance.")
-    parser.add_argument("--inference-provider-key", action="store_true",
-                        help=f"Write only {PROVIDER_KEY}, read from standard input.")
-    options = parser.parse_args(arguments)
-
-    if options.inference_provider_key:
-        if options.replace or options.initialize_certificate:
-            parser.error("--inference-provider-key writes only the provider key")
-        # This command never touches the certificate. Keep the wrapper default.
-        expected = options.environment if options.environment is not None else os.environ.get("TROVE_ENVIRONMENT", "")
-        deployment_environment(options.region, expected)
-        value = provider_key(sys.stdin)
-        has_value(options.region, PROVIDER_KEY)
-        write(options.region, PROVIDER_KEY, value)
-        print(f"{PROVIDER_KEY}: written")
-        return 0
-
-    if options.environment is None:
-        parser.error("--environment is required for deployment secrets")
-    environment = deployment_environment(options.region, options.environment)
-    rehearsal = environment == "tlsrehearsal"
-    if rehearsal and options.initialize_certificate:
-        parser.error("The TLS rehearsal does not use the production certificate store.")
-
-    # Check every secret before writing any, so a missing one changes nothing.
-    present = {name: has_value(options.region, name) for name in NAMES}
-    certificate = not rehearsal and certificate_exists(options.region, environment, options.initialize_certificate)
-    for name in NAMES:
-        if present[name] and name not in options.replace:
-            print(f"{name}: kept")
-            continue
-        write(options.region, name, generate(name))
-        print(f"{name}: written")
-    if rehearsal:
-        return 0
-    if certificate:
-        print(f"{CERTIFICATE}: kept")
+def inspect_secret(call, name, *, account, region, environment, allow_pending=False, retained_arn=None):
+    """Bind the exact container and complete version history without reading values."""
+    require(re.fullmatch(r"[0-9]{12}", account) and re.fullmatch(r"[a-z]{2}-[a-z]+-[0-9]+", region) and
+            re.fullmatch(r"[a-z][a-z0-9]{1,15}", environment), "Invalid credential scope.")
+    prefix = f"arn:aws:secretsmanager:{region}:{account}:secret:{name}-"
+    pattern = re.escape(prefix) + r"[A-Za-z0-9]{6}"
+    if retained_arn is not None:
+        require(re.fullmatch(pattern, retained_arn), f"{name}: unexpected retained credential ARN.")
+    metadata = call("secretsmanager", "describe-secret", "--secret-id", retained_arn or name)
+    arn = metadata.get("ARN")
+    require(isinstance(arn, str) and re.fullmatch(pattern, arn) and
+            metadata.get("Name") == name and not metadata.get("DeletedDate") and not metadata.get("RotationEnabled"),
+            f"{name}: unexpected credential container.")
+    if retained_arn:
+        require(arn == retained_arn, f"{name}: retained credential ARN changed.")
     else:
-        create_certificate(options.region, environment)
-        print(f"{CERTIFICATE}: created without a value")
-    return 0
+        tags = metadata.get("Tags") or []
+        for tag, expected in (("Project", "Trove"), ("Environment", environment)):
+            require([item.get("Value") for item in tags if item.get("Key") == tag] == [expected],
+                    f"{name}: unexpected {tag} tag.")
+    described = metadata.get("VersionIdsToStages", {})
+    result = call("secretsmanager", "list-secret-version-ids", "--secret-id", arn, "--include-deprecated")
+    versions = result.get("Versions")
+    require(isinstance(versions, list) and not result.get("NextToken") and result.get("ARN", arn) == arn,
+            f"{name}: incomplete credential history.")
+    history = {}
+    labels = set()
+    for version in versions:
+        identifier = version.get("VersionId")
+        stages = version.get("VersionStages") or []
+        require(isinstance(identifier, str) and identifier and identifier not in history and
+                isinstance(stages, list) and all(isinstance(stage, str) and stage for stage in stages) and
+                len(set(stages)) == len(stages) and not labels.intersection(stages) and
+                not {"AWSCURRENT", "AWSPREVIOUS"} <= set(stages),
+                f"{name}: ambiguous credential history.")
+        labels.update(stages)
+        history[identifier] = sorted(stages)
+    require(isinstance(described, dict) and set(described) <= set(history) and
+            all(isinstance(stages, list) and all(isinstance(stage, str) for stage in stages)
+                for stages in described.values()) and
+            {key: sorted(stages) for key, stages in described.items() if stages} ==
+            {key: stages for key, stages in history.items() if stages},
+            f"{name}: credential history changed while being read.")
+    current = next((version for version, stages in history.items() if "AWSCURRENT" in stages), None)
+    if allow_pending:
+        require(all(set(stages) <= {"AWSCURRENT", "AWSPREVIOUS", SETUP_STAGE + version}
+                    for version, stages in history.items()), f"{name}: unexpected credential staging label.")
+        if current is None and history:
+            require(len(history) == 1 and all(stages == [SETUP_STAGE + version] for version, stages in history.items()),
+                    f"{name}: credential history requires explicit recovery.")
+    else:
+        require((current is not None or not history) and labels <= {"AWSCURRENT", "AWSPREVIOUS"},
+                f"{name}: credential history requires explicit recovery.")
+    return {"arn": arn, "current": current, "versions": history}
+
+
+def initialization_token(arn):
+    return hashlib.sha256(f"trove-generated-credential-v1:{arn}".encode()).hexdigest()
+
+
+def initialize_approved(call, name, approved, *, account, region, environment, before_generate=None, before_write=None):
+    """A first write uses a stable token and an isolated stage; it cannot move another current version."""
+    require(name in NAMES, "Only generated deployment credentials can be initialized.")
+
+    def inspect(allow_pending=False):
+        return inspect_secret(call, name, account=account, region=region, environment=environment,
+                              allow_pending=allow_pending)
+
+    require(inspect() == approved and approved["current"] is None and not approved["versions"],
+            f"{name}: approved empty container changed.")
+    arn = approved["arn"]
+    token = initialization_token(arn)
+    stage = SETUP_STAGE + token
+    if name in KEYRINGS:
+        require(callable(before_generate) and callable(before_write), "Keyring initialization requires the reviewed custody guard.")
+        before_generate(name, approved, token)
+    value = generate(name)
+    if name in KEYRINGS:
+        before_write(name, approved, token)
+    call("secretsmanager", "put-secret-value", "--secret-id", arn, "--client-request-token", token,
+         "--version-stages", stage, "--secret-string", "file:///dev/stdin", stdin=value)
+    found = inspect(allow_pending=True)
+    require(found["arn"] == arn and set(found["versions"]) == {token} and found["current"] in (None, token),
+            f"{name}: another credential version was established; stop for recovery.")
+    if found["current"] is None:
+        require(stage in found["versions"][token], f"{name}: staged credential is missing.")
+        # Without RemoveFromVersionId this fails if another writer established AWSCURRENT.
+        call("secretsmanager", "update-secret-version-stage", "--secret-id", arn,
+             "--version-stage", "AWSCURRENT", "--move-to-version-id", token)
+        found = inspect(allow_pending=True)
+    require(found["current"] == token and set(found["versions"]) == {token}, f"{name}: first write is ambiguous.")
+    if stage in found["versions"][token]:
+        call("secretsmanager", "update-secret-version-stage", "--secret-id", arn,
+             "--version-stage", stage, "--remove-from-version-id", token)
+    final = inspect()
+    require(final["current"] == token and set(final["versions"]) == {token}, f"{name}: initialization was not confirmed.")
+    return final
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit("Use setup_aws_environment.py with the credentials or external-credentials stage.")

@@ -12,12 +12,12 @@ The deployment uses a public TCP Network Load Balancer (NLB), Amazon EBS for the
 The [infrastructure configuration](terraform/aws) creates the network, cluster, identities, buckets, secret containers and hostname record that the sections below describe.
 The [cluster configuration](terraform/aws-cluster) installs Argo CD and the root Application, which installs everything else in the cluster.
 
-A deployment follows these steps:
+The [operator environment setup](#operator-environment-setup) coordinates the following deployment steps with reviewed plans.
 
 1. An account administrator prepares the account, as described under [Account Setup](#account-setup).
-2. The operator provisions the infrastructure and writes the secret values, as described under [Provisioning](#provisioning).
-3. The operator installs Argo CD with the site values, as described under [Argo CD and Site Values](#argo-cd-and-site-values).
-4. The operator sets the commit, image digests and validator identity to deploy, as described under [Revision and Image Digests](#revision-and-image-digests), and Argo CD synchronizes the cluster.
+2. The operator verifies the independent [certificate store](#stored-certificate), then reviews [infrastructure and credential setup](#provisioning).
+3. Setup installs [Argo CD](#argo-cd-and-site-values) and stages the published [revision and image digests](#revision-and-image-digests) with consumers closed.
+4. The operator reviews [certificate registration and issuance](#certificate-bootstrap) and verifies the serving pair and data authority before opening access. Promotion requires separate approval.
 5. Later commits deploy from GitHub Actions, as described under [Automatic Deployment](#automatic-deployment).
 
 ## Account Setup
@@ -42,7 +42,7 @@ Every name starts with `trove-ENVIRONMENT-`.
 | `-github-deploy` GitHub deployment role | Assumed through OpenID Connect by GitHub Actions jobs of `--github-repository` that run in the GitHub environment named like the environment. It can only invoke the function `-deploy`. |
 
 Store the ARN of the GitHub deployment role as a secret of that GitHub environment, which keeps the account number out of public logs.
-Protect the GitHub environment with a branch rule or required reviewers: any workflow in the repository that names an unprotected environment obtains the role.
+Require reviewers and restrict the GitHub environment to approved deployment refs. An unprotected environment lets workflows that name it request the deployment role.
 OpenTofu creates the deploy function with the provisioning role, as described under [Automatic Deployment](#automatic-deployment).
 Its resource must not set a reserved concurrency, because the spend limit uses it to block the function.
 
@@ -122,11 +122,10 @@ A real run uses `{"stage": 1}` or `{"stage": 2}` with `--invocation-type Event`,
 It ignores the caller's AWS configuration, credentials files and `AWS_` variables except `AWS_CA_BUNDLE`.
 [`tofu-operator.sh`](aws/account/tofu-operator.sh) and [`kubectl-operator.sh`](aws/account/kubectl-operator.sh) run OpenTofu, kubectl or Helm through it, for example `./tofu-operator.sh DIRECTORY --setup plan -out=deployment.tfplan` or `./kubectl-operator.sh KUBECONFIG kubectl get nodes`. The AWS infrastructure operator validates each saved plan when planning and again before applying it. It creates a private `PLAN.trove-receipt` alongside the plan, binding the plan bytes to the checkout, configuration, provisioning account, role and region, initialized backend and workspace, planning mode and variable inputs. Keep both files at their original paths until apply, together with the original variable files and environment inputs. Preserve the exact deployment Lambda ZIP generated during planning at `.terraform/deploy-function.zip` when the runtime is enabled. The operator checks its bytes against the saved plan’s source code hash before apply. The private `.trove-plan-ledger/` directory in each AWS configuration records issuance and consumption independently of the sidecar. Apply records consumption before running OpenTofu, so a failed apply requires a new reviewed plan and restoring a sidecar cannot replay a consumed receipt.
 The operator scripts use the environment `dev` unless `TROVE_ENVIRONMENT` names another one.
-For deployment secret provisioning and certificate verification, set `EXPECTED_ENVIRONMENT` from the approved deployment record, independently of the wrapper setting.
-Pass it as `--environment` even for the default environment, for example `--environment dev`.
-For other environments, export the matching `TROVE_ENVIRONMENT` before starting the wrapper.
+Environment setup takes its explicit account, region and environment from the reviewed descriptor. It sets `TROVE_ENVIRONMENT` for the wrapper and verifies the session against the descriptor before accessing the deployment.
+For separate certificate bootstrap or verification, set `TROVE_ENVIRONMENT` explicitly and pass the independently reviewed environment as `--environment`, even for `dev`.
 
-Ordinary setup orchestration uses `tofu-operator.sh DIRECTORY --setup plan -detailed-exitcode -out=PLAN` and, after approval of that saved plan, `tofu-operator.sh DIRECTORY --setup apply PLAN`. Exit codes zero and two indicate valid plans with no changes or with changes, respectively. The setup validator permits creation and in-place updates only, refuses a fenced or disabled runtime, and rejects removal, replacement, import or recreation of missing resources. Existing infrastructure with missing lifecycle flags requires separate validated reconciliation. A refresh-only setup step also uses a reviewed saved plan, with `-refresh-only` on the planning command. Change an applied recovery policy separately, using `--policy-change --desired-policy '{"mode":"bounded","window_days":14}' plan -out=PLAN` and, after approval, the same desired policy with `apply PLAN`. The explicit policy must match the plan and its receipt. Refresh and runtime rebuild plans must preserve the applied policy.
+The environment setup command invokes the same infrastructure plan verifier as `tofu-operator.sh DIRECTORY --setup` inside the provisioning session. The setup validator permits creation and in-place updates only, refuses a fenced or disabled runtime, and rejects removal, replacement, import or recreation of missing resources. Existing infrastructure with missing lifecycle flags requires separate validated reconciliation. A refresh-only setup step also uses a reviewed saved plan, with `-refresh-only` on the planning command. Change an applied recovery policy separately, using `--policy-change --desired-policy '{"mode":"bounded","window_days":14}' plan -out=PLAN` and, after approval, the same desired policy with `apply PLAN`. The explicit policy must match the plan and its receipt. Refresh and runtime rebuild plans must preserve the applied policy.
 
 ### Limits
 
@@ -165,26 +164,444 @@ Ordinary setup orchestration uses `tofu-operator.sh DIRECTORY --setup plan -deta
    security delete-generic-password -a trove-aws -s trove-aws-transfer-key
    ```
 
+## Operator Environment Setup
+
+The [environment setup command](tools/setup_aws_environment.py) uses one local
+JSON descriptor and the provisioning role for each environment. First complete
+[Account Setup](#account-setup), including the administrator's CloudFormation
+setup, credential transfer, DNS delegation and budget subscription. Obtain the
+institution's OIDC registration, provider credentials and directory access
+where applicable. Create and protect the corresponding GitHub environment, or
+plan its initial protection through the optional GitHub setup stage below. These administrator
+and institutional actions have separate approvals.
+
+Keep the descriptor and candidate evidence outside the repository, in a
+private site directory. Use a clean, dedicated checkout at the reviewed
+configuration commit. The descriptor has the following form (replace the example
+values with the reviewed site values).
+
+```json
+{
+  "schema_version": 1,
+  "account": "ACCOUNT",
+  "environment": "dev",
+  "region": "REGION",
+  "hosted_zone_id": "ZONE_ID",
+  "dns_zone": "example.edu",
+  "hostname": "dev.example.edu",
+  "github_repository": "OWNER/REPOSITORY",
+  "api_access": "development",
+  "api_allowed_cidrs": ["192.0.2.1/32"],
+  "configuration_revision": "REVIEWED_CONFIGURATION_COMMIT",
+  "candidate": "candidate.json",
+  "candidate_sha256": "REVIEWED_CANDIDATE_FILE_SHA256",
+  "credential_mode": "initialize",
+  "runtime_lifecycle": {
+    "runtime_enabled": true,
+    "runtime_access_fenced": false
+  },
+  "recovery_policy": {"mode": "bounded", "window_days": 14},
+  "custody_evidence": {"path": "custody.json", "sha256": "REVIEWED_SHA256"},
+  "certificate": {
+    "secret_arn": "EXACT_INDEPENDENT_CERTIFICATE_STORE_ARN",
+    "generation": "REVIEWED_GENERATION",
+    "source": "first-use",
+    "trust_roots": {"path": "roots.pem", "sha256": "REVIEWED_SHA256"},
+    "first_use_job": "REVIEWED_JOB_NAME"
+  },
+  "cost": {
+    "daily_usd": 10.50,
+    "monthly_usd": 320,
+    "monthly_budget_usd": 500,
+    "basis": "Reviewed regional prices, sizing, expected usage and retained storage"
+  },
+  "site": {
+    "overlay": "aws-dev",
+    "staging_certificate": false,
+    "identity_provider": null
+  },
+  "external_credentials": {
+    "sources": {}
+  }
+}
+```
+
+Use the published candidate artifact from the reviewed publication run. Record
+its SHA-256 from that artifact independently of the descriptor. The command
+validates the publication run identity, the four image repositories and index
+and platform digests, and the validator manifest identity against the candidate
+commit in the local Git checkout. Publication review and artifact acquisition
+take place before this command. Configure the nonsecret site settings in
+`site` as described under [Argo CD and Site Values](#argo-cd-and-site-values),
+[Identity Provider](#identity-provider), [Inference Provider](#inference-provider)
+and [Directory Lookup](#directory-lookup). For environments other than `dev`,
+the descriptor requires institutional SSO and the `production` API access
+setting with an empty CIDR list. Trusted setup uses the production issuer;
+TLS rehearsal uses its separate approved procedure. Supply both runtime lifecycle
+flags and recovery policy explicitly and use their previously applied values when adopting or refreshing
+an environment. The setup receipt verifier refuses a runtime lifecycle transition;
+review such transitions through the runtime lifecycle procedure. Ordinary setup
+requires `runtime_enabled: true` and `runtime_access_fenced: false`. An applied
+access fence stops setup, including activation and deployment, until the separately
+reviewed recovery procedure permits the next operation.
+
+The certificate store is independently managed. Before planning infrastructure,
+obtain its exact ARN from the reviewed store registration. Only for an independently
+authorized first issuance, run the following from `TroveInfrastructure` with the
+reviewed environment, account, region and hostname. Review the plan and use its
+`plan_sha256` as `APPROVAL` for the separately approved apply.
+
+```bash
+store=(--environment "${ENVIRONMENT:?}" --account "${ACCOUNT:?}" --region "${REGION:?}"
+       --hostname "${HOSTNAME:?}" --create-store --first-use)
+TROVE_ENVIRONMENT="$ENVIRONMENT" ./aws/account/aws-operator.sh \
+  python3 tools/bootstrap_aws_certificate.py plan "${store[@]}"
+# After approval of that exact plan
+TROVE_ENVIRONMENT="$ENVIRONMENT" ./aws/account/aws-operator.sh \
+  python3 tools/bootstrap_aws_certificate.py apply "${store[@]}" --approve "${APPROVAL:?}"
+```
+
+Record the returned `arn` in `certificate.secret_arn`. A missing or changed store
+on an existing site requires recovery. Never repeat creation to recover a certificate.
+
+For a retained certificate, set `certificate.source` to `retained` and record
+`current_version`, `leaf_sha256` and the approved trust roots. Verify the retained
+pair using the certificate verifier. A legacy serving target additionally needs
+the independently recorded `legacy_cluster_uid` and `legacy_serving_secret_uid`.
+Both must match the live target before registration, including on resume. An unregistered retained store
+may need the `retained_authorization` evidence reference required by the
+bootstrap helper. For first use, record a unique `first_use_job` name. After that
+Job completes successfully, independently record `current_version`,
+`leaf_sha256`, `first_use_job_uid`, `server_platform_record` (path and SHA-256),
+and optionally `server_runtime_manifest` (path and SHA-256). These pin the original
+publication's Linux/amd64 server manifest and runtime image evidence for confirmation.
+
+For identity custody use `credential_mode: "initialize"` only for verified
+genuinely fresh identity custody. Use `adopt` for retained keys and data; both
+restored keyrings must match their independently authorized ARNs and current
+versions. Certificate first use and identity custody are independent decisions.
+
+### Reviewed Authority Records
+
+The custody record contains these nonsecret fields, with the exact descriptor
+site values for `account`, `environment`, `region` and `hostname`.
+
+```json
+{
+  "schema_version": 1,
+  "account": "ACCOUNT",
+  "environment": "dev",
+  "region": "REGION",
+  "hostname": "dev.example.edu",
+  "credential_mode": "initialize",
+  "authorization": "initialize-fresh-environment",
+  "keyrings": {
+    "source-identity-keyring": null,
+    "inference-keyring": null
+  },
+  "proof": {"path": "identity-custody-proof.json", "sha256": "REVIEWED_SHA256"}
+}
+```
+
+For `adopt`, use `authorization: "adopt-retained-identity"` and change each
+keyring entry to an object with its exact `arn` and `version`.
+
+The referenced proof is a separate JSON object with exactly
+`schema_version: 1`, the four site fields, `credential_mode` and `keyrings`.
+For each keyring it records the exact `arn`, `current` version ID and `versions`
+map from version ID to sorted stage labels, including deprecated versions.
+For initialization, capture both empty containers after infrastructure provisioning
+and before approving `credentials`. Each proof entry has `current: null` and
+`versions: {}`. Preserve this original snapshot across retries. Replan after
+updating the descriptor or its evidence.
+
+The [runtime observer](tools/check_aws_environment_runtime.py) checks the proof
+against live keyring history and the local ledger. It blocks retained custody
+until it can verify a paired restore and journal replay. It also blocks consumer
+activation and deployment in both modes because the independent live data and
+authorization checks are unavailable. A reviewed file alone cannot open access.
+
+Before consumer activation add the descriptor's `activation_evidence` reference
+(path and SHA-256). The record has `schema_version: 1`, the same four site fields,
+`authorization: "activate-consumers"`, `candidate_sha256`,
+`custody_evidence_sha256`, and two objects:
+
+- `certificate` has the exact `arn`, `generation`, `version`, `leaf_sha256`,
+  `cluster_uid` and `serving_secret_uid`.
+- `data_authority` has `mode` (`fresh-empty` or `retained-restored`) and
+  `proof` (path and SHA-256 of the independently reviewed evidence).
+
+All evidence paths are relative to the descriptor directory or absolute paths
+outside the repository. The original publication candidate, trust roots and
+authority proof files remain pinned by SHA-256. An activation record is issued
+only after the serving pair, identity custody and data authority are verified.
+
+The external credential references name Keychain items by service and account,
+for example `"sources": {"identity": {"service": "SERVICE", "account": "ACCOUNT_NAME"}}`.
+Use the same form for `inference` and `directory`. Alternatively, provide
+`"retained_identity_arn": "EXACT_ARN"` inside `external_credentials` for the
+site's retained identity provider client secret. Select one identity source.
+The descriptor holds only references and public configuration. Values stay in
+Keychain or Secrets Manager. A source may be omitted while registration is
+pending; cluster activation requires a verified source for every configured
+external provider.
+
+Run `python3 tools/setup_aws_environment.py "$SITE" oidc` locally to print the
+institutional OIDC registration values. The command derives the callback
+`https://HOSTNAME/auth/realms/trove-researchers/broker/ALIAS/endpoint` from the
+reviewed site and provider alias, and lists the issuer, scopes and endpoints.
+For an independently acquired discovery document, optionally add
+`"oidc_discovery": {"path": "discovery.json", "sha256": "REVIEWED_FILE_SHA256"}`.
+The command checks the exact issuer, authorization, token, JWKS and user-info
+endpoints against that local evidence. It makes no discovery request.
+Institutional registration, redirect changes, credential issue and directory
+access remain subject to the institution's approval.
+
+Review the [cost estimate](#cost-estimate) for the selected region and sizing,
+including retained resources, usage and the private API setting. Record the
+reviewed daily and monthly estimates and the administrator's monthly budget.
+The command displays these estimates when planning. Verify them against the
+actual account budget and charges before approving an apply.
+
+### Planning and Applying
+
+From `TroveInfrastructure`, set `SITE` to the path of the external descriptor.
+For interactive setup, run:
+
+```sh
+python3 tools/setup_aws_environment.py "$SITE" run
+```
+
+The command plans each stage, displays the site, account, hostname and custody mode,
+and identifies its review record. For each mutation it displays the exact approval hash. Enter that hash to approve the mutation. Each plan and
+apply obtains a new provisioning-role session. A declined approval or missing
+prerequisite stops the sequence. After resolving the prerequisite, use
+`run --from-stage STAGE` to resume with a fresh plan. Individual commands remain
+available:
+
+```sh
+python3 tools/setup_aws_environment.py "$SITE" plan infrastructure
+python3 tools/setup_aws_environment.py "$SITE" apply infrastructure --record RECORD --approve SHA256
+```
+
+The command enters the matching isolated provisioning role, checks the account,
+region, role policies, DNS delegation and the retained state bucket's ownership,
+region, encryption, versioning and public access block. It initializes separate
+S3 backends with lock files at `aws/terraform.tfstate` and
+`aws-cluster/terraform.tfstate`. The parent's private `trove-ENVIRONMENT-operator`
+directory holds the backend metadata, isolated kubeconfig and individual plan
+records. Protect these local records as sensitive infrastructure state.
+
+Each plan writes `review.txt`. Every stage that supports apply also prints an approval hash. Review the complete plan
+and cost assumptions. An apply requires the exact hash for that stage and
+record. It checks the same descriptor, candidate, configuration revision,
+S3 state object versions, applicable infrastructure outputs, cluster identity
+and credential version history before mutation. Approval binds each saved
+OpenTofu plan to its single-use operator receipt. Cluster verification checks
+the allowed resources and current infrastructure state even when bootstrap
+targets only the Argo CD release and initial revision. Infrastructure plans preserve
+the Lambda ZIP in the review record, verify it against the planned source
+hash and restore the reviewed archive immediately before apply. Cluster plans
+must preserve the existing root Application's deployment-owned source,
+revision and annotations, including the verified image digests. The initial
+root bootstrap uses the reviewed revision without deployment annotations.
+
+The local operator ledger at `~/.trove-operator/ACCOUNT-ENVIRONMENT` binds each
+approval to a unique record and records consumption before any mutation.
+The ledger and checkout locks serialize operator commands on this machine
+across descriptor directories and checkouts. Keep that private ledger when
+moving the site files. Coordinate changes with any other operator or machine.
+Deletes, replacements, state moves, imports and unexpected Argo CD source
+changes are refused. The activation marker retains its indexed state and updates only its reviewed inputs. Replan after changed evidence or a failed or successful
+apply.
+
+Generated credential plans bind exact container ARNs, account and environment
+tags, complete version history and the missing set. Initialization uses an
+idempotent request token and isolated staging label, confirms the current
+version, and never moves a concurrently established value. A historical
+version without a current version requires explicit recovery. The local ledger
+reserves each keyring immediately before generating it, records `write-started`
+before sending its first write, and confirms the exact current token afterward.
+An interruption before any keyring is reserved permits a normal fresh plan.
+A reservation without a first-write marker can resume only if the same container
+is still genuinely empty, the custody check passes, and a new plan is approved.
+Once the first-write marker exists, inspect the exact recorded ARN and
+deterministic version token with DescribeSecret and ListSecretVersionIds
+(including deprecated versions). If the recorded token is current and the
+setup stage label is gone, a fresh reviewed plan can confirm and adopt it.
+A staged, missing or different version requires separately reviewed recovery and
+identity-custody verification before changing any stage labels. Keep the ledger
+markers. Never generate a replacement for a potentially written keyring.
+Completed keyrings are preserved or verified against retained custody.
+
+| Stage | Operation |
+| --- | --- |
+| `infrastructure` | Plans the AWS infrastructure, then applies the reviewed plan. |
+| `refresh` | Plans and applies refresh-only to record the EKS API and endpoint addresses. |
+| `credentials` | Keeps existing values and initializes only approved empty containers after independent certificate store registration and verified fresh or retained identity custody. |
+| `external-credentials` | The [standalone command](tools/sync_aws_external_credentials.py) only compares values. Use this setup stage to check complete version history and approve initialization of empty or verified staged credentials. Skip this stage if no external providers are configured. |
+| `argocd` | Installs the Argo CD Helm release and establishes the reviewed initial revision in its immutable Terraform data resource. |
+| `cluster-closed` | Creates or reconciles the root with certificate generation and candidate unset and serving readiness false. Only the closed infrastructure and suspended publisher may synchronize. |
+| `candidate-staging` | Selects the reviewed immutable candidate for the closed root and verifies the candidate before the certificate steps. |
+| `certificate-registration` | Plans and applies the independent bootstrap helper, registering an explicitly empty first-use target or seeding the verified retained pair. |
+| `certificate-issuance` | Applies the exact registered generation and immutable candidate, with serving readiness false. |
+| `certificate-first-use` | For fresh certificate issuance only, prepares the verified suspended publisher's explicit first-use Job and submits that exact manifest after approval. Its UID is recorded. Complete typed live Job and Pod inventories are re-read just before submission; a continuation token or existing publication attempt stops the action. |
+| `certificate-ready` | For first use only, verifies the completed Job and publication image evidence, current version and fingerprint, then applies the independent ready registration transition. |
+| `cluster` | Requires verified TLS, completed custody and independent live activation checks before it can apply the same generation and candidate with serving readiness true. |
+| `github` | Uses [GitHub environment setup](tools/configure_aws_github.py) to check role trust and existing protection, and separately approve reconciling the role secret and two site variables. |
+| `github-initial-setup` | Alternative to `github` when the descriptor includes `github_protection`. Plans creation of a protected environment or addition of missing approved deployment refs, together with its role secret and site variables. |
+| `deployment` | Reads the current root revision and records the exact candidate patch for separate promotion. This stage accepts only `plan`. |
+
+For the private API setting, interactive setup asks for approval to open the
+temporary Session Manager session before `refresh` and closes it on exit.
+For individual stages that need the private API, including `refresh`, use
+`python3 tools/setup_aws_environment.py "$SITE" connect` in a second terminal.
+The command initializes the state backends, checks the exact cluster, refuses
+an occupied loopback port, and writes its own kubeconfig with the original EKS
+TLS server name. It confirms the API is ready and explicitly terminates the
+session by its ID on exit. End a foreground connection with Ctrl-C. An
+unconfirmed session termination stops setup for operator recovery. Install the
+Session Manager plugin as described under [Kubernetes API Access](#kubernetes-api-access).
+
+The GitHub stage checks the existing protected environment and can be planned
+separately from the Terraform stages. Its apply sets only the environment's
+`AWS_DEPLOY_ROLE_ARN`, `AWS_REGION` and `TROVE_HOSTNAME`. GitHub does not
+expose a stored secret's value, so presence alone cannot confirm the role ARN.
+To include initial creation or missing deployment refs in the approval, set the
+optional `github_protection` descriptor field to the agreed policy, for example:
+
+```json
+{
+  "reviewers": ["REVIEWER_LOGIN"],
+  "deployment_refs": [["branch", "main"], ["tag", "release-*"]]
+}
+```
+
+With that field, use `plan github-initial-setup` followed by its own approved
+`apply github-initial-setup`. The record contains the exact reviewers, refs,
+role secret and site variables. The helper reuses matching protection, adds
+only missing approved refs and refuses divergent existing policy. The ordinary
+`github` stage accepts descriptors without this field and leaves protection
+unchanged. The repository-wide deployment variable requires a separate
+administrator action.
+
+### TLS Registration and Runtime Fencing
+
+Infrastructure and refresh both use the
+`tools/verify_aws_runtime_plan.py --mode setup --operator plan|apply` interface
+inside the already authenticated provisioning session, with the exact isolated
+backend directory, generated variable file and saved plan. Its independent
+receipt and the environment setup approval must both pass. A refresh-only plan
+must keep the previously applied runtime lifecycle flags. Infrastructure plans
+cannot make a lifecycle transition in ordinary setup.
+
+The runtime observer at
+`tools/check_aws_environment_runtime.py` accepts
+`--descriptor FILE --stage STAGE --phase prepare|verify`, plus `--kubeconfig FILE`
+for `argocd`, the closed cluster and certificate stages, `cluster` and `deployment`.
+Setup passes `--first-use-job-uid UID` only when verifying the submitted
+first-use Job. For an interrupted bootstrap it passes `--resume-intent INTENT`
+during preparation to verify the exact pending transition. The observer is read-only. It checks actual
+live state and returns a single JSON object with `schema_version: 2`, the exact
+`account`, `environment`, `region`, `hostname`, `stage`, `phase`,
+`candidate_sha256`, and an `evidence` object. The common evidence fields are:
+
+| Field | Value |
+| --- | --- |
+| `states` | Exact S3 latest object identity for `aws` and `aws-cluster`, each null or `{version, etag}`. |
+| `runtime_lifecycle` | Applied `runtime_enabled` and `runtime_access_fenced` booleans. Null only before initial infrastructure provisioning, with independent verification that no previously applied lifecycle exists. |
+| `certificate` | The independent store `arn`, exact registration `tags`, complete `versions` map of version IDs to sorted stage labels, and `current` version or null. |
+
+For `credentials`, all closed cluster/certificate stages, `cluster` and
+`deployment`, also return `custody_evidence_sha256`. For `cluster` and
+`deployment`, also return `activation_evidence_sha256`. Every Kubernetes stage
+returns the live `cluster_uid` and `consumer_gate` (`closed` or `ready`),
+and every Kubernetes stage after `argocd` returns `root_uid` (null only before
+initial closed-root creation). The setup command compares these concrete
+observations with independent state, live UIDs and reviewed evidence. Prepare
+evidence is bound to the stage approval and rechecked immediately before apply.
+
+The observer checks the following predicates against real state. A verified
+stored certificate or explicitly permitted empty first-use history is sufficient
+before private issuance; neither requires serving TLS.
+
+| Stage | Observer predicate |
+| --- | --- |
+| `infrastructure`, `refresh` | Confirm the permitted runtime lifecycle and independent store; verify initial provisioning or the existing state and fencing prerequisites. |
+| `credentials` | Establish the recorded fresh-empty identity custody or exact retained keyrings and data authority; check the independent store separately from serving readiness. |
+| `external-credentials`, either GitHub stage | Establish the runtime cannot activate an unapproved legacy deployment through the credential or environment setting changes. |
+| `argocd`, `cluster-closed` | Verify the private gated bootstrap. The consumer gate stays closed before and after apply. Ordinary setup stops at an applied recovery access fence. |
+| `candidate-staging` | Verify the closed root; after staging, verify synchronized root and infrastructure evidence and the suspended publisher's exact candidate image. |
+| `certificate-registration` | Verify the closed candidate, no competing writer or publication, and the authorized empty or retained registration source; after apply check the registered targets and confirmed intent. |
+| `certificate-issuance` | Verify the infrastructure certificate store ARN, generation and both target UIDs. First use requires confirmed empty registration and empty history; retained issuance requires confirmed ready registration and the exact verified current version. After apply verify private issuance and a suspended publisher with consumers closed. |
+| `certificate-first-use` | Verify the empty registration and exact suspended publisher with no other publication attempt; after submission identify the one authorized Job while consumers stay closed. |
+| `certificate-ready` | Verify the completed first-use Job identity, publication and runtime image evidence, current durable and serving pair; after apply verify confirmed ready registration with consumers closed. |
+| `cluster` | Verify ready TLS, exact confirmed registration, independent activation and data/authorization authority. Before apply the site is closed or already verified ready; after apply the consumer gate is ready. |
+| `deployment` | Verify the ready runtime and exact immutable candidate evidence. The stage only records the deployment plan. |
+
+The setup command invokes the certificate bootstrap, first-use manifest
+preparation and certificate verification tools, validates their inputs and output,
+and binds separate approvals to their mutations. It verifies the confirmed
+`BootstrapIntent` of the form
+`registered:GENERATION:CLUSTER_UID:SERVING_SECRET_UID:empty|ready` and the actual target UIDs
+before issuance and activation. For a legacy migration, the certificate verifier's
+`--legacy-migration --cluster-uid UID` path is used with the independently pinned
+cluster and serving Secret UIDs. Before disarming the legacy Certificate, setup
+records the successful verification and consumed `cluster-closed` approval in
+the environment's private operator ledger. Registration and interrupted migrations
+require this receipt and a bootstrap verification of the retained pair at the
+pinned serving target, including when the target metadata has already been migrated.
+For first use, the workflow stops after the approved Job submission if the
+independently verified version, fingerprint, publication platform record or Job
+UID is still pending. Resume at `certificate-ready` after successful publication
+and the required evidence has been recorded.
+
+If registration or readiness confirmation was interrupted, independently reconcile
+the registration lock and verify the original authorization and exact pending
+`BootstrapIntent`. Pass that intent using `--resume-intent INTENT` to both the new
+`plan` and its approved `apply`, or to `run --from-stage certificate-registration`
+or `run --from-stage certificate-ready` for a fresh interactive approval. The
+pending intent and independently prepared bootstrap plan are bound to the approval.
+Replacement registration remains blocked pending the separate publisher fencing procedure.
+
+The generated credential writer runs only inside the reviewed `credentials` stage.
+The first keyring write requires a consumed environment approval and verified custody. Every subsequent observation must match
+the original reservation, first write and confirmation to the exact current ARN
+and version. Independently reviewed retained custody uses its own exact pins.
+A failed or unavailable runtime check stops the affected stage. Candidate promotion remains a separately
+approved operation. Verify the live instance using
+[Deployment Verification](#deployment-verification) after promotion.
+
 ## Provisioning
 
 The configuration runs in an account prepared by the [account setup](#account-setup), which provides the provisioning role `trove-ENVIRONMENT-deployer`, the permission boundary `trove-ENVIRONMENT-boundary`, the public hosted zone and the state bucket `trove-ENVIRONMENT-tofu-state-ACCOUNT`.
 Every role the configuration creates is named `trove-ENVIRONMENT-...` and carries that boundary.
-All resources carry the tags `Project=Trove` and `Environment=ENVIRONMENT`.
+OpenTofu tags the generated credential containers with `Project=Trove` and `Environment=ENVIRONMENT`. The independent certificate store has its own [registration tags](#stored-certificate).
 
-Trusted AWS provisioning requires the reviewed setup integration for the retained certificate store, application secrets, candidate staging and certificate activation. Complete its review before trusted environment setup. The setup integration follows this order with the environment's provisioning role:
-
-1. Validate the environment and private deployment record, provision or verify the retained certificate store through the reviewed setup workflow, and supply its exact `certificate_secret_arn` before infrastructure planning. The isolated TLS rehearsal skips the retained store.
-2. Prepare the ignored `backend.hcl` and `terraform.tfvars` site configuration in `TroveInfrastructure/terraform/aws` with the state bucket, hosted zone, allowed API addresses and the verified certificate ARN where applicable. Initialize OpenTofu and use the reviewed setup plan and apply procedure.
-3. Refresh the infrastructure outputs once after the first apply through a reviewed saved refresh-only plan. EKS creates its private API interfaces with the cluster, and a refresh records their addresses in the `kubernetes_api_private_ips` output. Until it has run, a plan of the [cluster configuration](terraform/aws-cluster) stops with `The ../aws outputs lack the API or endpoint addresses; review and apply a saved refresh-only plan there first.`
-4. Provision application secrets through the reviewed setup integration after the infrastructure containers exist. The retained certificate was verified before infrastructure planning and remains outside the deployment-secret lifecycle.
-5. Write the environment kubeconfig using the `credentials_command` output. Continue with [Certificate Bootstrap](#certificate-bootstrap) and [Argo CD and Site Values](#argo-cd-and-site-values).
+Verify the independent certificate store before planning. Run the `infrastructure`, `refresh` and `credentials` stages under
+[Operator Environment Setup](#operator-environment-setup) in that order. They
+derive backend and variable inputs from the external descriptor, retain the
+separate state keys, record the private endpoint addresses and initialize or
+adopt generated credentials after the independent certificate store and custody
+checks. Site variable files in the Terraform directories would compete with
+the descriptor and are refused by setup.
 
 The operator requires a full refreshed plan saved with `-out` for infrastructure changes.
 The check block `deploy_function_not_blocked` reads the exact deployment function and reports if its reserved concurrency is zero. An absent function can report a lookup warning before first creation or after runtime removal.
 
-The application secret helper used by setup generates the values listed under [Identity and Storage](#identity-and-storage), except `identity-provider-credentials`, `inference-provider-key` and `directory-credentials`, and passes each to the AWS CLI on standard input, so no value appears in the OpenTofu state, files, command arguments or output.
-A rerun keeps existing values.
-Secret replacement requires a separately reviewed setup operation and the consuming component must pick up the new value, for example a database password through its database.
+The `credentials` stage generates eight values listed under [Identity and Storage](#identity-and-storage).
+It passes them to the AWS CLI on standard input. Values stay out of OpenTofu state,
+files, command arguments and output. For maintenance in a closed environment, use
+`plan credentials` to review the exact keep and generate lists. Approve
+`apply credentials --record RECORD --approve SHA256` only for the expected empty
+containers. Existing values are kept. Rotation requires separate review and
+coordination with each consumer, including the database for a login change.
+
+Use the reviewed `external-credentials` stage for `identity-provider-credentials`,
+`inference-provider-key` and `directory-credentials` before cluster setup.
+It checks the configured sources, keeps matching values and refuses different
+values. The [generated credential helper](tools/write_aws_secrets.py) has no
+standalone write mode and cannot create or replace the certificate store.
 The source identity keyring and the inference keyring are never replaced, because retained data and platform credentials need them.
 
 The node group runs two on-demand `t3.large` amd64 nodes.
@@ -207,26 +624,8 @@ The production setting also sends the control plane's `audit` and `authenticator
 The log group exists in both settings, so it is never deleted while EKS still writes to it.
 If the group exists outside the state, an apply fails with `ResourceAlreadyExistsException`; import the group with `tofu import aws_cloudwatch_log_group.cluster /aws/eks/trove-ENVIRONMENT/cluster` or delete it first.
 Switching settings changes the cluster in place and adds or removes the instance, its role, profile and security group. The instance keeps no state. A change that removes or replaces a runtime resource, including a replacement of the instance after an Amazon Linux image update, requires the reviewed runtime removal and restoration procedure.
-In the production setting, the operator reaches the API through Session Manager, from `terraform/aws` with credentials of the provisioning role:
-
-1. Install the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) for the AWS CLI. Its macOS package installer needs administrator rights; the signed `session-manager-plugin` binary from the macOS bundle also works from a directory on `PATH`.
-2. Wait until the instance reports `Online`, about a minute after the apply:
-
-   ```bash
-   aws ssm describe-instance-information --region "$(tofu output -raw region)" \
-     --filters "Key=InstanceIds,Values=$(tofu output -raw session_manager_instance_id)" \
-     --query 'InstanceInformationList[].PingStatus' --output text
-   ```
-
-3. Run the `port_forward_command` output, which forwards local port 8443 to the API, and direct kubectl to it in another shell:
-
-   ```bash
-   endpoint=$(tofu output -raw cluster_endpoint)
-   kubectl --server=https://127.0.0.1:8443 --tls-server-name="${endpoint#https://}" get nodes
-   ```
-
-4. Plan or apply the [cluster configuration](terraform/aws-cluster) through the forward with `-var kubernetes_api_url=https://127.0.0.1:8443`. It verifies the API's certificate for the cluster endpoint's name.
-5. End the port forward with Ctrl-C in its shell. A plugin stopped in another way, for example as a background process, can leave the session open until it times out; list open sessions with `aws ssm describe-sessions --state Active` and end one with `aws ssm terminate-session --session-id SESSION_ID`.
+For production API access, install the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) for the AWS CLI. Its macOS package installer needs administrator rights. The signed `session-manager-plugin` binary from the macOS bundle also works from a directory on `PATH`.
+Wait for the instance to report `Online`. Use the [setup connection](#planning-and-applying) for the private API. Setup supplies `kubernetes_api_url=https://127.0.0.1:8443` and verifies TLS against the original cluster endpoint name. If session termination fails, reconcile the exact session ID before retrying.
 
 In the production setting, the endpoint's name resolves only to private addresses, and a request to it from outside the VPC times out.
 
@@ -316,7 +715,7 @@ Set `S3_AUTH_MODE=aws-web-identity`, `S3_BUCKET`, and `S3_REGION` through the AW
 The IRSA webhook supplies `AWS_ROLE_ARN` and the projected file identified by `AWS_WEB_IDENTITY_TOKEN_FILE`.
 Leave `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_STS` and `AWS_ENDPOINT_URL_S3` unset.
 
-OpenTofu creates these Secrets Manager secrets without values. The reviewed setup integration provisions all but `identity-provider-credentials`, `inference-provider-key` and `directory-credentials` before synchronization, as described under [Provisioning](#provisioning).
+OpenTofu creates these Secrets Manager containers without values. The `credentials` and `external-credentials` stages initialize the required values before synchronization, as described under [Provisioning](#provisioning).
 The shared ExternalSecret definitions map all but `inference-provider-key` to Kubernetes Secrets; the secret reader role cannot read that one.
 
 | Secret name | Value |
@@ -353,7 +752,7 @@ The operator owns registration in the store's tags. `Environment` and `Hostname`
 
 ### Certificate Bootstrap
 
-Trusted certificate activation requires the reviewed setup integration and the verified published server image containing `publish-certificate`. The following stages define the required setup contract for the provisioning identity and its operator approval steps. The initial cluster configuration is closed. It stages the [publisher component](infrastructure/components/certificate-publication) suspended, omits the [platform Certificate](infrastructure/components/certificate-issuance), disables Traefik's Deployment and public Service, removes the platform ingress routes and Keycloak workloads, and selects the [closed apps overlay](apps/closed). This overlay retains the Argo CD Application so it can prune existing consumer workloads. The isolated `tlsrehearsal` environment keeps its existing test issuer and consumers separate from the trusted publisher.
+Use [Operator Environment Setup](#operator-environment-setup) with the verified published server image containing `publish-certificate`. The following checks apply to its reviewed stages. The initial cluster configuration is closed. It stages the [publisher component](infrastructure/components/certificate-publication) suspended, omits the [platform Certificate](infrastructure/components/certificate-issuance), disables Traefik's Deployment and public Service, removes the platform ingress routes and Keycloak workloads, and selects the [closed apps overlay](apps/closed). This overlay retains the Argo CD Application so it can prune existing consumer workloads. The isolated `tlsrehearsal` environment keeps its existing test issuer and consumers separate from the trusted publisher.
 
 The infrastructure input `certificate_secret_arn` is the exact ARN of the independently verified retained store. The cluster inputs follow this stage contract:
 
@@ -364,33 +763,19 @@ The infrastructure input `certificate_secret_arn` is the exact ARN of the indepe
 | Verified readiness | Same registered generation | `true` | Same verified candidate |
 | Isolated rehearsal | Unset | `false` | Unset |
 
-The candidate object maps `revision` to `sourceRevision`, `server_digest` to `images.server.digest`, `web_digest` to `images.web.digest`, `fhir_validator_digest` to `images.validator.digest`, `document_extractor_digest` to `images.authoring.digest`, and `fhir_validator_identity` to `validatorIdentity` in the publication evidence. After applying the closed setup, the reviewed setup integration stages that candidate in the root and the suspended publisher before supplying the candidate object and registered generation to Terraform. The operator alone confirms readiness and supplies the final ready input after verifying the serving record.
+The candidate object maps `revision` to `sourceRevision`, `server_digest` to `images.server.digest`, `web_digest` to `images.web.digest`, `fhir_validator_digest` to `images.validator.digest`, `document_extractor_digest` to `images.authoring.digest`, and `fhir_validator_identity` to `validatorIdentity` in the publication evidence. After applying the closed setup, the reviewed setup integration stages that candidate in the root and the suspended publisher before supplying the candidate object and registered generation to Terraform. Operator approval and independent checks of the serving record and data authority are required for activation.
 
 1. With the environment's provisioning role, verify the intended account, region, hostname, exact retained store ARN and current version against the private environment record. Check chain, validity, hostname, key match and recorded fingerprint in memory. Refuse deletion in progress, ambiguous metadata or versions, missing history, or an unexpected store. Create an empty store only for independently authorized first issuance. Record its ARN and set the `Environment`, `Hostname` and `managed-by=external-secrets` tags before planning `terraform/aws`.
-2. Before migrating a live deployment, stop legacy certificate transfers and issuance and fence outstanding publisher jobs. When the existing root revision predates the gates, the approved operator must hold external access and consumer workloads closed independently until the new gated revision has synchronized. Record the current stored and serving pairs and reconcile differences. Close the consumer gate and confirm the public Service, ingress, and consumer workloads have been removed, including prior realm-import hooks or jobs, before registering an empty target. For a rebuild, prove the old generation cannot stage or promote another candidate before registering the new cluster.
-3. Apply the infrastructure with the exact `certificate_secret_arn`. Bootstrap the cluster from a reviewed revision containing these gates. Leave `certificate_generation` and `certificate_candidate` unset and set `certificate_serving_ready=false`. Set the root to the approved published candidate through the existing deployment procedure. Wait for the closed root and infrastructure Applications to synchronize and confirm the suspended CronJob has the exact candidate server digest; all consumer exposure stays closed at this stage. The two TLS Secrets are operator-owned, outside Git and Argo CD.
-4. Against the independently verified cluster, seed absent `trove-main-tls-issued` and `trove-main-tls-secret` from the same verified current pair. Add the cert-manager Certificate name and issuer annotations to the issuance Secret only (`trove-main-tls-cert`, `letsencrypt-prod`, `ClusterIssuer`, `cert-manager.io`). For a seeded serving pair, set `trove.schmiedmayerlab.org/tls-generation` to the registered generation and `trove.schmiedmayerlab.org/tls-version` to the exact verified `AWSCURRENT` version ID. For first issuance, precreate the named targets with empty TLS fields only under explicit first-use authorization and verify the adapter's empty-target annotation contract. On retry preserve matching material and stop on conflicting or replaced targets. Read both back and record their identities without logging values.
-5. The provisioning identity registers `ActiveGeneration`, `ClusterUID`, `ServingSecretUID`, `ServingBootstrap` and the matching `BootstrapIntent`. Use `ready` only for a previously verified seeded pair and `empty` only for an independently authorized empty history and target. Read all eight tags back, compare both live UIDs, the verified version or authorized empty state, and seeded pairs and annotations. Set `certificate_generation` to the registered value and `certificate_candidate` to the independently verified candidate's full `sourceRevision`, `images.server.digest`, `images.web.digest`, `images.validator.digest`, `images.authoring.digest` and `validatorIdentity`, using the corresponding [site inputs](terraform/aws-cluster/terraform.tfvars.example). Keep `certificate_serving_ready=false`. Activation reads the actual root and infrastructure Applications and the rendered publisher CronJob and requires their synchronized revision and images to agree with the immutable candidate. The activation marker retains the reviewed inputs at its original indexed state address. A separate in-place refresh resource forces candidate evidence and certificate registration reads during every active apply, including saved plans and retries. The fresh store metadata must match all eight tags from the plan, including the exact generation, bootstrap state, both target UIDs and confirmed registration intent. Immediately before applying, recheck the actual cluster and serving Secret UIDs against the registration, verified store version and intended bootstrap state. Prevent concurrent deployment or registration writes throughout the sequence. The Certificate can now start issuance; automatic publication is still suspended.
-6. For an empty registration, wait for the intended Certificate to issue and obtain approval for one explicit first-use Job. The publisher CronJob remains suspended throughout this operation. Recheck the active registration, UIDs, root and infrastructure revisions and digests; inspect the actual CronJob's generation, suspended state and exact candidate server image. Prepare the Job manifest using the existing template, for example from the environment's provisioning wrapper with a reviewed unique job name:
-
-   ```bash
-   kubectl get cronjob -n trove trove-certificate-publisher -o json > "$PUBLISHER_SNAPSHOT"
-   kubectl get --raw /apis/batch/v1/namespaces/trove/jobs > "$PUBLISHER_JOBS_SNAPSHOT"
-   kubectl get --raw /api/v1/namespaces/trove/pods > "$PUBLISHER_PODS_SNAPSHOT"
-   python3 ../../tools/prepare_certificate_first_use.py \
-     --cronjob "$PUBLISHER_SNAPSHOT" --jobs "$PUBLISHER_JOBS_SNAPSHOT" \
-     --pods "$PUBLISHER_PODS_SNAPSHOT" --candidate candidate.json \
-     --generation "$CERTIFICATE_GENERATION" --name "$FIRST_USE_JOB" \
-     --environment "$TROVE_ENVIRONMENT" --hostname "$TROVE_HOSTNAME" \
-     --arn "$CERTIFICATE_ARN" --region "$AWS_REGION" > "$FIRST_USE_JOB_FILE"
-   ```
-
-   The preparation helper runs locally and creates a deterministic Job manifest with `command: ["./TroveServer", "publish-certificate"]` and `args: ["--first-use"]`. It requires a suspended publisher with the verified server digest and exact literal environment values from the independent deployment record. Supply the pinned certificate store ARN as `CERTIFICATE_ARN`. The scheduled CronJob has no first-use arguments. The operator reviews the exact resulting manifest and verifies its server image digest, command, arguments, environment and service account against the authorized candidate and registration. Submit that exact manifest only after approval. No Job is generated or run automatically from an empty registration. Wait for this Job and any other active attempts to finish, verify the published pair against `AWSCURRENT`, both UIDs and both serving annotations, and confirm the endpoints will use the verified pair before opening the gate.
-7. The provisioning identity alone confirms `ServingBootstrap=ready` and the matching state-bound `BootstrapIntent` after verifying the authorized first-use publication. For a ready seeded or newly published pair, set `certificate_serving_ready=true` and plan with the same verified candidate. Immediately before applying that plan, the operator reads all eight registration tags and both live UIDs again, verifies the serving generation and `AWSCURRENT` version annotations against the verified stored pair, and confirms no other publication attempt is active. The activation apply rechecks the registration snapshot before changing the root. This opens the consumer gate and unsuspends scheduled renewal. Reconcile and verify the resulting live gateway and consumers. To close the gate independently, unset `certificate_generation` and set `certificate_serving_ready=false`; confirm the resulting resources and outstanding jobs are closed before changing registrations. The publisher cannot change registration metadata.
+2. For a legacy migration, fence public access, consumers, outstanding publisher attempts and legacy transfers independently. Pause reconciliation and retain the legacy Certificate object and serving Secret for verification. The `cluster-closed` stage verifies the live pair and Certificate identity and saves the [pre-disarm receipt](#tls-registration-and-runtime-fencing) before applying the closed plan. Preserve the serving Secret UID. Before registering the retained pair, confirm the legacy writer is gone, reconciliation is paused for `root-aws`, `infrastructure`, `cert-manager` and `external-secrets-operator`, and the cert-manager and External Secrets deployments and pods are stopped. Restore reconciliation only after verifying the registration and the absence of competing writers. A different cluster requires independent proof that the previous publisher cannot stage or promote a version. Replacement registration remains blocked without that proof.
+3. Apply the infrastructure with the exact `certificate_secret_arn`. Bootstrap the cluster from a reviewed revision containing these gates. Leave `certificate_generation` and `certificate_candidate` unset and set `certificate_serving_ready=false`. Use `candidate-staging` to set the closed root to the approved published candidate. Wait for the closed root and infrastructure Applications to synchronize and confirm the suspended CronJob has the exact candidate server digest; all consumer exposure stays closed at this stage. The two TLS Secrets are operator-owned, outside Git and Argo CD.
+4. On the independently verified cluster, `certificate-registration` seeds absent `trove-main-tls-issued` and `trove-main-tls-secret` from the same verified current pair. Add the cert-manager Certificate name and issuer annotations to the issuance Secret only (`trove-main-tls-cert`, `letsencrypt-prod`, `ClusterIssuer`, `cert-manager.io`). For a seeded serving pair, set `trove.schmiedmayerlab.org/tls-generation` to the registered generation and `trove.schmiedmayerlab.org/tls-version` to the exact verified `AWSCURRENT` version ID. For first issuance, precreate the named targets with empty TLS fields only under explicit first-use authorization and verify the adapter's empty-target annotation contract. On retry preserve matching material and stop on conflicting or replaced targets. Read both back and record their identities without logging values.
+5. The provisioning identity registers `ActiveGeneration`, `ClusterUID`, `ServingSecretUID`, `ServingBootstrap` and the matching `BootstrapIntent`. Use `ready` only for a previously verified seeded pair and `empty` only for an independently authorized empty history and target. Read all eight tags back, compare both live UIDs, the verified version or authorized empty state, and seeded pairs and annotations. The `certificate-issuance` stage supplies the registered generation and verified candidate using the mapping above. Keep `certificate_serving_ready=false`. Activation reads the actual root and infrastructure Applications and the rendered publisher CronJob and requires their synchronized revision and images to agree with the immutable candidate. The activation marker retains the reviewed inputs at its original indexed state address. A separate in-place refresh resource forces candidate evidence and certificate registration reads during every active apply, including saved plans and retries. The fresh store metadata must match all eight tags from the plan, including the exact generation, bootstrap state, both target UIDs and confirmed registration intent. Immediately before applying, recheck the actual cluster and serving Secret UIDs against the registration, verified store version and intended bootstrap state. Prevent concurrent deployment or registration writes throughout the sequence. The Certificate can now start issuance; automatic publication is still suspended.
+6. For an empty registration, wait for the intended Certificate to issue. The publisher CronJob stays suspended. Review the `certificate-first-use` plan and its `first-use-job.json`. The [preparation helper](tools/prepare_certificate_first_use.py) builds one deterministic manifest from the suspended publisher, complete Job and Pod inventories and the pinned candidate. Check the generation, target UIDs, root and infrastructure revisions, exact server digest, service account, environment and store ARN. The Job uses `command: ["./TroveServer", "publish-certificate"]` and `args: ["--first-use"]`. The scheduled CronJob has no first-use arguments. Only the approved apply submits this manifest. Reconcile its returned UID in `first-use-job-identity.json` with the completed Job. Verify the published pair, `AWSCURRENT`, both UIDs and serving annotations. Record the [publication evidence](#operator-environment-setup) before resuming at `certificate-ready`. Never repeat submission to recover a missing receipt.
+7. For first use, the provisioning identity alone confirms `ServingBootstrap=ready` and the matching state-bound `BootstrapIntent` in `certificate-ready` after verifying the authorized publication. For a ready seeded or newly published pair, review the activation evidence and plan `cluster` with the same verified candidate and `certificate_serving_ready=true`. Immediately before applying that plan, the operator reads all eight registration tags and both live UIDs again, verifies the serving generation and `AWSCURRENT` version annotations against the verified stored pair, and confirms no other publication attempt is active. The activation apply rechecks the registration snapshot before changing the root. This opens the consumer gate and unsuspends scheduled renewal. Reconcile and verify the resulting live gateway and consumers. An independently reviewed closure must unset `certificate_generation` and `certificate_candidate` and set `certificate_serving_ready=false`. Confirm the public Service, ingress, consumer workloads and outstanding Jobs are gone before changing registrations. The publisher cannot change registration metadata.
 
 The publisher mounts the issuance Secret read-only at `/var/run/trove/tls-issued/`, with an optional volume so recovery of an already promoted durable version can proceed without issuance files. New issuance still requires a valid pair. The command is `./TroveServer publish-certificate`. The site sets `TROVE_ENVIRONMENT`, `TROVE_TLS_HOSTNAME`, `TROVE_TLS_SECRET_ARN`, `TROVE_TLS_ACTIVE_GENERATION` and `AWS_REGION`; IRSA supplies `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`. The Kubernetes service account may get `kube-system` and get/patch the named serving Secret.
 
-The reviewed setup integration must implement the validation, fencing, retained-store and application-secret ordering, candidate staging, explicit Job approval, registration transition and retry contract above. Trusted setup and activation require that integration and its review.
+A failed check stops setup. Reconcile the live registration, outstanding Jobs and consumed approvals before [resuming](#tls-registration-and-runtime-fencing). Never promote an older stored version to retry setup.
 
 ### Certificate Verification
 
@@ -410,7 +795,7 @@ The cluster name, hostname and infrastructure output must agree. Use a bootstrap
 
 The [infrastructure component](infrastructure/components/staging-certificate) removes the production issuer. The trusted certificate-publication component and role are unavailable in this environment.
 It creates `trove-rehearsal-tls-cert` and, together with the [application component](apps/components/staging-certificate), routes all five consumers to `trove-rehearsal-tls-secret`.
-The DNS solver uses the rehearsal hostname. The provisioning helper skips the trusted certificate store. Leave `certificate_secret_arn` and `certificate_generation` unset.
+The DNS solver uses the rehearsal hostname. Trusted environment setup refuses `tlsrehearsal`. Its separate rehearsal procedure must leave `certificate_secret_arn`, `certificate_generation` and `certificate_candidate` unset and `certificate_serving_ready=false`.
 The realm import and server cannot verify Keycloak with the test issuer, so this rehearsal cannot qualify sign-in or trusted certificate persistence.
 
 ### Forced Renewal
@@ -464,7 +849,7 @@ A higher revision and a new Ready condition show issuance. The rehearsal uses no
 Development, staging and production use `trove-main-tls-cert`. Each forced renewal counts toward the production issuer's rate limit.
 Check the issuance history for the exact hostname over the last seven days using [crt.sh](https://crt.sh) or the [Cert Spotter API](https://sslmate.com/help/reference/ct_search_api_v1).
 Obtain separate approval for the environment, account, cluster, hostname and renewal.
-Through that environment's operator wrapper, confirm the approved context and endpoint, the production ClusterIssuer `letsencrypt-prod`, the hostname and the serving Secret `trove-main-tls-secret`.
+Through that environment's operator wrapper, confirm the approved context and endpoint, the production ClusterIssuer `letsencrypt-prod`, the hostname, the issuance target `trove-main-tls-issued` and the serving Secret `trove-main-tls-secret`.
 Record the current revision and complete [Certificate Verification](#certificate-verification).
 Request renewal of `trove-main-tls-cert` in namespace `trove` with `cmctl renew` using the verified context explicitly.
 Wait for a higher revision and Ready condition, then verify the new stored version and all served fingerprints before recording persistence.
@@ -520,8 +905,8 @@ The NetworkPolicies `allow-server-to-db-egress` and `allow-server-to-aws-storage
 
 An existing development deployment takes the CronJob in this order:
 
-1. Apply `terraform/aws` for the cleanup role and the `server-cleanup-db-credentials` secret, and run the secret script, which writes only the new secret and keeps the others. The operator Job needs this secret; without it the Job fails and the `apps` Application does not update the server.
-2. Apply `terraform/aws-cluster`, which passes the cleanup role to the CronJob's service account. Its patch matches nothing at a commit without the CronJob, so the deployed commit keeps synchronizing, and the first runs of the job already have the role.
+1. With consumers closed, review the infrastructure and refresh stages for the cleanup role and `server-cleanup-db-credentials` container. Review the `credentials` plan and confirm that only this new value will be generated before approving it. The operator Job needs this secret; without it the Job fails and the `apps` Application does not update the server.
+2. Verify that the reviewed cluster plan passes the cleanup role to the CronJob’s service account before activating consumers.
 3. Deploy the commit with the [Development Database Reset](#development-database-reset). The commit that added the CronJob also changed the export cleanup schema in place: `migrate --yes` leaves an existing schema unchanged, and the operator Job's grants then fail on the missing cleanup function. The Deploy workflow stops at its schema check for the same reason. The reset runs only in the `dev` environment; any other deployment of this change starts from a new database.
 Check the last runs and run the job outside the schedule:
 
@@ -725,20 +1110,25 @@ The variable `overlay` selects `aws-dev`, the development sizing, or `aws`.
 The variable `identity_provider` adds sign-in through an identity provider, as described under [Identity Provider](#identity-provider), the variable `team_invitation_domains` lists the email domains of [team invitations](#team-invitations), and the variable `inference_provider` adds the deployment's [inference provider](#inference-provider).
 The variable `staging_certificate` must match the environment, as described under [Certificate Issuer](#certificate-issuer).
 
-After [provisioning](#provisioning), the reviewed setup integration performs the following cluster steps with the provisioning role in `TroveInfrastructure/terraform/aws-cluster`:
+After [provisioning](#provisioning), use the `argocd` stage under [Operator Environment Setup](#operator-environment-setup)
+to establish the Helm release and persisted initial revision, then use
+`cluster-closed`, `candidate-staging`, certificate registration and private
+issuance stages. The `cluster` stage opens the verified consumer gate only
+after the independent serving and data authority checks. The setup descriptor
+supplies the cluster backend and site variables and the isolated Kubernetes
+configuration.
 
-1. Copy `backend.hcl.example` to `backend.hcl` and `terraform.tfvars.example` to `terraform.tfvars`, and set the state bucket, the region and the commit that the root starts from. Git ignores both files. In the production API setting, start the port forward and set `kubernetes_api_url`.
-2. Run `../../aws/account/tofu-operator.sh . init -backend-config=backend.hcl`.
-3. Run `../../aws/account/tofu-operator.sh . plan -target=helm_release.argocd -out=argocd.tfplan`, review it, then run `../../aws/account/tofu-operator.sh . apply argocd.tfplan` to install Argo CD. Its resource definitions are required to plan the project and root.
-4. Run `../../aws/account/tofu-operator.sh . plan -out=cluster.tfplan`, review the plan, and run `../../aws/account/tofu-operator.sh . apply cluster.tfplan`. The operator binds the cluster plan to the current infrastructure state and checks that the runtime remains enabled, unchanged and open immediately before apply.
-
-After the first apply, the children stay at the placeholder revision `DEPLOYMENT_REVISION` and do not synchronize until the operator command under [Revision and Image Digests](#revision-and-image-digests) has run; this state is expected and is no failure.
+The initial closed root has no deployment annotations. The overlay supplies placeholders. The approved
+`candidate-staging` stage sets the revision and image digests while consumers
+remain closed. Verify synchronization before certificate registration.
 
 `make validate` renders the overlays locally, and `python3 tools/render_charts.py argocd-apps/aws DIRECTORY` renders their charts the way Argo CD does.
 The [deployment tests](tools/tests/test_deployment.py) render the root with test site values and annotations and then each child, and fail on any remaining placeholder.
 
-Apply again after the infrastructure outputs change, for example when EKS replaces its private API interfaces during a version update or a spend limit stage has released the load balancer addresses: review and apply a saved refresh-only plan through the AWS infrastructure operator, then plan and apply here.
-The apply changes only the site values.
+When infrastructure outputs change, review a refresh-only plan and the resulting
+cluster plan. Verify the existing deployment revision and digests are preserved.
+Follow [Budget Controls](#budget-controls) and [Runtime Rebuild](#runtime-rebuild)
+for a suspended or fenced runtime.
 
 ## Identity Provider
 
@@ -841,13 +1231,10 @@ Keycloak reaches the provider's endpoints over HTTPS. The NetworkPolicy `allow-k
 
 ### Client Secret
 
-Write the client secret to `identity-provider-credentials` before applying `identity_provider`, without placing it in a file or command argument, for example from the macOS Keychain. Without a value, the ExternalSecret `keycloak-identity-provider-secret` in sync wave -1 does not become healthy and holds the synchronization of the `infrastructure` Application.
-
-```bash
-security find-generic-password -w -s KEYCHAIN_ITEM \
-  | python3 -c 'import json, sys; print(json.dumps({"clientSecret": sys.stdin.read().strip()}))' \
-  | aws secretsmanager put-secret-value --region REGION --secret-id identity-provider-credentials --secret-string file:///dev/stdin
-```
+Configure the `identity` Keychain source or `retained_identity_arn` in the
+[setup descriptor](#operator-environment-setup). Review and apply
+`external-credentials` to initialize `identity-provider-credentials` before
+cluster synchronization. A missing value blocks the infrastructure sync in wave -1.
 
 The ExternalSecret `keycloak-identity-provider-secret` maps it into the cluster, and Keycloak reads it from the file `trove-researchers_identity-provider-client-secret` of its file vault (`KC_VAULT=file`).
 The provider's settings in the researcher realm refer to it as `${vault.identity-provider-client-secret}`, so the secret does not pass through the realm import, its log or Keycloak's database, and it may contain any character.
@@ -884,14 +1271,10 @@ The provider needs at least one initial team.
 The [inference-provider module](terraform/modules/inference-provider) validates the values and renders the route file: the route `provider` with the endpoint and model, the identifiers of the initial teams, which it derives from their names as the server does, the platform credential vault `trove-ENVIRONMENT-inference-platform` of the deployment's account, and fixed bounds of one request.
 The site values add the component [`apps/components/inference-provider`](apps/components/inference-provider), put the route file, the allowance and the key's secret into the ConfigMap `trove-inference-provider`, set the operator role on the ServiceAccount `trove-database-operator`, and write the route file's SHA-256 digest into the annotation `troveplatform.org/inference-routes-digest` of the server's pod template, so a changed route replaces the server pods.
 
-Write the provider's key once, before the first synchronization with the provider, from `TroveInfrastructure/terraform/aws` with credentials of the provisioning role.
-The provider-only command checks the wrapper environment against the source identity keyring tag. It needs no certificate access or separate `--environment` argument.
-The script reads the key from standard input, here from the macOS Keychain, and passes it to the AWS CLI on standard input.
-
-```bash
-security find-generic-password -s inference-provider-key -w |
-  python3 ../../tools/write_aws_secrets.py --region "$(tofu output -raw region)" --inference-provider-key
-```
+Configure the `inference` Keychain source in the [setup descriptor](#operator-environment-setup).
+Review and apply `external-credentials` to initialize `inference-provider-key` before
+the first provider synchronization. The key must contain 1 to 4096 printable ASCII
+characters without spaces.
 
 The operator Job runs `provision-inference` after schema initialization and before the grants, with the schema owner's login and the operator role, as the [server](../TroveServer/README.md#inference-provider) describes.
 It creates the initial teams, sets the allowance, registers the route, imports the key from `inference-provider-key` into a platform credential once, assigns it to the initial teams, selects the route as the platform default when none was selected and grants the default to the initial teams.
@@ -943,13 +1326,9 @@ The server shows what the directory releases to this credential and nothing else
 
 ### Directory Password
 
-Write the password to `directory-credentials` before applying `directory`, without placing it in a file or command argument, for example from the macOS Keychain. Without a value, the ExternalSecret `trove-directory-credentials` in sync wave -1 does not become healthy and holds the synchronization of the `infrastructure` Application.
-
-```bash
-security find-generic-password -w -s KEYCHAIN_ITEM \
-  | python3 -c 'import json, sys; print(json.dumps({"password": sys.stdin.read().rstrip("\n")}))' \
-  | aws secretsmanager put-secret-value --region REGION --secret-id directory-credentials --secret-string file:///dev/stdin
-```
+Configure the `directory` Keychain source in the [setup descriptor](#operator-environment-setup).
+Review and apply `external-credentials` to initialize `directory-credentials` before
+cluster synchronization. A missing value blocks `trove-directory-credentials` in wave -1.
 
 The server reads the password from `/run/secrets/directory/password` at start, so a changed password applies after the server pods restart. It does not appear in the repository, the rendered manifests, the site values or the OpenTofu state.
 
@@ -958,14 +1337,14 @@ The server reads the password from `/run/secrets/directory/password` at start, s
 Normal candidate deployment requires an enabled, unfenced runtime. During fenced runtime recreation the normal root installation is blocked and the automated deployment function has no EKS access entry. Keep manual candidate deployment paused until the separate recovery bootstrap and qualification are approved.
 
 The root's `spec.source.targetRevision` and six annotations in its `spec.source.kustomize.commonAnnotations` select what runs: `troveplatform.org/revision` with the commit, `troveplatform.org/server-digest`, `troveplatform.org/web-digest`, `troveplatform.org/fhir-validator-digest` and `troveplatform.org/document-extractor-digest` with the image digests, and `troveplatform.org/fhir-validator-identity` with the validator identity that the server expects.
-Committed replacements in the [AWS Argo CD overlay](argocd-apps/aws/kustomization.yaml) copy them into every child that reads this repository, the Traefik values source, and the image digests and the pod annotation with the validator identity of the `apps` Application; chart versions stay as committed.
+Committed replacements in the [AWS Argo CD overlay](argocd-apps/aws/kustomization.yaml) copy them into every child that reads this repository, the Traefik values source, the server digest for the `infrastructure` publisher, and the image digests and validator identity annotation of the `apps` Application. Chart versions stay as committed.
 
 A deployment writes only these fields and OpenTofu never writes them.
 The cluster configuration sets the revision only when it creates the root and treats both fields as computed afterwards, so a plan reads them from the cluster and reports no change after a deployment.
 An apply sends their current values back unchanged; if a deployment changes them between plan and apply, the apply fails with a field conflict and is planned again.
 
-The first deployment of an instance and a return to an earlier commit are operator steps with the provisioning role.
-From `TroveInfrastructure/aws/account`, with the kubeconfig from the `credentials_command` output and the `candidate.json` from the `Trove-Published-Candidate` artifact of a published candidate:
+Setup uses `candidate-staging` for the first closed deployment. The final `deployment` stage records a plan only. For a separately approved operator promotion or return to a previous candidate, verify the exact artifact and use the provisioning role. Keep the current verified certificate and registration independent of application rollback.
+From `TroveInfrastructure/aws/account`, with setup’s scoped `kubeconfig.json` and the `candidate.json` from the `Trove-Published-Candidate` artifact of a published candidate:
 
 ```bash
 ./kubectl-operator.sh "$KUBECONFIG" python3 ../../tools/set_aws_revision.py --candidate candidate.json
@@ -1034,7 +1413,7 @@ The first stage of the [budget controls](#budget-controls) sets the function's r
 A deployment runs these steps:
 
 1. Read `candidate.json` from the `Trove-Published-Candidate` artifact that the run's publication job uploaded, by its artifact ID, and require its commit to be the run's commit.
-2. Request the revision endpoint `https://HOSTNAME/api/v0/revision`, which answers without authentication with `{"revision": "COMMIT"}`. If it does not answer within about a minute, stop and use the operator command under [Revision and Image Digests](#revision-and-image-digests); this is also how the first commit of an instance is deployed.
+2. Request the revision endpoint `https://HOSTNAME/api/v0/revision`, which answers without authentication with `{"revision": "COMMIT"}`. If it does not answer within about a minute, stop and investigate the runtime before any separately approved [operator deployment](#revision-and-image-digests).
 3. If the instance serves the commit, skip to the smoke check. If the commit is an ancestor of the deployed commit, a push run ends without deploying, because a later push deployed first, and a manual run stops; returning to an earlier commit is the operator command. Stop if `TroveServer/Sources/TroveServer/Migrations` or `TroveInfrastructure/database-operator` differ between the deployed commit and the commit, as described under [Development Database Reset](#development-database-reset).
 4. Check that the deployment environment supplies a valid role ARN, assume the GitHub deployment role through OpenID Connect and invoke the function once.
 5. Poll the revision endpoint for up to 30 minutes until the instance serves the commit. The Argo CD values end a sync after six hours.
@@ -1044,7 +1423,7 @@ One deployment runs at a time per environment, and a running deployment is never
 GitHub keeps one pending deployment per environment, so a newer run replaces a pending one.
 GitHub's deployment history of the environment lists each deployment.
 
-A repository administrator creates the GitHub environment `dev` with a deployment branch policy that admits only `main` and no required reviewers, and gives it:
+Use the [reviewed GitHub stage](#planning-and-applying) for the `dev` environment. Require reviewers and restrict deployment refs. After approval, the stage reconciles the following settings.
 
 | Setting | Value |
 | --- | --- |
@@ -1054,10 +1433,10 @@ A repository administrator creates the GitHub environment `dev` with a deploymen
 
 The administrator then sets the repository variable `TROVE_DEPLOYMENT_ENABLED` to `true`, after the operator has deployed the first commit.
 
-The environment decides who may deploy: only jobs in it receive the role, and its branch policy admits only runs on `main`.
+Only jobs that satisfy the environment’s deployment ref policy and reviewer requirements receive access to the role.
 A manual candidate run on `main` with `revision` set to a feature-branch commit deploys that commit.
 A deployment applies the commit's manifests, including Applications, RBAC and NetworkPolicies, with Argo CD's cluster permissions.
-The approval of the `image-publication` environment before a candidate is published therefore also approves what its deployment applies.
+Verify the exact published candidate and its manifests before granting the separate deployment approval.
 The next deployment from `main` replaces a feature-branch commit.
 
 ## Development Database Reset
@@ -1120,15 +1499,21 @@ With one node in each of the two zones, a node drain or replacement stops the po
 `GET https://HOSTNAME/api/v0/revision` answers without authentication with the commit the running server image was built from, as `{"revision": "<commit>"}`, or with `503` when the image was built without one.
 
 The checks below run against the target cluster, which local renders do not replace.
-Run them from `TroveInfrastructure/aws/account` with the kubeconfig from the `credentials_command` output and the operator scripts, here as shell functions:
+From `TroveInfrastructure/aws/account`, set `TROVE_ENVIRONMENT` to the reviewed
+environment and `OPERATOR_DIR` to the absolute path of the corresponding
+`trove-ENVIRONMENT-operator` directory. Use the isolated configuration and
+backend from [Operator Environment Setup](#operator-environment-setup).
 
 ```bash
+export TROVE_ENVIRONMENT="${TROVE_ENVIRONMENT:?}"
+export KUBECONFIG="${OPERATOR_DIR:?}/kubeconfig.json"
 kubectl() { ./kubectl-operator.sh "$KUBECONFIG" kubectl "$@"; }
 aws() { ./aws-operator.sh aws "$@"; }
-output() { ./tofu-operator.sh ../../terraform/aws output "$@"; }
+output() { TF_DATA_DIR="$OPERATOR_DIR/data-aws" TF_WORKSPACE=default ./tofu-operator.sh ../../terraform/aws output "$@"; }
 ```
 
-In the production API setting, the `kubectl` function also needs `--server=https://127.0.0.1:8443 --tls-server-name=ENDPOINT_HOST` for the port forward, as described under [Kubernetes API Access](#kubernetes-api-access).
+For private access, keep the [setup connection](#kubernetes-api-access) open during verification.
+The scoped kubeconfig already specifies the loopback address and the original TLS server name.
 
 Record the results as described under [Evidence Record](#evidence-record).
 Before study data is used, data checks complete the verification: a synthetic artifact uploaded, downloaded and deleted across a refresh of the server's web identity credentials, a synthetic event validated, and a restore of the databases, the artifacts and the matching keyring as under [Restore Check](#restore-check).
@@ -1140,6 +1525,11 @@ If an Application's health looks stale, for example Progressing while every reso
 ### Argo CD
 
 Every Application is `Synced` and `Healthy`.
+Compare `/api/v0/revision` with the candidate’s `sourceRevision`. Check the running
+images against the published index and platform digests, including the server
+image used by the certificate publisher. A matching revision alone does not
+establish image identity.
+
 The children that read this repository, and the values source of `traefik`, are at the deployed commit; the chart-only children are at their pinned chart versions.
 The root's revision and annotations equal `sourceRevision`, the four `images.*.digest` values and `validatorIdentity` of the deployed `candidate.json`:
 
@@ -1153,7 +1543,7 @@ jq '{sourceRevision, digests: (.images | map_values(.digest)), validatorIdentity
 ### Workload Identity and Secrets
 
 With access to impersonate service accounts on the intended EKS context, check the controller's effective TokenRequest permission.
-`EKS_CONTEXT` is the context that the `credentials_command` output writes, `trove-ENVIRONMENT`.
+`EKS_CONTEXT` is the scoped kubeconfig context `trove-ENVIRONMENT`.
 Expect `yes` for the first check and `no` for the other two.
 
 ```bash
@@ -1186,7 +1576,7 @@ aws iam get-role --role-name trove-ENVIRONMENT-server \
 - The role trusts only `system:serviceaccount:trove:trove-server` with audience `sts.amazonaws.com`, and `RoleLastUsed` follows the server pod's start.
 - The server pod is ready. In web identity mode the server checks the bucket and its versioning before it serves, so readiness shows that these requests succeeded with the role.
 
-The deployment has eleven Secrets Manager secrets from OpenTofu: the eight that the secret script writes, `identity-provider-credentials`, `inference-provider-key` and `directory-credentials`, and one more for each platform inference credential.
+OpenTofu manages eleven Secrets Manager containers for eight generated values and three external credentials. Each platform inference credential has a separate secret outside the state.
 In development, staging and production, the operator provisions `tls-certificate` for the [stored certificate](#stored-certificate) outside the state before applying infrastructure.
 Eight ExternalSecrets map seven of the generated secrets, because `keycloak-db-credentials` feeds both `keycloak-db-secret` and `keycloak-postgres-credentials`.
 With an identity provider, `keycloak-identity-provider-secret` maps `identity-provider-credentials`, with an inference provider, `trove-inference-keyring` maps `inference-keyring`, and with a directory, `trove-directory-credentials` maps `directory-credentials`.
@@ -1289,7 +1679,7 @@ Each route answers `200` with `verify=0`, from outside and from inside.
 Inside the cluster, the answers come from the addresses in the `load_balancer_addresses` output, which shows the return path from the private subnets through the NAT gateway to the load balancer.
 The probe pod with the server's label shows the return path under the server's NetworkPolicies.
 
-To verify a renewal, run the check before and after a [forced renewal](#forced-renewal).
+For a trusted renewal, compare the checks before and after publication. [Rehearsal](#forced-renewal) uses an untrusted issuer and cannot establish the trusted route or sign-in results below.
 Traefik serves the new serial at once, the server and web pods within about two minutes, and Keycloak within an hour of the Secret update.
 No pod restarts: the start times and restart counts in `kubectl get pods -n trove` stay the same.
 The realm import and the server reach Keycloak through the load balancer and verify its certificate.

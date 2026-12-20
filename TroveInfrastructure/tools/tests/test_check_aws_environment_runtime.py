@@ -1,0 +1,812 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+"""In-memory operator fixtures. No command, file creation or credential lookup."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from copy import deepcopy
+import io
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import Mock, mock_open, patch
+
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
+import check_aws_environment_runtime as runtime
+import setup_aws_environment as setup
+import test_setup_aws_environment as fixtures
+
+ISSUED_UID = "12345678-1234-1234-1234-123456789def"
+JOB_UID = "12345678-1234-1234-1234-123456789aaa"
+POD_UID = "12345678-1234-1234-1234-123456789bbb"
+
+
+def item(name, namespace="trove", **values):
+    metadata = {"uid": fixtures.SERVING_UID, "name": name, "resourceVersion": "7"}
+    if namespace:
+        metadata["namespace"] = namespace
+    return {"metadata": metadata, **values}
+
+
+def resource(kind, name, attrs, **extra):
+    return {"mode": "managed", "type": kind, "name": name, "instances": [{"attributes": attrs, **extra}]}
+
+
+class RuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.files = {}
+        self.directory = Path("/runtime-fixture")
+        self.descriptor = self.directory / "site.json"
+        candidate_path = self.directory / "candidate.json"
+        candidate = setup.encode(fixtures.candidate())
+        self.files[candidate_path] = candidate
+
+        def read(path):
+            if path not in self.files:
+                raise FileNotFoundError
+            return self.files[path]
+
+        def record(directory, name, value=None):
+            self.files[directory / name] = data = setup.encode(value or {})
+            return {"path": name, "sha256": setup.sha(data)}
+
+        for p in (patch.object(Path, "read_bytes", read), patch.object(fixtures, "evidence_file", record),
+                  patch.object(setup, "GLOBAL_ROOT", self.directory / "ledger"),
+                  patch("subprocess.run", side_effect=AssertionError("unexpected subprocess")),
+                  patch.dict(os.environ, {}, clear=True)):
+            p.start()
+            self.addCleanup(p.stop)
+        site = fixtures.descriptor(candidate_path)
+        self.files[self.descriptor] = setup.encode(site)
+        with patch("builtins.open", mock_open(read_data=candidate.decode())):
+            self.e = setup.Environment(self.descriptor)
+        self.fake = fixtures.FakeCommands(self.e)
+        self.fake.env.update(AWS_ACCESS_KEY_ID="mock", AWS_SECRET_ACCESS_KEY="mock")
+        self.fake.values.update(site["runtime_lifecycle"], recovery_policy=site["recovery_policy"],
+                                certificate_secret_arn=fixtures.CERT_ARN)
+        self.commands = runtime.Observations(self.e)
+        self.commands.env = self.fake.env
+        self.commands.run = Mock(side_effect=self.run_read)
+        self.operator = setup.Setup(self.e, self.commands)
+        self.operator.checked_tool = Mock(side_effect=lambda name: setup.TOOLS / name)
+        self.plan_changes = {}
+        self.fake.state_versions["aws-cluster"] = None
+        self.resources = []
+        self.objects = {}
+        self.config = self.e.work / "kubeconfig.json"
+        self.files[self.config] = setup.encode({
+            "apiVersion": "v1", "kind": "Config", "current-context": self.e.cluster,
+            "clusters": [{"name": self.e.cluster, "cluster": {"server": self.fake.values["cluster_endpoint"],
+                                                              "certificate-authority-data": "mock-ca"}}],
+            "contexts": [{"name": self.e.cluster, "context": {"cluster": self.e.cluster, "user": self.e.role}}],
+            "users": [{"name": self.e.role, "user": {"exec": {"apiVersion": "client.authentication.k8s.io/v1beta1",
+                "command": "aws", "args": ["eks", "get-token", "--region", self.e.region,
+                                           "--cluster-name", self.e.cluster, "--output", "json"]}}}]})
+        self.proof = {"schema_version": 1, **{key: self.e.data[key] for key in runtime.SITE},
+                      "credential_mode": "initialize", "keyrings": self.operator.secret_versions(setup.write_aws_secrets.KEYRINGS)}
+        self.pin_proof()
+
+    def pin_proof(self):
+        path, _ = self.e.evidence_files["custody_proof"]
+        self.files[path] = data = setup.encode(self.proof)
+        self.e.evidence_files["custody_proof"] = (path, setup.sha(data))
+
+    def run_read(self, *args, **kwargs):
+        if args[:3] == (sys.executable, "-B", str(setup.TOOLS / "bootstrap_aws_certificate.py")):
+            self.assertEqual(args[3], "plan")
+            self.assertNotIn("--approve", args)
+            tags = self.fake.certificate_tags
+            registration = {key: tags[key] for key in ("ActiveGeneration", "ClusterUID", "ServingSecretUID", "ServingBootstrap")
+                            if key in tags}
+            result = {**{key: self.e.data[key] for key in runtime.SITE}, "plan_sha256": "c"*64,
+                      "arn": fixtures.CERT_ARN, "generation": self.e.certificate["generation"], "cluster_uid": fixtures.CLUSTER_UID,
+                      "registration": registration, "intent": tags.get("BootstrapIntent"), "version": self.fake.certificate_version,
+                      "fingerprint": self.e.certificate.get("leaf_sha256"),
+                      runtime.SERVING: {"uid": fixtures.SERVING_UID, "resource_version": "31"} if registration else None,
+                      runtime.ISSUED: {"uid": ISSUED_UID, "resource_version": "30"} if registration else None}
+            if "--resume-intent" in args:
+                result["intent_pending"] = args[args.index("--resume-intent") + 1]
+            if "--first-use-job-uid" in args:
+                self.assertEqual(args[args.index("--first-use-job-uid") + 1], JOB_UID)
+                result["publication"] = {"job_uid": JOB_UID, "pod_uid": POD_UID}
+            return setup.encode(result | self.plan_changes)
+        if args[0] == "aws":
+            service, operation = args[5:7]
+            if operation == "get-object":
+                self.assertEqual(args[-1], "/dev/stdout")
+                key = args[args.index("--key") + 1]
+                state = {"outputs": {name: {"value": value} for name, value in self.fake.values.items()}}
+                if key == setup.STATE_KEYS["aws-cluster"]:
+                    state = {"resources": self.resources}
+                return setup.encode(state) + setup.encode({"ETag": "etag", "VersionId": args[args.index("--version-id") + 1]})
+            if operation == "list-clusters":
+                return b'{"clusters":[]}'
+            self.assertTrue(operation.startswith(("get-", "list-", "describe-")))
+            result = self.fake.aws(*args[5:])
+            if operation == "describe-secret":
+                # Unlabelled versions are visible in the include-deprecated inventory.
+                result["VersionIdsToStages"] = {key: labels for key, labels in result["VersionIdsToStages"].items() if labels}
+            return setup.encode(result)
+        if args[0] == "kubectl":
+            self.assertEqual(args[1:4], ("--kubeconfig", str(self.config), "get"))
+            if args[4] == "--raw":
+                base, _, plural = args[5].partition("/namespaces/")
+                api = base.removeprefix("/apis/").removeprefix("/api/")
+                if not plural:
+                    api, plural = api.rsplit("/", 1)
+                plural = plural.split("/")[-1]
+                kind = {"customresourcedefinitions": "CustomResourceDefinition", "statefulsets": "StatefulSet",
+                        "replicasets": "ReplicaSet", "daemonsets": "DaemonSet", "ingresses": "Ingress",
+                        "ingressroutes": "IngressRoute", "cronjobs": "CronJob"}.get(plural, plural[:-1].title())
+                return setup.encode({"apiVersion": api, "kind": kind + "List", "metadata": {},
+                                     "items": self.objects.get(plural, [])})
+            if args[4] == "secret":
+                output = args[args.index("-o") + 1]
+                if output == "jsonpath={.metadata.uid}":
+                    return fixtures.SERVING_UID.encode()
+                self.assertTrue(output.startswith("go-template="))
+                self.assertNotIn(".data", output)
+                self.assertNotIn("tls.key", output)
+                prefix = f"v1|Secret|kubernetes.io/tls|trove|{args[5]}|"
+                if args[5] == runtime.SERVING:
+                    return (prefix + f"{fixtures.SERVING_UID}||{self.e.certificate['generation']}|"
+                            + (self.fake.certificate_version or "")).encode()
+                self.assertEqual(args[5], runtime.ISSUED)
+                return (prefix + ISSUED_UID + "|||").encode()
+        self.assertIn(args[0], ("dig", "kubectl"))
+        return self.fake.run(*args)
+
+    def observe(self, stage, phase="prepare", uid=None):
+        path = self.config if stage in setup.CLUSTER_STAGES else None
+        return runtime.observe(self.operator, stage, phase, path, first_use_job_uid=uid)
+
+    def initialized(self):
+        for name, before in self.proof["keyrings"].items():
+            token = setup.write_aws_secrets.initialization_token(before["arn"])
+            self.fake.versions[name] = token
+            ledger = setup.GLOBAL_ROOT / f"{self.e.account}-{self.e.name}"
+            reserved = {"phase": "reserved", "arn": before["arn"], "token": token, "record_id": "c"*32, "approval": "d"*64}
+            self.files[ledger / f"custody-{name}"] = setup.encode(reserved)
+            self.files[ledger / f"attempt-{'c'*32}-{name}"] = setup.encode(reserved)
+            self.files[ledger / f"used-{'c'*32}"] = setup.encode({"approval": "d"*64})
+            self.files[ledger / f"custody-{name}-write-started"] = setup.encode(dict(reserved, phase="write-started"))
+            self.files[ledger / f"custody-{name}-confirmed"] = setup.encode(dict(reserved, phase="confirmed", current=token))
+
+    def bootstrap(self):
+        self.initialized()
+        self.fake.state_versions["aws-cluster"] = "second"
+        self.objects["customresourcedefinitions"] = [item("applications.argoproj.io", None)]
+        self.resources.append(resource("helm_release", "argocd", {"name": "argocd", "namespace": "argocd", "status": "deployed"}))
+        self.resources.append(resource("terraform_data", "initial_revision",
+                                       {"input": self.e.revision, "output": self.e.revision}))
+
+    def staged(self, issuing=False, *, inactive=False):
+        self.bootstrap()
+        self.objects["customresourcedefinitions"].extend(item(name, None) for name in
+            ("ingressroutes.traefik.io", "certificates.cert-manager.io"))
+        root = setup.configured_root_source(self.e.revision)
+        root["kustomize"].update(setup.set_aws_revision.patch(
+            self.e.revision, self.e.digests, self.e.validator)["spec"]["source"]["kustomize"], patches=[{"patch": "site"}])
+        if inactive:
+            del root["kustomize"]["commonAnnotations"]
+        server_image = "ghcr.io/schmiedmayerlab/trove-server@sha256:" + "0"*64 if inactive else runtime.image(self.e)
+        components = ["../components/consumers-closed", "../components/certificate-publication"]
+        if issuing:
+            components.append("../components/certificate-issuance")
+        child = {"repoURL": root["repoURL"], "targetRevision": self.e.revision}
+        apps = self.objects["applications"] = []
+        for name, source in (("root-aws", root), ("apps", dict(child, path="TroveInfrastructure/apps/closed")),
+                             ("infrastructure", dict(child, path="TroveInfrastructure/infrastructure/aws-dev",
+                                                    kustomize={"images": [server_image], "components": components}))):
+            apps.append(item(name, "argocd", spec={"source": source, "project": "trove", "destination": {
+                "server": "https://kubernetes.default.svc", "namespace": "argocd" if name == "root-aws" else "trove"}},
+                status={"sync": {"status": "Synced", "revision": self.e.revision}}))
+        apps.append(item("traefik", "argocd", spec={"project": "trove",
+            "destination": {"server": "https://kubernetes.default.svc", "namespace": "trove"},
+            "sources": [{"chart": "traefik", "repoURL": "https://traefik.github.io/charts", "helm": {
+            "valuesObject": {"deployment": {"enabled": False}, "service": {"enabled": False}}}}, child]}))
+        apps[1]["spec"]["source"]["kustomize"] = {
+            "images": [runtime.image(self.e, name) for name in setup.set_aws_revision.DIGESTS],
+            "commonAnnotations": {"troveplatform.org/fhir-validator-identity": self.e.validator}}
+        self.fake.root = apps[0]
+        marker = {"generation": self.e.certificate["generation"] if issuing else None, "ready": False,
+                  "candidate": self.e.certificate_candidate() if issuing else None}
+        self.resources.extend([resource("terraform_data", "certificate_activation", {"input": marker, "output": marker}, index_key=0),
+                               resource("kubernetes_manifest", "root", {"object": deepcopy(self.fake.root)})])
+        env = {"TROVE_ENVIRONMENT": self.e.name, "TROVE_TLS_HOSTNAME": fixtures.HOST,
+               "TROVE_TLS_SECRET_ARN": fixtures.CERT_ARN, "TROVE_TLS_ACTIVE_GENERATION": marker["generation"] or "disabled",
+               "AWS_REGION": self.e.region}
+        self.publisher = {"serviceAccountName": runtime.PUBLISHER, "restartPolicy": "Never", "containers": [{
+            "name": "publish-certificate", "image": server_image, "imagePullPolicy": "Always",
+            "command": ["./TroveServer", "publish-certificate"], "env": [{"name": k, "value": v} for k, v in env.items()]}]}
+        self.publisher["volumes"] = [{"name": "issued-tls", "secret": {"secretName": runtime.ISSUED}}]
+        self.publisher["containers"][0]["volumeMounts"] = [
+            {"name": "issued-tls", "mountPath": "/var/run/trove/tls-issued/", "readOnly": True}]
+        self.objects["cronjobs"] = [item(runtime.PUBLISHER, spec={"suspend": True, "schedule": "*/2 * * * *",
+            "timeZone": "Etc/UTC", "concurrencyPolicy": "Forbid", "startingDeadlineSeconds": 60, "jobTemplate": {
+            "spec": {"template": {"spec": self.publisher}, "backoffLimit": 0, "activeDeadlineSeconds": 110}}})]
+
+    def register(self):
+        generation = self.e.certificate["generation"]
+        self.fake.certificate_tags.update(ActiveGeneration=generation, ClusterUID=fixtures.CLUSTER_UID,
+            ServingSecretUID=fixtures.SERVING_UID, ServingBootstrap="empty",
+            BootstrapIntent=f"registered:{generation}:{fixtures.CLUSTER_UID}:{fixtures.SERVING_UID}:empty")
+
+    def test_initial_state_and_schema_consumed_by_setup(self):
+        self.fake.state_versions["aws"] = None
+        answer = self.observe("infrastructure")
+        self.assertIsNone(answer["evidence"]["runtime_lifecycle"])
+        with patch.object(self.commands, "run", side_effect=[b"tracked", setup.encode(answer)]), \
+             patch.object(self.operator, "state_objects", return_value=answer["evidence"]["states"]), \
+             patch.object(self.operator, "certificate_state", return_value=answer["evidence"]["certificate"]):
+            self.assertEqual(self.operator.runtime_check("infrastructure"), answer["evidence"])
+        for stage, phase in (("infrastructure", "verify"), ("refresh", "prepare")):
+            with self.assertRaises(setup.Stop):
+                self.observe(stage, phase)
+        self.fake.state_versions["aws-cluster"] = "orphan"
+        with self.assertRaises(setup.Stop):
+            self.observe("infrastructure")
+
+    def test_cli_returns_only_one_schema_v2_response(self):
+        with patch.object(setup, "Environment", return_value=self.e), \
+             patch.object(runtime, "Observations", return_value=self.commands), \
+             redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(runtime.main(["--descriptor", "site.json", "--stage", "refresh", "--phase", "prepare"]), 0)
+        self.assertEqual(setup.read_object(out.getvalue()), self.observe("refresh"))
+        self.assertEqual(error.getvalue(), "")
+
+    def test_wrapper_and_applied_lifecycle(self):
+        for stage in ("infrastructure", "refresh", "external-credentials", *setup.GITHUB_STAGES):
+            self.assertEqual(self.observe(stage)["evidence"]["runtime_lifecycle"], self.e.data["runtime_lifecycle"])
+        for wrong in (False, 1, None):
+            self.fake.values["runtime_enabled"] = wrong
+            with self.assertRaisesRegex(setup.Stop, "lifecycle"):
+                self.observe("refresh")
+        self.fake.env["AWS_CONFIG_FILE"] = "untrusted"
+        with self.assertRaisesRegex(setup.Stop, "wrapper"):
+            self.observe("refresh")
+
+    def test_access_fence_and_invalid_state_identity(self):
+        self.e.data["runtime_lifecycle"]["runtime_access_fenced"] = True
+        with self.assertRaisesRegex(setup.Stop, "fence"):
+            self.observe("infrastructure")
+        with patch.object(self.commands, "run", return_value=b'{}{"VersionId":"another","ETag":"etag"}'):
+            with self.assertRaisesRegex(setup.Stop, "immutable identity"):
+                self.commands.state("aws", {"version": "one", "etag": "etag"})
+
+    def test_missing_child_state_requires_live_absence(self):
+        self.objects["customresourcedefinitions"] = [item("applications.argoproj.io", None)]
+        for stage in ("infrastructure", "refresh", "credentials", "external-credentials", *setup.GITHUB_STAGES):
+            self.observe(stage)
+            for kind in ("pods", "jobs", "deployments", "ingresses", "cronjobs", "services", "applications"):
+                namespace = "argocd" if kind == "applications" else "trove"
+                leftover = item("root-aws" if kind == "applications" else "leftover", namespace, spec={})
+                with self.subTest(stage=stage, kind=kind), patch.dict(self.objects, {kind: [leftover]}):
+                    with self.assertRaises(setup.Stop):
+                        self.observe(stage)
+            with patch.dict(self.files, {self.config: b"{}"}), self.assertRaisesRegex(setup.Stop, "Kubeconfig"):
+                self.observe(stage)
+            with patch.dict(self.files), self.assertRaises(FileNotFoundError):
+                del self.files[self.config]
+                self.observe(stage)
+            # A resource allowed in a managed, closed cluster is still untracked here.
+            service = item("trove-db-rw", spec={"type": "ClusterIP"})
+            with patch.dict(self.objects, {"services": [service]}), self.assertRaisesRegex(setup.Stop, "Untracked"):
+                self.observe(stage)
+
+    def test_state_or_certificate_race(self):
+        original = self.operator.state_objects
+        with patch.object(self.operator, "state_objects", side_effect=[original(), {}]):
+            with self.assertRaisesRegex(setup.Stop, "changed"):
+                self.observe("refresh")
+        self.fake.certificate_tags["BootstrapIntent"] = "unconfirmed"
+        with self.assertRaisesRegex(setup.Stop, "intent"):
+            self.observe("refresh")
+        self.register()
+        self.fake.certificate_version = fixtures.CERT_VERSION
+        with self.assertRaisesRegex(setup.Stop, "empty history"):
+            self.observe("refresh")
+
+    def test_empty_and_first_written_keyrings(self):
+        before = deepcopy(self.files)
+        evidence = self.observe("credentials")["evidence"]
+        self.assertEqual(evidence["custody_evidence_sha256"], self.e.evidence("custody")[1])
+        self.assertEqual(self.files, before)
+        with self.assertRaisesRegex(setup.Stop, "Missing"):
+            self.observe("credentials", "verify")
+        self.initialized()
+        self.observe("credentials", "verify")
+        name = setup.write_aws_secrets.KEYRING
+        self.fake.histories[name] = {"e"*32: [], self.fake.versions[name]: ["AWSCURRENT"]}
+        with self.assertRaisesRegex(setup.Stop, "matching first write"):
+            self.observe("credentials")
+
+    def test_interrupted_write_is_never_confirmed_by_observer(self):
+        self.initialized()
+        name = setup.write_aws_secrets.KEYRING
+        ledger = setup.GLOBAL_ROOT / f"{self.e.account}-{self.e.name}"
+        del self.files[ledger / f"custody-{name}-confirmed"]
+        before = deepcopy(self.files)
+        self.observe("credentials")
+        self.assertEqual(before, self.files)
+        self.fake.versions[name] = None
+        with self.assertRaisesRegex(setup.Stop, "previously written"):
+            self.observe("credentials")
+
+    def test_rehashed_wrong_proof_and_unrecorded_write(self):
+        name = setup.write_aws_secrets.KEYRING
+        self.proof["keyrings"][name]["arn"] += "x"
+        self.pin_proof()
+        with self.assertRaisesRegex(setup.Stop, "pre-write"):
+            self.observe("credentials")
+        self.fake.versions[name] = "c"*32
+        with self.assertRaisesRegex(setup.Stop, "matching first write"):
+            self.observe("credentials")
+
+    def test_retained_current_pin_and_history_are_not_restore_evidence(self):
+        self.proof["credential_mode"] = self.e.data["credential_mode"] = "adopt"
+        for name, pin in self.proof["keyrings"].items():
+            self.fake.versions[name] = "b"*32
+            pin.update(current="b"*32, versions={"b"*32: ["AWSCURRENT"]})
+            self.e.custody_record["keyrings"][name] = {"arn": pin["arn"], "version": pin["current"]}
+        self.pin_proof()
+        with self.assertRaisesRegex(setup.Stop, "paired restore"):
+            self.observe("credentials")
+        self.fake.histories[name] = {"b"*32: ["AWSCURRENT"], "a"*32: []}
+        with self.assertRaisesRegex(setup.Stop, "pre-write"):
+            self.observe("credentials")
+        self.e.custody_record["keyrings"][name]["version"] = "d"*32
+        with self.assertRaisesRegex(setup.Stop, "pin differs"):
+            self.observe("credentials")
+
+    def test_argocd_without_crds_and_closed_bootstrap_without_root(self):
+        answer = self.observe("argocd")
+        self.assertNotIn("root_uid", answer["evidence"])
+        with self.assertRaisesRegex(setup.Stop, "Application API"):
+            self.observe("argocd", "verify")
+        self.bootstrap()
+        self.observe("argocd", "verify")
+        self.assertIsNone(self.observe("cluster-closed")["evidence"]["root_uid"])
+        for stage, phase in (("cluster-closed", "verify"), ("candidate-staging", "prepare")):
+            with self.assertRaisesRegex(setup.Stop, "Root absence"):
+                self.observe(stage, phase)
+
+    def test_wrong_cluster_config_rejected_before_kubectl(self):
+        self.files[self.config] = self.files[self.config].replace(b"mock-ca", b"other-ca")
+        with self.assertRaisesRegex(setup.Stop, "Kubeconfig"):
+            self.observe("argocd")
+        self.assertFalse(any(call.args[0] == "kubectl" for call in self.commands.run.call_args_list))
+
+    def test_incomplete_or_untyped_list(self):
+        original = {"apiVersion": "v1", "kind": "PodList", "metadata": {}, "items": []}
+        for change in ({"kind": "List"}, {"items": {}}, {"metadata": {"continue": "more"}},
+                       {"metadata": {"remainingItemCount": 1}}, {"items": [item("pod", "outside")]}):
+            with self.subTest(change=change), patch.object(self.commands, "run", return_value=setup.encode(original | change)):
+                with self.assertRaises(setup.Stop):
+                    runtime.inventory(self.operator, self.config, "v1", "Pod", "pods")
+
+    def test_lingering_consumers_block_even_before_root_creation(self):
+        self.bootstrap()
+        self.objects["customresourcedefinitions"].append(item("ingressroutes.traefik.io", None))
+        for plural in ("jobs", "pods", "ingresses", "ingressroutes", "deployments", "services", "cronjobs"):
+            with self.subTest(plural=plural), patch.dict(self.objects, {plural: [item("leftover", spec={})]}):
+                with self.assertRaises(setup.Stop):
+                    self.observe("cluster-closed")
+
+    def test_closed_root_before_staging_permits_only_inactive_publisher(self):
+        self.staged(inactive=True)
+        self.observe("cluster-closed", "verify")
+        self.observe("candidate-staging")
+        cron = self.objects["cronjobs"][0]
+        container = self.publisher["containers"][0]
+        for obj, changes in ((cron["spec"], {"suspend": False}), (cron, {"status": {"active": [{}]}}),
+                             (cron, {"status": {"lastScheduleTime": "2026-01-01T00:00:00Z"}}),
+                             (container, {"image": runtime.image(self.e)}), (container, {"args": ["--first-use"]}),
+                             (container["env"][3], {"value": self.e.certificate["generation"]}),
+                             (self.objects, {"jobs": [item("attempt", spec={"template": {"spec": self.publisher}})]}),
+                             (self.objects, {"pods": [item("attempt", spec=self.publisher)]})):
+            with self.subTest(fields=list(changes)), patch.dict(obj, changes), self.assertRaises(setup.Stop):
+                self.observe("candidate-staging")
+        with self.assertRaisesRegex(setup.Stop, "immutable candidate"):
+            self.observe("candidate-staging", "verify")
+
+    def test_legacy_disarm_transition_binds_setup_and_observer_to_consumed_receipt(self):
+        self.e.certificate.pop("first_use_job")
+        self.e.certificate.update(source="retained", current_version=fixtures.CERT_VERSION,
+                                  leaf_sha256=fixtures.CERT_FINGERPRINT, legacy_cluster_uid=fixtures.CLUSTER_UID,
+                                  legacy_serving_secret_uid=fixtures.SERVING_UID)
+        self.fake.certificate_version = fixtures.CERT_VERSION
+        self.staged()
+        legacy = item("trove-main-tls-cert", apiVersion="cert-manager.io/v1", kind="Certificate",
+                      spec={"secretName": runtime.SERVING, "dnsNames": [fixtures.HOST]})
+        legacy["metadata"]["uid"] = ISSUED_UID
+        self.objects["certificates"] = [legacy]
+        receipt = self.operator.legacy_receipt_path()
+        helper_calls = []
+        pair_matches = True
+
+        def invoke(*args, **kwargs):
+            if args[0] == "git":
+                return b"tracked"
+            if args[:2] == (sys.executable, str(setup.RUNTIME_CHECK)):
+                observer = setup.Setup(self.e, self.commands)
+                return setup.encode(runtime.observe(observer, args[args.index("--stage") + 1],
+                                    args[args.index("--phase") + 1], self.config))
+            if args[:3] == (sys.executable, "-B", str(setup.TOOLS / "verify_aws_certificate.py")):
+                if "--legacy-migration" in args:
+                    helper_calls.append("legacy")
+                    self.assertEqual(args[args.index("--cluster-uid") + 1], fixtures.CLUSTER_UID)
+                    self.assertTrue(self.objects["certificates"] and pair_matches)
+                scope = "Stored certificate" if "--stored-only" in args else "Matching stored and serving certificates"
+                return f"{scope}, version {fixtures.CERT_VERSION}, leaf SHA-256 {fixtures.CERT_FINGERPRINT}".encode()
+            if args[:3] == (sys.executable, "-B", str(setup.TOOLS / "bootstrap_aws_certificate.py")):
+                helper_calls.append("bootstrap")
+                self.assertFalse(self.objects["certificates"])
+                self.assertEqual(args[args.index("--version") + 1], fixtures.CERT_VERSION)
+                self.assertEqual(args[args.index("--fingerprint") + 1], fixtures.CERT_FINGERPRINT)
+                if not pair_matches:
+                    raise setup.Stop("Bootstrap pair differs.")
+            if args[0] == "kubectl" and args[4] == "certificate":
+                return setup.encode(legacy) if self.objects["certificates"] else b""
+            return self.run_read(*args, **kwargs)
+
+        is_file = Path.is_file
+        with patch.object(self.commands, "run", side_effect=invoke), \
+                patch.object(setup.Setup, "checked_tool", side_effect=lambda name: setup.TOOLS / name), \
+                patch.object(Path, "is_file", lambda path: path in self.files or is_file(path)):
+            before = self.operator.runtime_check("cluster-closed", self.config)
+            proof = before["legacy_migration"]
+            self.assertEqual(proof, self.operator.verify_legacy_before_disarm(self.config, before["certificate"]))
+            self.assertEqual(proof["certificate"]["uid"], ISSUED_UID)
+            self.assertNotIn(receipt, self.files)
+            competing = item("competing", spec={"secretName": runtime.SERVING})
+            with patch.dict(self.objects, {"certificates": [legacy, competing]}):
+                with self.assertRaisesRegex(setup.Stop, "competing Certificate"):
+                    self.observe("cluster-closed")
+            changed = deepcopy(legacy)
+            changed["metadata"]["uid"] = JOB_UID
+            with patch.dict(self.objects, {"certificates": [changed]}):
+                with self.assertRaisesRegex(setup.Stop, "exact verified pre-disarm identity"):
+                    self.observe("cluster-closed")
+            with self.assertRaises(setup.Stop):
+                self.observe("cluster-closed", "verify")
+            with self.assertRaises(setup.Stop):
+                self.observe("candidate-staging")
+            # The exact pre-disarm evidence is part of both approved observations.
+            record_id = "a" * 32
+            metadata = dict(self.e.binding(), stage="cluster-closed", record_id=record_id,
+                            record_path="/runtime-fixture/plan", prerequisites=before, runtime_evidence=before)
+            raw = setup.encode(metadata)
+            approval = setup.sha(raw)
+            issued = receipt.parent / f"issued-{record_id}"
+            used = receipt.parent / f"used-{record_id}"
+            self.files[issued] = setup.encode({"approval": approval, "path": metadata["record_path"]})
+            self.files[used] = setup.encode({"approval": approval})
+            self.objects["certificates"] = []
+            for stage, phase in (("cluster-closed", "prepare"), ("cluster-closed", "verify"), ("certificate-registration", "prepare")):
+                with self.subTest(stage=stage, phase=phase), self.assertRaisesRegex(setup.Stop, "Missing verified legacy disarm receipt"):
+                    self.observe(stage, phase)
+            self.files[receipt] = raw
+            self.plan_changes.update({runtime.SERVING: {"uid": fixtures.SERVING_UID, "resource_version": "31"},
+                                      "intent_pending": f"legacy:{fixtures.SERVING_UID}:" + "b" * 64})
+            self.assertEqual(self.operator.runtime_check("cluster-closed", self.config, phase="verify")["legacy_migration"],
+                             {"receipt_sha256": approval})
+            after = self.operator.runtime_check("certificate-registration", self.config)
+            self.assertEqual(after["legacy_migration"], {"receipt_sha256": approval})
+            self.assertIn("legacy", helper_calls)
+            self.assertIn("bootstrap", helper_calls)
+            with patch.dict(self.files, {receipt: raw.replace(ISSUED_UID.encode(), JOB_UID.encode())}):
+                with self.assertRaisesRegex(setup.Stop, "consumed approval"):
+                    self.operator.runtime_check("certificate-registration", self.config)
+            with patch.dict(self.files, {used: setup.encode({"approval": "b" * 64})}):
+                with self.assertRaisesRegex(setup.Stop, "consumed approval"):
+                    self.observe("certificate-registration")
+            with patch.dict(self.e.certificate, {"leaf_sha256": "a" * 64}):
+                with self.assertRaisesRegex(setup.Stop, "verified environment or retained pair"):
+                    self.observe("certificate-registration")
+            with self.assertRaisesRegex(setup.Stop, "approved bootstrap"):
+                self.operator.certificate_bootstrap("certificate-registration", self.config, "c" * 64,
+                                                    legacy_receipt={"receipt_sha256": "b" * 64})
+            pair_matches = False
+            with self.assertRaisesRegex(setup.Stop, "Bootstrap pair differs"):
+                self.observe("certificate-registration")
+
+    def test_actual_candidate_and_publication_gate(self):
+        self.staged()
+        self.assertEqual(self.observe("candidate-staging", "verify")["evidence"]["consumer_gate"], "closed")
+        for obj, key, value in ((self.fake.root["spec"]["source"], "targetRevision", "a"*40),
+                                (self.objects["applications"][2]["status"]["sync"], "revision", "b"*40),
+                                (self.objects["cronjobs"][0]["spec"], "suspend", False),
+                                (self.publisher["containers"][0], "image", "wrong")):
+            with patch.dict(obj, {key: value}), self.assertRaises(setup.Stop):
+                self.observe("candidate-staging", "verify")
+        self.register()
+        self.observe("certificate-registration", "verify")
+        self.observe("certificate-issuance")
+        self.fake.certificate_tags["ServingSecretUID"] = fixtures.CLUSTER_UID
+        with self.assertRaisesRegex(setup.Stop, "registration"):
+            self.observe("certificate-issuance")
+
+    def retained(self, issuing=False):
+        self.staged(issuing=issuing)
+        self.register()
+        self.e.certificate.pop("first_use_job")
+        self.e.certificate.update(source="retained", current_version=fixtures.CERT_VERSION,
+                                  leaf_sha256=fixtures.CERT_FINGERPRINT)
+        self.fake.certificate_version = fixtures.CERT_VERSION
+        tags = self.fake.certificate_tags
+        tags.update(ServingBootstrap="ready", BootstrapIntent=tags["BootstrapIntent"].removesuffix("empty") + "ready")
+
+    def test_retained_registration_and_issuance_preflight_use_verified_seed(self):
+        self.retained()
+        with patch.object(self.operator, "verify_certificate", side_effect=AssertionError("no Certificate yet")), \
+             patch.object(self.operator, "certificate_bootstrap", wraps=self.operator.certificate_bootstrap) as plan:
+            for stage, phase in (("certificate-registration", "prepare"), ("certificate-registration", "verify"),
+                                 ("certificate-issuance", "prepare")):
+                self.observe(stage, phase)
+                plan.assert_called_with("certificate-registration", self.config)
+                plan.reset_mock()
+                for change in ({"fingerprint": "1"*64}, {"registration": {}},
+                               {runtime.SERVING: {"uid": ISSUED_UID, "resource_version": "31"}}):
+                    with patch.dict(self.plan_changes, change), self.assertRaises(setup.Stop):
+                        self.observe(stage, phase)
+
+    def test_issuance_is_private(self):
+        self.staged(issuing=True)
+        self.register()
+        certificate = item("trove-main-tls-cert", spec={"secretName": runtime.ISSUED, "commonName": fixtures.HOST,
+            "dnsNames": [fixtures.HOST], "issuerRef": {"group": "cert-manager.io", "kind": "ClusterIssuer",
+                                                      "name": "letsencrypt-prod"}})
+        self.objects["certificates"] = [certificate]
+        self.observe("certificate-issuance", "verify")
+        certificate["spec"]["secretName"] = runtime.SERVING
+        with self.assertRaisesRegex(setup.Stop, "private issuance"):
+            self.observe("certificate-issuance", "verify")
+
+    def test_retained_issuance_requires_the_ordinary_pair_verifier_after_registration(self):
+        self.retained(issuing=True)
+        self.objects["certificates"] = [item("trove-main-tls-cert", spec={"secretName": runtime.ISSUED,
+            "commonName": fixtures.HOST, "dnsNames": [fixtures.HOST],
+            "issuerRef": {"group": "cert-manager.io", "kind": "ClusterIssuer", "name": "letsencrypt-prod"}})]
+        with patch.object(self.operator, "verify_certificate", side_effect=setup.Stop("pair mismatch")) as verify:
+            with self.assertRaisesRegex(setup.Stop, "pair mismatch"):
+                self.observe("certificate-issuance", "verify")
+            verify.assert_called_once_with(self.config)
+
+    def test_issuance_projections_reject_replaced_or_misregistered_targets(self):
+        self.register()
+        store = self.operator.certificate_state()
+        runtime.issuance_metadata(self.operator, self.config, store)
+        for before, after in ((ISSUED_UID, fixtures.SERVING_UID), (fixtures.SERVING_UID, JOB_UID),
+                              (self.e.certificate["generation"], "wrong"), ("kubernetes.io/tls", "Opaque")):
+            def changed(*args):
+                return self.run_read(*args).replace(before.encode(), after.encode())
+
+            with patch.object(self.commands, "run", side_effect=changed), self.assertRaises(setup.Stop):
+                runtime.issuance_metadata(self.operator, self.config, store)
+
+    def first_use(self):
+        self.staged(issuing=True)
+        self.register()
+        cert = item("trove-main-tls-cert", spec={"secretName": runtime.ISSUED, "commonName": fixtures.HOST,
+            "dnsNames": [fixtures.HOST], "issuerRef": {"group": "cert-manager.io", "kind": "ClusterIssuer",
+                                                      "name": "letsencrypt-prod"}},
+            status={"conditions": [{"type": "Ready", "status": "True", "observedGeneration": 1}]})
+        cert["metadata"]["generation"] = 1
+        self.objects["certificates"] = [cert]
+        self.observe("certificate-first-use")
+        with self.assertRaisesRegex(setup.Stop, "first-use Job"):
+            self.observe("certificate-first-use", "verify", JOB_UID)
+        spec = deepcopy(self.publisher)
+        spec["containers"][0]["args"] = ["--first-use"]
+        name = self.e.certificate["first_use_job"]
+        job = item(name, spec={"template": {"spec": spec}, "backoffLimit": 0})
+        job["metadata"]["uid"] = JOB_UID
+        self.objects["jobs"] = [job]
+        return job
+
+    def test_submission_receipt_is_required_and_replacement_is_rejected(self):
+        job = self.first_use()
+        self.observe("certificate-first-use", "verify", JOB_UID)
+        for uid in (None, "", "invalid", fixtures.CLUSTER_UID):
+            with self.subTest(uid=uid), self.assertRaises(setup.Stop):
+                self.observe("certificate-first-use", "verify", uid)
+        with patch.dict(self.e.certificate, {"first_use_job_uid": JOB_UID}), self.assertRaises(setup.Stop):
+            self.observe("certificate-first-use", "verify")
+        with patch.dict(job["metadata"], {"uid": fixtures.CLUSTER_UID}), self.assertRaisesRegex(setup.Stop, "first-use Job"):
+            self.observe("certificate-first-use", "verify", JOB_UID)
+        with self.assertRaisesRegex(setup.Stop, "Only first-use"):
+            self.observe("certificate-first-use", uid=JOB_UID)
+        with self.assertRaisesRegex(setup.Stop, "Job remains"):
+            self.observe("certificate-first-use")
+        with patch.dict(job["spec"], {"parallelism": 2}), self.assertRaisesRegex(setup.Stop, "multiple"):
+            self.observe("certificate-first-use", "verify", JOB_UID)
+
+    def test_submission_cli_requires_one_uid(self):
+        self.first_use()
+        args = ["--descriptor", "site.json", "--stage", "certificate-first-use", "--phase", "verify",
+                "--kubeconfig", str(self.config)]
+        flag = ["--first-use-job-uid", JOB_UID]
+        with patch.object(setup, "Environment", return_value=self.e), patch.object(runtime, "Observations", return_value=self.commands), \
+             redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+            self.assertEqual(runtime.main(args), 1)
+            self.assertEqual(runtime.main(args + flag + flag), 1)
+            self.assertEqual(runtime.main(args + flag), 0)
+            self.assertEqual(setup.read_object(out.getvalue()), self.observe("certificate-first-use", "verify", JOB_UID))
+
+    def test_setup_passes_the_submission_receipt_to_the_observer(self):
+        self.first_use()
+
+        def invoke(*args, **kwargs):
+            if args[0] == "git":
+                return b"tracked"
+            if args[:2] == (sys.executable, str(setup.RUNTIME_CHECK)):
+                with patch.object(setup, "Environment", return_value=self.e), \
+                     patch.object(runtime, "Observations", return_value=self.commands), redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(runtime.main(args[2:]), 0)
+                    return out.getvalue().encode()
+            return self.run_read(*args, **kwargs)
+
+        with patch.object(self.commands, "run", side_effect=invoke):
+            evidence = self.operator.runtime_check("certificate-first-use", self.config, phase="verify", first_use_job_uid=JOB_UID)
+        self.assertEqual(evidence, self.observe("certificate-first-use", "verify", JOB_UID)["evidence"])
+
+    def live_publisher(self, job):
+        spec = deepcopy(job["spec"]["template"]["spec"])
+        spec["containers"][0]["env"].extend([
+            {"name": "AWS_ROLE_ARN", "value": f"arn:aws:iam::{fixtures.ACCOUNT}:role/trove-dev-certificate-publisher"},
+            {"name": "AWS_WEB_IDENTITY_TOKEN_FILE", "value": "/var/run/secrets/eks.amazonaws.com/serviceaccount/token"}])
+        pod = item("publisher", spec=spec)
+        pod["metadata"].update(uid=POD_UID, ownerReferences=[{"controller": True, "uid": JOB_UID, "kind": "Job",
+                                                              "name": job["metadata"]["name"]}])
+        self.objects["pods"] = [pod]
+        return pod
+
+    def test_publisher_irsa_requires_unique_exact_injected_values(self):
+        pod = self.live_publisher(self.first_use())
+        container = pod["spec"]["containers"][0]
+        self.observe("certificate-first-use", "verify", JOB_UID)
+        env = container["env"]
+        env.extend([{"name": "AWS_DEFAULT_REGION", "value": fixtures.REGION},
+                    {"name": "AWS_STS_REGIONAL_ENDPOINTS", "value": "regional"}])
+        self.observe("certificate-first-use", "verify", JOB_UID)
+        for entry in env:
+            if not entry["name"].startswith("AWS_"):
+                continue
+            invalid = [env + [entry], env + [dict(entry, value="wrong")],
+                       [dict(v, value="wrong") if v == entry else v for v in env]]
+            if entry["name"] not in ("AWS_DEFAULT_REGION", "AWS_STS_REGIONAL_ENDPOINTS"):
+                invalid.append([v for v in env if v != entry])
+            for values in invalid:
+                with self.subTest(key=entry["name"]), patch.dict(container, {"env": values}), self.assertRaises(setup.Stop):
+                    self.observe("certificate-first-use", "verify", JOB_UID)
+
+    def test_completed_scheduled_publisher_also_requires_exact_irsa(self):
+        self.retained(issuing=True)
+        spec = deepcopy(self.publisher)
+        pod = self.live_publisher({"spec": {"template": {"spec": spec}}, "metadata": {"name": "scheduled"}})
+        pod["status"] = {"phase": "Succeeded"}
+        cron = self.objects["cronjobs"][0]
+        cron["spec"]["suspend"] = False
+        args = (self.e, "deployment", "prepare", True, True, True, {runtime.PUBLISHER: cron}, {}, {"scheduled": pod})
+        runtime.publication(*args)
+        pod["spec"]["containers"][0]["env"][-1]["value"] = "/wrong/token"
+        with self.assertRaisesRegex(setup.Stop, "authorized template"):
+            runtime.publication(*args)
+
+    def test_publication_job_and_published_platform(self):
+        job = self.first_use()
+        manifest = "sha256:" + "9" * 64
+        record = {"digest": fixtures.DIGEST, "manifests": [
+            {"digest": manifest, "platform": {"os": "linux", "architecture": "amd64"}, "size": 100},
+            {"digest": "sha256:" + "5" * 64, "size": 200, "annotations": {
+                "vnd.docker.reference.type": "attestation-manifest", "vnd.docker.reference.digest": manifest}}]}
+        path = self.directory / "platform"
+        self.files[path] = setup.encode(record)
+        self.e.evidence_files["server_platform_record"] = (path, setup.sha(self.files[path]))
+        self.fake.certificate_version = fixtures.CERT_VERSION
+        self.e.certificate.update(current_version=fixtures.CERT_VERSION, leaf_sha256=fixtures.CERT_FINGERPRINT,
+                                  first_use_job_uid=job["metadata"]["uid"])
+        job["status"] = {"succeeded": 1, "conditions": [{"type": "Complete", "status": "True"}]}
+        result = {"name": "publish-certificate", "restartCount": 0, "state": {"terminated": {"exitCode": 0}},
+                  "imageID": manifest}
+        pod = self.live_publisher(job)
+        pod["status"] = {"phase": "Succeeded", "containerStatuses": [result]}
+        with patch.object(self.operator, "verify_certificate") as verify, \
+             patch.object(self.operator, "certificate_bootstrap", wraps=self.operator.certificate_bootstrap) as plan:
+            self.observe("certificate-ready")
+            verify.assert_not_called()
+            plan.assert_called_once_with("certificate-ready", self.config)
+            for job_uid, pod_uid in ((POD_UID, POD_UID), (JOB_UID, JOB_UID)):
+                with patch.dict(self.plan_changes, {"publication": {"job_uid": job_uid, "pod_uid": pod_uid}}), \
+                     self.assertRaisesRegex(setup.Stop, "publication proof"):
+                    self.observe("certificate-ready")
+            pending = "ready:" + "7"*64
+            with patch.dict(self.fake.certificate_tags, {"BootstrapIntent": pending}), \
+                 patch.object(self.operator, "resume_intent", pending):
+                self.observe("certificate-ready")
+                verify.assert_not_called()
+            with patch.dict(result, {"imageID": fixtures.DIGEST}), self.assertRaisesRegex(setup.Stop, "published server"):
+                self.observe("certificate-ready")
+            with patch.dict(self.e.certificate, {"first_use_job_uid": fixtures.CLUSTER_UID}), self.assertRaises(setup.Stop):
+                self.observe("certificate-ready")
+            with self.assertRaisesRegex(setup.Stop, "readiness verification"):
+                self.observe("certificate-ready", "verify")
+            self.fake.certificate_tags.update(ServingBootstrap="ready",
+                BootstrapIntent=self.fake.certificate_tags["BootstrapIntent"].removesuffix("empty") + "ready")
+            self.observe("certificate-ready", "verify")
+            verify.assert_called_once_with(self.config)
+
+    def test_resume_is_bound_to_exact_stage_and_intent(self):
+        self.staged()
+        intent = "empty:" + "a"*64
+        self.fake.certificate_tags["BootstrapIntent"] = intent
+        self.operator.resume_intent = intent
+        with patch.object(self.operator, "certificate_bootstrap", wraps=self.operator.certificate_bootstrap) as plan:
+            self.observe("certificate-registration")
+            plan.assert_called_once_with("certificate-registration", self.config)
+            with self.assertRaisesRegex(setup.Stop, "Resume"):
+                self.observe("candidate-staging")
+            self.operator.resume_intent = "empty:" + "b"*64
+            with self.assertRaisesRegex(setup.Stop, "intent differs"):
+                self.observe("certificate-registration")
+
+    def test_ready_gate_needs_live_pods_matching_every_candidate_image(self):
+        host = f"Host(`{fixtures.HOST}`)"
+        routes = {"http-redirect": {}}
+        for name, matches in (("auth-ingress", [host + " && PathPrefix(`/auth`)"]),
+                              ("trove-ingress", [host, host + " && PathPrefix(`/api`)"])):
+            routes[name] = item(name, spec={"routes": [{"match": value} for value in matches],
+                                           "tls": {"secretName": runtime.SERVING}})
+        services = {"traefik": item("traefik", spec={"type": "LoadBalancer"},
+                                   status={"loadBalancer": {"ingress": [{"hostname": "fixture"}]}})}
+        deployments, pods = {}, {}
+        for name, components in (("keycloak", {}), ("traefik", {}), ("trove-web", {"trove-web-container": "web"}),
+                                 ("trove-fhir-validator", {"fhir-validator": "fhir-validator"}),
+                                 ("trove-server", {"trove-server-container": "server", "document-extractor": "document-extractor"})):
+            spec = {"containers": [{"name": container, "image": runtime.image(self.e, component)}
+                                   for container, component in components.items()]}
+            deployments[name] = item(name, spec={"selector": {"matchLabels": {"app": name}}, "replicas": 1,
+                                                "template": {"spec": spec}},
+                                     status={"observedGeneration": 1, "updatedReplicas": 1, "availableReplicas": 1,
+                                             "readyReplicas": 1, "replicas": 1})
+            deployments[name]["metadata"]["generation"] = 1
+            pods[name] = item(name, spec=deepcopy(spec), status={"phase": "Running",
+                              "conditions": [{"type": "Ready", "status": "True"}]})
+            pods[name]["metadata"]["labels"] = {"app": name}
+
+        def get(api, kind, plural):
+            return {"services": services, "deployments": deployments, "ingresses": {}}[plural]
+
+        runtime.consumers(self.e, get, routes, {}, pods, {}, True)
+        pods["trove-server"]["spec"]["containers"][1]["image"] = "stale"
+        with self.assertRaisesRegex(setup.Stop, "staged images"):
+            runtime.consumers(self.e, get, routes, {}, pods, {}, True)
+
+    def test_ready_marker_cannot_substitute_for_live_consumers(self):
+        self.staged(issuing=True)
+        marker = self.resources[-2]["instances"][0]["attributes"]["input"]
+        marker["ready"] = True
+        with self.assertRaisesRegex(setup.Stop, "consumer gate"):
+            self.observe("certificate-issuance", "verify")
+        with self.assertRaisesRegex(setup.Stop, "Gateway"):
+            runtime.consumers(self.e, lambda *args: {}, {}, {}, {}, {}, True)
+
+    def test_no_boolean_or_digest_can_activate(self):
+        self.e.activation_record = {"data_authority": {"mode": "fresh-empty", "verified": True}}
+        self.e.evidence_files["data_authority_proof"] = self.e.evidence_files["custody_proof"]
+        with self.assertRaisesRegex(setup.Stop, "independent live fresh-empty"):
+            runtime.activation(self.e)
+
+    def test_cli_redacts_raw_error(self):
+        with patch.object(setup, "Environment", side_effect=ValueError("raw marker")), \
+             redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(runtime.main(["--descriptor", "unused", "--stage", "refresh", "--phase", "verify"]), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertNotIn("raw marker", error.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

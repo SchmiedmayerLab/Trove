@@ -351,9 +351,16 @@ class SetRevisionTests(unittest.TestCase):
         script.loader.exec_module(command)
         self.assertEqual(dict(command.CANDIDATE.values()), release.REPOSITORIES)
         overlay = yaml.safe_load((ROOT / "argocd-apps/aws/kustomization.yaml").read_text())
-        patch = next(item["patch"] for item in overlay["patches"] if "kustomize" in item["patch"] and "images" in item["patch"])
-        images = [image.split("@")[0] for image in yaml.safe_load(patch)[-1]["value"]["images"]]
-        self.assertEqual(images, [command.CANDIDATE[name][1] for name in command.DIGESTS])
+
+        def repositories(target):
+            images, = (operation["value"]["images"] for item in overlay["patches"]
+                       if item.get("target") == {"kind": "Application", "name": target}
+                       for operation in yaml.safe_load(item["patch"])
+                       if operation["path"] == "/spec/source/kustomize")
+            return [image.split("@")[0] for image in images]
+
+        self.assertEqual(repositories("apps"), [command.CANDIDATE[name][1] for name in command.DIGESTS])
+        self.assertEqual(repositories("infrastructure"), [command.CANDIDATE["server"][1]])
 
     def test_rejects_malformed_input_before_calling_kubectl(self):
         for name, value in (

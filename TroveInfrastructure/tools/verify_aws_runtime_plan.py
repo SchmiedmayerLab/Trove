@@ -591,6 +591,7 @@ def validate_planning_arguments(arguments, directory, plan_file, *, mode="runtim
     if not arguments or arguments[0] != "plan":
         raise ValueError("A receipt requires a full OpenTofu planning invocation.")
     outputs = []
+    targets = []
     refresh_only = False
     destroy = False
     iterator = iter(arguments[1:])
@@ -599,8 +600,8 @@ def validate_planning_arguments(arguments, directory, plan_file, *, mode="runtim
         name, _, value = option.partition("=")
         if name in ("-target-file", "-exclude", "-exclude-file") or (name == "-refresh" and value not in ("", "true")):
             raise ValueError("Receipt creation requires a full refreshed plan.")
-        if name == "-target" and not (mode == "cluster" and value == "helm_release.argocd"):
-            raise ValueError("Receipt creation requires a full refreshed plan.")
+        if name == "-target":
+            targets.append(value)
         if name == "-destroy":
             if mode != "cluster-teardown" or value not in ("", "true"):
                 raise ValueError("Destruction requires a separately reviewed cluster-teardown plan.")
@@ -609,6 +610,9 @@ def validate_planning_arguments(arguments, directory, plan_file, *, mode="runtim
             outputs.append(value if "=" in option else next(iterator, ""))
         if name == "-refresh-only":
             refresh_only = value != "false"
+    if targets and (mode != "cluster" or refresh_only or targets not in (
+            ["helm_release.argocd"], ["helm_release.argocd", "terraform_data.initial_revision"])):
+        raise ValueError("Only the Argo CD bootstrap targets may use a partial cluster plan.")
     if (mode == "cluster-teardown") != destroy or destroy and refresh_only:
         raise ValueError("Cluster teardown requires a saved full destroy plan.")
     if len(outputs) != 1 or not outputs[0] or (directory / outputs[0]).resolve() != plan_file:
@@ -741,8 +745,8 @@ def supersede_receipts(ledger, plan_file):
             consume_receipt(ledger, record, "superseded")
 
 
-def command_json(command):
-    return json.loads(subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout)
+def command_json(command, *, env=None):
+    return json.loads(subprocess.run(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout)
 
 
 def provisioning_identity(environment):
@@ -760,8 +764,9 @@ def provisioning_identity(environment):
     return {"account": account, "role": f"arn:aws:iam::{account}:role/{role_name}", "region": region}
 
 
-def backend_binding(directory, identity, environment):
-    data_directory = (directory / os.environ.get("TF_DATA_DIR", ".terraform")).resolve(strict=True)
+def backend_binding(directory, identity, environment, *, env=None):
+    env = os.environ if env is None else env
+    data_directory = (directory / env.get("TF_DATA_DIR", ".terraform")).resolve(strict=True)
     metadata = json.loads((data_directory / "terraform.tfstate").read_text())
     backend = metadata["backend"]
     config = backend["config"]
@@ -775,7 +780,7 @@ def backend_binding(directory, identity, environment):
                  "dynamodb_endpoint", "s3_endpoint", "custom_ca_bundle")
     if any(config.get(name) for name in overrides):
         raise ValueError("The AWS state backend must use the provisioning session and standard service endpoints.")
-    workspace_result = subprocess.run(["tofu", f"-chdir={directory}", "workspace", "show"],
+    workspace_result = subprocess.run(["tofu", f"-chdir={directory}", "workspace", "show"], env=env,
                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, text=True)
     workspace = workspace_result.stdout.strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]+", workspace):
@@ -789,7 +794,7 @@ def operator_binding(directory, environment):
     return {"identity": identity, "backend": backend_binding(directory, identity, environment)}
 
 
-def cluster_state_evidence(directory, infrastructure_backend, cluster_backend, *, helm_only=False):
+def cluster_state_evidence(directory, infrastructure_backend, cluster_backend, *, bootstrap_inventory=None):
     if (infrastructure_backend["key"] != "aws/terraform.tfstate" or
             cluster_backend["key"] != "aws-cluster/terraform.tfstate" or
             infrastructure_backend["workspace"] != "default" or cluster_backend["workspace"] != "default" or
@@ -810,16 +815,17 @@ def cluster_state_evidence(directory, infrastructure_backend, cluster_backend, *
             raise ValueError("The current cluster state has an unknown resource inventory.")
         if resource["mode"] == "managed":
             managed.append(resource)
-    if helm_only:
-        if (len(managed) != 1 or "module" in managed[0] or managed[0]["type"] != "helm_release" or
-                managed[0]["name"] != "argocd" or len(managed[0]["instances"]) != 1 or
-                not isinstance(managed[0]["instances"][0], dict) or
-                "index_key" in managed[0]["instances"][0] or "deposed" in managed[0]["instances"][0]):
-            raise ValueError("Interrupted cluster bootstrap requires independently verified Helm-only managed state.")
+    if bootstrap_inventory is not None:
+        addresses = [f"{resource['type']}.{resource['name']}" for resource in managed]
+        if (sorted(addresses) != sorted(bootstrap_inventory) or any(
+                "module" in resource or len(resource["instances"]) != 1 or
+                not isinstance(resource["instances"][0], dict) or "index_key" in resource["instances"][0] or
+                "deposed" in resource["instances"][0] for resource in managed)):
+            raise ValueError("Interrupted cluster bootstrap requires independently verified exact targeted bootstrap managed state.")
     elif managed:
         raise ValueError("Runtime removal requires an empty managed cluster state.")
     return {"backend": cluster_backend, "state_lineage": lineage, "state_serial": serial,
-            "managed_inventory": ["helm_release.argocd"] if helm_only else []}
+            "managed_inventory": sorted(bootstrap_inventory or [])}
 
 
 def verify_infrastructure_identity(plan, binding, environment):
@@ -904,13 +910,15 @@ def runtime_removal_evidence(plan, directory, binding, environment):
             "cluster": cluster_state_evidence(cluster, binding["backend"], cluster_backend)}
 
 
-def verify_cluster_plan(plan, directory, binding, environment, *, teardown):
+def verify_cluster_plan(plan, directory, binding, environment, *, teardown, infrastructure_data_dir=None):
     if plan.get("errored") is not False:
         raise ValueError("The AWS cluster plan is errored or incomplete.")
     identity = binding["identity"]
     variables = plan["variables"]
     infrastructure = directory.parent / "aws"
-    backend = backend_binding(infrastructure, identity, environment)
+    # Setup initializes each root in a separate private OpenTofu data directory.
+    infrastructure_env = dict(os.environ, TF_DATA_DIR=infrastructure_data_dir) if infrastructure_data_dir else None
+    backend = backend_binding(infrastructure, identity, environment, env=infrastructure_env)
     # terraform_remote_state uses the default workspace in this configuration.
     if (backend["workspace"] != "default" or binding["backend"]["workspace"] != "default" or
             variables["region"]["value"] != identity["region"] or
@@ -947,7 +955,7 @@ def verify_cluster_plan(plan, directory, binding, environment, *, teardown):
     for resource in plan.get("resource_changes", []):
         if resource["address"] == address and resource["change"]["actions"] != ["no-op"]:
             raise ValueError("The infrastructure state read cannot be deferred to cluster apply.")
-    current = command_json(["tofu", f"-chdir={infrastructure}", "state", "pull"])
+    current = command_json(["tofu", f"-chdir={infrastructure}", "state", "pull"], env=infrastructure_env)
     lineage, serial = current["lineage"], current["serial"]
     if not isinstance(lineage, str) or not lineage or type(serial) is not int or serial < 0:
         raise ValueError("The current infrastructure state has no known identity or serial.")
@@ -975,10 +983,11 @@ def verify_cluster_plan(plan, directory, binding, environment, *, teardown):
                     resource["change"].get("before") != prior[resource["address"]]["values"] for resource in managed)):
             raise ValueError("Cluster teardown may only remove the complete existing managed cluster inventory.")
         if inference and INFERENCE_TEAMS not in prior_managed:
-            if prior_managed != {"helm_release.argocd"}:
+            bootstrap_targets = {"helm_release.argocd", "terraform_data.initial_revision"}
+            if not prior_managed or not prior_managed <= bootstrap_targets:
                 raise ValueError("Established cluster teardown requires the configured inference marker.")
-            # The saved plan alone cannot establish that bootstrap stopped after Helm.
-            bootstrap = cluster_state_evidence(directory, backend, binding["backend"], helm_only=True)
+            # The independent bootstrap targets can complete in either order.
+            bootstrap = cluster_state_evidence(directory, backend, binding["backend"], bootstrap_inventory=prior_managed)
     elif any(resource.get("previous_address") or resource.get("deposed") or resource["change"].get("importing") or
              resource["change"]["actions"] not in (["create"], ["update"], ["no-op"])
              for resource in managed + [resource for resource in drift if resource["mode"] == "managed"]):
@@ -1023,6 +1032,11 @@ def operator_plan_locked(args, directory, plan_file):
     tofu = ["tofu", f"-chdir={directory}"]
     os.umask(0o077)
     ledger = ledger_directory(directory)
+
+    def cluster_evidence(plan):
+        return verify_cluster_plan(plan, directory, binding, environment, teardown=args.mode == "cluster-teardown",
+                                   infrastructure_data_dir=args.infrastructure_data_dir)
+
     status = 0
     if args.operator == "plan":
         expected_refresh = validate_planning_arguments(args.arguments, directory, plan_file, mode=args.mode)
@@ -1049,7 +1063,10 @@ def operator_plan_locked(args, directory, plan_file):
         identifier = secrets.token_hex(32)
     else:
         private_file(receipt_file)
-        receipt = json.loads(receipt_file.read_text())
+        raw_receipt = receipt_file.read_bytes()
+        if args.approved_receipt_sha256 is not None and hashlib.sha256(raw_receipt).hexdigest() != args.approved_receipt_sha256:
+            raise ValueError("The saved plan receipt differs from the setup approval.")
+        receipt = json.loads(raw_receipt)
         require_issued_receipt(ledger, receipt)
         expected_refresh = receipt["refresh_only"]
         if type(expected_refresh) is not bool:
@@ -1066,7 +1083,7 @@ def operator_plan_locked(args, directory, plan_file):
     shown = subprocess.run(tofu + ["show", "-json", str(plan_file)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
     plan = json.loads(shown.stdout)
     if cluster:
-        record["infrastructure"] = verify_cluster_plan(plan, directory, binding, environment, teardown=args.mode == "cluster-teardown")
+        record["infrastructure"] = cluster_evidence(plan)
     else:
         if expected_refresh != (not plan.get("resource_changes")):
             raise ValueError("The saved plan refresh mode does not match the planning invocation.")
@@ -1095,14 +1112,15 @@ def operator_plan_locked(args, directory, plan_file):
             variable_inputs(directory, explicit) != inputs or operator_binding(directory, environment) != binding):
         raise ValueError("The saved plan, configuration or variable inputs changed immediately before apply.")
     if cluster:
-        if verify_cluster_plan(plan, directory, binding, environment, teardown=args.mode == "cluster-teardown") != record["infrastructure"]:
+        if cluster_evidence(plan) != record["infrastructure"]:
             raise ValueError("The infrastructure changed immediately before cluster apply.")
     elif archive_binding(plan, directory) != record["archive"]:
         raise ValueError("The deployment Lambda archive changed immediately before apply.")
     if not cluster and runtime_removal_evidence(plan, directory, binding, environment) != record["removal_fence"]:
         raise ValueError("The applied infrastructure or live fence changed immediately before removal.")
     print("AWS saved plan and receipt verified.", flush=True)
-    return subprocess.run(tofu + ["apply", str(plan_file)]).returncode
+    options = ["-input=false", "-lock-timeout=60s"] if args.approved_receipt_sha256 is not None else []
+    return subprocess.run(tofu + ["apply", *options, str(plan_file)]).returncode
 
 
 def main():
@@ -1112,12 +1130,18 @@ def main():
     parser.add_argument("--operator", choices=("plan", "apply"))
     parser.add_argument("--configuration")
     parser.add_argument("--plan-file")
+    parser.add_argument("--infrastructure-data-dir")
+    parser.add_argument("--approved-receipt-sha256")
     parser.add_argument("--desired-policy", type=json.loads)
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     try:
         if (args.mode == "policy-change") != (args.desired_policy is not None):
             raise ValueError("Policy-change requires an explicit desired recovery policy; other modes cannot set one.")
+        if args.infrastructure_data_dir is not None and (args.mode != "cluster" or not Path(args.infrastructure_data_dir).is_absolute()):
+            raise ValueError("A separate infrastructure data directory requires an absolute path and cluster mode.")
+        if args.approved_receipt_sha256 is not None and args.operator != "apply":
+            raise ValueError("Only apply accepts an approved receipt digest.")
         if args.operator:
             if not args.configuration or not args.plan_file:
                 raise ValueError("The operator requires a configuration and saved-plan path.")
