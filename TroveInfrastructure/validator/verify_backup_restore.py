@@ -24,6 +24,7 @@ import uuid
 
 from verify_process_restart import Checkpoint, add_stack_arguments, require, run_verification
 
+DATABASE_EVIDENCE = Path(__file__).with_name("database_evidence.sql")
 MAX_OBJECTS = 16
 MAX_OBJECT_BYTES = 4 * 1024 * 1024
 MAX_DUMP_BYTES = 64 * 1024 * 1024
@@ -269,14 +270,42 @@ class RestoreCheckpoint(Checkpoint):
             probe.settimeout(1)
             require(probe.connect_ex(("127.0.0.1", self.args.server_port)) != 0, "Serving is not fenced")
 
+    def prepare_stores(self):
+        super().prepare_stores()
+        system = self.sql("SELECT system_identifier FROM pg_control_system();", database="postgres")
+        require(re.fullmatch(r"[1-9][0-9]{0,19}", system) and system != getattr(self, "system_id", None),
+                "Expected a fresh disposable PostgreSQL cluster")
+        self.system_id = system
+        self.database_identity = None
+
     def table_digests(self) -> dict[str, str]:
-        tables = self.sql("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename;").splitlines()
-        require(bool(tables), "No application tables to verify")
+        require(re.fullmatch(r"trove_restart_[0-9a-f]{12}", self.name), "Unexpected synthetic database")
+        output = self.sql(f"\\set expected_database {self.name}\n\\set expected_system {self.system_id}\n"
+                          "\\set replay ''\n" + DATABASE_EVIDENCE.read_text())
+        lines = output.splitlines()
+        header = lines[0].split("|") if lines else []
+        require(len(header) == 6 and header[:2] == [self.system_id, self.name] and header[3] == "public"
+                and all(re.fullmatch(r"[1-9][0-9]{0,9}", header[i]) for i in (2, 4, 5))
+                and 1 <= int(header[5]) <= 256 and len(lines) == int(header[5]) + 5,
+                "Incomplete or misdirected database observation")
+        require(self.database_identity in (None, header[:5]), "Database or schema identity changed")
+        catalog_rows = 0
+        for category, line in zip(("grants", "memberships", "roles", "schema"), lines[1:5]):
+            entry = re.fullmatch(category + r"\|([0-9]{1,5})\|[0-9a-f]{64}", line)
+            require(entry and (category == "memberships" or int(entry[1]) > 0), "Missing catalog evidence")
+            catalog_rows += int(entry[1])
+        require(catalog_rows <= 16384, "Catalog evidence exceeds the fixture bound")
         result = {}
-        for table in tables:
-            require(re.fullmatch(r"[a-z_][a-z0-9_]*", table) is not None, "Unexpected fixture table identifier")
-            raw = self.sql(f"SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text), '[]'::jsonb) FROM public.\"{table}\" t;")
-            result[table] = hashlib.sha256(raw.encode()).hexdigest()
+        for line in lines[5:]:
+            match = re.fullmatch(r"table\|([a-z_][a-z0-9_]{0,62})\|([0-9]{1,6})\|([0-9a-f]{64})", line)
+            require(match and match[1] not in result and int(match[2]) <= 100000, "Invalid table evidence")
+            result[match[1]] = match[3]
+        # Logical restore deliberately replaces cluster identity and grants.
+        # Pin the first source schema independently of the stale-row refusal.
+        observations = self.summary.setdefault("databaseObservations", [])
+        require(not observations or observations[0][4] == lines[4], "Authority schema changed")
+        self.database_identity = header[:5]
+        observations.append(lines)
         return result
 
     def restore_objects(self, backup: Path, objects: list[BackupObject]) -> None:

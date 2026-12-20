@@ -420,6 +420,30 @@ participants and outbound workers until restrictions newer than the snapshot are
 reconciled. If their authoritative history is unavailable, do not resume serving.
 An old database alone cannot establish that its permissions are still valid.
 
+### Synthetic database observations
+
+Both restore fixtures run `database_evidence.sql` in one read-only, repeatable-read
+transaction per database. Each observation records the PostgreSQL system identifier,
+database and public schema names and OIDs, role attributes, memberships and grants
+as catalog counts and digests, and public table counts and digests. PostgreSQL
+hashes each JSONB row as UTF-8, sorts the fixed-width SHA-256 hashes including
+duplicates, then hashes their concatenation. Only aggregates and identifiers leave
+the database. The logical fixture requires token-bearing tables to be empty.
+The logical fixture compares table digests and a schema digest across fresh
+clusters and provisions permissions separately. The schema digest covers public
+table columns and defaults, constraints, triggers and their enablement, row
+security and policies, public routines and trigger functions. It uses names and
+definitions to compare objects across clusters with different OIDs.
+The physical fixture checks expected rows, restriction history, effective grants,
+role restrictions and the application hypertable within each observation. It
+compares the complete observation at the named target and checks that disabling
+a history trigger changes only the schema digest.
+
+The bounds are 256 tables, 100,000 rows per table, 16,384 catalog entries and
+60 seconds per observation. Exceeding a bound fails the check. The two independent
+transactions rely on the fixture's stopped writers. They cannot establish a shared
+fence or current authority for a live Trove and Keycloak pair.
+
 ### Offline paired physical restore
 
 `verify_paired_physical_restore.py` exercises native PostgreSQL base backup and

@@ -11,12 +11,19 @@ import subprocess
 import tempfile
 import uuid
 
-from verify_backup_restore import RecoveryStateMismatch, require_current_state
+from verify_backup_restore import DATABASE_EVIDENCE, RecoveryStateMismatch, require_current_state
 from verify_process_restart import POSTGRES_IMAGE, require
 
 CLUSTERS = ("application", "realm")
 PHASES = ("base", "target", "current", "restored")
 SCRIPT = Path(__file__).with_name("paired_physical_restore.sh")
+
+
+def fixture_script():
+    script = SCRIPT.read_text()
+    marker = "# DATABASE_EVIDENCE_SQL"
+    require(script.count(marker) == 1, "Missing shared database observation")
+    return script.replace(marker, DATABASE_EVIDENCE.read_text())
 
 
 def container_command(docker, name):
@@ -113,7 +120,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="trove-paired-docker-") as config:
         env["DOCKER_CONFIG"] = config
         try:
-            completed = subprocess.run(container_command(docker, name), input=SCRIPT.read_text(), text=True,
+            completed = subprocess.run(container_command(docker, name), input=fixture_script(), text=True,
                                        stdout=subprocess.PIPE, env=env, timeout=900, check=False)
             print(completed.stdout, end="", flush=True)
         finally:
