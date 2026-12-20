@@ -34,6 +34,8 @@ extension RecoveryWithdrawalTests {
             ))
         }) { app, _ in
             let gates = try fixture.repository(for: app)
+            try await gates.transition(.bootstrap)
+            try await gates.transition(.activate)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 try await body(app, gates)
             }
@@ -41,8 +43,6 @@ extension RecoveryWithdrawalTests {
     }
 
     private static func pend(_ id: UUID, gates: RecoveryGateRepository, on app: Application) async throws {
-        try await gates.transition(.bootstrap)
-        try await gates.transition(.activate)
         await #expect(throws: RecoveryJournalError.writeUnconfirmed) {
             try await app.grove[ParticipantEnrollmentService.self].withdraw(enrollmentId: id)
         }

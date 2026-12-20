@@ -6,6 +6,7 @@ import Foundation
 import SQLKit
 import Testing
 import TroveAPIServer
+import TroveAPITypes
 @testable import TroveServer
 import Vapor
 import VaporTesting
@@ -62,12 +63,15 @@ struct RecoveryDelegationTests {
     static func create(study: UUID, token: String, app: Application) async throws -> DelegationGrant {
         let result = try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(study)/delegations") { request in
             request.bearerAuth(token)
-            try request.encodeJSONBody(Components.Schemas.StudyDelegationInput(
-                clientId: "trove-draft-editor", preset: .editStudyDraft, expiresAt: Date().addingTimeInterval(600)
-            ))
+            try request.encodeJSONBody([
+                "clientId": "trove-draft-editor",
+                "preset": Components.Schemas.StudyDelegationPreset.editStudyDraft.rawValue,
+                "expiresAt": TroveDateTranscoder().encode(Date().addingTimeInterval(600))
+            ])
         }
         try #require(result.status == .created)
-        let id = try #require(UUID(uuidString: result.content.decode(Components.Schemas.StudyDelegation.self).id))
+        let delegation = try TaskCompletionFixture.decode(Components.Schemas.StudyDelegation.self, from: result)
+        let id = try #require(UUID(uuidString: delegation.id))
         return try #require(try await find(id, study: study, app: app))
     }
 
