@@ -9,12 +9,20 @@ extension RecoveryGateRepository {
     /// Discover the exclusive pending team operation before an ordinary effect could reject its retry.
     /// This is internal discovery only. Registration/decision still verify the exact canonical operation under locks.
     func pendingMembership(in team: UUID) async throws -> RecoveryGateRecord? {
+        try await pending(kind: 0, scope: team)
+    }
+
+    func pendingWithdrawal(_ enrollment: UUID) async throws -> RecoveryGateRecord? {
+        try await pending(kind: 2, scope: enrollment)
+    }
+
+    private func pending(kind: Int, scope: UUID) async throws -> RecoveryGateRecord? {
         let id = try await transaction { _, sql in
             try await sql.raw("""
                 SELECT o.operation_id FROM public.recovery_pending p
                 JOIN public.recovery_operations o USING (operation_id)
                 JOIN public.recovery_environment e USING (environment_id, generation, epoch)
-                WHERE NOT p.is_study AND p.writing AND p.scope_id = \(bind: team) AND NOT o.sealed
+                WHERE p.scope_kind = \(bind: kind) AND p.writing AND p.scope_id = \(bind: scope) AND NOT o.sealed
                     AND e.active AND e.environment_id = \(bind: writer.environmentID)
                     AND e.generation = \(bind: writer.datasetGeneration) AND e.epoch = \(bind: databaseEpoch)
                 """)

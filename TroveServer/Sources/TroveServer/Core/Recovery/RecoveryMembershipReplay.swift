@@ -27,7 +27,7 @@ struct RecoveryMembershipReplay: Sendable {
                 try Task.checkCancellation()
                 guard let result = entry.result else { throw RecoveryGateError.pending }
                 if result.sequence > sealedCut, case .restricted = result.outcome {
-                    let id = entry.reservation.operation.membershipID
+                    let id = try entry.reservation.operation.membership.membershipID
                     lastReceipted[id] = result.sequence
                 }
                 try await receipt(entry.reservation, result, insert: false, on: sql)
@@ -37,9 +37,13 @@ struct RecoveryMembershipReplay: Sendable {
                 guard let result = entry.result else { throw RecoveryGateError.pending }
                 let insert = result.sequence > prefix
                 if case .restricted(let effect) = result.outcome {
-                    let request = entry.reservation.operation
+                    let request = try entry.reservation.operation.membership
                     let latest = lastReceipted[request.membershipID] == result.sequence
                     try await restrict(request, effect, apply: insert, latest: latest, on: transaction)
+                }
+                if case .withdrawn(let effect) = result.outcome {
+                    guard case .withdrawal(let request) = entry.reservation.operation else { throw RecoveryGateError.invalid }
+                    try await withdraw(request, effect, apply: insert, on: transaction)
                 }
                 if insert {
                     try await receipt(entry.reservation, result, insert: true, on: sql)
@@ -54,13 +58,20 @@ struct RecoveryMembershipReplay: Sendable {
         let history = try await journal.history(minimumTip: tip)
         guard sealedCut <= tip, history.tip == tip, history.sealedPrefix == tip else { throw RecoveryJournalError.incompleteHistory }
         var audits = Set<UUID>()
+        var withdrawn = Set<UUID>()
         for (entry, digest) in zip(history.entries, resultDigests) {
             guard let result = entry.result, try RecoveryJournalEncoding.digest(RecoveryJournalEncoding.encode(result)) == digest else {
                 throw RecoveryJournalError.conflictingBytes
             }
             try entry.reservation.operation.requireResultCapacity()
+            if case .withdrawn(let effect) = result.outcome {
+                guard case .withdrawal(let request) = entry.reservation.operation,
+                      withdrawn.insert(request.enrollmentID).inserted, audits.insert(effect.auditID).inserted else {
+                    throw RecoveryJournalError.invalidRecord
+                }
+            }
             if case .restricted(let effect) = result.outcome {
-                let team = entry.reservation.operation.teamID
+                let team = try entry.reservation.operation.membership.teamID
                 let scopes = Set(effect.grants.map { RecoveryScopeID.study(team: team, study: $0.studyID) }).union([.team(team)])
                 let ids = [effect.auditID] + effect.invitations.map(\.auditID) + effect.grants.map(\.auditID)
                 guard entry.reservation.scopes == RecoveryJournalScopes(read: [], write: Array(scopes)),
@@ -193,7 +204,7 @@ extension RecoveryMembershipReplay {
     }
 
     // Ordinary repositories use the current clock. Replay must retain the original cutoff to the microsecond.
-    private func timestamp(_ micros: Int64) -> SQLQueryString {
+    func timestamp(_ micros: Int64) -> SQLQueryString {
         """
         (TIMESTAMPTZ 'epoch' + \(bind: micros / 1_000_000)::bigint * INTERVAL '1 second'
             + \(bind: micros % 1_000_000)::bigint * INTERVAL '1 microsecond')
@@ -279,7 +290,7 @@ extension RecoveryMembershipReplay {
         try await audit(event, apply: apply, on: sql)
     }
 
-    private func audit(_ event: AuditEvent, apply: Bool, on sql: any SQLDatabase) async throws {
+    func audit(_ event: AuditEvent, apply: Bool, on sql: any SQLDatabase) async throws {
         if apply {
             guard let transaction = sql as? any Database else { throw RecoveryGateError.unsupportedDatabase }
             try await AuditRepository.recordMutation(event, on: transaction)
@@ -295,7 +306,7 @@ extension RecoveryMembershipReplay {
         }
         guard try await sql.raw("""
             SELECT id FROM public.audit_events WHERE correlation_id = \(bind: event.context.correlationID)
-                AND actor_issuer = \(bind: Self.actor.issuer) AND actor_subject = \(bind: Self.actor.subject)
+                AND actor_issuer = \(bind: event.context.actor.issuer) AND actor_subject = \(bind: event.context.actor.subject)
                 AND action = \(bind: event.action.rawValue) AND target_id = \(bind: event.target.id) AND outcome = 'succeeded'
                 AND \(scope) AND target_version IS NOT DISTINCT FROM \(bind: event.target.version)
             """)

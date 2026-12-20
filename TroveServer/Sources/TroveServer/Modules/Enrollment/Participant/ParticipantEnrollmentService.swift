@@ -10,6 +10,7 @@ import Fluent
 import Foundation
 import Grove
 import GroveStudyDefinition
+import SQLKit
 
 
 final class ParticipantEnrollmentService: Module, @unchecked Sendable {
@@ -20,6 +21,12 @@ final class ParticipantEnrollmentService: Module, @unchecked Sendable {
     @Dependency(InvitationCodeService.self) var invitationCodeService
     @Dependency(AuthorizationService.self) var authorizationService
     @Dependency(ConsentRepository.self) var consentRepository
+
+    let recovery: RecoveryMembershipMode
+
+    init(recovery: RecoveryMembershipMode = .inactive) {
+        self.recovery = recovery
+    }
 
     func enroll(studyId: UUID, invitationCode: String?) async throws -> Enrollment {
         let participant = try await profileService.getProfile()
@@ -70,39 +77,48 @@ final class ParticipantEnrollmentService: Module, @unchecked Sendable {
 
     func withdraw(enrollmentId: UUID) async throws -> Enrollment {
         let owner = try await authorizationService.checkParticipantHasEnrollmentAccess(id: enrollmentId)
-        let participantID = owner.$participant.id
-
-        let actor = try AuthContext.checkIsParticipant()
+        let context = try AuthContext.checkIsParticipant().auditContext
+        if case .active(let runtime) = recovery {
+            return try await journalWithdrawal(owner, context: context, runtime: runtime)
+        }
         return try await enrollmentRepository.database.transaction { transaction in
-            // Serialize withdrawal with disclosure in participant, then enrollment lock order.
-            _ = try await self.consentRepository.lockParticipant(id: participantID, on: transaction)
-            let enrollment = try await self.consentRepository.lockEnrollment(id: enrollmentId, on: transaction)
-            guard enrollment.withdrawnAt == nil else {
-                throw ServerError.conflict("Already withdrawn from this study")
+            guard let sql = transaction as? any SQLDatabase, try await RecoveryWithdrawal.inactive(on: sql) else {
+                throw RecoveryGateError.inactive
             }
-            guard let study = try await Study.find(enrollment.$study.id, on: transaction) else {
-                throw ServerError.notFound("Study not found")
-            }
-            enrollment.stateVersion = try await self.consentRepository.advanceEnrollmentVersion(
-                id: enrollmentId, expectedVersion: enrollment.stateVersion, on: transaction
+            let (enrollment, _) = try await RecoveryWithdrawal.lock(
+                participantID: owner.$participant.id, enrollmentID: enrollmentId, actor: context.actor, on: transaction
             )
-            enrollment.withdrawnAt = Date()
-            try await enrollment.save(on: transaction)
-            try await AuditRepository.recordMutation(AuditEvent(
-                context: actor.auditContext,
-                action: .enrollmentWithdrawn,
-                scope: .study(studyID: enrollment.$study.id, groupID: study.$group.id),
-                target: .init(id: enrollmentId, version: String(enrollment.stateVersion))
-            ), on: transaction)
-            let tasks = try TaskOccurrenceStore(
-                on: transaction,
-                enrollment: enrollment,
-                context: actor.auditContext,
-                scope: .study(studyID: enrollment.$study.id, groupID: study.$group.id),
-                horizonDays: self.taskAssignment.horizonDays
-            )
-            _ = try await tasks.reconcile(now: Date())
+            guard enrollment.$study.id == owner.$study.id else { throw ServerError.forbidden }
+            _ = try await self.applyWithdrawal(enrollment, context: context, on: transaction)
             return enrollment
         }
+    }
+
+    func applyWithdrawal(_ enrollment: Enrollment, context: AuditEvent.Context, on transaction: any Database) async throws -> AuditReceipt {
+        guard enrollment.withdrawnAt == nil else {
+            throw ServerError.conflict("Already withdrawn from this study")
+        }
+        guard let study = try await Study.find(enrollment.$study.id, on: transaction) else {
+            throw ServerError.notFound("Study not found")
+        }
+        let id = try enrollment.requireID()
+        let scope = AuditEvent.Scope.study(studyID: enrollment.$study.id, groupID: study.$group.id)
+        enrollment.stateVersion = try await consentRepository.advanceEnrollmentVersion(
+            id: id, expectedVersion: enrollment.stateVersion, on: transaction
+        )
+        let now = Date()
+        enrollment.withdrawnAt = now
+        try await enrollment.save(on: transaction)
+        let receipt = try await AuditRepository.recordMutation(AuditEvent(
+            context: context,
+            action: .enrollmentWithdrawn,
+            scope: scope,
+            target: .init(id: id, version: String(enrollment.stateVersion))
+        ), on: transaction)
+        let tasks = try TaskOccurrenceStore(
+            on: transaction, enrollment: enrollment, context: context, scope: scope, horizonDays: taskAssignment.horizonDays
+        )
+        _ = try await tasks.reconcile(now: now)
+        return receipt
     }
 }

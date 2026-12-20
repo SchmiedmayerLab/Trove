@@ -86,6 +86,7 @@ extension StudyDataQuery {
             """)
             .all()
         guard rows.count == page.count else { throw ServerError.forbidden }
+        try await RecoveryWithdrawal.requireAvailable(page, on: sql)
         for row in rows {
             let enrollment = try row.decode(column: "id", as: UUID.self)
             let participant = try row.decode(column: "participant_id", as: UUID.self)

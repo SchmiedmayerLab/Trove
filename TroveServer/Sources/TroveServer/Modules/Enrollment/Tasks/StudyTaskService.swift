@@ -24,6 +24,24 @@ extension StudyService {
         return item
     }
 
+    private static func taskScope(studyID: UUID, after: String?, on sql: any SQLDatabase) async throws -> SQLQueryString {
+        let scope: SQLQueryString = """
+            FROM task_occurrences t
+            JOIN enrollments e ON e.id = t.enrollment_id
+            JOIN published_studies p ON p.id = t.publication_id AND p.study_id = e.study_id
+            \(TaskOutcomeProjection.joins)
+            WHERE e.study_id = \(bind: studyID)
+            """
+        try await TaskOutcomeProjection.requireUnambiguous(in: scope, on: sql)
+        if let after {
+            guard after.utf8.count == 64, after.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                  !(try await sql.raw("SELECT t.id \(scope) AND t.id = \(bind: after)").all()).isEmpty else {
+                throw ServerError.badRequest("Invalid study task cursor")
+            }
+        }
+        return scope
+    }
+
     func taskPage(studyID: UUID, after: String?, limit: Int) async throws -> Components.Schemas.StudyTaskPage {
         let actor = try AuthContext.checkIsResearcher()
         _ = try await authorizationService.checkResearcherHasStudyDataAccess(studyID, actor: actor, on: repository.database)
@@ -34,20 +52,10 @@ extension StudyService {
             let study = try await self.repository.lockStudy(id: studyID, on: transaction)
             try await self.authorizationService.checkResearcherHasStudyDataAccess(study, actor: actor, on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
-            let scope: SQLQueryString = """
-                FROM task_occurrences t
-                JOIN enrollments e ON e.id = t.enrollment_id
-                JOIN published_studies p ON p.id = t.publication_id AND p.study_id = e.study_id
-                \(TaskOutcomeProjection.joins)
-                WHERE e.study_id = \(bind: studyID)
-                """
-            try await TaskOutcomeProjection.requireUnambiguous(in: scope, on: sql)
-            if let after {
-                guard after.utf8.count == 64, after.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
-                      !(try await sql.raw("SELECT t.id \(scope) AND t.id = \(bind: after)").all()).isEmpty else {
-                    throw ServerError.badRequest("Invalid study task cursor")
-                }
-            }
+            let scope = try await Self.taskScope(studyID: studyID, after: after, on: sql)
+            // Lock the page and its lookahead through the audit. Never wait for an enrollment
+            // while holding the study lock, since enrollment mutations can lock in the opposite order.
+            let lock: SQLQueryString = sql.dialect.name == "postgresql" ? "FOR SHARE OF e NOWAIT" : ""
             let rows = try await sql.raw("""
                 SELECT t.id, t.enrollment_id, t.publication_id, t.projection, \(TaskOutcomeProjection.columns),
                     COALESCE(\(TaskOutcomeProjection.version), t.assigned_version) AS version \(scope)
@@ -55,9 +63,11 @@ extension StudyService {
                   AND ((t.invalidated_version IS NULL AND t.invalidated_at IS NULL)
                     OR t.invalidated_version < \(TaskOutcomeProjection.version))
                   AND e.withdrawn_at IS NULL AND (e.ends_at IS NULL OR e.ends_at > \(bind: Date()))
-                ORDER BY t.id LIMIT \(bind: limit + 1)
+                ORDER BY t.id LIMIT \(bind: limit + 1) \(lock)
                 """)
                 .all()
+            let owners = try rows.map { try $0.decode(column: "enrollment_id", as: UUID.self) }
+            try await RecoveryWithdrawal.requireAvailable(owners, on: sql)
             let items = try rows.prefix(limit).map(Self.taskItem)
             let auditScope = AuditEvent.Scope.study(studyID: studyID, groupID: study.$group.id)
             try await AuditRepository.recordDisclosureIntent(

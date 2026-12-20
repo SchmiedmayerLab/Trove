@@ -34,27 +34,36 @@ struct RecoveryJournalBinding: Codable, Equatable, Sendable {
 }
 
 
-/// Version 1 supports membership restrictions within a team and its studies.
+/// Stable ancestry and enrollment incarnation are part of the canonical key.
 enum RecoveryScopeID: Codable, Hashable, Comparable, Sendable {
     case team(UUID)
     case study(team: UUID, study: UUID)
+    case enrollment(team: UUID, study: UUID, participant: UUID, enrollment: UUID)
 
     var teamID: UUID {
         switch self {
-        case .team(let team), .study(let team, _): team
+        case .team(let team), .study(let team, _), .enrollment(let team, _, _, _): team
         }
     }
 
     private var studyID: UUID? {
         switch self {
         case .team: nil
-        case .study(_, let study): study
+        case .study(_, let study), .enrollment(_, let study, _, _): study
         }
     }
 
     static func < (lhs: Self, rhs: Self) -> Bool {
         if lhs.teamID != rhs.teamID {
             return lhs.teamID.uuidString < rhs.teamID.uuidString
+        }
+        if lhs.studyID == rhs.studyID {
+            switch (lhs, rhs) {
+            case let (.enrollment(_, _, left, first), .enrollment(_, _, right, second)):
+                return (left.uuidString, first.uuidString) < (right.uuidString, second.uuidString)
+            case (.study, .enrollment): return true
+            default: return false
+            }
         }
         return (lhs.studyID?.uuidString ?? "") < (rhs.studyID?.uuidString ?? "")
     }
@@ -74,7 +83,12 @@ struct RecoveryJournalScopes: Codable, Equatable, Sendable {
         guard read == read.sorted(), write == write.sorted(),
               Set(read).count == read.count, Set(write).count == write.count,
               Set(read).isDisjoint(with: write), write.contains(.team(team)),
-              (read + write).allSatisfy({ $0.teamID == team }) else {
+              (read + write).allSatisfy({
+                  if case .enrollment = $0 {
+                      return false
+                  }
+                  return $0.teamID == team
+              }) else {
             throw RecoveryJournalError.invalidRecord
         }
     }
@@ -150,7 +164,7 @@ struct RecoveryJournalReservation: Codable, Equatable, Sendable {
     let operationID: UUID
     let scopes: RecoveryJournalScopes
     let scopeDigest: Data
-    let operation: RecoveryMembershipOperation
+    let operation: RecoveryRestriction
 
     init(
         binding: RecoveryJournalBinding,
@@ -158,6 +172,12 @@ struct RecoveryJournalReservation: Codable, Equatable, Sendable {
         operationID: UUID,
         scopes: RecoveryJournalScopes,
         operation: RecoveryMembershipOperation
+    ) throws {
+        try self.init(binding: binding, sequence: sequence, operationID: operationID, scopes: scopes, operation: .membership(operation))
+    }
+
+    init(
+        binding: RecoveryJournalBinding, sequence: UInt64, operationID: UUID, scopes: RecoveryJournalScopes, operation: RecoveryRestriction
     ) throws {
         self.schemaVersion = 1
         self.binding = binding
@@ -174,8 +194,7 @@ struct RecoveryJournalReservation: Codable, Equatable, Sendable {
               scopeDigest == (try RecoveryJournalEncoding.digest(RecoveryJournalEncoding.encode(scopes))) else {
             throw RecoveryJournalError.invalidRecord
         }
-        try operation.validate()
-        try scopes.validate(team: operation.teamID)
+        try operation.validate(scopes)
     }
 }
 
@@ -185,6 +204,7 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
         case rejected
         case unchanged
         case restricted(RecoveryMembershipEffect)
+        case withdrawn(RecoveryWithdrawalEffect)
     }
 
     let schemaVersion: UInt64
@@ -213,10 +233,18 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
             throw RecoveryJournalError.invalidRecord
         }
         if case .restricted(let effect) = outcome {
-            try effect.validateTransition(operation: reservation.operation)
+            let member = try reservation.operation.membership
+            try effect.validateTransition(operation: member)
             guard effect.grants.allSatisfy({
-                reservation.scopes.write.contains(.study(team: reservation.operation.teamID, study: $0.studyID))
+                reservation.scopes.write.contains(.study(team: member.teamID, study: $0.studyID))
             }) else { throw RecoveryJournalError.invalidRecord }
+        }
+        if case .withdrawn(let effect) = outcome {
+            guard case .withdrawal(let request) = reservation.operation,
+                  effect.resultingVersion == request.predecessorVersion + 1,
+                  effect.effectiveAtMicroseconds >= (request.adoptions.last?.acceptedAt ?? request.createdAtMicroseconds) else {
+                throw RecoveryJournalError.invalidRecord
+            }
         }
     }
 
@@ -224,6 +252,7 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
         guard schemaVersion == 1, sequence > 0, binding.writerEpoch > 0, reservationDigest.count == 32 else {
             throw RecoveryJournalError.invalidRecord
         }
+        if case .withdrawn(let effect) = outcome { try effect.validate() }
         if case .restricted(let effect) = outcome {
             try effect.validate()
         }

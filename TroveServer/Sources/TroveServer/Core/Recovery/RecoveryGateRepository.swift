@@ -158,17 +158,17 @@ struct RecoveryGateRepository: Sendable {
 
     /// Call only after independently reading and verifying the stored result against its reservation.
     func seal(_ reservation: RecoveryJournalReservation, verifiedResult: RecoveryJournalResult) async throws {
-        try await seal(reservation, verifiedResult: verifiedResult, response: nil)
+        let _: Void? = try await seal(reservation, verifiedResult: verifiedResult, response: nil)
     }
 
     /// Seal verifies the exact pending ownership and outbox under the scope locks. Run the ordinary
     /// effect gate before returning retry data, including when a concurrent retry already sealed it.
     @discardableResult
-    func seal(
+    func seal<Value: Sendable>(
         _ reservation: RecoveryJournalReservation,
         verifiedResult: RecoveryJournalResult,
-        response: (@Sendable (any Database) async throws -> TeamMemberRecord)?
-    ) async throws -> TeamMemberRecord? {
+        response: (@Sendable (any Database) async throws -> Value)?
+    ) async throws -> Value? {
         let operation = try boundOperation(reservation)
         try verifiedResult.validate(reservation: reservation)
         return try await transaction { connection, sql in
@@ -180,9 +180,9 @@ struct RecoveryGateRepository: Sendable {
                 return nil
             }
             try await gate("effect", scopes: operation.scopes, on: sql)
-            let member = try await response(connection)
+            let value = try await response(connection)
             try await gate("finish_effect", scopes: operation.scopes, on: sql)
-            return member
+            return value
         }
     }
 
@@ -235,7 +235,7 @@ struct RecoveryGateRepository: Sendable {
         guard let row else { throw RecoveryGateError.inactive }
         let operation = try RecoveryGateOperation(
             id: id,
-            request: RecoveryJournalEncoding.decode(RecoveryMembershipOperation.self, from: row.decode(column: "request", as: Data.self)),
+            request: RecoveryJournalEncoding.decode(RecoveryRestriction.self, from: row.decode(column: "request", as: Data.self)),
             scopes: RecoveryGateScopes(json: row.decode(column: "keys", as: String.self))
         )
         let sequence = try row.decode(column: "candidate", as: Int64?.self)

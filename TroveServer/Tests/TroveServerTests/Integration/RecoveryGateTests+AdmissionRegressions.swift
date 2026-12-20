@@ -116,7 +116,7 @@ extension RecoveryGateTests {
                 } else {
                     #expect(try await gates.withExclusiveCandidate(unrelated) { .confirmed } == .confirmed)
                 }
-                try await gates.effect(RecoveryGateScopes(read: [.team(unrelated.operation.teamID)])) { _ in }
+                try await gates.effect(RecoveryGateScopes(read: [.team(unrelated.operation.membership.teamID)])) { _ in }
             }
             if interrupted {
                 await #expect(throws: Failure.interrupted) { try await task.value }
