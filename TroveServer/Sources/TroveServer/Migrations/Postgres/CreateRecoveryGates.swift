@@ -14,7 +14,7 @@ struct CreateRecoveryGates: AsyncMigration {
                 return
             }
             guard sql.dialect.name == "postgresql" else { throw AuditError.unsupportedDatabase }
-            let functions = [Self.environment, Self.gate, Self.candidate, Self.studyOwnership, Self.studyIdentityHistory]
+            let functions = [Self.inactive, Self.environment, Self.gate, Self.candidate, Self.studyOwnership, Self.studyIdentityHistory]
             for statement in Self.tables + functions + Self.studyIdentityGuards {
                 try await sql.raw(statement).run()
             }
@@ -25,7 +25,7 @@ struct CreateRecoveryGates: AsyncMigration {
                 """)
                 .run()
             try await sql.raw("""
-                REVOKE ALL ON FUNCTION public.trove_recovery_environment, public.trove_recovery_gate,
+                REVOKE ALL ON FUNCTION public.trove_recovery_inactive, public.trove_recovery_environment, public.trove_recovery_gate,
                     public.trove_recovery_candidate, public.trove_recovery_study_ownership, public.trove_recovery_study_identity_history FROM PUBLIC
                 """)
                 .run()
@@ -54,7 +54,8 @@ struct CreateRecoveryGates: AsyncMigration {
             try await connection.raw("DROP TRIGGER recovery_study_ownership ON public.studies").run()
             try await connection.raw("DROP TRIGGER recovery_study_identity_no_mutation ON public.recovery_study_identities").run()
             try await connection.raw("""
-                DROP FUNCTION public.trove_recovery_candidate, public.trove_recovery_gate, public.trove_recovery_environment,
+                DROP FUNCTION public.trove_recovery_inactive, public.trove_recovery_candidate,
+                    public.trove_recovery_gate, public.trove_recovery_environment,
                     public.trove_recovery_study_ownership, public.trove_recovery_study_identity_history
                 """)
                 .run()
@@ -143,6 +144,16 @@ extension CreateRecoveryGates {
         """,
         "CREATE INDEX recovery_pending_scope ON public.recovery_pending (is_study, scope_id, writing)"
     ]
+
+    private static let inactive: SQLQueryString = """
+        CREATE FUNCTION public.trove_recovery_inactive()
+        RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
+            SELECT NOT EXISTS (SELECT FROM public.recovery_environment)
+                AND NOT EXISTS (SELECT FROM public.recovery_pending)
+                AND NOT EXISTS (SELECT FROM public.recovery_operations)
+                AND NOT EXISTS (SELECT FROM public.recovery_writer_attempts)
+        $$
+        """
 
     private static let environment: SQLQueryString = """
         CREATE FUNCTION public.trove_recovery_environment(

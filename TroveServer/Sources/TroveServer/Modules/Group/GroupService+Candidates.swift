@@ -49,8 +49,10 @@ extension GroupService {
             throw ServerError.badRequest("Search with 2 to 100 ASCII characters")
         }
         let directory = directoryService.directory
-        let (known, admitted) = try await repository.database.transaction { transaction in
-            let administration = try await self.authorizationService.authorizeTeamAdministration(access, on: transaction, lock: false)
+        let (known, admitted) = try await groupEffect(groupID) { transaction in
+            let administration = try await self.authorizationService.authorizeTeamAdministration(
+                access, on: transaction, lock: false, isolationEstablished: true
+            )
             let admitted = directory == nil
                 ? false
                 : try await DirectoryService.admit(administration.actor, kind: "search", in: groupID, on: transaction)
@@ -70,6 +72,7 @@ extension GroupService {
             throw CancellationError()
         } catch {
             Self.logDirectoryFailure(error)
+            try await recheckDirectoryScope(access)
             return Candidates(people: known, directory: .unavailable)
         }
         var people = known
@@ -77,6 +80,7 @@ extension GroupService {
             && !people.contains(where: { $0.identity == person.identity }) {
             people.append(.init(displayName: person.displayName, identity: person.identity, email: person.email))
         }
+        try await recheckDirectoryScope(access)
         return Candidates(people: people, directory: .available)
     }
 
@@ -90,20 +94,36 @@ extension GroupService {
         guard isInvitable(identity) else {
             throw ServerError.badRequest("The domain of the identity is not allowed")
         }
-        let admitted = try await repository.database.transaction { transaction in
-            let administration = try await self.authorizationService.authorizeTeamAdministration(access, on: transaction, lock: false)
+        let admitted = try await groupEffect(groupID) { transaction in
+            let administration = try await self.authorizationService.authorizeTeamAdministration(
+                access, on: transaction, lock: false, isolationEstablished: true
+            )
             return try await DirectoryService.admit(administration.actor, kind: "lookup", in: groupID, on: transaction)
         }
         guard admitted else {
             throw DirectoryService.Failure.rateLimited
         }
+        let person: DirectoryPerson?
         do {
-            return (identity, try await directory.lookUp(identity))
+            person = try await directory.lookUp(identity)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             Self.logDirectoryFailure(error)
             throw DirectoryService.Failure.unavailable
+        }
+        try await recheckDirectoryScope(access)
+        return (identity, person)
+    }
+
+    /// External directory work holds no SQL locks; recheck the scope before returning its data.
+    private func recheckDirectoryScope(_ access: TeamAdministrationAccess) async throws {
+        if case .active = recovery {
+            try await groupEffect(access.groupID) { transaction in
+                _ = try await self.authorizationService.authorizeTeamAdministration(
+                    access, on: transaction, lock: false, isolationEstablished: true
+                )
+            }
         }
     }
 

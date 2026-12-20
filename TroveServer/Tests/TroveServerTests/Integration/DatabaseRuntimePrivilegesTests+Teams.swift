@@ -25,7 +25,7 @@ extension DatabaseRuntimePrivilegesTests {
             .run()
         try await sql.raw("GRANT UPDATE (revoked_at, revoked_by_issuer, revoked_by_subject) ON public.study_grants TO \(ident: role)").run()
         try await sql.raw("""
-            GRANT UPDATE (role, updated_at, removed_at, removed_by_issuer, removed_by_subject) ON public.team_memberships TO \(ident: role)
+            GRANT UPDATE (role, updated_at, version, removed_at, removed_by_issuer, removed_by_subject) ON public.team_memberships TO \(ident: role)
             """)
             .run()
         try await sql.raw("""
@@ -78,7 +78,7 @@ extension DatabaseRuntimePrivilegesTests {
             let membership = UUID()
             try await Self.insertTeamRows(group: group, study: study, membership: membership, on: sql)
             try await sql.raw("""
-                UPDATE team_memberships SET role = 'admin', updated_at = CURRENT_TIMESTAMP WHERE id = \(bind: membership)
+                UPDATE team_memberships SET version = version + 1, role = 'admin', updated_at = CURRENT_TIMESTAMP WHERE id = \(bind: membership)
                 """)
                 .run()
             try await sql.raw("""
@@ -179,7 +179,7 @@ extension DatabaseRuntimePrivilegesTests {
             let groups = app.grove[GroupService.self]
             try await AuthContext.$current.withValue(TeamFixtures.context("administrator")) {
                 _ = try await groups.listMembers(groupID: team, after: nil, limit: 50)
-                _ = try await groups.setMemberRole(groupID: team, membershipID: investigator, role: .admin)
+                _ = try await groups.setMemberRole(groupID: team, membershipID: investigator, role: .admin, expectedVersion: 1)
                 let named = try await groups.grantStudyAccess(studyID: study, membershipID: investigator, kind: .principalInvestigator)
                 _ = try await groups.revokeStudyAccess(studyID: study, grantID: named.grant.id)
                 _ = try await groups.removeMember(groupID: team, membershipID: member)

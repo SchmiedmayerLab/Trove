@@ -181,10 +181,16 @@ paths:
         their own membership's role (403). Setting the current role changes nothing. A removed membership
         returns 409. A demotion from administrator revokes, in the same transaction, the team's pending
         invitations that the member created and that have not expired, each with `team.invitation.revoked`.
+        Send the membership stateTag unchanged in If-Match. A stale tag returns 412.
         Writes the audit event `team.member.role.changed`.
       parameters:
         - $ref: '#/components/parameters/GroupId'
         - $ref: '#/components/parameters/MembershipId'
+        - name: If-Match
+          in: header
+          required: true
+          schema: {type: string}
+          description: Strong state tag from this membership.
       requestBody:
         required: true
         content:
@@ -8284,11 +8290,14 @@ components:
     TeamMember:
       type: object
       description: A team membership.
-      required: [id, groupId, role, person, addedAt]
+      required: [id, groupId, role, stateTag, person, addedAt]
       properties:
         id: {type: string, format: uuid}
         groupId: {type: string, format: uuid}
         role: {$ref: '#/components/schemas/TeamRole'}
+        stateTag:
+          type: string
+          description: Strong membership state tag to send unchanged as If-Match when changing roles.
         person: {$ref: '#/components/schemas/Person'}
         addedAt: {type: string, format: date-time}
         invitationId:

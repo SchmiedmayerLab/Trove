@@ -69,10 +69,18 @@ extension AuthorizationService {
     /// or for reading the grants when `kind` is nil, on the transaction. Must run first in the transaction, which it
     /// sets to read committed on PostgreSQL.
     func authorizeStudyAccess(
-        _ access: StudyAccessAdministration, kind: AuthContext.StudyGrant?, on transaction: any Database, lock: Bool = true
+        _ access: StudyAccessAdministration,
+        kind: AuthContext.StudyGrant?,
+        on transaction: any Database,
+        lock: Bool = true,
+        isolationEstablished: Bool = false
     ) async throws -> AuditEvent.Context {
         guard transaction.inTransaction else { throw AuditError.transactionRequired }
-        try await TeamRows.useReadCommitted(on: transaction)
+        if isolationEstablished {
+            try await TeamRows.requireReadCommittedRecheck(on: transaction)
+        } else {
+            try await TeamRows.useReadCommitted(on: transaction)
+        }
         let group = lock ? try await TeamRows.lock(access.groupID, on: transaction) : try await Group.find(access.groupID, on: transaction)
         if lock {
             // After the team row and before memberships and grants, so that a deletion of the study waits or is seen.

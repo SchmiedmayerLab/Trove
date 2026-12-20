@@ -51,7 +51,7 @@ enum TestApp {
         return ClinicalEventService(database: database, validator: validator, recordings: transfers)
     }
 
-    static func withApp(
+    static func withApp( // swiftlint:disable:this function_body_length
         token tokenConfig: Token = .researcher(),
         storageProvider: any ObjectStorageProvider = InMemoryObjectStorageProvider(),
         validator: FHIRValidationClient? = nil,
@@ -73,6 +73,7 @@ enum TestApp {
         refreshNotifications: (any RefreshNotificationTransport)? = nil,
         inferenceConnections: (@Sendable (Application) async throws -> InferenceConnectionHTTPRuntime)? = nil,
         sourceRevision: SourceRevision? = nil,
+        membershipRecovery: (@Sendable (Application) throws -> RecoveryMembershipMode)? = nil,
         _ test: @escaping @Sendable (Application, String?) async throws -> Void
     ) async throws {
         let app = try await makeApplication()
@@ -99,7 +100,8 @@ enum TestApp {
                 scheduleRefresh: scheduleRefresh,
                 refreshNotifications: refreshNotifications,
                 inferenceConnections: inferenceConnections,
-                sourceRevision: sourceRevision
+                sourceRevision: sourceRevision,
+                membershipRecovery: membershipRecovery
             )
             let tokens = TeamFixtures.registered(for: keys) ?? TeamFixtures.TokenPaths(database: app.db)
             let token: String? = try await TeamFixtures.$tokens.withValue(tokens) {
@@ -178,7 +180,8 @@ enum TestApp {
         scheduleRefresh: @escaping RefreshNotificationService.Schedule = RefreshNotificationService.inBackground,
         refreshNotifications: (any RefreshNotificationTransport)? = nil,
         inferenceConnections: (@Sendable (Application) async throws -> InferenceConnectionHTTPRuntime)? = nil,
-        sourceRevision: SourceRevision? = nil
+        sourceRevision: SourceRevision? = nil,
+        membershipRecovery: (@Sendable (Application) throws -> RecoveryMembershipMode)? = nil
     ) async throws -> JWTKeyCollection {
         try await TestDatabase.configure(
             for: app, repeatableReadDefault: repeatableReadDefault, postgresConnectionsPerEventLoop: postgresConnectionsPerEventLoop
@@ -206,7 +209,8 @@ enum TestApp {
             taskAssignmentSettings: taskAssignmentSettings,
             providerRuntime: runtime,
             refreshNotifications: refreshNotifications,
-            scheduleRefresh: scheduleRefresh
+            scheduleRefresh: scheduleRefresh,
+            membershipRecovery: try membershipRecovery?(app) ?? .inactive
         )
 
         let inferenceRuntime = try await inferenceConnections?(app)

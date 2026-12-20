@@ -94,15 +94,49 @@ struct RecoveryMembershipOperation: Codable, Equatable, Sendable {
         case researcher
     }
 
+    // The fixed result envelope fits in 4 KiB. Each revocation has at most three UUIDs, a
+    // fixed enum, a 64-bit timestamp and JSON field names, all within 512 bytes including separators.
+    static let maximumRevocations = (RecoveryJournalEncoding.maximumBytes - 4_096) / 512
+
     let action: Action
     let teamID: UUID
     let membershipID: UUID
     let principalID: UUID
     let predecessorRole: Role
     let predecessorVersion: UInt64
+    let invitationIDs: [UUID]
+    let grantIDs: [UUID]
+
+    init(
+        action: Action,
+        teamID: UUID,
+        membershipID: UUID,
+        principalID: UUID,
+        predecessorRole: Role,
+        predecessorVersion: UInt64,
+        invitationIDs: [UUID] = [],
+        grantIDs: [UUID] = []
+    ) {
+        self.action = action
+        self.teamID = teamID
+        self.membershipID = membershipID
+        self.principalID = principalID
+        self.predecessorRole = predecessorRole
+        self.predecessorVersion = predecessorVersion
+        self.invitationIDs = invitationIDs.sorted { $0.uuidString < $1.uuidString }
+        self.grantIDs = grantIDs.sorted { $0.uuidString < $1.uuidString }
+    }
+
+    func requireResultCapacity() throws {
+        guard invitationIDs.count <= Self.maximumRevocations,
+              grantIDs.count <= Self.maximumRevocations - invitationIDs.count else { throw RecoveryJournalError.invalidRecord }
+    }
 
     func validate() throws {
-        guard predecessorVersion > 0, action != .demoteAdministrator || predecessorRole == .admin else {
+        guard predecessorVersion > 0, action != .demoteAdministrator || (predecessorRole == .admin && grantIDs.isEmpty),
+              invitationIDs == invitationIDs.sorted(by: { $0.uuidString < $1.uuidString }),
+              grantIDs == grantIDs.sorted(by: { $0.uuidString < $1.uuidString }),
+              Set(invitationIDs).count == invitationIDs.count, Set(grantIDs).count == grantIDs.count else {
             throw RecoveryJournalError.invalidRecord
         }
     }
@@ -180,6 +214,9 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
         }
         if case .restricted(let effect) = outcome {
             try effect.validateTransition(operation: reservation.operation)
+            guard effect.grants.allSatisfy({
+                reservation.scopes.write.contains(.study(team: reservation.operation.teamID, study: $0.studyID))
+            }) else { throw RecoveryJournalError.invalidRecord }
         }
     }
 
@@ -283,6 +320,9 @@ struct RecoveryMembershipEffect: Codable, Equatable, Sendable {
 
     func validateTransition(operation: RecoveryMembershipOperation) throws {
         guard resultingVersion > operation.predecessorVersion,
+              resultingVersion - operation.predecessorVersion == 1,
+              invitations.map(\.invitationID) == operation.invitationIDs,
+              grants.map(\.grantID) == operation.grantIDs,
               state == (operation.action == .remove ? .removed : .researcher) else {
             throw RecoveryJournalError.invalidRecord
         }

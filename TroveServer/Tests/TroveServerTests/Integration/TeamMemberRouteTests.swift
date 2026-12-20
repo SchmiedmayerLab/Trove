@@ -26,7 +26,9 @@ struct TeamMemberRouteTests {
         let grants = "\(apiBasePath)/studies/\(study.uuidString)/access-grants"
         return [
             .init(.GET, "\(apiBasePath)/groups/\(group.uuidString)/members"),
-            .init(.PATCH, member, body: Components.Schemas.TeamMemberRoleInput(role: .admin)),
+            .init(
+                .PATCH, member, body: Components.Schemas.TeamMemberRoleInput(role: .admin), stateTag: MembershipTag.make(membership, version: 1)
+            ),
             .init(.POST, "\(member)/remove"),
             .init(.GET, grants),
             .init(.POST, grants, body: Components.Schemas.StudyAccessGrantInput(membershipId: membership.uuidString, kind: .principalInvestigator)),

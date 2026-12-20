@@ -176,7 +176,7 @@ enum TeamFixtures {
             """)
             .run()
         try await sql.raw("""
-            UPDATE team_memberships SET removed_at = \(bind: Date()), removed_by_issuer = \(bind: TestApp.researcherIssuer),
+            UPDATE team_memberships SET version = version + 1, removed_at = \(bind: Date()), removed_by_issuer = \(bind: TestApp.researcherIssuer),
                 removed_by_subject = 'test-fixture'
             WHERE group_id = \(bind: group) AND member_issuer = \(bind: issuer) AND member_subject = \(bind: subject)
                 AND removed_at IS NULL
@@ -196,7 +196,7 @@ enum TeamFixtures {
             return
         }
         try await sql.raw("""
-            UPDATE team_memberships SET role = \(bind: role.rawValue), updated_at = \(bind: Date())
+            UPDATE team_memberships SET version = version + 1, role = \(bind: role.rawValue), updated_at = \(bind: Date())
             WHERE group_id = \(bind: group) AND member_issuer = \(bind: issuer) AND member_subject = \(bind: subject)
                 AND removed_at IS NULL
             """)

@@ -88,6 +88,7 @@ struct RecoveryGateRepository: Sendable {
         _ operation: RecoveryGateOperation,
         verify: @escaping @Sendable (any Database) async throws -> Void
     ) async throws -> RecoveryGateRecord {
+        try operation.request.requireResultCapacity()
         // Reserve space for the complete envelope at any sequence the database can assign.
         let largestReservation = try operation.reservation(binding: writer, sequence: UInt64(Int64.max))
         _ = try RecoveryJournalEncoding.encode(largestReservation)
@@ -111,49 +112,77 @@ struct RecoveryGateRepository: Sendable {
         perform: @escaping @Sendable (any Database) async throws -> RecoveryJournalResult.Outcome
     ) async throws -> RecoveryJournalResult {
         try await commitDecision(reservation, claim: "claim", finalize: "decide") { connection in
-            try RecoveryJournalResult(reservation: reservation, outcome: await perform(connection))
-        }
+            (try RecoveryJournalResult(reservation: reservation, outcome: await perform(connection)), ())
+        }.0
     }
 
     /// An absent dependency cannot authorize a mutation. Only the exact rejected journal result is admissible.
     func rejectMissing(_ reservation: RecoveryJournalReservation, result: RecoveryJournalResult) async throws {
         try result.validate(reservation: reservation)
         guard result.outcome == .rejected else { throw RecoveryGateError.invalid }
-        _ = try await commitDecision(reservation, claim: "claim_missing", finalize: "decide_missing") { _ in result }
+        _ = try await commitDecision(reservation, claim: "claim_missing", finalize: "decide_missing") { _ in (result, ()) }
     }
 
-    private func commitDecision(
+    func decideMembership(
+        _ reservation: RecoveryJournalReservation,
+        perform: @escaping @Sendable (any Database) async throws -> (RecoveryJournalResult.Outcome, TeamMemberRecord?)
+    ) async throws -> (RecoveryJournalResult, TeamMemberRecord?) {
+        try await commitDecision(reservation, claim: "claim", finalize: "decide") { connection in
+            let (outcome, member) = try await perform(connection)
+            return (try RecoveryJournalResult(reservation: reservation, outcome: outcome), member)
+        }
+    }
+
+    private func commitDecision<Value: Sendable>(
         _ reservation: RecoveryJournalReservation,
         claim: String,
         finalize: String,
-        perform: @escaping @Sendable (any Database) async throws -> RecoveryJournalResult
-    ) async throws -> RecoveryJournalResult {
+        perform: @escaping @Sendable (any Database) async throws -> (RecoveryJournalResult, Value)
+    ) async throws -> (RecoveryJournalResult, Value) {
         let operation = try boundOperation(reservation)
         return try await transaction { connection, sql in
             try await gate(claim, scopes: operation.scopes, on: sql, operation: operation)
             guard try await load(operation.id, on: sql).reservation == reservation else { throw RecoveryGateError.mismatch }
             // Keep the claim and operation locks outside the callback's rollback boundary.
             try await sql.raw("SAVEPOINT recovery_decision").run()
-            let result = try await perform(connection)
+            let (result, value) = try await perform(connection)
             try result.validate(reservation: reservation)
             if result.outcome == .rejected || result.outcome == .unchanged {
                 try await sql.raw("ROLLBACK TO SAVEPOINT recovery_decision").run()
             }
             try await sql.raw("RELEASE SAVEPOINT recovery_decision").run()
             try await gate(finalize, scopes: operation.scopes, on: sql, operation: operation, result: RecoveryJournalEncoding.encode(result))
-            return result
+            return (result, value)
         }
     }
 
     /// Call only after independently reading and verifying the stored result against its reservation.
     func seal(_ reservation: RecoveryJournalReservation, verifiedResult: RecoveryJournalResult) async throws {
+        try await seal(reservation, verifiedResult: verifiedResult, response: nil)
+    }
+
+    /// Seal verifies the exact pending ownership and outbox under the scope locks. Run the ordinary
+    /// effect gate before returning retry data, including when a concurrent retry already sealed it.
+    @discardableResult
+    func seal(
+        _ reservation: RecoveryJournalReservation,
+        verifiedResult: RecoveryJournalResult,
+        response: (@Sendable (any Database) async throws -> TeamMemberRecord)?
+    ) async throws -> TeamMemberRecord? {
         let operation = try boundOperation(reservation)
         try verifiedResult.validate(reservation: reservation)
-        try await transaction { _, sql in
+        return try await transaction { connection, sql in
             guard try await load(operation.id, on: sql).reservation == reservation else { throw RecoveryGateError.mismatch }
             _ = try await gate(
                 "seal", scopes: operation.scopes, on: sql, operation: operation, result: RecoveryJournalEncoding.encode(verifiedResult)
             )
+            guard let response else {
+                return nil
+            }
+            try await gate("effect", scopes: operation.scopes, on: sql)
+            let member = try await response(connection)
+            try await gate("finish_effect", scopes: operation.scopes, on: sql)
+            return member
         }
     }
 

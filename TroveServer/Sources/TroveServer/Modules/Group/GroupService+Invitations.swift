@@ -82,8 +82,8 @@ extension GroupService {
         let access = try await authorizationService.prepareTeamAdministration(groupID: groupID)
         let before = try cursor.map { try $0.requireId() }
         guard (1...100).contains(limit) else { throw ServerError.badRequest("Invalid invitation page size") }
-        let rows = try await repository.database.transaction { transaction in
-            _ = try await self.authorizationService.authorizeTeamAdministration(access, on: transaction, lock: false)
+        let rows = try await groupEffect(groupID) { transaction in
+            _ = try await self.authorizationService.authorizeTeamAdministration(access, on: transaction, lock: false, isolationEstablished: true)
             return try await TeamInvitationRepository.page(group: groupID, pendingOnly: !all, before: before, limit: limit, on: transaction)
         }
         let invitations = Array(rows.prefix(limit))
@@ -97,13 +97,14 @@ extension GroupService {
     ) async throws -> TeamInvitationRecord {
         let access = try await authorizationService.prepareTeamAdministration(groupID: groupID)
         let kind = invitationSettings.kind
-        let identity = try await invitedIdentity(input, on: repository.database)
-        // An invitation comes from another person; acceptance ignores one that the invited person created.
-        guard try identity != Self.identity(of: AuthContext.requireCurrent(), kind: kind) else {
-            throw ServerError.forbidden("Another administrator invites you")
-        }
-        return try await repository.database.transaction { transaction in
-            let administration = try await self.authorizationService.authorizeTeamAdministration(access, on: transaction)
+        let caller = try AuthContext.requireCurrent()
+        return try await groupEffect(groupID) { transaction in
+            let administration = try await self.authorizationService.authorizeTeamAdministration(access, on: transaction, isolationEstablished: true)
+            let identity = try await self.invitedIdentity(input, on: transaction)
+            // An invitation comes from another person; acceptance ignores one that the invited person created.
+            guard try identity != Self.identity(of: caller, kind: kind) else {
+                throw ServerError.forbidden("Another administrator invites you")
+            }
             guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
             let now = try await TeamRows.currentTime(on: sql)
             let expiresAt = requested ?? now.addingTimeInterval(Self.defaultInvitationLifetime)
@@ -141,8 +142,8 @@ extension GroupService {
     /// Revokes a pending invitation. A revoked or expired invitation is returned unchanged; an accepted invitation is 409.
     func revokeInvitation(groupID: UUID, invitationID: UUID) async throws -> TeamInvitationRecord {
         let access = try await authorizationService.prepareTeamAdministration(groupID: groupID)
-        return try await repository.database.transaction { transaction in
-            let administration = try await self.authorizationService.authorizeTeamAdministration(access, on: transaction)
+        return try await groupEffect(groupID) { transaction in
+            let administration = try await self.authorizationService.authorizeTeamAdministration(access, on: transaction, isolationEstablished: true)
             guard let invitation = try await TeamInvitationRepository.lock(invitationID, in: groupID, on: transaction) else {
                 throw ServerError.notFound(resource: "Team invitation", identifier: invitationID.uuidString)
             }

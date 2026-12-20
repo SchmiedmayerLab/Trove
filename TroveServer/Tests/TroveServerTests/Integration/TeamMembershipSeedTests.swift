@@ -83,7 +83,7 @@ struct TeamMembershipSeedTests {
             // neither the membership nor a grant.
             let sql = try #require(app.db as? any SQLDatabase)
             try await sql.raw("""
-                UPDATE team_memberships SET removed_at = \(bind: Date()), removed_by_issuer = 'urn:trove:test', removed_by_subject = 'administrator'
+                UPDATE team_memberships SET version = version + 1, removed_at = \(bind: Date()), removed_by_issuer = 'urn:trove:test', removed_by_subject = 'administrator'
                 WHERE member_subject = \(bind: Self.member.subject)
                 """)
                 .run()
@@ -135,7 +135,7 @@ struct TeamMembershipSeedTests {
             _ = try await seed.seed(team: "Lab", member: Self.member, role: .admin, study: study, grants: [.principalInvestigator])
             let sql = try #require(app.db as? any SQLDatabase)
             try await sql.raw("""
-                UPDATE team_memberships SET removed_at = \(bind: Date()), removed_by_issuer = 'urn:trove:test', removed_by_subject = 'administrator'
+                UPDATE team_memberships SET version = version + 1, removed_at = \(bind: Date()), removed_by_issuer = 'urn:trove:test', removed_by_subject = 'administrator'
                 WHERE member_subject = \(bind: Self.member.subject)
                 """)
                 .run()

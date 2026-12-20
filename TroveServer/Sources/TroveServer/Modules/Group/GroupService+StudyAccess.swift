@@ -30,8 +30,8 @@ extension GroupService {
     /// The study's active grants.
     func listStudyAccess(studyID: UUID) async throws -> [StudyAccessGrantRecord] {
         let access = try await authorizationService.prepareStudyAccess(studyID: studyID)
-        return try await repository.database.transaction { transaction in
-            _ = try await self.authorizationService.authorizeStudyAccess(access, kind: nil, on: transaction, lock: false)
+        return try await groupEffect(access.groupID, study: studyID) { transaction in
+            _ = try await self.authorizationService.authorizeStudyAccess(access, kind: nil, on: transaction, lock: false, isolationEstablished: true)
             return try await StudyAccessRepository.active(study: studyID, on: transaction)
         }
     }
@@ -42,8 +42,8 @@ extension GroupService {
         studyID: UUID, membershipID: UUID, kind: AuthContext.StudyGrant
     ) async throws -> (grant: StudyAccessGrantRecord, created: Bool) {
         let access = try await authorizationService.prepareStudyAccess(studyID: studyID)
-        return try await repository.database.transaction { transaction in
-            let actor = try await self.authorizationService.authorizeStudyAccess(access, kind: kind, on: transaction)
+        return try await groupEffect(access.groupID, study: studyID, writingStudy: true) { transaction in
+            let actor = try await self.authorizationService.authorizeStudyAccess(access, kind: kind, on: transaction, isolationEstablished: true)
             let group = access.groupID
             guard let member = try await TeamMembershipRepository.lock(membershipID, in: group, on: transaction) else {
                 throw ServerError.notFound(resource: "Team member", identifier: membershipID.uuidString)
@@ -75,8 +75,10 @@ extension GroupService {
         guard let found = try await StudyAccessRepository.find(grantID, study: studyID, on: repository.database) else {
             throw ServerError.notFound(resource: "Study grant", identifier: grantID.uuidString)
         }
-        return try await repository.database.transaction { transaction in
-            let actor = try await self.authorizationService.authorizeStudyAccess(access, kind: found.kind, on: transaction)
+        return try await groupEffect(access.groupID, study: studyID, writingStudy: true) { transaction in
+            let actor = try await self.authorizationService.authorizeStudyAccess(
+                access, kind: found.kind, on: transaction, isolationEstablished: true
+            )
             guard let grant = try await StudyAccessRepository.lock(grantID, study: studyID, on: transaction) else {
                 throw ServerError.notFound(resource: "Study grant", identifier: grantID.uuidString)
             }

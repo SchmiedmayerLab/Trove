@@ -22,6 +22,7 @@ private func usesEphemeralUITestServices(_ app: Application) -> Bool {
 }
 
 private func configureDatabases(for app: Application, ephemeral: Bool) async throws {
+    try RecoveryMembershipMode.requireInactiveConfiguration(ProcessInfo.processInfo.environment)
     let taskObservationFinalization = Environment.get("TASK_OBSERVATION_FINALIZATION_ENABLED") ?? "false"
     guard ["true", "false"].contains(taskObservationFinalization) else {
         throw ServerError.conflict("Invalid task observation finalization configuration")
@@ -238,7 +239,8 @@ func configureServices( // swiftlint:disable:this function_body_length
     taskAssignmentSettings: TaskAssignmentSettings? = nil,
     providerRuntime: (@Sendable (AuthorizationService, StudyRepository) -> ProviderRuntime)? = nil,
     refreshNotifications: (any RefreshNotificationTransport)? = nil,
-    scheduleRefresh: @escaping RefreshNotificationService.Schedule = RefreshNotificationService.inBackground
+    scheduleRefresh: @escaping RefreshNotificationService.Schedule = RefreshNotificationService.inBackground,
+    membershipRecovery: RecoveryMembershipMode = .inactive
 ) async throws {
     let bundles = try StudyBundleService(canonicalBase: studyCanonicalBase)
     let reconciliation = try nativeReconciliationSettings ?? NativeReconciliationSettings()
@@ -275,7 +277,7 @@ func configureServices( // swiftlint:disable:this function_body_length
 
         authorization
         DelegationService(clientPolicy: keycloak?.config.clientPolicy ?? clientPolicy)
-        GroupService()
+        GroupService(recovery: membershipRecovery)
         studyService
         ComponentService()
         ComponentScheduleService()

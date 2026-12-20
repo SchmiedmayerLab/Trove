@@ -282,6 +282,10 @@ extension RecoveryGateTests {
             #expect(try await gates.record(operation.id).outbox == result)
             try await gates.effect(operation.scopes) { _ in }
             await #expect(throws: RecoveryGateError.pending) { try await gates.effect(RecoveryGateScopes(read: [.team(fixture.other)])) { _ in } }
+            _ = try await gates.register(fixture.operation(team: fixture.team)) { _ in }
+            await #expect(throws: RecoveryGateError.pending) {
+                try await gates.seal(reservation, verifiedResult: result) { _ in throw Failure.interrupted }
+            }
         }
     }
 
@@ -290,7 +294,6 @@ extension RecoveryGateTests {
         try await DatabaseRuntimePrivilegesTests.withRuntime { fixture in
             try await DatabaseRuntimePrivileges.validate(on: fixture.database)
             let authority = Fixture()
-            _ = try await authority.install(on: fixture.operatorApp)
             let sql = try #require(fixture.database as? any SQLDatabase)
             await #expect(throws: (any Error).self) {
                 try await sql.raw("DELETE FROM public.recovery_pending WHERE false").run()

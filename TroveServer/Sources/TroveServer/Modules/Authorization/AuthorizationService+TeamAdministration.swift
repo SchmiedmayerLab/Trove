@@ -29,21 +29,29 @@ struct TeamAdministrationAccess: Sendable {
         /// A platform administrator, who administers every team without a membership.
         case platform(PlatformAdministrationAccess)
         /// A member who is the principal investigator of a study of the team, for reading the team's members only.
-        case principalInvestigator(GrantorAuthority)
+        case principalInvestigator(GrantorAuthority, study: UUID)
     }
 
     let groupID: UUID
     let basis: Basis
+    var rosterStudy: UUID? {
+        if case .principalInvestigator(_, let study) = basis {
+            return study
+        }
+        return nil
+    }
+
     fileprivate let context: AuthContext
     fileprivate let preparedAt: Date
 }
 
 
 extension AuthorizationService {
-    /// Whether the researcher holds the principal investigator grant of a study of the team.
-    private static func leadsStudy(of group: UUID, _ actor: AuditActor, on database: any Database) async throws -> Bool {
-        try await TeamAuthority.studyGrants(of: actor, group: group, study: nil, on: database).values
-            .contains { $0.contains(.principalInvestigator) }
+    /// Choose one qualifying study so the roster read can fence and recheck the same grant.
+    private static func ledStudy(of group: UUID, _ actor: AuditActor, on database: any Database) async throws -> UUID? {
+        try await TeamAuthority.studyGrants(of: actor, group: group, study: nil, on: database)
+            .compactMap { $0.value.contains(.principalInvestigator) ? $0.key : nil }
+            .min { $0.uuidString < $1.uuidString }
     }
 
     /// Prepares the administration of a team by one of its administrators or by a platform administrator.
@@ -66,12 +74,12 @@ extension AuthorizationService {
         let actor = context.auditContext.actor
         let database = groupRepository.database
         if !platformOnly, let role = try await TeamAuthority.role(of: actor, in: groupID, on: database) {
-            let leads = principalInvestigators && role != .admin ? try await Self.leadsStudy(of: groupID, actor, on: database) : false
-            if role == .admin || leads {
+            let study = principalInvestigators && role != .admin ? try await Self.ledStudy(of: groupID, actor, on: database) : nil
+            if role == .admin || study != nil {
                 let authority = try await grantorAuthority.fetch(actor)
                 try Task.checkCancellation()
                 guard authority.isEnabledAccount(of: actor) else { throw ServerError.forbidden }
-                let basis: TeamAdministrationAccess.Basis = role == .admin ? .team(authority) : .principalInvestigator(authority)
+                let basis: TeamAdministrationAccess.Basis = study.map { .principalInvestigator(authority, study: $0) } ?? .team(authority)
                 return .init(groupID: groupID, basis: basis, context: context, preparedAt: preparedAt)
             }
         }
@@ -82,18 +90,33 @@ extension AuthorizationService {
         return .init(groupID: groupID, basis: .platform(platform), context: context, preparedAt: preparedAt)
     }
 
-    /// Locks the team row, or with `lock` false only reads it, and confirms the prepared access on the transaction.
+    /// Principal investigators can only read the roster. Lock the team and the exact qualifying study
+    /// before checking freshness and grants, even though the caller requests read-only access.
+    private func administrationGroup(_ access: TeamAdministrationAccess, lock: Bool, on transaction: any Database) async throws -> Group? {
+        if let study = access.rosterStudy {
+            guard !lock else { throw ServerError.forbidden }
+            let group = try await TeamRows.lock(access.groupID, on: transaction)
+            try await TeamRows.lockStudy(study, on: transaction)
+            return group
+        }
+        return lock ? try await TeamRows.lock(access.groupID, on: transaction) : try await Group.find(access.groupID, on: transaction)
+    }
+
+    /// Confirms the prepared access on the transaction.
     /// Must run first in the transaction, which it sets to read committed on PostgreSQL.
     ///
     /// A team administrator needs the `admin` membership read on the transaction after the lock, so a removal or
     /// demotion that committed first is seen. A platform administrator's prepared access must still be fresh.
     func authorizeTeamAdministration(
-        _ access: TeamAdministrationAccess, on transaction: any Database, lock: Bool = true
+        _ access: TeamAdministrationAccess, on transaction: any Database, lock: Bool = true, isolationEstablished: Bool = false
     ) async throws -> TeamAdministration {
         guard transaction.inTransaction else { throw AuditError.transactionRequired }
-        try await TeamRows.useReadCommitted(on: transaction)
-        let found = lock ? try await TeamRows.lock(access.groupID, on: transaction) : try await Group.find(access.groupID, on: transaction)
-        guard let group = found else {
+        if isolationEstablished {
+            try await TeamRows.requireReadCommittedRecheck(on: transaction)
+        } else {
+            try await TeamRows.useReadCommitted(on: transaction)
+        }
+        guard let group = try await administrationGroup(access, lock: lock, on: transaction) else {
             throw ServerError.notFound(resource: "Team", identifier: access.groupID.uuidString)
         }
         let now = Date()
@@ -112,10 +135,12 @@ extension AuthorizationService {
                 throw ServerError.forbidden
             }
             return .init(group: group, actor: context.auditContext, isPlatformAdministrator: false)
-        case .principalInvestigator(let authority):
-            // A principal investigator only reads the team's members, which needs no lock.
+        case let .principalInvestigator(authority, study):
             let actor = context.auditContext.actor
-            guard !lock, authority.isEnabledAccount(of: actor), try await Self.leadsStudy(of: access.groupID, actor, on: transaction) else {
+            guard authority.isEnabledAccount(of: actor),
+                  try await Study.find(study, on: transaction)?.$group.id == access.groupID,
+                  try await TeamAuthority.studyGrants(of: actor, group: access.groupID, study: study, on: transaction)[study]?
+                    .contains(.principalInvestigator) == true else {
                 throw ServerError.forbidden
             }
             return .init(group: group, actor: context.auditContext, isPlatformAdministrator: false)
