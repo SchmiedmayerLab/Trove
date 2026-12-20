@@ -17,18 +17,21 @@ final class ClinicalEventService: Module, Sendable {
     let database: any Database
     let validator: FHIRValidationClient
     let limits: EventSubmissionLimits.Configuration
+    let shadowObserver: FHIRValidationShadow?
     let recordings: RecordingTransferService
 
     init(
         database: any Database,
         validator: FHIRValidationClient,
         recordings: RecordingTransferService,
-        limits: EventSubmissionLimits.Configuration = .standard
+        limits: EventSubmissionLimits.Configuration = .standard,
+        shadowObserver: FHIRValidationShadow? = nil
     ) {
         self.database = database
         self.limits = limits
         self.validator = validator
         self.recordings = recordings
+        self.shadowObserver = shadowObserver
     }
 
     func accept(
@@ -59,7 +62,12 @@ final class ClinicalEventService: Module, Sendable {
         let identity = try await validator.validate(bytes)
         try Task.checkCancellation()
         let verified = try await recordings.verifyAttachments(attachments, bytes: bytes, source: source, targets: targets, installation: installation)
-        let event = try FHIRPointProjection.project(validatedBytes: bytes, validatorIdentity: identity, recordings: verified)
+        let event = try FHIRPointProjection.project(
+            validatedBytes: bytes,
+            validatorIdentity: identity,
+            recordings: verified,
+            live: .init(path: .participant, observer: attachments.isEmpty ? shadowObserver : nil)
+        )
         return try await ClinicalEventStore(database: database).accept(event, sourceID: sourceID, targets: targets, installation: installation)
     }
 }
