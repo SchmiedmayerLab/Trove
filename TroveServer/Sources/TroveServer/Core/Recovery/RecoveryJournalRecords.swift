@@ -173,6 +173,7 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
         case studyGrantRevoked(RecoveryStudyGrantEffect)
         case invitationCodeRetired(RecoveryInvitationCodeEffect)
         case delegationRevoked(RecoveryDelegationEffect)
+        case artifactDiscarded(RecoveryArtifactDiscardEffect)
     }
 
     let schemaVersion: UInt64
@@ -208,6 +209,9 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
             }) else { throw RecoveryJournalError.invalidRecord }
         }
         try validateStudyRestriction(reservation.operation)
+        if case .artifactDiscarded = outcome {
+            guard case .artifactDiscard = reservation.operation else { throw RecoveryJournalError.invalidRecord }
+        }
         if case .withdrawn(let effect) = outcome {
             guard case .withdrawal(let request) = reservation.operation,
                   effect.resultingVersion == request.predecessorVersion + 1,
@@ -232,11 +236,19 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
         }
     }
 
+    func retiredArtifactID(in operation: RecoveryRestriction) -> UUID? {
+        guard case .artifactDiscarded = outcome, case .artifactDiscard(let request) = operation else {
+            return nil
+        }
+        return request.artifactID
+    }
+
     func validateEnvelope() throws {
         guard schemaVersion == 1, sequence > 0, binding.writerEpoch > 0, reservationDigest.count == 32 else {
             throw RecoveryJournalError.invalidRecord
         }
         if case .withdrawn(let effect) = outcome { try effect.validate() }
+        if case .artifactDiscarded(let effect) = outcome { try effect.validate() }
         if case .studyGrantRevoked(let effect) = outcome { try effect.validate() }
         if case .invitationCodeRetired(let effect) = outcome { try effect.validate() }
         if case .delegationRevoked(let effect) = outcome { try effect.validate() }

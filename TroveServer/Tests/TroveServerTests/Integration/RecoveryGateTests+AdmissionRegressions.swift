@@ -34,13 +34,18 @@ extension RecoveryGateTests {
                 GRANT EXECUTE ON FUNCTION public.trove_recovery_inactive(), public.trove_recovery_environment(text, uuid, uuid, bigint, bigint),
                     public.trove_recovery_gate(text, uuid, uuid, bigint, jsonb, uuid, bytea, bytea),
                     public.trove_recovery_candidate(text, uuid, uuid, bigint, jsonb, uuid, bytea, bigint, bytea, uuid, bytea),
-                    public.trove_recovery_study_ownership(), public.trove_recovery_study_identity_history() TO PUBLIC
+                    public.trove_recovery_study_ownership(), public.trove_recovery_study_identity_history(),
+                    public.trove_recovery_artifact_retirement() TO PUBLIC
                 """)
                 .run()
             await DatabaseRuntimePrivilegesTests.expectRejected(on: fixture.database, mode: mode)
             try await fixture.admin.raw("GRANT SELECT ON public.recovery_operations TO \(ident: fixture.role)").run()
             try await fixture.admin.raw("GRANT EXECUTE ON FUNCTION public.trove_recovery_study_ownership() TO \(ident: fixture.role)").run()
             try await Self.reapplyRecoveryRevocations(on: fixture.admin, role: fixture.role)
+            try await DatabaseRuntimePrivileges.validate(on: fixture.database, mode: mode)
+            try await fixture.admin.raw("ALTER TABLE public.stored_artifacts DISABLE TRIGGER recovery_artifact_retirement").run()
+            await DatabaseRuntimePrivilegesTests.expectRejected(on: fixture.database, mode: mode)
+            try await fixture.admin.raw("ALTER TABLE public.stored_artifacts ENABLE ALWAYS TRIGGER recovery_artifact_retirement").run()
             try await DatabaseRuntimePrivileges.validate(on: fixture.database, mode: mode)
         }
     }
