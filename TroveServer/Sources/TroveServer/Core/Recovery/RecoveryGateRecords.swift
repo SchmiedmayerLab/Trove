@@ -62,6 +62,12 @@ struct RecoveryGateScopes: Equatable, Sendable {
     typealias Key = RecoveryScopeID
 
     private struct Row: Codable, Equatable {
+        private enum CodingKeys: String, CodingKey {
+            case team, study, participant, enrollment, source, registration, artifact, writing
+            case providerRegistration = "provider_registration"
+            case providerConnection = "provider_connection"
+        }
+
         var team: UUID?
         var study: UUID?
         var participant: UUID?
@@ -69,10 +75,29 @@ struct RecoveryGateScopes: Equatable, Sendable {
         var source: UUID?
         var registration: UUID?
         var artifact: UUID?
+        var providerRegistration: UUID?
+        var providerConnection: UUID?
         let writing: Bool
 
         var key: Key {
             get throws {
+                if let providerRegistration {
+                    guard team == nil, study == nil, enrollment == nil, registration == nil, artifact == nil else {
+                        throw RecoveryGateError.invalid
+                    }
+                    switch (participant, source, providerConnection) {
+                    case (nil, nil, nil): return .providerRegistration(providerRegistration)
+                    case let (participant?, source?, connection?):
+                        return .providerConnection(
+                            registration: providerRegistration,
+                            participant: participant,
+                            source: source,
+                            connection: connection
+                        )
+                    default: throw RecoveryGateError.invalid
+                    }
+                }
+                guard providerConnection == nil else { throw RecoveryGateError.invalid }
                 switch (team, study, participant, enrollment, source, registration, artifact) {
                 case (let team?, nil, nil, nil, nil, nil, nil): return .team(team)
                 case let (team?, study?, nil, nil, nil, nil, nil): return .study(team: team, study: study)
@@ -105,6 +130,9 @@ struct RecoveryGateScopes: Equatable, Sendable {
             case let .studyArtifact(team, study, artifact): (self.team, self.study, self.artifact) = (team, study, artifact)
             case let .sourceArtifact(participant, source, artifact):
                 (self.participant, self.source, self.artifact) = (participant, source, artifact)
+            case .providerRegistration(let registration): self.providerRegistration = registration
+            case let .providerConnection(registration, participant, source, connection):
+                (self.providerRegistration, self.participant, self.source, self.providerConnection) = (registration, participant, source, connection)
             }
         }
     }
