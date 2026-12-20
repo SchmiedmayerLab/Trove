@@ -518,7 +518,7 @@ run "development" {
       jsondecode(aws_iam_role_policy.workload["${cluster}-backup"].policy).Statement == [
         { Effect = "Allow", Action = "s3:ListBucket", Resource = "arn:aws:s3:::trove-dev-backups-example" },
         {
-          Effect   = "Allow", Action = ["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
+          Effect   = "Allow", Action = ["s3:PutObject", "s3:GetObject", "s3:AbortMultipartUpload"],
           Resource = "arn:aws:s3:::trove-dev-backups-example/databases/${cluster}*"
         },
       ]
@@ -616,14 +616,15 @@ run "development" {
       aws_s3_bucket_public_access_block.backups.restrict_public_buckets &&
       one(one(aws_s3_bucket_server_side_encryption_configuration.backups.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256" &&
       one(aws_s3_bucket_versioning.backups.versioning_configuration).status == "Enabled" &&
-      toset([for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : rule.id]) == toset(["expire-noncurrent-versions", "remove-expired-delete-markers"]) &&
-      alltrue([for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : rule.status == "Enabled"]) &&
-      [for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : one(rule.noncurrent_version_expiration).noncurrent_days if length(rule.noncurrent_version_expiration) > 0] == [7] &&
-      [for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : one(rule.noncurrent_version_expiration).noncurrent_days if rule.id == "expire-noncurrent-versions"] == [7] &&
-      [for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : one(rule.abort_incomplete_multipart_upload).days_after_initiation if rule.id == "expire-noncurrent-versions"] == [7] &&
-      [for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : one(rule.expiration).expired_object_delete_marker if rule.id == "remove-expired-delete-markers"] == [true]
+      length(aws_s3_bucket_lifecycle_configuration.backups.rule) == 1 &&
+      alltrue([for rule in aws_s3_bucket_lifecycle_configuration.backups.rule :
+        rule.id == "abort-incomplete-uploads" && rule.status == "Enabled" &&
+        length(rule.expiration) == 0 && length(rule.noncurrent_version_expiration) == 0 &&
+        length(rule.transition) == 0 && length(rule.noncurrent_version_transition) == 0 &&
+        one(rule.abort_incomplete_multipart_upload).days_after_initiation == 7
+      ])
     )
-    error_message = "The backup bucket blocks public access, uses SSE-S3, keeps noncurrent versions and incomplete uploads for seven days, and removes expired delete markers."
+    error_message = "The private encrypted backup bucket expires only incomplete uploads after seven days."
   }
 
   assert {
@@ -633,7 +634,7 @@ run "development" {
       length(data.aws_iam_policy_document.backups.statement) == 3 &&
       data.aws_iam_policy_document.backups.statement[0].sid == "WritesByBackupRolesOnly" &&
       data.aws_iam_policy_document.backups.statement[0].effect == "Deny" &&
-      data.aws_iam_policy_document.backups.statement[0].actions == toset(["s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]) &&
+      data.aws_iam_policy_document.backups.statement[0].actions == toset(["s3:PutObject", "s3:AbortMultipartUpload"]) &&
       data.aws_iam_policy_document.backups.statement[0].resources == toset(["${aws_s3_bucket.backups.arn}/*"]) &&
       one(data.aws_iam_policy_document.backups.statement[0].condition) == {
         test = "ArnNotEquals", variable = "aws:PrincipalArn", values = tolist([
@@ -644,7 +645,7 @@ run "development" {
         ])
       } &&
       data.aws_iam_policy_document.backups.statement[1].sid == "VersionDeletionByProvisioningRoleOnly" &&
-      data.aws_iam_policy_document.backups.statement[1].actions == toset(["s3:DeleteObjectVersion"]) &&
+      data.aws_iam_policy_document.backups.statement[1].actions == toset(["s3:DeleteObject", "s3:DeleteObjectVersion"]) &&
       data.aws_iam_policy_document.backups.statement[1].effect == "Deny" &&
       data.aws_iam_policy_document.backups.statement[1].resources == toset(["${aws_s3_bucket.backups.arn}/*"]) &&
       one(data.aws_iam_policy_document.backups.statement[1].condition) == {
@@ -1075,7 +1076,7 @@ run "disposable_dev_retains_existing_storage_and_keys" {
       output.recovery_policy.mode == "disposable" && output.recovery_policy.window_days == null &&
       !aws_s3_bucket.backups.force_destroy &&
       one(aws_s3_bucket_versioning.backups.versioning_configuration).status == "Enabled" &&
-      [for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : one(rule.noncurrent_version_expiration).noncurrent_days if length(rule.noncurrent_version_expiration) > 0] == [7] &&
+      alltrue([for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : length(rule.noncurrent_version_expiration) == 0 && length(rule.expiration) == 0]) &&
       aws_secretsmanager_secret.deployment["source-identity-keyring"].name == "source-identity-keyring" &&
       aws_secretsmanager_secret.deployment["inference-keyring"].name == "inference-keyring" &&
       output.backup_bucket == "trove-dev-backups-example"
@@ -1255,7 +1256,7 @@ run "runtime_fenced" {
       length(data.aws_iam_policy_document.backups.statement) == 3 &&
       data.aws_iam_policy_document.backups.statement[0].sid == "WritesByBackupRolesOnly" &&
       data.aws_iam_policy_document.backups.statement[0].effect == "Deny" &&
-      data.aws_iam_policy_document.backups.statement[0].actions == toset(["s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]) &&
+      data.aws_iam_policy_document.backups.statement[0].actions == toset(["s3:PutObject", "s3:AbortMultipartUpload"]) &&
       data.aws_iam_policy_document.backups.statement[0].resources == toset(["${aws_s3_bucket.backups.arn}/*"]) &&
       one(data.aws_iam_policy_document.backups.statement[0].condition) == {
         test = "ArnNotEquals", variable = "aws:PrincipalArn", values = tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"])
@@ -1466,7 +1467,7 @@ run "runtime_off_retains_environment" {
       one(one(aws_s3_bucket_server_side_encryption_configuration.artifacts.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256" &&
       one(one(aws_s3_bucket_server_side_encryption_configuration.backups.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256" &&
       one(aws_s3_bucket_versioning.backups.versioning_configuration).status == "Enabled" &&
-      [for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : one(rule.noncurrent_version_expiration).noncurrent_days if length(rule.noncurrent_version_expiration) > 0] == [7] &&
+      alltrue([for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : length(rule.noncurrent_version_expiration) == 0 && length(rule.expiration) == 0]) &&
       aws_s3_bucket_policy.artifacts.bucket == output.artifact_bucket && aws_s3_bucket_policy.backups.bucket == output.backup_bucket &&
       aws_s3_bucket_policy.artifacts.policy == data.aws_iam_policy_document.artifacts.json &&
       aws_s3_bucket_policy.backups.policy == data.aws_iam_policy_document.backups.json &&

@@ -146,6 +146,18 @@ class RecoveryCheckpointTests(unittest.TestCase):
         self.f = Fixture()
         self.inventory = self.f.inventory
 
+    def test_planner_requires_the_applied_bounded_window(self):
+        parse = checkpoint.RetentionPolicy.from_recovery_policy
+        self.assertEqual(parse({"mode": "bounded", "window_days": 21}), checkpoint.RetentionPolicy(21))
+        for policy in (None, {}, {"mode": "disposable", "window_days": None},
+                       {"mode": "disposable", "window_days": 14}, {"mode": "bounded"},
+                       {"mode": "bounded", "window_days": 14, "prune": True}):
+            with self.subTest(policy=policy), self.assertRaises(checkpoint.Refusal):
+                parse(policy)
+        for days in (None, False, True, 0, -1, 1.5, "14", 1000000000):
+            with self.subTest(days=days), self.assertRaises(checkpoint.Refusal):
+                parse({"mode": "bounded", "window_days": days})
+
     def plan(self, inventory=None):
         return checkpoint.plan_pruning(inventory or self.inventory, POLICY)
 

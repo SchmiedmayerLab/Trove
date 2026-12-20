@@ -59,6 +59,14 @@ class Scope:
 class RetentionPolicy:
     window_days: int
 
+    @classmethod
+    def from_recovery_policy(cls, policy: dict) -> RetentionPolicy:
+        """Read the applied recovery_policy output without inferring a legacy window."""
+        _require(type(policy) is dict and set(policy) == {"mode", "window_days"} and policy["mode"] == "bounded",
+                 "Retention planning requires an explicit bounded recovery policy")
+        _integer(policy["window_days"], 1, 999999999)
+        return cls(policy["window_days"])
+
 
 @dataclass(frozen=True, order=True)
 class ObjectRef:
