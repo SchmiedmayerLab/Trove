@@ -34,3 +34,31 @@ targetRules = ["private-key"]
 condition = "AND"
 paths = ['''(?:^|/)TroveServer/Tests/TroveServerTests/Integration/InboundTransportTests\.swift$''']
 regexes = ['''\\\(Data\(repeating: 0, count: 32\)\.base64EncodedString\(\)\)''']
+
+[[allowlists]]
+description = "Synthetic forbidden configuration field name in TLS rehearsal test"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(?:^|/)(?:TroveInfrastructure/tools/tests/test_deployment\.py)$''']
+regexes = ['''^acme-v02\.api\.letsencrypt\.org$''']
+
+[[allowlists]]
+description = "Synthetic TLS certificate resource name, never credential material"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(?:^|/)(?:TroveInfrastructure/terraform/aws/terraform\.tfvars\.example|TroveInfrastructure/tools/tests/test_archive_generation\.py|TroveInfrastructure/tools/tests/test_setup_aws_environment\.py)$''']
+regexes = ['''^tls-certificate-ABC123$''']
+
+[[allowlists]]
+description = "Synthetic TLS certificate resource name, never credential material"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(?:^|/)(?:TroveServer/Tests/TroveServerTests/Unit/CertificatePublisherIdentityTests\.swift|TroveServer/Tests/TroveServerTests/Unit/CertificatePublisherTests\.swift)$''']
+regexes = ['''^tls-certificate-AbC123$''']
+
+[[allowlists]]
+description = "Synthetic TLS certificate resource name, never credential material"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(?:^|/)(?:TroveInfrastructure/tools/tests/test_verify_aws_runtime_plan\.py)$''']
+regexes = ['''^tls-certificate-AbCd12$''']
