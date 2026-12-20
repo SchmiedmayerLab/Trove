@@ -222,7 +222,7 @@ def check_config(e, path, cluster):
             "Kubeconfig differs from the operator session or live EKS endpoint.")
 
 
-def inventory(operator, path, api, kind, plural, namespace="trove"):
+def inventory(operator, path, api, kind, plural, namespace="trove", *, explicit_types=False):
     base = "/api/v1" if api == "v1" else "/apis/" + api
     if namespace:
         base += "/namespaces/" + namespace
@@ -236,11 +236,65 @@ def inventory(operator, path, api, kind, plural, namespace="trove"):
     for item in doc["items"]:
         metadata = item["metadata"]
         name = metadata["name"]
-        require(item.get("kind", kind) == kind and item.get("apiVersion", api) == api and setup.text_value(name)
+        require(item.get("kind", None if explicit_types else kind) == kind and
+                item.get("apiVersion", None if explicit_types else api) == api and setup.text_value(name)
                 and metadata.get("namespace") == namespace and name not in result and matches(metadata["uid"], UID)
                 and not metadata.get("deletionTimestamp"), f"Invalid, duplicate or terminating {kind}.")
         result[name] = item
     return result
+
+
+def barman_evidence(operator, path, infrastructure):
+    """Observe the protected archive through the scoped, typed Kubernetes reader."""
+    e = operator.e
+    outputs = {name: value["value"] for name, value in infrastructure["outputs"].items()}
+    require(outputs["account_id"] == e.account and outputs["region"] == e.region and
+            outputs["cluster_name"] == e.cluster and outputs["recovery_policy"]["mode"] == "bounded",
+            "Expected the applied protected recovery environment.")
+    bucket = setup.verify_aws_runtime_plan.applied_backup_bucket(infrastructure, outputs, e.name)
+    expected = {
+        "configuration": {"destinationPath": f"s3://{bucket}/databases", "s3Credentials": {"inheritFromIAMRole": True},
+                          "wal": {"compression": "gzip"}, "data": {"compression": "gzip"}},
+        "instanceSidecarConfiguration": {"resources": {"requests": {"cpu": "10m", "memory": "64Mi"},
+                                                       "limits": {"cpu": "500m", "memory": "512Mi"}}},
+    }
+
+    def snapshot():
+        stores = inventory(operator, path, "barmancloud.cnpg.io/v1", "ObjectStore", "objectstores", explicit_types=True)
+        clusters = inventory(operator, path, "postgresql.cnpg.io/v1", "Cluster", "clusters", explicit_types=True)
+        require(set(stores) == {"trove-backup"} and set(clusters) == {"trove-db", "keycloak-db"},
+                "Expected one protected ObjectStore and both database clusters.")
+        store = stores["trove-backup"]
+        require(setup.encode(store["spec"]) == setup.encode(expected), "Unexpected Barman configuration or retention.")
+        observed = {"store": [store["metadata"]["uid"], store["spec"]]}
+        for name, cluster in clusters.items():
+            spec = cluster["spec"]
+            plugins = [{"name": "barman-cloud.cloudnative-pg.io", "isWALArchiver": True,
+                        "parameters": {"barmanObjectName": "trove-backup"}}]
+            require(setup.encode(spec.get("plugins")) == setup.encode(plugins) and "backup" not in spec,
+                    "Unexpected database archive target or autonomous backup settings.")
+            role = outputs.get(name.replace("-", "_") + "_backup_role_arn")
+            annotation = "eks.amazonaws.com/role-arn"
+            template = spec.get("serviceAccountTemplate", {}).get("metadata", {}).get("annotations", {})
+            require(role == f"arn:aws:iam::{e.account}:role/trove-{e.name}-{name}-backup" and
+                    template.get(annotation) == role, "Database service account template differs from the applied role.")
+            account = read_object(operator.c.run("kubectl", "--kubeconfig", str(path), "get", "--raw",
+                                                 f"/api/v1/namespaces/trove/serviceaccounts/{name}"))
+            meta = account.get("metadata", {})
+            require(account.get("apiVersion") == "v1" and account.get("kind") == "ServiceAccount" and
+                    meta.get("namespace") == "trove" and meta.get("name") == name and matches(meta.get("uid"), UID) and
+                    setup.text_value(meta.get("resourceVersion")) and not meta.get("deletionTimestamp") and
+                    meta.get("annotations", {}).get(annotation) == role, "Unexpected database backup service account.")
+            observed[name] = [cluster["metadata"]["uid"], spec["plugins"], template[annotation]]
+            observed[name + "-account"] = [meta["uid"], meta["annotations"][annotation]]
+        require(len({entry[0] for entry in observed.values()}) == 5 and all(
+            setup.text_value(obj["metadata"].get("resourceVersion")) for obj in [store, *clusters.values()]),
+            "Missing or ambiguous archive object identity.")
+        return setup.sha(setup.encode([e.account, e.region, e.cluster, observed]))
+
+    digest = snapshot()
+    require(snapshot() == digest, "Archive identity or configuration changed during inspection.")
+    return digest
 
 
 def image(e, name="server"):
@@ -647,7 +701,7 @@ def targets(operator, path, store, stage, phase, certificates, issuing, pod_uid=
             operator.verify_certificate(path)
 
 
-def cluster_evidence(operator, path, state, store, stage, phase, *, first_use_job_uid=None, explicit_stage=True):
+def cluster_evidence(operator, path, state, store, stage, phase, *, infrastructure, first_use_job_uid=None, explicit_stage=True):
     uid = operator.cluster_uid(path)
     legacy = operator.e.certificate.get("legacy_cluster_uid")
     if legacy:
@@ -704,6 +758,8 @@ def cluster_evidence(operator, path, state, store, stage, phase, *, first_use_jo
     consumers(operator.e, get, routes, jobs, pods, crons, ready)
     targets(operator, path, store, stage, phase, certificates, issuing, pod_uid, legacy=migration)
     result = {"cluster_uid": uid, "consumer_gate": "ready" if ready else "closed"}
+    if stage in ACTIVATION and operator.e.data["recovery_policy"]["mode"] == "bounded":
+        result["barman_sha256"] = barman_evidence(operator, path, infrastructure)
     if migration is not None:
         result["legacy_migration"] = migration
     if stage != "argocd":
@@ -758,7 +814,7 @@ def observe(operator, stage, phase, kubeconfig=None, *, first_use_job_uid=None):
         if kubeconfig:
             check_config(e, kubeconfig, cluster)
             evidence.update(cluster_evidence(operator, kubeconfig, child, store, stage, phase,
-                                             first_use_job_uid=first_use_job_uid))
+                                             infrastructure=state, first_use_job_uid=first_use_job_uid))
             check_config(e, kubeconfig, cluster)
         else:
             # These stages receive no kubeconfig. An existing root must still
@@ -775,7 +831,7 @@ def observe(operator, stage, phase, kubeconfig=None, *, first_use_job_uid=None):
                         "Registered or legacy deployment without cluster state.")
                 # A missing state object is not evidence of an unused EKS cluster.
                 inspection = "argocd"
-            cluster_evidence(operator, path, child, store, inspection, "prepare", explicit_stage=False)
+            cluster_evidence(operator, path, child, store, inspection, "prepare", infrastructure=state, explicit_stage=False)
             check_config(e, path, cluster)
             if active:
                 custody(operator, stage, phase)

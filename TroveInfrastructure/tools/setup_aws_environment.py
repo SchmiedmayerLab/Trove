@@ -1494,6 +1494,9 @@ class Setup:
             required.add("custody_evidence_sha256")
         if stage in ("cluster", "deployment"):
             required.add("activation_evidence_sha256")
+            if self.e.data["recovery_policy"]["mode"] == "bounded":
+                required.add("barman_sha256")
+                require(matches(evidence.get("barman_sha256"), r"[0-9a-f]{64}"), "Missing Barman observation digest.")
         if cluster_stage:
             required.update(("cluster_uid", "consumer_gate"))
             if stage != "argocd":
