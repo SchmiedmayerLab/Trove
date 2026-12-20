@@ -109,9 +109,24 @@ A real run uses `{"stage": 1}` or `{"stage": 2}` with `--invocation-type Event`,
    Calls or resources that the account's organization refuses are printed, and nothing usable is created in that case.
    The run writes `trove-ENVIRONMENT-aws-credentials.pem`, which only the transfer key can decrypt; send it to the operator.
    Request the delegation to the printed name servers and confirm the subscription email at the alert address.
-3. On the operator Mac, `./import-credentials.sh trove-ENVIRONMENT-aws-credentials.pem` stores the access key in the Keychain as `trove-ENVIRONMENT-aws-operator-key`.
+3. In the same administrator session, verify the account setup after confirming the subscription:
+
+   ```sh
+   bash setup-account.sh --verify --account ACCOUNT --environment ENVIRONMENT \
+     --region REGION --budget MONTHLY_USD --daily-alert DAILY_USD \
+     --alert-email ADDRESS --dns-zone ZONE --github-repository OWNER/REPOSITORY
+   ```
+
+   Include `--source-cidr CIDR` when access is restricted, or `--source-cidr ''` to verify that there is no source-address restriction. Pass `--dns-zone ''` to verify that no zone was configured.
+   Pass the intended setup values to check them against the stack. Omitted configuration options use the existing stack parameters.
+   AWS CLI history must be disabled or unset in the active profile. The command checks this before account reads because the CLI can record API responses before applying output filters.
+   The command reads the stack, IAM trust and policy attachments, operator and GitHub inline policies, and state bucket protections. It checks the identity and available default version of the spend-stop policy even when the policy is detached.
+   It also verifies the fixed account-wide budgets, their active periods, cost inclusion and percentage notifications, the SNS policies and confirmed subscriptions, the Lambda invocation permissions, stage configuration and nonzero reserved concurrency when configured, and the confirmed cost anomaly subscriber. It reports whether the spend-stop policy is attached and exits with an error if a checked value differs, a response is ambiguous, or a read fails.
+   It needs no transfer certificate, does not create or replace credentials, and makes no changes in AWS. Run it again after account setup updates or when checking an existing environment.
+   This readback checks the listed configuration, including the ARNs of the attached managed policies. Managed policy contents, effective authorization under IAM and organization policies, DNS delegation, actual notification delivery, and execution and recovery of the spend stages require separate verification.
+4. On the operator Mac, `./import-credentials.sh trove-ENVIRONMENT-aws-credentials.pem` stores the access key in the Keychain as `trove-ENVIRONMENT-aws-operator-key`.
    `TROVE_ENVIRONMENT=ENVIRONMENT ./verify-credentials.sh` assumes the provisioning role, reads the account and confirms that two calls are refused.
-4. The administrator rehearses the spend limit with the dry run.
+5. The administrator rehearses the spend limit with the dry run.
    A real stage 1 while nothing is deployed, lifted with `--resume`, confirms the function's permissions and the report email.
 
 `--new-key` replaces the operator's access key and needs the transfer certificate again.

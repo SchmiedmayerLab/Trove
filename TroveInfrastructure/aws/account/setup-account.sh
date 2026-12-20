@@ -56,6 +56,7 @@
 #                      [--environment dev] [--region us-west-2] [--budget 500]
 #                      [--daily-alert 25] [--source-cidr CIDR] [--dns-zone NAME]
 #                      [--github-repository SchmiedmayerLab/Trove] [--resume] [--new-key]
+#                      [--verify]
 #
 #   --account            Account number the AWS CLI must be signed in to. Required.
 #   --transfer-certificate
@@ -86,6 +87,11 @@
 #   --new-key            Replace the operator's access key: create a new one and
 #                        delete the existing ones. Without it, an existing key is
 #                        kept and no credentials file is written.
+#   --verify             Read back the existing account setup without changing it.
+#                        Explicit configuration options must match the stack;
+#                        omitted options use its recorded values. Incompatible
+#                        with --resume, --new-key and --transfer-certificate.
+#                        AWS CLI history must be disabled or unset.
 #
 # The script can be run again. It updates the stack, and options that are not
 # given keep the values of the previous run. After --resume, scale the node
@@ -104,10 +110,12 @@ BUDGET=""
 DAILY_ALERT=""
 ALERT_EMAIL=""
 DNS_ZONE=""
+DNS_ZONE_GIVEN="no"
 REPOSITORY=""
 unset SOURCE_CIDR
 RESUME="no"
 NEW_KEY="no"
+VERIFY="no"
 TRANSFER_CERTIFICATE=""
 HERE=$(cd "$(dirname "$0")" && pwd)
 
@@ -120,14 +128,24 @@ while [ $# -gt 0 ]; do
     --daily-alert) DAILY_ALERT="${2:?--daily-alert needs a value}"; shift 2 ;;
     --alert-email) ALERT_EMAIL="${2:?--alert-email needs a value}"; shift 2 ;;
     --source-cidr) SOURCE_CIDR="${2?--source-cidr needs a value}"; shift 2 ;;
-    --dns-zone) DNS_ZONE="${2:?--dns-zone needs a value}"; shift 2 ;;
+    --dns-zone) DNS_ZONE="${2?--dns-zone needs a value}"; DNS_ZONE_GIVEN="yes"; shift 2 ;;
     --github-repository) REPOSITORY="${2:?--github-repository needs a value}"; shift 2 ;;
     --transfer-certificate) TRANSFER_CERTIFICATE="${2:?--transfer-certificate needs a value}"; shift 2 ;;
     --resume) RESUME="yes"; shift ;;
     --new-key) NEW_KEY="yes"; shift ;;
+    --verify) VERIFY="yes"; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+
+if [ "$VERIFY" = "yes" ] && { [ "$RESUME" = "yes" ] || [ "$NEW_KEY" = "yes" ] || [ -n "$TRANSFER_CERTIFICATE" ]; }; then
+  echo "--verify cannot be combined with --resume, --new-key or --transfer-certificate" >&2
+  exit 2
+fi
+if [ "$VERIFY" = "no" ] && [ "$DNS_ZONE_GIVEN" = "yes" ] && [ -z "$DNS_ZONE" ]; then
+  echo "--dns-zone needs a value" >&2
+  exit 2
+fi
 
 case "$ACCOUNT" in
   [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
@@ -166,6 +184,19 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/trove-setup.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 export AWS_PAGER="" AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
 
+# The CLI records API responses before applying --query. Verify the effective
+# profile's history setting before any account reads; do not change it.
+if [ "$VERIFY" = "yes" ]; then
+  HISTORY_STATUS=0
+  HISTORY_SETTING=$(aws configure get cli_history 2>"$WORK/history.err") || HISTORY_STATUS=$?
+  # configure get exits 1 with no output when the setting is absent. Any
+  # diagnostic, other exit status or unrecognized value leaves history unverified.
+  if [ -s "$WORK/history.err" ] || [[ "$HISTORY_STATUS:$HISTORY_SETTING" != "0:disabled" && "$HISTORY_STATUS:$HISTORY_SETTING" != "1:" ]]; then
+    echo "Verification requires AWS CLI history to be disabled or unset in the active profile." >&2
+    exit 1
+  fi
+fi
+
 # The certificate of the transfer key in the operator Mac's Keychain, written
 # by create-transfer-key.sh. Its fingerprint is that of the key's public half,
 # which stays the same when create-transfer-key.sh writes a new certificate for
@@ -179,6 +210,393 @@ if [ -n "$TRANSFER_CERTIFICATE" ]; then
   cp "$TRANSFER_CERTIFICATE" "$WORK/transfer-cert.pem"
   FINGERPRINT=$(openssl x509 -noout -pubkey -in "$WORK/transfer-cert.pem" | openssl pkey -pubin -outform DER | openssl dgst -sha256)
   FINGERPRINT="SHA-256 ${FINGERPRINT##*= }"
+fi
+
+# Verification ends here, before setup preflight, key handling or any writes.
+if [ "$VERIFY" = "yes" ]; then
+  # Credential helpers and the CLI may emit sensitive diagnostics. Only the
+  # requested account is needed for verification; do not report raw output.
+  SIGNED_IN=$(aws sts get-caller-identity --query Account --output text 2>/dev/null) ||
+    { echo "Verification failed: the AWS CLI account identity could not be read." >&2; exit 1; }
+  [ "$SIGNED_IN" = "$ACCOUNT" ] || { echo "Verification failed: the AWS CLI identity does not match the requested account." >&2; exit 1; }
+  EXPECTED=("Environment=$ENVIRONMENT")
+  [ -z "$BUDGET" ] || EXPECTED+=("Budget=$BUDGET")
+  [ -z "$DAILY_ALERT" ] || EXPECTED+=("DailyAlert=$DAILY_ALERT")
+  [ -z "$ALERT_EMAIL" ] || EXPECTED+=("AlertEmail=$ALERT_EMAIL")
+  [ "$DNS_ZONE_GIVEN" = "no" ] || EXPECTED+=("DnsZone=$DNS_ZONE")
+  [ -z "$REPOSITORY" ] || EXPECTED+=("GitHubRepository=$REPOSITORY")
+  [ -z "${SOURCE_CIDR+x}" ] || EXPECTED+=("SourceCidr=$SOURCE_CIDR")
+  python3 - "$ACCOUNT" "$ENVIRONMENT" "$REGION" "${EXPECTED[@]}" <<'PY'
+import json
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+
+account, environment, region = sys.argv[1:4]
+prefix = f"trove-{environment}"
+stack_name = f"{prefix}-account-setup"
+iam = f"arn:aws:iam::{account}"
+deployer = f"{iam}:role/{prefix}-deployer"
+github = f"{iam}:role/{prefix}-github-deploy"
+operator = f"{iam}:user/{prefix}-operator"
+provider = f"{iam}:oidc-provider/token.actions.githubusercontent.com"
+bucket = f"{prefix}-tofu-state-{account}"
+stop = f"{iam}:policy/{prefix}-spend-stop"
+
+
+def require(condition, label):
+    if not condition:
+        sys.exit(f"Verification failed: {label}")
+
+
+def read(label, *args, notification_not_found=False):
+    # Keep raw responses and CLI errors out of the verification report.
+    result = subprocess.run(["aws", *args, "--output", "json"], capture_output=True, text=True)
+    if notification_not_found and result.returncode != 0 and re.search(
+            r"\(NotFoundException\) when calling the DescribeSubscribersForNotification operation:", result.stderr):
+        return {"Subscribers": []}
+    require(result.returncode == 0, f"{label} could not be read")
+    try:
+        response = json.loads(result.stdout)
+    except ValueError:
+        sys.exit(f"Verification failed: invalid response for {label}")
+    # AWS CLI automatically follows service pagination for JSON output. A
+    # continuation in its result means the read cannot prove completeness.
+    if isinstance(response, dict):
+        truncated = response.get("IsTruncated")
+        present = response.get("IsTruncatedPresent", "IsTruncated" in response)
+        require(all(response.get(key) in (None, "") for key in ("NextToken", "NextPageToken", "Marker"))
+                and ((present is False and truncated is None) or (present is True and truncated is False)),
+                f"{label} read is incomplete or pagination evidence is invalid")
+    return response
+
+
+def number(value):
+    result = Decimal(str(value))
+    require(result.is_finite(), "nonfinite numeric value")
+    return result
+
+
+def timestamp(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return datetime.fromtimestamp(value, timezone.utc)
+    result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    require(result.tzinfo is not None, "budget period timezone")
+    return result
+
+
+def policy(value):
+    # IAM and S3 may return singleton lists as scalars and reorder statements.
+    if isinstance(value, dict):
+        return {key: policy(item) for key, item in value.items()}
+    if isinstance(value, list):
+        items = sorted((policy(item) for item in value), key=lambda item: json.dumps(item, sort_keys=True))
+        return items[0] if len(items) == 1 else items
+    return value
+
+
+def resource_policy(document, expected, label):
+    require(document["Version"] == "2012-10-17", f"{label} policy version")
+    # Cloud services generate statement IDs. They do not affect permission.
+    statements = [{key: value for key, value in statement.items() if key != "Sid"}
+                  for statement in document["Statement"]]
+    require(policy(statements) == policy(expected), label)
+
+
+try:
+    stacks = read("account stack", "cloudformation", "describe-stacks", "--stack-name", stack_name)["Stacks"]
+    require(len(stacks) == 1, "expected one account stack")
+    stack = stacks[0]
+    require(stack["StackName"] == stack_name and stack["StackId"].startswith(
+        f"arn:aws:cloudformation:{region}:{account}:stack/{stack_name}/"), "stack identity")
+    require(stack["StackStatus"] in ("CREATE_COMPLETE", "UPDATE_COMPLETE", "UPDATE_ROLLBACK_COMPLETE"),
+            "stack is not in a completed state")
+    parameters = {p["ParameterKey"]: p["ParameterValue"] for p in stack["Parameters"]}
+    for argument in sys.argv[4:]:
+        key, expected = argument.split("=", 1)
+        actual = parameters[key]
+        matches = number(actual) == number(expected) if key in ("Budget", "DailyAlert") else actual == expected
+        require(matches, f"stack parameter {key}")
+    require(all(number(parameters[key]) > 0 for key in ("Budget", "DailyAlert")), "positive budget amounts")
+    outputs = {p["OutputKey"]: p["OutputValue"] for p in stack["Outputs"]}
+    require(all(outputs.get(key) == value for key, value in (
+        ("DeployerRoleArn", deployer), ("GitHubRoleArn", github), ("StateBucket", bucket))), "stack outputs")
+    require(parameters["GitHubProviderArn"] in ("", provider), "GitHub provider identity")
+    if parameters["DnsZone"]:
+        zone_id = outputs["ZoneId"]
+        require(parameters["DnsZoneId"] in ("", zone_id), "hosted zone identity")
+        zone = read("hosted zone", "route53", "get-hosted-zone", "--id", zone_id)["HostedZone"]
+        require(zone["Name"] == parameters["DnsZone"] + "." and zone["Config"]["PrivateZone"] is False, "public hosted zone")
+    else:
+        require("ZoneId" not in outputs and not parameters["DnsZoneId"], "unexpected hosted zone")
+    print(f"Account {account}, environment {environment}, region {region}: {stack_name} ({stack['StackStatus']})")
+
+    trust = {"Effect": "Allow", "Principal": {"AWS": operator}, "Action": "sts:AssumeRole"}
+    if parameters["SourceCidr"]:
+        trust["Condition"] = {"IpAddress": {"aws:SourceIp": parameters["SourceCidr"]}}
+    github_trust = {"Effect": "Allow", "Principal": {"Federated": provider}, "Action": "sts:AssumeRoleWithWebIdentity",
+                    "Condition": {"StringEquals": {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+                    "token.actions.githubusercontent.com:sub": f"repo:{parameters['GitHubRepository']}:environment:{environment}"}}}
+    for arn, expected in ((deployer, trust), (github, github_trust)):
+        name = arn.split("/")[-1]
+        role = read(name, "iam", "get-role", "--role-name", name)["Role"]
+        require(role["Arn"] == arn and type(role["MaxSessionDuration"]) is int and role["MaxSessionDuration"] == 3600,
+                f"{name} identity and session duration")
+        require(policy(role["AssumeRolePolicyDocument"]) == policy({"Version": "2012-10-17", "Statement": [expected]}),
+                f"{name} trust")
+    oidc = read("GitHub OIDC provider", "iam", "get-open-id-connect-provider", "--open-id-connect-provider-arn", provider)
+    audiences = oidc["ClientIDList"]
+    require(oidc["Url"] == "token.actions.githubusercontent.com" and isinstance(audiences, list)
+            and all(isinstance(audience, str) for audience in audiences) and "sts.amazonaws.com" in audiences, "GitHub OIDC provider")
+    for arn, expected in ((deployer, {f"{iam}:policy/{prefix}-boundary", f"{iam}:policy/{prefix}-deployer"}), (github, set())):
+        name = arn.split("/")[-1]
+        policies = read(name, "iam", "list-attached-role-policies", "--role-name", name)["AttachedPolicies"]
+        require(isinstance(policies, list) and all(isinstance(p, dict) and isinstance(p.get("PolicyArn"), str) for p in policies),
+                f"{name} attached policy evidence")
+        attached = {p["PolicyArn"] for p in policies}
+        require(len(attached) == len(policies), f"{name} duplicate attached policies")
+        if arn == deployer:
+            stopped = stop in attached
+            attached.discard(stop)
+        require(attached == expected, f"{name} attached policies")
+    stop_policy = read("spend-stop managed policy", "iam", "get-policy", "--policy-arn", stop)["Policy"]
+    require(stop_policy["Arn"] == stop and stop_policy["PolicyName"] == f"{prefix}-spend-stop"
+            and stop_policy["Path"] == "/" and stop_policy["IsAttachable"] is True, "spend-stop managed policy identity and attachability")
+    version_id = stop_policy["DefaultVersionId"]
+    require(bool(re.fullmatch(r"v[1-9][0-9]*", version_id)), "spend-stop default version identity")
+    version = read("spend-stop default version", "iam", "get-policy-version", "--policy-arn", stop,
+                   "--version-id", version_id)["PolicyVersion"]
+    statements = version["Document"]["Statement"]
+    require(version["VersionId"] == version_id and version["IsDefaultVersion"] is True
+            and version["Document"]["Version"] == "2012-10-17"
+            and (isinstance(statements, dict) and bool(statements) or isinstance(statements, list) and bool(statements)
+                 and all(isinstance(statement, dict) and bool(statement) for statement in statements)),
+            "spend-stop default version availability")
+    operator_name, deployer_name, github_name = (arn.split("/")[-1] for arn in (operator, deployer, github))
+    require(read("operator identity", "iam", "get-user", "--user-name", operator_name)["User"]["Arn"] == operator,
+            "operator identity")
+    require(read("operator groups", "iam", "list-groups-for-user", "--user-name", operator_name)["Groups"] == []
+            and read("operator attached policies", "iam", "list-attached-user-policies", "--user-name", operator_name)["AttachedPolicies"] == [],
+            "operator groups and attached policies")
+    require(read("provisioning inline policies", "iam", "list-role-policies", "--role-name", deployer_name)["PolicyNames"] == [],
+            "unexpected provisioning inline policies")
+    for kind, name, policy_name, statements in (
+        ("user", operator_name, "assume-deployer", [
+            {"Effect": "Allow", "Action": "sts:AssumeRole", "Resource": deployer},
+            {"Effect": "Deny", "Action": ["sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"], "NotResource": deployer}]),
+        ("role", github_name, "invoke-deploy", [
+            {"Effect": "Allow", "Action": "lambda:InvokeFunction", "Resource": f"arn:aws:lambda:{region}:{account}:function:{prefix}-deploy"}]),
+    ):
+        args = (f"--{kind}-name", name)
+        require(read(name, "iam", f"list-{kind}-policies", *args)["PolicyNames"] == [policy_name], f"{name} inline policy names")
+        document = read(name, "iam", f"get-{kind}-policy", *args, "--policy-name", policy_name)["PolicyDocument"]
+        require(policy(document) == policy({"Version": "2012-10-17", "Statement": statements}), f"{name} inline policy")
+    keys = read("operator access key status", "iam", "list-access-keys", "--user-name", operator_name,
+                "--query", "{AccessKeyMetadata:AccessKeyMetadata[].{Status:Status},NextToken:NextToken,Marker:Marker,IsTruncatedPresent:contains(keys(@), 'IsTruncated'),IsTruncated:IsTruncated}")["AccessKeyMetadata"]
+    require(isinstance(keys, list) and all(isinstance(key, dict) and key.get("Status") in ("Active", "Inactive", "Expired") for key in keys),
+            "operator access key status evidence")
+    require(any(key["Status"] == "Active" for key in keys), "operator has no active access key")
+    print("Verified operator and GitHub inline policies, active key status, deployment role trust, OIDC audience and managed policy attachments.")
+    print(f"Spend-stop policy: {'attached' if stopped else 'detached'}.")
+
+    def s3(operation):
+        return read(f"state bucket {operation}", "s3api", operation, "--bucket", bucket, "--expected-bucket-owner", account)
+
+    location = s3("get-bucket-location")["LocationConstraint"]
+    require(({None: "us-east-1", "EU": "eu-west-1"}.get(location, location)) == region, "state bucket region")
+    require(s3("get-bucket-versioning")["Status"] == "Enabled", "state bucket versioning")
+    expected_block = {"BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets"}
+    block = s3("get-public-access-block")["PublicAccessBlockConfiguration"]
+    require(isinstance(block, dict) and block.keys() == expected_block and all(block[key] is True for key in expected_block),
+            "state bucket public access block")
+    rules = s3("get-bucket-encryption")["ServerSideEncryptionConfiguration"]["Rules"]
+    require(len(rules) == 1 and rules[0]["ApplyServerSideEncryptionByDefault"]["SSEAlgorithm"] == "AES256", "state bucket encryption")
+    require(s3("get-bucket-ownership-controls")["OwnershipControls"]["Rules"] == [{"ObjectOwnership": "BucketOwnerEnforced"}],
+            "state bucket ownership")
+    rules = s3("get-bucket-lifecycle-configuration")["Rules"]
+    require(len(rules) == 1 and rules[0]["Status"] == "Enabled" and rules[0].get("Filter", {}) in ({}, {"Prefix": ""})
+            and rules[0].get("Prefix", "") == "" and rules[0].get("NoncurrentVersionExpiration") == {"NoncurrentDays": 90}
+            and rules[0].get("Expiration") == {"ExpiredObjectDeleteMarker": True}
+            and rules[0]["Expiration"]["ExpiredObjectDeleteMarker"] is True
+            and not any(rules[0].get(key) for key in ("Transitions", "NoncurrentVersionTransitions", "AbortIncompleteMultipartUpload")),
+            "state bucket version retention")
+    bucket_arn = f"arn:aws:s3:::{bucket}"
+    principal = {"ArnLike": {"aws:PrincipalArn": [f"{iam}:role/{prefix}-*", operator]}}
+    statements = [
+        {"Sid": "SecureTransport", "Effect": "Deny", "Principal": "*", "Action": "s3:*",
+         "Resource": [bucket_arn, bucket_arn + "/*"], "Condition": {"Bool": {"aws:SecureTransport": "false"}}},
+        {"Sid": "BucketSettingsByAdministrators", "Effect": "Deny", "Principal": "*",
+         "Action": ["s3:Put*", "s3:Delete*", "s3:CreateBucketMetadata*", "s3:UpdateBucketMetadata*"],
+         "Resource": bucket_arn, "Condition": principal},
+        {"Sid": "StateHistoryByAdministrators", "Effect": "Deny", "Principal": "*", "Action": "s3:DeleteObjectVersion",
+         "Resource": bucket_arn + "/*", "Condition": principal},
+    ]
+    require(policy(json.loads(s3("get-bucket-policy")["Policy"])) == policy({"Version": "2012-10-17", "Statement": statements}),
+            "state bucket policy")
+    print("Verified state bucket ownership, region, encryption, versioning, public access, retention and policy.")
+
+    email = parameters["AlertEmail"]
+    require(bool(email), "alert address configured")
+    stage_topics = [f"arn:aws:sns:{region}:{account}:{prefix}-spend-stage-{stage}" for stage in (1, 2)]
+    report_topic = f"arn:aws:sns:{region}:{account}:{prefix}-spend-reports"
+    spend_function = f"arn:aws:lambda:{region}:{account}:function:{prefix}-spend-limit"
+    configurations = (
+        ("MonthlyBudget", "MONTHLY", "Budget", [("ACTUAL", threshold, "EMAIL", email) for threshold in (25, 50, 80, 100)]
+         + [("FORECASTED", 100, "EMAIL", email)]),
+        ("StopBudget", "MONTHLY", "Budget", [("ACTUAL", threshold, "SNS", topic) for threshold, topic in zip((80, 90), stage_topics)]),
+        ("DailyBudget", "DAILY", "DailyAlert", [("ACTUAL", 100, "EMAIL", email)]),
+    )
+    # The template overrides credits and refunds; the other CostTypes use AWS
+    # Budgets' documented defaults. Verify both explicit overrides and inclusions.
+    cost_types = dict.fromkeys(("IncludeTax", "IncludeSubscription", "IncludeUpfront", "IncludeRecurring",
+                               "IncludeOtherSubscription", "IncludeSupport", "IncludeDiscount"), True)
+    cost_types.update(IncludeCredit=False, IncludeRefund=False, UseBlended=False, UseAmortized=False)
+    excluded_records = {"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"], "MatchOptions": ["EQUALS"]}}}
+    excluded_records_without_option = {"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Credit", "Refund"]}}}
+    now = datetime.now(timezone.utc)
+    for logical_id, period, parameter, expected in configurations:
+        resource = read(logical_id, "cloudformation", "describe-stack-resource", "--stack-name", stack_name,
+                        "--logical-resource-id", logical_id)["StackResourceDetail"]
+        require(resource["ResourceType"] == "AWS::Budgets::Budget", f"{logical_id} resource type")
+        name = resource["PhysicalResourceId"]
+        args = ("--account-id", account, "--budget-name", name)
+        budget = read(logical_id, "budgets", "describe-budget", *args, "--no-show-filter-expression")["Budget"]
+        detailed = read(logical_id, "budgets", "describe-budget", *args, "--show-filter-expression")["Budget"]
+        require(all(detailed.get(key) == budget.get(key) for key in (
+            "BudgetName", "BudgetType", "TimeUnit", "BudgetLimit", "TimePeriod", "LastUpdatedTime")), f"{logical_id} readback consistency")
+        require(budget["BudgetName"] == name and budget["BudgetType"] == "COST" and budget["TimeUnit"] == period
+                and budget["BudgetLimit"]["Unit"] == "USD" and number(budget["BudgetLimit"]["Amount"]) == number(parameters[parameter]),
+                f"{logical_id} amount and period type")
+        period_dates = budget["TimePeriod"]
+        require(timestamp(period_dates["Start"]) <= now < timestamp(period_dates["End"]), f"{logical_id} active period")
+        require(all(budget["CostTypes"].get(key) is value for key, value in cost_types.items()), f"{logical_id} cost inclusion")
+        if "CostTypes" in detailed:
+            require(all(detailed["CostTypes"].get(key) is value for key, value in cost_types.items()), f"{logical_id} detailed cost inclusion")
+        # ShowFilterExpression can expose the credit/refund exclusions as a
+        # record-type filter. No other filtering or alternate cost basis is valid.
+        for description in (budget, detailed):
+            health = description.get("HealthStatus")
+            require(health is None or (health.get("Status") == "HEALTHY" and not health.get("StatusReason")), f"{logical_id} health status")
+            expression = description.get("FilterExpression")
+            require(description.get("CostFilters") in (None, {}) and (expression in (None, {}) or policy(expression) in (
+                policy(excluded_records), policy(excluded_records_without_option))) and description.get("Metrics") in (None, [], ["UnblendedCost"])
+                and not description.get("BillingViewArn") and description.get("BudgetLimitDimensions") in (None, [])
+                and description.get("SpendAttributions") in (None, []) and description.get("PlannedBudgetLimits") in (None, {})
+                and description.get("AutoAdjustData") is None, f"{logical_id} account-wide fixed budget scope")
+        notifications = read(logical_id, "budgets", "describe-notifications-for-budget", *args)["Notifications"]
+        actual = []
+        for notification in notifications:
+            selector = {key: notification[key] for key in ("NotificationType", "ComparisonOperator", "Threshold")}
+            require(isinstance(selector["Threshold"], (int, float)) and not isinstance(selector["Threshold"], bool)
+                    and selector["ComparisonOperator"] == "GREATER_THAN" and notification.get("ThresholdType", "PERCENTAGE") == "PERCENTAGE",
+                    f"{logical_id} threshold type")
+            selector["ThresholdType"] = "PERCENTAGE"
+            subscribers = read(logical_id, "budgets", "describe-subscribers-for-notification", *args,
+                               "--notification", json.dumps(selector))["Subscribers"]
+            require(len(subscribers) == 1, f"{logical_id} subscriber count")
+            # ThresholdType is optional in the notification response. Establish
+            # the percentage identity by looking it up explicitly and rejecting
+            # a competing absolute notification with the same numeric threshold.
+            if "ThresholdType" not in notification:
+                absolute = dict(selector, ThresholdType="ABSOLUTE_VALUE")
+                competing = read(logical_id, "budgets", "describe-subscribers-for-notification", *args,
+                                 "--notification", json.dumps(absolute), notification_not_found=True)["Subscribers"]
+                require(isinstance(competing, list) and not competing, f"{logical_id} ambiguous threshold type")
+            actual.append((selector["NotificationType"], number(selector["Threshold"]), subscribers[0]["SubscriptionType"], subscribers[0]["Address"]))
+        require(sorted(actual) == sorted(expected), f"{logical_id} notifications and subscribers")
+    for topic, protocol, endpoint in [(topic, "lambda", spend_function) for topic in stage_topics] + [(report_topic, "email", email)]:
+        attributes = read("spend topic", "sns", "get-topic-attributes", "--topic-arn", topic)["Attributes"]
+        require(attributes["TopicArn"] == topic and attributes["Owner"] == account, "spend topic identity")
+        require(attributes.get("SubscriptionsConfirmed", "1") == "1" and attributes.get("SubscriptionsPending", "0") == "0",
+                "spend topic subscription counts")
+        if topic in stage_topics:
+            require(not attributes.get("KmsMasterKeyId") and attributes.get("FifoTopic", "false") == "false", "spend stage topic configuration")
+            resource_policy(json.loads(attributes["Policy"]), [{"Effect": "Allow", "Principal": {"Service": "budgets.amazonaws.com"},
+                "Action": "sns:Publish", "Resource": topic, "Condition": {"StringEquals": {"aws:SourceAccount": account}}}],
+                "spend stage topic policy")
+        subscriptions = read("spend topic subscription", "sns", "list-subscriptions-by-topic", "--topic-arn", topic)["Subscriptions"]
+        require(isinstance(subscriptions, list) and len(subscriptions) == 1 and subscriptions[0]["Protocol"] == protocol and subscriptions[0]["Endpoint"] == endpoint
+                and subscriptions[0]["TopicArn"] == topic and subscriptions[0]["Owner"] == account
+                and re.fullmatch(re.escape(topic) + r":[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", subscriptions[0]["SubscriptionArn"]),
+                "confirmed spend topic subscription")
+        arn = subscriptions[0]["SubscriptionArn"]
+        attributes = read("spend subscription attributes", "sns", "get-subscription-attributes", "--subscription-arn", arn)["Attributes"]
+        # PendingConfirmation is optional in the SNS attribute map. The concrete
+        # subscription ARN, successful lookup and listed endpoint establish its
+        # identity; any conflicting attribute or pending state invalidates it.
+        require(attributes["SubscriptionArn"] == arn and attributes["TopicArn"] == topic and attributes["Owner"] == account
+                and attributes.get("PendingConfirmation", "false") == "false" and attributes.get("Protocol", protocol) == protocol
+                and attributes.get("Endpoint", endpoint) == endpoint and json.loads(attributes.get("FilterPolicy", "{}")) == {}
+                and attributes.get("RawMessageDelivery", "false") == "false", "confirmed unfiltered spend subscription")
+    # The CLI omits JSON output for an empty response. Project an explicit
+    # presence flag so an unreserved function differs from an invalid value.
+    concurrency = read("spend limit concurrency", "lambda", "get-function-concurrency", "--function-name", spend_function,
+                       "--query", "{ReservationPresent:contains(keys(@), 'ReservedConcurrentExecutions'),ReservedConcurrentExecutions:ReservedConcurrentExecutions}")
+    require(isinstance(concurrency, dict) and concurrency.keys() == {"ReservationPresent", "ReservedConcurrentExecutions"},
+            "spend limit concurrency evidence")
+    reserved = concurrency["ReservedConcurrentExecutions"]
+    require((concurrency["ReservationPresent"] is False and reserved is None) or
+            (concurrency["ReservationPresent"] is True and type(reserved) is int and reserved > 0),
+            "spend limit reserved concurrency must be positive when present")
+    # Lambda has no server-side field selector for environment variables. The
+    # history guard above protects its response; project only the nonsecret
+    # fields declared for the spend-limit function and never report their values.
+    variables = {"DEPLOYER_ROLE": deployer_name, "STOP_POLICY_ARN": stop, "STAGE_1_TOPIC": stage_topics[0],
+                 "STAGE_2_TOPIC": stage_topics[1], "REPORT_TOPIC": report_topic, "DEPLOY_FUNCTION": f"{prefix}-deploy"}
+    projection = ",".join(f"{key}:Environment.Variables.{key}" for key in variables)
+    metadata = "FunctionArn:FunctionArn,Role:Role,State:State,LastUpdateStatus:LastUpdateStatus,Runtime:Runtime,Handler:Handler,Timeout:Timeout,MemorySize:MemorySize"
+    function = read("spend limit function", "lambda", "get-function-configuration", "--function-name", spend_function,
+                    "--query", f"{{{metadata},Variables:{{{projection}}},EnvironmentError:Environment.Error.ErrorCode}}")
+    require(function == {"FunctionArn": spend_function, "Role": f"{iam}:role/{prefix}-spend-limit", "State": "Active",
+                         "LastUpdateStatus": "Successful", "Runtime": "python3.13", "Handler": "index.handler", "Timeout": 900,
+                         "MemorySize": 256, "Variables": variables, "EnvironmentError": None}, "spend limit function configuration and readiness")
+    invocation = read("spend limit invocation policy", "lambda", "get-policy", "--function-name", spend_function)
+    document = json.loads(invocation["Policy"])
+    require(document["Version"] == "2012-10-17", "spend limit invocation policy version")
+    permissions = []
+    for statement in document["Statement"]:
+        # Lambda generates the Sid and expresses SourceArn as ArnLike (an
+        # equivalent ArnEquals with an exact ARN is also sufficient).
+        expected = {"Effect": "Allow", "Principal": {"Service": "sns.amazonaws.com"}, "Action": "lambda:InvokeFunction",
+                    "Resource": spend_function}
+        require(policy({key: value for key, value in statement.items() if key not in ("Sid", "Condition")}) == policy(expected),
+                "spend limit invocation principal and action")
+        (condition_operator, condition), = statement["Condition"].items()
+        (condition_key, source), = condition.items()
+        require(condition_operator in ("ArnLike", "ArnEquals") and condition_key.lower() == "aws:sourcearn" and isinstance(source, str),
+                "spend limit invocation source condition")
+        permissions.append(source)
+    require(sorted(permissions) == sorted(stage_topics), "spend limit invocation permissions for both stages")
+    event = read("spend limit asynchronous configuration", "lambda", "get-function-event-invoke-config", "--function-name", spend_function,
+                 "--qualifier", "$LATEST")
+    require(event["FunctionArn"] == spend_function + ":$LATEST" and event["MaximumRetryAttempts"] == 2
+            and event["DestinationConfig"]["OnFailure"] == {"Destination": report_topic}
+            and not event["DestinationConfig"].get("OnSuccess", {}).get("Destination"), "spend limit retry and failure report configuration")
+    subscriptions = read("cost anomaly subscriptions", "ce", "get-anomaly-subscriptions")["AnomalySubscriptions"]
+    subscriptions = [s for s in subscriptions if s["SubscriptionName"] == f"{prefix}-anomalies"]
+    require(len(subscriptions) == 1, "cost anomaly subscription identity")
+    subscription = subscriptions[0]
+    require(subscription["Frequency"] == "DAILY" and len(subscription["Subscribers"]) == 1
+            and subscription["Subscribers"][0]["Type"] == "EMAIL" and subscription["Subscribers"][0]["Address"] == email
+            and subscription["Subscribers"][0].get("Status") == "CONFIRMED"
+            and subscription["ThresholdExpression"] == {"Dimensions": {"Key": "ANOMALY_TOTAL_IMPACT_ABSOLUTE",
+                "MatchOptions": ["GREATER_THAN_OR_EQUAL"], "Values": ["10"]}}, "cost anomaly subscription configuration")
+    monitors = subscription["MonitorArnList"]
+    require(len(monitors) == 1 and parameters["AnomalyMonitorArn"] in ("", monitors[0]), "cost anomaly monitor identity")
+    monitor_list = read("cost anomaly monitor", "ce", "get-anomaly-monitors", "--monitor-arn-list", monitors[0])["AnomalyMonitors"]
+    require(len(monitor_list) == 1 and monitor_list[0]["MonitorArn"] == monitors[0]
+            and monitor_list[0]["MonitorType"] == "DIMENSIONAL" and monitor_list[0]["MonitorDimension"] == "SERVICE"
+            and (parameters["AnomalyMonitorArn"] or monitor_list[0]["MonitorName"] == f"{prefix}-services"), "service cost anomaly monitor")
+    print(f"Verified monthly budget ({parameters['Budget']} USD), daily alert ({parameters['DailyAlert']} USD), "
+          "80/90 percent stop thresholds, spend-stage delivery configuration and confirmed cost anomaly subscription.")
+except (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError, OSError, InvalidOperation):
+    sys.exit("Verification failed: missing or invalid configuration in AWS readback")
+
+print("Account setup readback passed. Live authorization and spend-stage execution require separate checks.")
+PY
+  exit 0
 fi
 
 IDENTITY=$(aws sts get-caller-identity --query '[Account, Arn]' --output text) ||
