@@ -95,9 +95,9 @@ struct CertificatePublisherIdentityTests {
         }
         let unconfirmedReady = tags.filter { $0.key != "ServingBootstrap" } + [.init(key: "ServingBootstrap", value: "ready")]
         let extraTag = tags + [.init(key: "Unexpected", value: "extra")]
-        for unverified in [unconfirmedReady, extraTag] {
+        for rejected in [unconfirmedReady, extraTag] {
             #expect(throws: (any Error).self) {
-                try configuration.identity.registration(.init(arn: Self.site.arn, name: "tls-certificate", tags: unverified), generation: "generation")
+                try configuration.identity.registration(.init(arn: Self.site.arn, name: "tls-certificate", tags: rejected), generation: "generation")
             }
         }
         let confirmedReady = unconfirmedReady.filter { $0.key != "BootstrapIntent" } + [

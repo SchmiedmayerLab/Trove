@@ -890,7 +890,7 @@ A higher revision and a new Ready condition show issuance. The rehearsal uses no
 #### Production issuer renewal
 
 Development, staging and production use `trove-main-tls-cert`. Each forced renewal counts toward the production issuer's rate limit.
-Check the issuance history for the exact hostname over the last seven days using [crt.sh](https://crt.sh) or the [Cert Spotter API](https://sslmate.com/help/reference/ct_search_api_v1).
+Check the issuance history for the exact hostname over the last seven days using `crt.sh` or the [Cert Spotter API](https://sslmate.com/help/reference/ct_search_api_v1).
 Obtain separate approval for the environment, account, cluster, hostname and renewal.
 Through that environment's operator wrapper, confirm the approved context and endpoint, the production ClusterIssuer `letsencrypt-prod`, the hostname, the issuance target `trove-main-tls-issued` and the serving Secret `trove-main-tls-secret`.
 Record the current revision and complete [Certificate Verification](#certificate-verification).

@@ -151,7 +151,12 @@ extension RecoveryWithdrawalTests {
         try await Self.withWithdrawalStore { app, gates in
             let authorization = ProviderFixture.Authorization()
             let registration = try ProviderFixture.registration()
-            let prepared = try await ProviderIngestionFixture.prepare(on: app, authorization: authorization, registration: registration)
+            let prepared = try await ProviderIngestionFixture.prepare(
+                on: app,
+                authorization: authorization,
+                registration: registration,
+                recovery: app.grove[ParticipantEnrollmentService.self].recovery
+            )
             let blocked = try otherRegistration ? ProviderFixture.registration() : registration
             let token = otherRegistration ? "getmeas:1" : "getmeas:11"
             if otherRegistration {

@@ -67,12 +67,15 @@ enum ProviderFixture {
         )
     }
 
-    static func service(on app: Application, authorization: Authorization) throws -> ProviderConnectionService {
+    static func service(
+        on app: Application, authorization: Authorization, recovery: RecoveryMembershipMode = .inactive
+    ) throws -> ProviderConnectionService {
         try .init(
             database: app.db,
             vault: .init(currentKeyID: "synthetic", keys: ["synthetic": SymmetricKey(data: Data(repeating: 0x35, count: 32))]),
             sourceKeyring: TestApp.sourceKeyring(),
-            authorization: authorization
+            authorization: authorization,
+            recovery: recovery
         )
     }
 

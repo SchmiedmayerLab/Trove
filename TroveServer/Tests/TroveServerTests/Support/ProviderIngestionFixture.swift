@@ -69,7 +69,8 @@ enum ProviderIngestionFixture {
         profile: CollectionObservationProfile = .bodyWeight,
         sourceToken: String = "getmeas:1",
         registration: ProviderRegistration? = nil,
-        measurementStarts: [Date] = []
+        measurementStarts: [Date] = [],
+        recovery: RecoveryMembershipMode = .inactive
     ) async throws -> Prepared {
         try await ParticipantFixtures.createParticipant(on: app.db)
         let group = try await GroupFixtures.createGroup(on: app.db)
@@ -100,7 +101,7 @@ enum ProviderIngestionFixture {
             }
             return ids
         }
-        let service = try ProviderFixture.service(on: app, authorization: authorization)
+        let service = try ProviderFixture.service(on: app, authorization: authorization, recovery: recovery)
         return try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
             var enrollmentIDs: [UUID] = []
             for studyID in studyIDs {
