@@ -9,9 +9,12 @@ import argparse
 import json
 from pathlib import Path
 import sys
+import urllib.parse
 
 sys.dont_write_bytecode = True
 
+import deploy_function
+import runtime_images
 import setup_aws_environment as setup
 from setup_aws_environment import Stop, matches, read_object, require, set_aws_revision, write_aws_secrets
 
@@ -351,6 +354,115 @@ def owner(item, kind, name, uid):
         refs[0]["name"], refs[0]["uid"]) == (name, uid)
 
 
+def collect_images(e, *, server_only):
+    """Read three indexes and two manifest/config pairs per authorized repository."""
+    candidate = runtime_images.document(e.candidate_bytes, e.data["candidate_sha256"])
+    require(set_aws_revision.candidate_values(candidate) == (e.revision, e.digests, e.validator),
+            "Candidate identity changed.")
+    registry = deploy_function.Registry()
+    host = deploy_function.REGISTRY
+    blobs = {}
+    for component in (("server",) if server_only else set_aws_revision.CANDIDATE):
+        key, repository = set_aws_revision.CANDIDATE[component]
+        entry = candidate["images"][key]
+        path = repository.removeprefix(host + "/")
+        query = urllib.parse.urlencode({"scope": f"repository:{path}:pull", "service": host})
+        token = read_object(registry.read(f"https://{host}/token?{query}"))["token"]
+        require(setup.text_value(token), "Missing anonymous registry authorization.")
+
+        def fetch(digest, *, config=False):
+            set_aws_revision.digest(digest)
+            kind = "blobs" if config else "manifests"
+            raw = registry.read(f"https://{host}/v2/{path}/{kind}/{digest}", token,
+                                None if config else deploy_function.MANIFEST_TYPES)
+            value = runtime_images.document(raw, digest.removeprefix("sha256:"), schema=not config)
+            blobs[digest] = raw
+            return value
+
+        fetch(entry["digest"])
+        for arch in runtime_images.ARCHES:
+            fetch(entry["platforms"][arch])
+        for runtime in runtime_images.runtime_descriptors(entry, blobs).values():
+            manifest = fetch(runtime["digest"])
+            config = fetch(runtime_images.descriptor(manifest["config"], runtime_images.CONFIG), config=True)
+            require(config["config"]["Labels"][deploy_function.REVISION_LABEL] == e.revision,
+                    "Runtime revision label differs from the reviewed source.")
+    return blobs
+
+
+def node_platforms(get, selected):
+    nodes = get("v1", "Node", "nodes", None)
+    result = {}
+    pod_uids = set()
+    for group in selected.values():
+        for pod in group:
+            meta = pod["metadata"]
+            require(meta["uid"] not in pod_uids and setup.text_value(meta.get("resourceVersion")),
+                    "Ambiguous or unversioned runtime Pod.")
+            pod_uids.add(meta["uid"])
+            name = pod["spec"].get("nodeName")
+            require(setup.text_value(name) and name in nodes, "Missing assigned Node.")
+            node = nodes[name]
+            meta, status = node["metadata"], node["status"]
+            labels, info = meta["labels"], status["nodeInfo"]
+            arch = info["architecture"]
+            require(meta["name"] == name and matches(meta["uid"], UID) and not meta.get("deletionTimestamp")
+                    and [c["status"] for c in status["conditions"] if c["type"] == "Ready"] == ["True"]
+                    and info["operatingSystem"] == labels["kubernetes.io/os"] == "linux"
+                    and arch == labels["kubernetes.io/arch"] and arch in runtime_images.ARCHES,
+                    "Assigned Node is not ready or has inconsistent platform evidence.")
+            result[name] = (meta["uid"], arch)
+    require(len({uid for uid, _ in result.values()}) == len(result), "Ambiguous Node identity.")
+    return result
+
+
+def verify_images(e, selected, nodes):
+    first = selected.get("first-use")
+    live = {name: pods for name, pods in selected.items() if name != "first-use"}
+    require((live or first) and (not live or live.keys() == runtime_images.TARGETS.keys())
+            and ("first-use" not in selected or first and e.certificate["source"] == "first-use"),
+            "Incomplete or unauthorized runtime image selection.")
+    architectures = {name: arch for name, (_, arch) in nodes.items()}
+    try:
+        blobs = collect_images(e, server_only=not live)
+        for group, first_use in ((live, False), ({"first-use": first} if first else {}, True)):
+            if group:
+                source = runtime_images.verify_runtime_images(e.candidate_bytes, e.data["candidate_sha256"],
+                    blobs, group, architectures, first_use=first_use)
+                require(source == e.revision, "Runtime source differs from the reviewed candidate.")
+        if first:
+            publication_record(e, first[0], architectures, blobs)
+    except (deploy_function.Refused, OSError, LookupError, TypeError, ValueError, AttributeError,
+            argparse.ArgumentTypeError, RecursionError) as error:
+        raise Stop("Missing or invalid runtime image evidence.") from error
+
+
+def current_replicaset(deployment, replicasets, pods, selected):
+    meta = deployment["metadata"]
+    revision = "deployment.kubernetes.io/revision"
+    owned = [rs for rs in replicasets.values() if owner(rs, "Deployment", meta["name"], meta["uid"])]
+    active = [rs for rs in owned if rs["spec"]["replicas"] or rs.get("status", {}).get("replicas")]
+    uids = {rs["metadata"]["uid"] for rs in owned}
+    children = {name for name, pod in pods.items() if any(
+        ref["uid"] in uids for ref in pod["metadata"].get("ownerReferences", []))}
+    require(len(active) == 1, "Expected one active consumer ReplicaSet.")
+    rs = active[0]
+    identity, spec, status = rs["metadata"], rs["spec"], rs["status"]
+    labels = spec["selector"]["matchLabels"]
+    require(not deployment["spec"].get("paused") and not deployment["status"].get("unavailableReplicas")
+            and matches(meta["annotations"][revision], r"[1-9][0-9]*")
+            and identity["annotations"][revision] == meta["annotations"][revision]
+            and setup.encode(spec["template"]["spec"]) == setup.encode(deployment["spec"]["template"]["spec"])
+            and status["observedGeneration"] == identity["generation"]
+            and spec["replicas"] == status["replicas"] == status["readyReplicas"] == len(selected)
+            and children == {pod["metadata"]["name"] for pod in selected}
+            and not spec["selector"].get("matchExpressions") and labels
+            and all(owner(pod, "ReplicaSet", identity["name"], identity["uid"])
+                    and labels.items() <= pod["metadata"]["labels"].items() for pod in selected),
+            "Consumer ReplicaSet or Pod ownership differs from the rollout.")
+    return rs
+
+
 def consumers(e, get, routes, jobs, pods, crons, ready):
     deployments = get("apps/v1", "Deployment", "deployments")
     services = get("v1", "Service", "services")
@@ -365,9 +477,9 @@ def consumers(e, get, routes, jobs, pods, crons, ready):
                                            ("trove-ingress", [host, host + " && PathPrefix(`/api`)"]))) and
                 services["traefik"]["spec"]["type"] == "LoadBalancer"
                 and services["traefik"]["status"]["loadBalancer"]["ingress"], "Gateway is not ready.")
-        for name, targets in {"trove-server": {"trove-server-container": "server", "document-extractor": "document-extractor"},
-                              "trove-web": {"trove-web-container": "web"}, "trove-fhir-validator": {"fhir-validator": "fhir-validator"},
-                              "traefik": {}, "keycloak": {}}.items():
+        replicasets = get("apps/v1", "ReplicaSet", "replicasets")
+        workloads, controllers = {}, {}
+        for name, targets in {**runtime_images.TARGETS, "traefik": {}, "keycloak": {}}.items():
             deployment = deployments[name]
             status, spec = deployment["status"], deployment["spec"]
             require(type(spec["replicas"]) is int and status["observedGeneration"] == deployment["metadata"]["generation"] and
@@ -375,17 +487,31 @@ def consumers(e, get, routes, jobs, pods, crons, ready):
                     status["replicas"] == spec["replicas"] > 0 and
                     all([c["image"] for c in spec["template"]["spec"]["containers"] if c["name"] == container]
                         == [image(e, component)] for container, component in targets.items()), "Consumer rollout differs.")
+            require(not spec["selector"].get("matchExpressions"), "Unsupported consumer selector.")
             labels = spec["selector"]["matchLabels"]
             selected = [pod for pod in pods.values() if labels and all(
                 pod["metadata"].get("labels", {}).get(key) == val for key, val in labels.items())]
             require(len(selected) == spec["replicas"], "Missing or lingering consumer Pods.")
+            if targets:
+                rs = current_replicaset(deployment, replicasets, pods, selected)
+                controllers[name] = (deployment, rs)
+                if name == "trove-server":
+                    annotation = "troveplatform.org/fhir-validator-identity"
+                    metadata = [controller["spec"]["template"].get("metadata", {}) for controller in (deployment, rs)]
+                    metadata.extend(pod["metadata"] for pod in selected)
+                    require(all(meta.get("annotations", {}).get(annotation) == e.validator for meta in metadata),
+                            "Live validator identity differs from the reviewed candidate.")
+                workloads[name] = sorted(selected, key=lambda pod: pod["metadata"]["name"])
+                for container, component in runtime_images.INIT_TARGETS.get(name, {}).items():
+                    require([c["image"] for c in spec["template"]["spec"]["initContainers"] if c["name"] == container]
+                            == [image(e, component)], "Consumer trust image differs.")
             for pod in selected:
-                require(pod["status"]["phase"] == "Running" and any(
-                    c["type"] == "Ready" and c["status"] == "True" for c in pod["status"]["conditions"]) and
+                require(pod["status"]["phase"] == "Running" and
+                    [c["status"] for c in pod["status"]["conditions"] if c["type"] == "Ready"] == ["True"] and
                     all([c["image"] for c in pod["spec"]["containers"] if c["name"] == container]
                         == [image(e, component)] for container, component in targets.items()),
                     "Consumer Pods are not running the staged images.")
-        return
+        return workloads, controllers
 
     require(not routes and not deployments and not get("apps/v1", "StatefulSet", "statefulsets")
             and not get("apps/v1", "DaemonSet", "daemonsets") and not get("apps/v1", "ReplicaSet", "replicasets"),
@@ -419,6 +545,7 @@ def consumers(e, get, routes, jobs, pods, crons, ready):
                 or (account in ("trove-db", "keycloak-db") and pod["metadata"]["labels"]["cnpg.io/cluster"] == account
                     and any(ref["kind"] == "Cluster" and ref["name"] == account and ref.get("controller") is True
                             for ref in pod["metadata"].get("ownerReferences", []))), "Unexpected consumer Pod remains.")
+    return {}, {}
 
 
 def publisher(e, spec, generation, first_use=False, live=False, *, staged=True, role_arn=None):
@@ -460,32 +587,33 @@ def completed_publication(e, job, pod):
     status = job["status"]
     require(job["metadata"]["uid"] == e.certificate.get("first_use_job_uid")
             and type(status.get("succeeded")) is int and status["succeeded"] == 1
-            and not status.get("failed") and not status.get("active") and
-            any(c["type"] == "Complete" and c["status"] == "True" for c in status["conditions"])
+            and not status.get("failed") and not status.get("active") and not status.get("terminating")
+            and not any(status.get("uncountedTerminatedPods", {}).values())
+            and not any(c["type"] in ("Failed", "FailureTarget") and c["status"] == "True" for c in status["conditions"])
+            and any(c["type"] == "Complete" and c["status"] == "True" for c in status["conditions"])
             and pod["status"]["phase"] == "Succeeded", "First-use completion or Job UID differs.")
-    result, = pod["status"]["containerStatuses"]
+
+
+def publication_record(e, pod, architectures, blobs):
+    require(architectures[pod["spec"]["nodeName"]] == "amd64", "First use requires Linux/amd64.")
     path, digest = e.evidence("server_platform_record")
     raw = path.read_bytes()
     record = read_object(raw)
-    candidate = read_object(e.candidate_bytes)["images"]["server"]
-    runtime, = [m for m in record["manifests"] if m.get("platform", {}).get("os") == "linux"
-                and m["platform"].get("architecture") == "amd64"]
-    manifest = set_aws_revision.digest(runtime["digest"])
-    require(setup.sha(raw) == digest and record["digest"] == candidate["platforms"]["amd64"]
-            and len(record["manifests"]) == 2 and all(type(m["size"]) is int and m["size"] > 0 and
-                set_aws_revision.digest(m["digest"]) for m in record["manifests"]) and any(
-                m is not runtime and m.get("annotations", {}).get("vnd.docker.reference.type") == "attestation-manifest" and
-                m["annotations"]["vnd.docker.reference.digest"] == manifest for m in record["manifests"]),
-            "First-use runtime is missing from the published platform record.")
-    identities = {manifest, f"{candidate['repository']}@{manifest}"}
+    platform = read_object(e.candidate_bytes)["images"]["server"]["platforms"]["amd64"]
+    require(setup.sha(raw) == digest and record["digest"] == platform and
+            setup.encode(record["manifests"]) == setup.encode(read_object(blobs[platform])["manifests"]),
+            "First-use runtime differs from the independent publication record.")
+    runtime, = [m for m in record["manifests"] if m["platform"]["os"] == "linux"]
+    manifest = runtime["digest"]
     if "server_runtime_manifest" in e.evidence_files:
-        path, _ = e.evidence("server_runtime_manifest")
+        path, digest = e.evidence("server_runtime_manifest")
         raw = path.read_bytes()
-        require("sha256:" + setup.sha(raw) == manifest, "Runtime manifest differs from the published digest.")
-        identities.add(set_aws_revision.digest(read_object(raw)["config"]["digest"]))
-    require(result["name"] == "publish-certificate" and result["restartCount"] == 0
-            and result["state"]["terminated"]["exitCode"] == 0 and result["imageID"] in identities,
-            "First-use Pod did not run the published server image.")
+        require(setup.sha(raw) == digest and raw == blobs[manifest], "Independent runtime manifest differs.")
+    else:
+        # The common verifier already checked the complete imageID and repository.
+        # A config ID also needs the independently reviewed runtime manifest.
+        image_id = pod["status"]["containerStatuses"][0]["imageID"]
+        require(image_id.endswith(manifest), "First-use config identity requires independent manifest evidence.")
 
 
 def publication(e, stage, phase, staged, issuing, ready, crons, jobs, pods, *, role_arn, closed_root=False, first_use_job_uid=None):
@@ -546,10 +674,10 @@ def publication(e, stage, phase, staged, issuing, ready, crons, jobs, pods, *, r
         publisher(e, pod["spec"], generation, first_use=True, live=True, role_arn=role_arn)
         if not submitted:
             completed_publication(e, job, pod)
-            return pod["metadata"]["uid"]
+            return pod, job
 
 
-def bootstrap_proof(operator, path, store, stage, pod_uid=None):
+def bootstrap_proof(operator, path, store, stage, publication_identity=None):
     # The reviewed plan compares both private targets to the exact seed or
     # first publication. Only identities and public evidence cross this boundary.
     plan = operator.certificate_bootstrap(stage, path)
@@ -566,8 +694,8 @@ def bootstrap_proof(operator, path, store, stage, pod_uid=None):
                 and all(matches(plan[name]["resource_version"], r"[0-9]+") for name in (ISSUED, SERVING)),
                 "Bootstrap did not verify the registered TLS targets.")
     if stage == "certificate-ready":
-        require(registration and plan["publication"]["job_uid"] == cert["first_use_job_uid"]
-                and matches(pod_uid, UID) and plan["publication"]["pod_uid"] == pod_uid,
+        require(registration and publication_identity and publication_identity["job_uid"] == cert["first_use_job_uid"]
+                and all(plan["publication"].get(key) == value for key, value in publication_identity.items()),
                 "Bootstrap publication proof differs.")
 
 
@@ -591,7 +719,7 @@ def issuance_metadata(operator, path, store):
                     "Issuance target conflicts with serving registration.")
 
 
-def targets(operator, path, store, stage, phase, certificates, issuing, pod_uid=None, *, legacy=None):
+def targets(operator, path, store, stage, phase, certificates, issuing, publication_identity=None, *, legacy=None):
     e = operator.e
     cert = e.certificate
     first = cert["source"] == "first-use"
@@ -640,7 +768,7 @@ def targets(operator, path, store, stage, phase, certificates, issuing, pod_uid=
     if not issuing:
         bootstrap_proof(operator, path, store, "certificate-registration")
     elif stage == "certificate-ready" and phase == "prepare":
-        bootstrap_proof(operator, path, store, stage, pod_uid)
+        bootstrap_proof(operator, path, store, stage, publication_identity)
     else:
         issuance_metadata(operator, path, store)
         if ready:
@@ -691,18 +819,42 @@ def cluster_evidence(operator, path, state, store, stage, phase, *, first_use_jo
         require(secret["spec"].get("target", {}).get("name", secret["metadata"]["name"]) not in (ISSUED, SERVING),
                 "Legacy TLS restore remains active.")
     require(not custom("external-secrets.io/v1alpha1", "PushSecret", "pushsecrets"), "A secret publisher remains active.")
-    crons = get("batch/v1", "CronJob", "cronjobs")
-    jobs = get("batch/v1", "Job", "jobs")
-    pods = get("v1", "Pod", "pods")
+
+    def workloads():
+        crons = get("batch/v1", "CronJob", "cronjobs")
+        jobs = get("batch/v1", "Job", "jobs")
+        pods = get("v1", "Pod", "pods")
+        published = publication(operator.e, stage, phase, staged, issuing, ready, crons, jobs, pods,
+                                role_arn=operator.publisher["arn"], closed_root={"root-aws", "infrastructure"} <= apps.keys(),
+                                first_use_job_uid=first_use_job_uid)
+        selected, controllers = consumers(operator.e, get, routes, jobs, pods, crons, ready)
+        if published:
+            pod, job = published
+            selected["first-use"] = [pod]
+            controllers["first-use"] = job
+        return selected, controllers
+
     if staged:
         operator.publisher_account(path)
     if issuing:
         operator.check_active_policy()
-    pod_uid = publication(operator.e, stage, phase, staged, issuing, ready, crons, jobs, pods,
-                          role_arn=operator.publisher["arn"], closed_root={"root-aws", "infrastructure"} <= apps.keys(),
-                          first_use_job_uid=first_use_job_uid)
-    consumers(operator.e, get, routes, jobs, pods, crons, ready)
-    targets(operator, path, store, stage, phase, certificates, issuing, pod_uid, legacy=migration)
+    selected, controllers = workloads()
+    publication_identity = None
+    if selected:
+        snapshot = setup.encode((selected, controllers))
+        nodes = node_platforms(get, selected)
+        verify_images(operator.e, selected, nodes)
+        if "first-use" in selected:
+            pod, = selected["first-use"]
+            job = controllers["first-use"]["metadata"]
+            node_uid, arch = nodes[pod["spec"]["nodeName"]]
+            publication_identity = {"job_uid": job["uid"], "job_resource_version": job["resourceVersion"],
+                                    "pod_uid": pod["metadata"]["uid"], "pod_resource_version": pod["metadata"]["resourceVersion"],
+                                    "node_uid": node_uid, "node_platform": f"linux/{arch}"}
+    targets(operator, path, store, stage, phase, certificates, issuing, publication_identity, legacy=migration)
+    if selected:
+        require(node_platforms(get, selected) == nodes and setup.encode(workloads()) == snapshot,
+                "Node, Pod or controller changed during runtime verification.")
     result = {"cluster_uid": uid, "consumer_gate": "ready" if ready else "closed"}
     if migration is not None:
         result["legacy_migration"] = migration

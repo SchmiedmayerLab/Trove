@@ -521,6 +521,22 @@ initial closed-root creation). The setup command compares these concrete
 observations with independent state, live UIDs and reviewed evidence. Prepare
 evidence is bound to the stage approval and rechecked immediately before apply.
 
+For ready consumers and completed first-use publication, the observer reads
+public GHCR artifacts anonymously by digest. Each repository requires the combined
+index, both platform indexes and both runtime manifest and config pairs. Each
+document is limited to 4 MiB. Both Linux image configs must carry the reviewed
+source revision. The operator needs read access to Nodes and ReplicaSets through
+the existing cluster session.
+
+The observer checks every selected server, extractor, web and validator container
+and the completed trust initializer against the manifest or config for its Node.
+It checks the completed first-use publisher on Linux/amd64 against the same
+evidence and the independent platform record. A publisher reporting a config
+digest also requires the reviewed `server_runtime_manifest`. If a selected Pod,
+controller, Node identity or platform changes during verification, repeat the
+observation after the rollout settles. Image verification grants no activation
+authority.
+
 The observer checks the following predicates against real state. A verified
 stored certificate or explicitly permitted empty first-use history is sufficient
 before private issuance; neither requires serving TLS.

@@ -17,6 +17,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).res
 import check_aws_environment_runtime as runtime
 import setup_aws_environment as setup
 import test_setup_aws_environment as fixtures
+import test_runtime_images
 
 ISSUED_UID = "12345678-1234-1234-1234-123456789def"
 JOB_UID = "12345678-1234-1234-1234-123456789aaa"
@@ -40,7 +41,13 @@ class RuntimeTests(unittest.TestCase):
         self.directory = Path("/runtime-fixture")
         self.descriptor = self.directory / "site.json"
         candidate_path = self.directory / "candidate.json"
-        candidate = setup.encode(fixtures.candidate())
+        self.oci = test_runtime_images.RuntimeImages()
+        self.oci.build(mutate_config=lambda config: config["config"]["Labels"].update(
+            {runtime.deploy_function.REVISION_LABEL: fixtures.REVISION}))
+        candidate = setup.encode(dict(fixtures.candidate(), images=self.oci.candidate["images"]))
+        registry = patch("urllib.request.OpenerDirector.open", side_effect=self.registry_read)
+        self.requests = registry.start()
+        self.addCleanup(registry.stop)
         self.files[candidate_path] = candidate
 
         def read(path):
@@ -89,6 +96,22 @@ class RuntimeTests(unittest.TestCase):
                       "credential_mode": "initialize", "keyrings": self.operator.secret_versions(setup.write_aws_secrets.KEYRINGS)}
         self.pin_proof()
 
+    def registry_read(self, request, timeout):
+        self.assertEqual(timeout, runtime.deploy_function.TIMEOUT)
+        url = request.full_url
+        if url.startswith("https://ghcr.io/token?"):
+            return io.BytesIO(b'{"token":"anonymous"}')
+        self.assertRegex(url, r"^https://ghcr.io/v2/schmiedmayerlab/trove-[a-z-]+/(manifests|blobs)/sha256:[a-f0-9]{64}$")
+        self.assertEqual(request.get_header("Authorization"), "Bearer anonymous")
+        return io.BytesIO(self.oci.blobs[url.rsplit("/", 1)[1]])
+
+    def node(self):
+        node = item("one", None, status={"conditions": [{"type": "Ready", "status": "True"}],
+                                        "nodeInfo": {"operatingSystem": "linux", "architecture": "amd64"}})
+        node["metadata"]["labels"] = {"kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64"}
+        self.objects["nodes"] = [node]
+        return node
+
     def pin_proof(self):
         path, _ = self.e.evidence_files["custody_proof"]
         self.files[path] = data = setup.encode(self.proof)
@@ -113,8 +136,11 @@ class RuntimeTests(unittest.TestCase):
                 result["intent_pending"] = args[args.index("--resume-intent") + 1]
             if "--first-use-job-uid" in args:
                 self.assertEqual(args[args.index("--first-use-job-uid") + 1], JOB_UID)
-                result["publication"] = {"job_uid": JOB_UID, "pod_uid": POD_UID}
-            return setup.encode(result | self.plan_changes)
+                result["publication"] = {"job_uid": JOB_UID, "pod_uid": POD_UID,
+                                         "job_resource_version": "7", "pod_resource_version": "7",
+                                         "node_uid": fixtures.SERVING_UID, "node_platform": "linux/amd64"}
+                result["publication"].update(self.plan_changes.get("publication", {}))
+            return setup.encode(result | {k: v for k, v in self.plan_changes.items() if k != "publication"})
         if args[0] == "aws":
             service, operation = args[5:7]
             if operation == "get-object":
@@ -724,11 +750,10 @@ class RuntimeTests(unittest.TestCase):
 
     def test_publication_job_and_published_platform(self):
         job = self.first_use()
-        manifest = "sha256:" + "9" * 64
-        record = {"digest": fixtures.DIGEST, "manifests": [
-            {"digest": manifest, "platform": {"os": "linux", "architecture": "amd64"}, "size": 100},
-            {"digest": "sha256:" + "5" * 64, "size": 200, "annotations": {
-                "vnd.docker.reference.type": "attestation-manifest", "vnd.docker.reference.digest": manifest}}]}
+        self.node()
+        manifest, config = self.oci.ids["server", "amd64"]
+        platform = self.oci.candidate["images"]["server"]["platforms"]["amd64"]
+        record = dict(setup.read_object(self.oci.blobs[platform]), digest=platform)
         path = self.directory / "platform"
         self.files[path] = setup.encode(record)
         self.e.evidence_files["server_platform_record"] = (path, setup.sha(self.files[path]))
@@ -739,14 +764,29 @@ class RuntimeTests(unittest.TestCase):
         result = {"name": "publish-certificate", "restartCount": 0, "state": {"terminated": {"exitCode": 0}},
                   "imageID": manifest}
         pod = self.live_publisher(job)
+        pod["spec"]["nodeName"] = "one"
         pod["status"] = {"phase": "Succeeded", "containerStatuses": [result]}
         with patch.object(self.operator, "verify_certificate") as verify, \
              patch.object(self.operator, "certificate_bootstrap", wraps=self.operator.certificate_bootstrap) as plan:
             self.observe("certificate-ready")
             verify.assert_not_called()
             plan.assert_called_once_with("certificate-ready", self.config)
-            for job_uid, pod_uid in ((POD_UID, POD_UID), (JOB_UID, JOB_UID)):
-                with patch.dict(self.plan_changes, {"publication": {"job_uid": job_uid, "pod_uid": pod_uid}}), \
+            self.assertEqual(self.requests.call_count, 8)
+            with patch.dict(result, imageID=config):
+                with self.assertRaisesRegex(setup.Stop, "independent manifest"):
+                    self.observe("certificate-ready")
+                archive = self.directory / "manifest"
+                self.files[archive] = self.oci.blobs[manifest]
+                with patch.dict(self.e.evidence_files, server_runtime_manifest=(archive, manifest[7:])):
+                    self.observe("certificate-ready")
+            other = setup.encode(dict(record, manifests=[]))
+            with patch.dict(self.files, {path: other}), \
+                 patch.dict(self.e.evidence_files, server_platform_record=(path, setup.sha(other))), \
+                 self.assertRaisesRegex(setup.Stop, "independent publication"):
+                self.observe("certificate-ready")
+            for change in ({"job_uid": POD_UID}, {"pod_uid": JOB_UID}, {"node_uid": POD_UID},
+                           {"node_platform": "linux/arm64"}, {"pod_resource_version": "8"}):
+                with patch.dict(self.plan_changes, {"publication": change}), \
                      self.assertRaisesRegex(setup.Stop, "publication proof"):
                     self.observe("certificate-ready")
             pending = "ready:" + "7"*64
@@ -754,7 +794,7 @@ class RuntimeTests(unittest.TestCase):
                  patch.object(self.operator, "resume_intent", pending):
                 self.observe("certificate-ready")
                 verify.assert_not_called()
-            with patch.dict(result, {"imageID": fixtures.DIGEST}), self.assertRaisesRegex(setup.Stop, "published server"):
+            with patch.dict(result, {"imageID": fixtures.DIGEST}), self.assertRaisesRegex(setup.Stop, "runtime image"):
                 self.observe("certificate-ready")
             with patch.dict(self.e.certificate, {"first_use_job_uid": fixtures.CLUSTER_UID}), self.assertRaises(setup.Stop):
                 self.observe("certificate-ready")
@@ -779,37 +819,139 @@ class RuntimeTests(unittest.TestCase):
             with self.assertRaisesRegex(setup.Stop, "intent differs"):
                 self.observe("certificate-registration")
 
-    def test_ready_gate_needs_live_pods_matching_every_candidate_image(self):
+    def ready_runtime(self):
+        self.retained(issuing=True)
+        self.node()
+        self.resources[-2]["instances"][0]["attributes"]["input"]["ready"] = True
+        self.objects["cronjobs"][0]["spec"]["suspend"] = False
+        root, apps, infrastructure, traefik = self.objects["applications"]
+        for app in (root, apps, infrastructure):
+            app["status"]["health"] = {"status": "Healthy"}
+        apps["spec"]["source"]["path"] = "TroveInfrastructure/apps/" + self.e.data["site"]["overlay"]
+        infrastructure["spec"]["source"]["kustomize"]["components"].remove("../components/consumers-closed")
+        for setting in traefik["spec"]["sources"][0]["helm"]["valuesObject"].values():
+            setting["enabled"] = True
+        cert = item("trove-main-tls-cert", spec={"secretName": runtime.ISSUED, "commonName": fixtures.HOST,
+            "dnsNames": [fixtures.HOST], "issuerRef": {"group": "cert-manager.io", "kind": "ClusterIssuer",
+                                                       "name": "letsencrypt-prod"}},
+            status={"conditions": [{"type": "Ready", "status": "True", "observedGeneration": 1}]})
+        cert["metadata"]["generation"] = 1
+        self.objects["certificates"] = [cert]
+        self.operator.verify_certificate = Mock()
+        self.e.activation_record = {"data_authority": {"mode": "fresh-empty"},
+                                    "certificate": {"cluster_uid": fixtures.CLUSTER_UID,
+                                                    "serving_secret_uid": fixtures.SERVING_UID,
+                                                    "version": fixtures.CERT_VERSION}}
+        for name in ("activation", "data_authority_proof"):
+            self.e.evidence_files[name] = self.e.evidence_files["custody_proof"]
         host = f"Host(`{fixtures.HOST}`)"
-        routes = {"http-redirect": {}}
+        routes = {"http-redirect": item("http-redirect")}
         for name, matches in (("auth-ingress", [host + " && PathPrefix(`/auth`)"]),
                               ("trove-ingress", [host, host + " && PathPrefix(`/api`)"])):
             routes[name] = item(name, spec={"routes": [{"match": value} for value in matches],
                                            "tls": {"secretName": runtime.SERVING}})
         services = {"traefik": item("traefik", spec={"type": "LoadBalancer"},
                                    status={"loadBalancer": {"ingress": [{"hostname": "fixture"}]}})}
-        deployments, pods = {}, {}
-        for name, components in (("keycloak", {}), ("traefik", {}), ("trove-web", {"trove-web-container": "web"}),
-                                 ("trove-fhir-validator", {"fhir-validator": "fhir-validator"}),
-                                 ("trove-server", {"trove-server-container": "server", "document-extractor": "document-extractor"})):
-            spec = {"containers": [{"name": container, "image": runtime.image(self.e, component)}
-                                   for container, component in components.items()]}
-            deployments[name] = item(name, spec={"selector": {"matchLabels": {"app": name}}, "replicas": 1,
-                                                "template": {"spec": spec}},
-                                     status={"observedGeneration": 1, "updatedReplicas": 1, "availableReplicas": 1,
-                                             "readyReplicas": 1, "replicas": 1})
-            deployments[name]["metadata"]["generation"] = 1
-            pods[name] = item(name, spec=deepcopy(spec), status={"phase": "Running",
-                              "conditions": [{"type": "Ready", "status": "True"}]})
-            pods[name]["metadata"]["labels"] = {"app": name}
+        self.objects.update(ingressroutes=list(routes.values()),
+                            services=list(services.values()), deployments=[], pods=[], replicasets=[])
+        for index, name in enumerate((*runtime.runtime_images.TARGETS, "keycloak", "traefik")):
+            pod = item(name, spec={"containers": []}, status={"phase": "Running"})
+            if name in self.oci.pods:
+                pod.update({key: self.oci.pods[name][0][key] for key in ("spec", "status")})
+            pod["status"]["conditions"] = [{"type": "Ready", "status": "True"}]
+            pod["metadata"].update(labels={"app": name}, uid=f"12345678-1234-1234-1234-{index:012d}")
+            template = deepcopy(pod["spec"])
+            template.pop("nodeName", None)
+            deployment = item(name, spec={"selector": {"matchLabels": {"app": name}}, "replicas": 1,
+                                         "template": {"spec": template}},
+                              status={"observedGeneration": 1, "updatedReplicas": 1, "availableReplicas": 1,
+                                      "readyReplicas": 1, "replicas": 1})
+            deployment["metadata"].update(generation=1, uid=f"32345678-1234-1234-1234-{index:012d}",
+                                          annotations={"deployment.kubernetes.io/revision": "2"})
+            if name == "trove-server":
+                annotations = {"troveplatform.org/fhir-validator-identity": self.e.validator}
+                deployment["spec"]["template"]["metadata"] = {"annotations": annotations.copy()}
+                pod["metadata"]["annotations"] = annotations.copy()
+            rs = deepcopy(deployment)
+            rs["metadata"].update(name=name+"-rs", uid=f"22345678-1234-1234-1234-{index:012d}",
+                                  ownerReferences=[{"controller": True, "kind": "Deployment", "name": name,
+                                                    "uid": deployment["metadata"]["uid"]}])
+            pod["metadata"]["ownerReferences"] = [{"controller": True, "kind": "ReplicaSet", "name": name+"-rs",
+                                                   "uid": rs["metadata"]["uid"]}]
+            self.objects["deployments"].append(deployment)
+            self.objects["replicasets"].append(rs)
+            self.objects["pods"].append(pod)
 
-        def get(api, kind, plural):
-            return {"services": services, "deployments": deployments, "ingresses": {}}[plural]
+    def test_ready_gate_needs_live_pods_matching_every_candidate_image(self):
+        self.ready_runtime()
 
-        runtime.consumers(self.e, get, routes, {}, pods, {}, True)
-        pods["trove-server"]["spec"]["containers"][1]["image"] = "stale"
-        with self.assertRaisesRegex(setup.Stop, "staged images"):
-            runtime.consumers(self.e, get, routes, {}, pods, {}, True)
+        with self.assertRaisesRegex(setup.Stop, "independent live fresh-empty"):
+            self.observe("deployment")
+        self.operator.verify_certificate.assert_called_with(self.config)
+        self.assertEqual(self.requests.call_count, 32)
+        for pod in self.objects["pods"][:3]:
+            status = pod["status"]
+            for container in status["containerStatuses"] + status.get("initContainerStatuses", []):
+                with patch.dict(container, imageID=fixtures.DIGEST), self.assertRaisesRegex(setup.Stop, "runtime image"):
+                    self.observe("deployment")
+        server = self.objects["pods"][0]
+        with patch.dict(server["spec"]["containers"][1], image="stale"), self.assertRaisesRegex(setup.Stop, "staged images"):
+            self.observe("deployment")
+        with patch.dict(self.objects, pods=self.objects["pods"][1:]), self.assertRaisesRegex(setup.Stop, "lingering"):
+            self.observe("deployment")
+        rs = self.objects["replicasets"][0]
+        for meta in (server["metadata"], rs["metadata"]):
+            with patch.dict(meta["ownerReferences"][0], uid=JOB_UID), self.assertRaisesRegex(setup.Stop, "ReplicaSet"):
+                self.observe("deployment")
+        with patch.dict(rs["metadata"]["annotations"], {"deployment.kubernetes.io/revision": "1"}), \
+             self.assertRaisesRegex(setup.Stop, "ReplicaSet"):
+            self.observe("deployment")
+
+    def test_validator_identity_must_match_each_controller_and_live_server_pod(self):
+        self.ready_runtime()
+        annotation = "troveplatform.org/fhir-validator-identity"
+        metadata = [self.objects[kind][0]["spec"]["template"]["metadata"]
+                    for kind in ("deployments", "replicasets")]
+        metadata.append(self.objects["pods"][0]["metadata"])
+        for meta in metadata:
+            with patch.dict(meta["annotations"], {annotation: "stale"}), \
+                 self.assertRaisesRegex(setup.Stop, "Live validator identity"):
+                self.observe("deployment")
+
+    def test_node_and_pod_must_be_current_across_evidence_reads(self):
+        self.ready_runtime()
+        node = self.objects["nodes"][0]
+        for target, change in ((self.objects, {"nodes": []}), (node["metadata"], {"name": "other"}),
+                (node["metadata"]["labels"], {"kubernetes.io/arch": "arm64"}),
+                (node["status"]["nodeInfo"], {"operatingSystem": "windows"}),
+                (node["status"]["conditions"][0], {"status": "False"})):
+            with patch.dict(target, change), self.assertRaisesRegex(setup.Stop, "Node"):
+                self.observe("deployment")
+        self.requests.assert_not_called()
+        for target in (node, self.objects["pods"][0]):
+            with patch.dict(target["metadata"]):
+                self.operator.verify_certificate.side_effect = lambda path=None: path and target["metadata"].update(uid=JOB_UID)
+                with self.assertRaisesRegex(setup.Stop, "changed during runtime"):
+                    self.observe("deployment")
+
+    def test_registry_bytes_and_revision_labels(self):
+        with patch.dict(self.e.data, candidate_sha256="0"*64), self.assertRaises(ValueError):
+            runtime.collect_images(self.e, server_only=False)
+        self.requests.assert_not_called()
+        blobs = runtime.collect_images(self.e, server_only=False)
+        self.assertEqual(blobs, self.oci.blobs)
+        index = self.e.digests["server"]
+        for bad in (blobs[index] + b" ", b"x" * (runtime.deploy_function.MAX_DOCUMENT + 1)):
+            with patch.dict(self.oci.blobs, {index: bad}), self.assertRaises((ValueError, runtime.deploy_function.Refused)):
+                runtime.collect_images(self.e, server_only=True)
+        self.oci.build(mutate_config=lambda config: config["config"]["Labels"].update(
+            {runtime.deploy_function.REVISION_LABEL: "f"*40 if config["architecture"] == "arm64" else fixtures.REVISION}))
+        candidate = dict(fixtures.candidate(), images=self.oci.candidate["images"])
+        self.e.candidate_bytes = setup.encode(candidate)
+        self.e.data["candidate_sha256"] = setup.sha(self.e.candidate_bytes)
+        self.e.digests = setup.set_aws_revision.candidate_values(candidate)[1]
+        with self.assertRaisesRegex(setup.Stop, "revision label"):
+            runtime.collect_images(self.e, server_only=False)
 
     def test_ready_marker_cannot_substitute_for_live_consumers(self):
         self.staged(issuing=True)
