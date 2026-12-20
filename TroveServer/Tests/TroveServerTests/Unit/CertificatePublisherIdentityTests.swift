@@ -57,7 +57,46 @@ struct CertificatePublisherIdentityTests {
     }
 
     @Test
-    func dispatchAndMissingAdapterFailClosed() async throws {
+    func exactIndependentServingRegistration() throws {
+        let environment = [
+            "TROVE_ENVIRONMENT": Self.site.environment, "AWS_REGION": "us-west-2", "TROVE_TLS_HOSTNAME": Self.site.hostname,
+            "TROVE_TLS_SECRET_ARN": Self.site.arn, "TROVE_TLS_ACTIVE_GENERATION": "generation",
+            "AWS_ROLE_ARN": "arn:aws:iam::123456789012:role/trove-staging-certificate-publisher", "AWS_WEB_IDENTITY_TOKEN_FILE": "/projected/token"
+        ]
+        let configuration = try CertificatePublisherCommand.Configuration(environment: environment)
+        let tags: [SecretsManager.Tag] = [
+            .init(key: "Environment", value: Self.site.environment), .init(key: "Hostname", value: Self.site.hostname),
+            .init(key: "managed-by", value: "external-secrets"), .init(key: "ActiveGeneration", value: "generation"),
+            .init(key: "ClusterUID", value: "cluster"), .init(key: "ServingSecretUID", value: "object"),
+            .init(key: "ServingBootstrap", value: "empty")
+        ]
+        let valid = SecretsManager.DescribeSecretResponse(arn: Self.site.arn, name: "tls-certificate", tags: tags)
+        let registration = try configuration.identity.registration(valid, generation: configuration.generation)
+        #expect(registration.binding.generation == "generation")
+        #expect(registration.binding.clusterUID == "cluster")
+        #expect(registration.binding.servingSecretUID == "object")
+        #expect(registration.authority.permitsEmpty)
+        for key in ["ActiveGeneration", "ClusterUID", "ServingSecretUID", "ServingBootstrap"] {
+            let missing = tags.filter { $0.key != key }
+            #expect(throws: (any Error).self) {
+                try configuration.identity.registration(.init(arn: Self.site.arn, name: "tls-certificate", tags: missing), generation: "generation")
+            }
+            let duplicate = tags + [.init(key: key, value: "wrong")]
+            #expect(throws: (any Error).self) {
+                try configuration.identity.registration(.init(arn: Self.site.arn, name: "tls-certificate", tags: duplicate), generation: "generation")
+            }
+        }
+        #expect(throws: CertificatePublisher.Failure.conflict) {
+            try configuration.identity.registration(valid, generation: "stale")
+        }
+        let invalid = tags.filter { $0.key != "ServingBootstrap" } + [.init(key: "ServingBootstrap", value: "yes")]
+        #expect(throws: CertificatePublisher.Failure.conflict) {
+            try configuration.identity.registration(.init(arn: Self.site.arn, name: "tls-certificate", tags: invalid), generation: "generation")
+        }
+    }
+
+    @Test
+    func dispatchAndMissingConfigurationFailClosed() throws {
         #expect(try CertificatePublisherCommand.dispatch(["serve", "--env", "production"]) == .application)
         #expect(try CertificatePublisherCommand.dispatch(["publish-certificate", "--first-use"]) == .publisher(["--first-use"]))
         for arguments in [
@@ -65,11 +104,14 @@ struct CertificatePublisherIdentityTests {
         ] {
             #expect(throws: CertificatePublisher.Failure.self) { try CertificatePublisherCommand.dispatch(arguments) }
         }
-        for arguments in [[], ["--replacing"], ["--replacing", ""], ["--first-use", Self.original]] {
-            #expect(throws: CertificatePublisher.Failure.self) { try CertificatePublisherCommand.authorization(arguments: arguments) }
+        #expect(try CertificatePublisherCommand.mode(arguments: []) == .automatic)
+        #expect(try CertificatePublisherCommand.mode(arguments: ["--first-use"]) == .publication(.firstUse))
+        #expect(try CertificatePublisherCommand.mode(arguments: ["--restore", Self.original]) == .restore(Self.original))
+        for arguments in [["--replacing"], ["--replacing", ""], ["--first-use", Self.original], ["--restore"]] {
+            #expect(throws: CertificatePublisher.Failure.self) { try CertificatePublisherCommand.mode(arguments: arguments) }
         }
-        await #expect(throws: CertificatePublisher.Failure.missingServingAdapter) {
-            try await CertificatePublisherCommand.run(arguments: ["--first-use"])
+        #expect(throws: CertificatePublisher.Failure.invalidConfiguration) {
+            _ = try CertificatePublisherCommand.Configuration(environment: [:])
         }
     }
 

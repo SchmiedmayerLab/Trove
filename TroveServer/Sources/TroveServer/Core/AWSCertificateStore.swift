@@ -5,6 +5,7 @@
 import Foundation
 import SotoSecretsManager
 import SotoSTS
+import Synchronization
 
 
 struct AWSCertificateStore: CertificatePublicationStore {
@@ -59,24 +60,107 @@ struct AWSCertificateStore: CertificatePublicationStore {
                 guard matches.count == 1, matches.first?.value == expected else { throw Failure.uncertainHistory }
             }
         }
+
+        func registration(_ description: SecretsManager.DescribeSecretResponse, generation: String) throws -> CertificateServingRegistration {
+            try checkMetadata(description)
+            guard CertificateServingRegistration.validIdentifier(generation), let tags = description.tags else {
+                throw Failure.invalidConfiguration
+            }
+            func uniqueTag(_ name: String) throws -> String {
+                let matches = tags.filter { $0.key == name }
+                guard matches.count == 1, let value = matches.first?.value, CertificateServingRegistration.validIdentifier(value) else {
+                    throw Failure.uncertainHistory
+                }
+                return value
+            }
+            guard try uniqueTag("ActiveGeneration") == generation,
+                  let bootstrap = CertificateServingRegistration.Bootstrap(rawValue: try uniqueTag("ServingBootstrap")) else {
+                throw Failure.conflict
+            }
+            let binding = try CertificateServingBinding(
+                site: site,
+                generation: generation,
+                clusterUID: uniqueTag("ClusterUID"),
+                servingSecretUID: uniqueTag("ServingSecretUID"),
+                namespace: "trove",
+                secretName: "trove-main-tls-secret"
+            )
+            return .init(binding: binding, bootstrap: bootstrap)
+        }
     }
 
-    let identity: Identity
-    let service: SecretsManager
+    /// Once this process observes invalid registration, its store can never become active again.
+    private final class RegistrationFence: Sendable {
+        private let revoked = Mutex(false)
+
+        func requireActive() throws {
+            guard !revoked.withLock({ $0 }) else { throw Failure.conflict }
+        }
+
+        func revoke() {
+            revoked.withLock { $0 = true }
+        }
+    }
+
+    private let identity: Identity
+    private let service: SecretsManager
+    private let expectedRegistration: CertificateServingRegistration
+    private let fence = RegistrationFence()
 
     var site: CertificatePublicationSite { identity.site }
+    var binding: CertificateServingBinding { expectedRegistration.binding }
+
+    private init(identity: Identity, service: SecretsManager, registration: CertificateServingRegistration) {
+        self.identity = identity
+        self.service = service
+        self.expectedRegistration = registration
+    }
+
+    /// The initial metadata read pins the complete independent registration for this worker, including bootstrap mode.
+    static func connect(identity: Identity, service: SecretsManager, generation: String) async throws -> Self {
+        guard service.endpoint + "/" == identity.secret.endpoint.absoluteString else { throw Failure.invalidConfiguration }
+        let description = try await service.describeSecret(.init(secretId: identity.site.arn))
+        let registered = try identity.registration(description, generation: generation)
+        return Self(identity: identity, service: service, registration: registered)
+    }
+
+    func registration() async throws -> CertificateServingRegistration {
+        let description = try await describe()
+        return try checkRegistration(description)
+    }
+
+    private func describe() async throws -> SecretsManager.DescribeSecretResponse {
+        try fence.requireActive()
+        return try await service.describeSecret(.init(secretId: site.arn))
+    }
+
+    private func checkRegistration(_ description: SecretsManager.DescribeSecretResponse) throws -> CertificateServingRegistration {
+        do {
+            let registered = try identity.registration(description, generation: binding.generation)
+            guard registered == expectedRegistration else { throw Failure.conflict }
+            try fence.requireActive()
+            return registered
+        } catch {
+            fence.revoke()
+            throw error
+        }
+    }
 
     func history() async throws -> CertificateHistory {
-        let description = try await service.describeSecret(.init(secretId: site.arn))
-        try identity.checkMetadata(description)
+        let description = try await describe()
+        _ = try checkRegistration(description)
         let listing = try await service.listSecretVersionIds(.init(includeDeprecated: true, maxResults: 100, secretId: site.arn))
+        try fence.requireActive()
         try identity.check(arn: listing.arn, name: listing.name)
         guard listing.nextToken == nil, let versions = listing.versions else { throw Failure.uncertainHistory }
         return try CertificateHistory(versions: versions, described: description.versionIdsToStages ?? [:])
     }
 
     func read(version: String, stage: String) async throws -> PublishedCertificate {
+        _ = try await registration()
+        try fence.requireActive()
         let result = try await service.getSecretValue(.init(secretId: site.arn, versionId: version, versionStage: stage))
+        try fence.requireActive()
         try identity.check(arn: result.arn, name: result.name)
         guard result.versionId == version, result.versionStages?.contains(stage) == true, result.secretBinary == nil,
               let value = result.secretString, value.utf8.count <= 65_536 else { throw Failure.unconfirmed }
@@ -86,9 +170,14 @@ struct AWSCertificateStore: CertificatePublicationStore {
     func stage(_ pair: PublishedCertificate, candidate: CertificateCandidate) async throws {
         let version = candidate.version
         let label = candidate.label
+        let encoded = try pair.encoded()
+        let registered = try await registration()
+        guard candidate.predecessor != nil || registered.bootstrap == .empty else { throw Failure.conflict }
+        try fence.requireActive()
         let result = try await service.putSecretValue(.init(
-            clientRequestToken: version, secretId: site.arn, secretString: pair.encoded(), versionStages: [label]
+            clientRequestToken: version, secretId: site.arn, secretString: encoded, versionStages: [label]
         ))
+        try fence.requireActive()
         try identity.check(arn: result.arn, name: result.name)
         guard result.versionId == version, let labels = result.versionStages,
               labels.contains(label) || (candidate.predecessor == nil && labels.contains(CertificateHistory.currentLabel)) else {
@@ -100,17 +189,23 @@ struct AWSCertificateStore: CertificatePublicationStore {
         // AWS requires RemoveFromVersionId if the stage is attached to a different version. If absent,
         // it can attach the label without a predecessor. Renewal thus requires intact labels and the site writer contract.
         // Readback is required even when AWS acknowledges the request or already has the requested label.
+        _ = try await registration()
+        try fence.requireActive()
         let result = try await service.updateSecretVersionStage(.init(
             moveToVersionId: version, removeFromVersionId: predecessor, secretId: site.arn, versionStage: CertificateHistory.currentLabel
         ))
+        try fence.requireActive()
         try identity.check(arn: result.arn, name: result.name)
     }
 
     func clearCandidate(_ candidate: CertificateCandidate) async throws {
         // This removes only the candidate label and conditions removal on its exact immutable version.
+        _ = try await registration()
+        try fence.requireActive()
         let result = try await service.updateSecretVersionStage(.init(
             removeFromVersionId: candidate.version, secretId: site.arn, versionStage: candidate.label
         ))
+        try fence.requireActive()
         try identity.check(arn: result.arn, name: result.name)
     }
 }

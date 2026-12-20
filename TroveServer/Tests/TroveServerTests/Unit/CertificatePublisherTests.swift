@@ -156,6 +156,7 @@ struct CertificatePublisherTests {
     actor Target: CertificateServingTarget {
         var state: ServingCertificateSnapshot?
         var installs = 0
+        var lastConfirmation: CertificatePublisher.Confirmed?
         let activeBinding: CertificateServingBinding
         var authority: CertificateServingAuthority
         var beforeInstall: (@Sendable () async throws -> Void)?
@@ -165,9 +166,9 @@ struct CertificatePublisherTests {
             activeBinding: CertificateServingBinding = binding,
             authority: CertificateServingAuthority? = nil
         ) {
-            state = initial
+            state = initial ?? .init(binding: binding, uid: binding.servingSecretUID, resourceVersion: "empty", content: .empty)
             self.activeBinding = activeBinding
-            self.authority = authority ?? initial.map { .registered(uid: $0.uid) } ?? .initialCreation
+            self.authority = authority ?? initial.map { .registered(uid: $0.uid) } ?? .registered(uid: binding.servingSecretUID, permitsEmpty: true)
         }
 
         func verifyActive(_ binding: CertificateServingBinding) throws -> CertificateServingAuthority {
@@ -175,8 +176,9 @@ struct CertificatePublisherTests {
             return authority
         }
 
-        func snapshot(for binding: CertificateServingBinding) throws -> ServingCertificateSnapshot? {
+        func snapshot(for binding: CertificateServingBinding) throws -> ServingCertificateSnapshot {
             _ = try verifyActive(binding)
+            guard let state else { throw CertificatePublisher.Failure.conflict }
             return state
         }
 
@@ -185,17 +187,18 @@ struct CertificatePublisherTests {
         }
 
         func install(
-            _ confirmed: CertificatePublisher.Confirmed, replacing snapshot: ServingCertificateSnapshot?, for binding: CertificateServingBinding
+            _ confirmed: CertificatePublisher.Confirmed, replacing snapshot: ServingCertificateSnapshot, for binding: CertificateServingBinding
         ) async throws {
             let callback = beforeInstall
             beforeInstall = nil
             try await callback?()
             let authority = try verifyActive(binding)
             guard authority.matches(snapshot), confirmed.binding == binding,
-                  state?.uid == snapshot?.uid, state?.resourceVersion == snapshot?.resourceVersion else {
+                  state?.uid == snapshot.uid, state?.resourceVersion == snapshot.resourceVersion else {
                 throw CertificatePublisher.Failure.conflict
             }
             installs += 1
+            lastConfirmation = confirmed
             state = .init(
                 binding: binding,
                 uid: "object",
@@ -214,7 +217,12 @@ struct CertificatePublisherTests {
         hostname: "test.example.org"
     )
     static let binding = CertificateServingBinding(
-        site: site, generation: "generation", clusterUID: "cluster", namespace: "trove", secretName: "trove-main-tls-secret"
+        site: site,
+        generation: "generation",
+        clusterUID: "cluster",
+        servingSecretUID: "object",
+        namespace: "trove",
+        secretName: "trove-main-tls-secret"
     )
     static let original = String(repeating: "a", count: 32)
     static let other = String(repeating: "b", count: 32)
@@ -384,7 +392,12 @@ extension CertificatePublisherTests {
     func unknownGenerationAndMissingOrIncorrectServingPredecessorBlockPromotion() async throws {
         let fixture = try Fixture()
         let otherBinding = CertificateServingBinding(
-            site: Self.site, generation: "other", clusterUID: "other", namespace: "trove", secretName: "trove-main-tls-secret"
+            site: Self.site,
+            generation: "other",
+            clusterUID: "other",
+            servingSecretUID: "object",
+            namespace: "trove",
+            secretName: "trove-main-tls-secret"
         )
         for target in [
             Target(), Target(Self.serving(fixture.old), activeBinding: otherBinding),

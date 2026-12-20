@@ -5,17 +5,38 @@
 import Foundation
 import SotoSecretsManager
 import SotoSTS
+import X509
 
 
 enum CertificatePublisherCommand {
+    struct Configuration: Sendable {
+        let identity: AWSCertificateStore.Identity
+        let generation: String
+
+        init(environment: [String: String]) throws {
+            guard let arn = environment["TROVE_TLS_SECRET_ARN"], let generation = environment["TROVE_TLS_ACTIVE_GENERATION"],
+                  CertificateServingRegistration.validIdentifier(generation) else { throw CertificatePublisher.Failure.invalidConfiguration }
+            identity = try AWSCertificateStore.Identity(arn: arn, environment: environment)
+            self.generation = generation
+        }
+    }
+
     struct Adapter: Sendable {
         let binding: CertificateServingBinding
+        let store: any CertificatePublicationStore
         let target: any CertificateServingTarget
+        let roots: CertificateStore
     }
 
     enum Dispatch: Equatable {
         case application
         case publisher([String])
+    }
+
+    enum Mode: Equatable {
+        case automatic
+        case publication(CertificatePublisher.Authorization)
+        case restore(String)
     }
 
     /// Interpret the full argument tail before application or database configuration.
@@ -29,16 +50,30 @@ enum CertificatePublisherCommand {
         return .publisher(Array(arguments.dropFirst()))
     }
 
-    /// The deployment must supply a real, authenticated serving adapter and the independent site binding.
-    static func run(arguments: [String], adapter: Adapter? = nil) async throws {
-        let authorization = try authorization(arguments: arguments)
-        guard let adapter else { throw CertificatePublisher.Failure.missingServingAdapter }
-        let environment = workloadEnvironment()
-        guard let arn = environment["TROVE_TLS_SECRET_ARN"] else { throw CertificatePublisher.Failure.invalidConfiguration }
-        let identity = try AWSCertificateStore.Identity(arn: arn, environment: environment)
-        guard adapter.binding.site == identity.site else { throw CertificatePublisher.Failure.invalidConfiguration }
-        _ = try await adapter.target.verifyActive(adapter.binding)
-        let issued = try PublishedCertificate(chain: read("tls.crt"), key: read("tls.key"))
+    static func mode(arguments: [String]) throws -> Mode {
+        if arguments.isEmpty || arguments == ["--automatic"] {
+            return .automatic
+        }
+        if arguments == ["--first-use"] {
+            return .publication(.firstUse)
+        }
+        guard arguments.count == 2, CertificateHistory.validVersion(arguments[1]) else {
+            throw CertificatePublisher.Failure.invalidConfiguration
+        }
+        switch arguments[0] {
+        case "--replacing":
+            return .publication(.replacing(arguments[1]))
+        case "--restore":
+            return .restore(arguments[1])
+        default:
+            throw CertificatePublisher.Failure.invalidConfiguration
+        }
+    }
+
+    static func run(arguments: [String]) async throws {
+        let mode = try mode(arguments: arguments)
+        let configuration = try Configuration(environment: workloadEnvironment())
+        let identity = configuration.identity
         let transport = CertificatePublisherHTTPTransport(region: identity.secret.region)
         let client = AWSClient(
             credentialProvider: .stsWebIdentityTokenFile(region: identity.secret.region, retryPolicy: .noRetry),
@@ -46,7 +81,7 @@ enum CertificatePublisherCommand {
             httpClient: transport
         )
         do {
-            try await publish(issued, authorization: authorization, identity: identity, client: client, adapter: adapter)
+            try await run(mode: mode, configuration: configuration, client: client)
         } catch {
             try? await client.shutdown()
             try? await transport.shutdown()
@@ -61,40 +96,73 @@ enum CertificatePublisherCommand {
         try await transport.shutdown()
     }
 
-    private static func publish(
-        _ issued: PublishedCertificate,
-        authorization: CertificatePublisher.Authorization,
-        identity: AWSCertificateStore.Identity,
-        client: AWSClient,
-        adapter: Adapter
-    ) async throws {
+    private static func run(mode: Mode, configuration: Configuration, client: AWSClient) async throws {
+        let identity = configuration.identity
         let sts = STS(client: client, region: identity.secret.region)
         try identity.checkCaller(await sts.getCallerIdentity(.init()))
         let service = SecretsManager(client: client, region: identity.secret.region)
-        guard service.endpoint + "/" == identity.secret.endpoint.absoluteString else {
-            throw CertificatePublisher.Failure.invalidConfiguration
+        let store = try await AWSCertificateStore.connect(identity: identity, service: service, generation: configuration.generation)
+        let transport = try KubernetesCertificateHTTPTransport()
+        do {
+            let target = KubernetesCertificateServingTarget(
+                binding: store.binding,
+                store: store,
+                registration: { try await store.registration() },
+                request: { try await transport.execute($0) }
+            )
+            let adapter = Adapter(binding: store.binding, store: store, target: target, roots: .systemTrustRoots)
+            let version = try await reconcile(mode: mode, adapter: adapter, issued: {
+                try PublishedCertificate(chain: read("tls.crt"), key: read("tls.key"))
+            })
+            let history = try await store.history()
+            guard history.current == version else { throw CertificatePublisher.Failure.unconfirmed }
+            print("Confirmed TLS version \(version)")
+            if !history.candidates.isEmpty {
+                // Version IDs are safe to report. Active candidate retirement requires a separate operator fence.
+                print("Remaining candidate versions: \(history.candidates.map(\.version).sorted().joined(separator: ", "))")
+            }
+            try await transport.shutdown()
+        } catch {
+            try? await transport.shutdown()
+            throw error
         }
-        let store = AWSCertificateStore(identity: identity, service: service)
-        let publisher = try CertificatePublisher(store: store, target: adapter.target, binding: adapter.binding)
-        _ = try await publisher.publish(issued, authorization: authorization)
     }
 
-    static func authorization(arguments: [String]) throws -> CertificatePublisher.Authorization {
-        if arguments == ["--first-use"] {
-            return .firstUse
+    static func reconcile(mode: Mode, adapter: Adapter, issued: @Sendable () throws -> PublishedCertificate) async throws -> String {
+        let publisher = try CertificatePublisher(
+            store: adapter.store, target: adapter.target, binding: adapter.binding, roots: adapter.roots
+        )
+        let authority = try await adapter.target.verifyActive(adapter.binding)
+        switch mode {
+        case .publication(let authorization):
+            if authorization == .firstUse {
+                guard authority.permitsEmpty else { throw CertificatePublisher.Failure.conflict }
+            }
+            return try await publisher.publish(issued(), authorization: authorization)
+        case .restore(let version):
+            // Explicit operator recovery reads only the pinned AWS version and the registered serving target.
+            return try await publisher.restore(version: version)
+        case .automatic:
+            let snapshot = try await adapter.target.snapshot(for: adapter.binding)
+            let history = try await adapter.store.history()
+            guard authority.matches(snapshot), let serving = snapshot.version, let current = history.current else {
+                throw CertificatePublisher.Failure.conflict
+            }
+            if serving == current {
+                return try await publisher.publish(issued(), authorization: .replacing(current))
+            }
+            // A durable promotion interrupted before handoff must finish before processing another issuance.
+            guard serving == history.previous else { throw CertificatePublisher.Failure.conflict }
+            return try await publisher.restore(version: current, allowEmpty: false)
         }
-        guard arguments.count == 2, arguments[0] == "--replacing", CertificateHistory.validVersion(arguments[1]) else {
-            throw CertificatePublisher.Failure.invalidConfiguration
-        }
-        return .replacing(arguments[1])
     }
 
     private static func workloadEnvironment() -> [String: String] {
         var values: [String: String] = [:]
         for name in [
             "TROVE_ENVIRONMENT", "AWS_REGION", "AWS_DEFAULT_REGION", "TROVE_TLS_SECRET_ARN", "TROVE_TLS_HOSTNAME",
-            "AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_STS", "AWS_ENDPOINT_URL_S3",
-            "AWS_ENDPOINT_URL_SECRETS_MANAGER", "AWS_ENDPOINT_URL_SECRETSMANAGER"
+            "TROVE_TLS_ACTIVE_GENERATION", "AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_STS",
+            "AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL_SECRETS_MANAGER", "AWS_ENDPOINT_URL_SECRETSMANAGER"
         ] {
             if let value = getenv(name) {
                 values[name] = String(cString: value)
