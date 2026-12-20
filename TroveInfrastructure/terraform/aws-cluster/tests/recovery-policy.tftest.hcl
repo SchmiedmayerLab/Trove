@@ -23,6 +23,8 @@ override_data {
   target = data.terraform_remote_state.infrastructure
   values = {
     outputs = {
+      runtime_enabled                   = true
+      runtime_access_fenced             = false
       cluster_name                      = "trove-dev"
       cluster_endpoint                  = "https://EXAMPLE.gr7.eu-central-1.eks.amazonaws.com"
       region                            = "eu-central-1"

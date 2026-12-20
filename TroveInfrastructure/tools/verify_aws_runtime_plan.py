@@ -1,0 +1,1095 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+"""Validate the saved AWS infrastructure plan without printing plan values."""
+
+import argparse
+import base64
+from contextlib import ExitStack
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import subprocess
+import sys
+
+
+PERSISTENT_RESOURCES = {
+    f"{kind}.{name}"
+    for kind in (
+        "aws_s3_bucket", "aws_s3_bucket_public_access_block",
+        "aws_s3_bucket_server_side_encryption_configuration", "aws_s3_bucket_policy",
+    )
+    for name in ("artifacts", "backups")
+} | {
+    "aws_s3_bucket_versioning.backups",
+    "aws_s3_bucket_lifecycle_configuration.backups",
+    "aws_secretsmanager_secret.deployment",
+    "aws_secretsmanager_secret.inference_provider_key",
+}
+DEPLOYMENT_SECRETS = {
+    "server-db-credentials", "server-runtime-db-credentials", "server-cleanup-db-credentials",
+    "keycloak-db-credentials", "keycloak-admin-credentials", "server-credentials",
+    "source-identity-keyring", "identity-provider-credentials", "inference-keyring", "directory-credentials",
+}
+PERSISTENT_INSTANCES = (PERSISTENT_RESOURCES - {"aws_secretsmanager_secret.deployment"}) | {
+    f'aws_secretsmanager_secret.deployment["{name}"]' for name in DEPLOYMENT_SECRETS
+}
+
+
+# Explicit instance addresses of the replaceable runtime. Existing counted and
+# keyed resources keep their original indices and keys through a rebuild.
+RUNTIME_SINGLETONS = {
+    "aws_iam_role.deploy_function", "aws_cloudwatch_log_group.deploy_function", "aws_iam_role_policy.deploy_function",
+    "aws_security_group.deploy_function", "aws_vpc_security_group_egress_rule.deploy_function",
+    "aws_vpc_security_group_ingress_rule.api_from_deploy_function", "aws_lambda_function.deploy",
+    "aws_eks_access_entry.deploy_function", "aws_route53_record.hostname", "aws_iam_role.cluster",
+    "aws_iam_role_policy_attachment.cluster", "aws_cloudwatch_log_group.cluster", "aws_eks_cluster.this",
+    "aws_iam_openid_connect_provider.cluster", "aws_eks_access_entry.provisioning",
+    "aws_eks_access_policy_association.provisioning", "aws_iam_role.node", "aws_launch_template.nodes",
+    "aws_eks_node_group.this", "aws_vpc.this", "aws_internet_gateway.this", "aws_route_table.public",
+    "aws_eip.nat", "aws_nat_gateway.this", "aws_route_table.private", "aws_security_group.endpoints",
+    "aws_vpc_security_group_ingress_rule.endpoints",
+}
+RUNTIME_COUNTED = {
+    "aws_iam_role.session_manager": 1, "aws_iam_role_policy_attachment.session_manager": 1,
+    "aws_iam_instance_profile.session_manager": 1, "aws_security_group.session_manager": 1,
+    "aws_vpc_security_group_egress_rule.session_manager": 1, "aws_vpc_security_group_ingress_rule.api_from_session_manager": 1,
+    "aws_instance.session_manager": 1, "aws_subnet.public": 2, "aws_subnet.private": 2,
+    "aws_route_table_association.public": 2, "aws_route_table_association.private": 2, "aws_eip.load_balancer": 2,
+}
+RUNTIME_KEYED = {
+    "aws_iam_role_policy_attachment.node": {"AmazonEKSWorkerNodePolicy", "AmazonEC2ContainerRegistryPullOnly"},
+    "aws_eks_addon.before_nodes": {"vpc-cni", "kube-proxy"},
+    "aws_eks_addon.after_nodes": {"coredns", "aws-ebs-csi-driver"},
+    "aws_vpc_endpoint.interface": {"s3", "sts", "secretsmanager"},
+    "aws_iam_role.workload": {"vpc-cni", "ebs-csi", "load-balancer-controller", "server", "secret-reader",
+                              "cert-manager", "trove-db-backup", "keycloak-db-backup", "artifact-backup",
+                              "artifact-cleanup", "database-operator"},
+    "aws_iam_role_policy_attachment.workload": {"vpc-cni/AmazonEKS_CNI_Policy", "ebs-csi/service-role/AmazonEBSCSIDriverPolicy"},
+    "aws_iam_role_policy.workload": {"load-balancer-controller", "server", "secret-reader", "cert-manager",
+                                     "trove-db-backup", "keycloak-db-backup", "artifact-backup", "artifact-cleanup", "database-operator"},
+}
+RUNTIME_RESOURCES = RUNTIME_SINGLETONS | set(RUNTIME_COUNTED) | set(RUNTIME_KEYED)
+RUNTIME_INSTANCES = RUNTIME_SINGLETONS | {
+    f"{address}[{index}]" for address, count in RUNTIME_COUNTED.items() for index in range(count)
+} | {
+    f"{address}[{json.dumps(key)}]" for address, keys in RUNTIME_KEYED.items() for key in keys
+}
+FENCED_ACCESS = {"aws_route53_record.hostname", "aws_eks_access_entry.deploy_function"}
+BUCKET_POLICIES = {"aws_s3_bucket_policy.artifacts", "aws_s3_bucket_policy.backups"}
+CERTIFICATE_RUNTIME = {
+    'aws_iam_role.workload["certificate-publisher"]',
+    'aws_iam_role_policy.workload["certificate-publisher"]',
+}
+RUNTIME_INSTANCES |= CERTIFICATE_RUNTIME
+SESSION_MANAGER = {f"{address}[0]" for address in RUNTIME_COUNTED if "session_manager" in address}
+CLUSTER_ROOT_INSTANCES = {
+    "helm_release.argocd", "kubernetes_manifest.project", "kubernetes_manifest.root",
+    "terraform_data.initial_revision", "terraform_data.site_values",
+    "kubernetes_role_v1.deployment", "kubernetes_role_binding_v1.deployment",
+}
+INFERENCE_TEAMS = "module.inference_provider.terraform_data.teams[0]"
+CLUSTER_DATA = {"data.terraform_remote_state.infrastructure", "data.aws_eks_cluster.this"}
+CERTIFICATE_CLUSTER_INSTANCES = {
+    "terraform_data.certificate_activation[0]", "terraform_data.certificate_activation_refresh",
+}
+CERTIFICATE_CLUSTER_DATA = {
+    "data.aws_secretsmanager_secret.certificate[0]", "data.aws_secretsmanager_secret.certificate_at_activation[0]",
+    'data.kubernetes_resource.certificate_candidate["root"]',
+    'data.kubernetes_resource.certificate_candidate["infrastructure"]',
+    'data.kubernetes_resource.certificate_candidate["publisher"]',
+}
+
+
+def expected_runtime(plan, *, fenced):
+    api_access = plan["variables"]["api_access"]["value"]
+    if api_access not in ("development", "production"):
+        raise ValueError("The runtime access setting is unknown.")
+    expected = RUNTIME_INSTANCES - (SESSION_MANAGER if api_access == "development" else set())
+    if not certificate_persistence_enabled(plan):
+        expected -= CERTIFICATE_RUNTIME
+    return expected - FENCED_ACCESS if fenced else expected
+
+
+def certificate_persistence_enabled(plan):
+    variables = plan["variables"]
+    # The pre-wiring configuration has no certificate store input or publisher.
+    # Once that input is declared, trusted environments require the exact ARN.
+    if "certificate_secret_arn" not in variables:
+        return False
+    arn = variables["certificate_secret_arn"]["value"]
+    if variables["environment"]["value"] == "tlsrehearsal":
+        if arn is not None:
+            raise ValueError("Certificate publisher setup must be absent in TLS rehearsal.")
+        return False
+    region = variables["region"]["value"]
+    account = plan["planned_values"]["outputs"]["account_id"]["value"]
+    if not isinstance(arn, str) or not re.fullmatch(
+            rf"arn:aws:secretsmanager:{re.escape(region)}:{re.escape(account)}:secret:tls-certificate-[A-Za-z0-9]{{6}}", arn):
+        raise ValueError("Certificate publisher setup requires the exact environment certificate store ARN.")
+    return True
+
+
+def root_resources(values, *, inference=False):
+    root = values.get("root_module", {})
+    resources = root.get("resources", [])
+    if any(resource["address"].startswith("module.") for resource in resources):
+        raise ValueError("The AWS plan contains a misplaced nested resource.")
+    children = root.get("child_modules", [])
+    if children:
+        if not inference or len(children) != 1 or children[0]["address"] != "module.inference_provider":
+            raise ValueError("The AWS runtime plan contains unexpected nested modules.")
+        child = children[0]
+        nested = child.get("resources", [])
+        if (child.get("child_modules") or len(nested) != 1 or nested[0]["address"] != INFERENCE_TEAMS or
+                nested[0]["mode"] != "managed"):
+            raise ValueError("The AWS cluster plan contains unexpected nested resource instances.")
+        resources = resources + nested
+    indexed = {resource["address"]: resource for resource in resources}
+    if len(indexed) != len(resources):
+        raise ValueError("The AWS plan contains ambiguous resource instances.")
+    return indexed
+
+
+def managed_addresses(resources):
+    return {address for address, resource in resources.items() if resource["mode"] == "managed"}
+
+
+def with_known_data(plan, planned):
+    # OpenTofu records completed plan-time data reads in prior_state, even
+    # during initial provisioning. Deferred reads appear in resource_changes.
+    prior = root_resources((plan.get("prior_state") or {}).get("values", {}))
+    return {address: resource for address, resource in prior.items() if resource["mode"] == "data"} | planned
+
+
+def verify_retained_inventory(prior, planned, by_address, drift, *, refresh_only, changing_fence=False):
+    for resources in (prior, planned):
+        managed = managed_addresses(resources)
+        if managed & PERSISTENT_INSTANCES != PERSISTENT_INSTANCES or not managed <= PERSISTENT_INSTANCES | RUNTIME_INSTANCES:
+            raise ValueError("The fenced plan must retain exactly the existing persistent resource inventory and known runtime resources.")
+    for address in sorted(PERSISTENT_INSTANCES - (BUCKET_POLICIES if changing_fence else set())):
+        if refresh_only:
+            if prior[address]["values"] != planned[address]["values"]:
+                raise ValueError(f"Refresh cannot change the protected inventory: {address}.")
+        else:
+            change = by_address.get(address, {})
+            if (change.get("actions") != ["no-op"] or change.get("before") is None or
+                    change.get("before") != change.get("after") or
+                    prior[address]["values"] != planned[address]["values"]):
+                raise ValueError(f"The fenced plan cannot add, remove or change {address}.")
+    for resource in drift:
+        address = resource["address"]
+        if address in PERSISTENT_INSTANCES:
+            raise ValueError("The fenced plan requires the persistent resources to be free of drift.")
+        if resource.get("mode") == "managed" and address not in RUNTIME_INSTANCES:
+            raise ValueError(f"The fenced plan contains drift on an unknown resource: {address}.")
+
+
+def verify_fenced_document(document, name, bucket, provisioning, *, fenced=True):
+    # IAM serializes a single action, resource or condition value as either a
+    # string or an array. Require precisely the existing denies in either form.
+    def normalize(value):
+        if isinstance(value, str):
+            return {value}
+        if isinstance(value, list) and all(isinstance(item, str) for item in value):
+            return set(value)
+        raise ValueError
+
+    object_arn = f"{bucket}/*"
+    if name == "artifacts":
+        expected = {
+            "VersioningByProvisioningRoleOnly": ({"s3:PutBucketVersioning"}, {bucket}, "ArnNotEquals", "aws:PrincipalArn", provisioning),
+            "WritesByProvisioningRoleOnlyWhileFenced": ({"s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:DeleteObjectVersion"},
+                                                         {object_arn}, "ArnNotEquals", "aws:PrincipalArn", provisioning),
+        }
+    else:
+        expected = {
+            "WritesByBackupRolesOnly": ({"s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"},
+                                         {object_arn}, "ArnNotEquals", "aws:PrincipalArn", provisioning),
+            "VersionDeletionByProvisioningRoleOnly": ({"s3:DeleteObjectVersion"}, {object_arn}, "ArnNotEquals", "aws:PrincipalArn", provisioning),
+        }
+    if not fenced:
+        if name == "artifacts":
+            expected.pop("WritesByProvisioningRoleOnlyWhileFenced")
+        else:
+            actions, resources, test, variable, _ = expected["WritesByBackupRolesOnly"]
+            expected["WritesByBackupRolesOnly"] = (actions, resources, test, variable, [provisioning] + [
+                provisioning.removesuffix("deployer") + role for role in ("trove-db-backup", "keycloak-db-backup", "artifact-backup")])
+    expected["TransportSecurity"] = ({"s3:*"}, {bucket, object_arn}, "Bool", "aws:SecureTransport", "false")
+    statements = document.get("Statement")
+    try:
+        if document.get("Version") != "2012-10-17" or not isinstance(statements, list) or len(statements) != len(expected):
+            raise ValueError
+        for statement in statements:
+            actions, resources, test, variable, value = expected.pop(statement["Sid"])
+            if (set(statement) != {"Sid", "Effect", "Action", "Resource", "Principal", "Condition"} or
+                    statement["Effect"] != "Deny" or statement["Principal"] != "*" or
+                    normalize(statement["Action"]) != actions or normalize(statement["Resource"]) != resources or
+                    set(statement["Condition"]) != {test} or set(statement["Condition"][test]) != {variable} or
+                    normalize(statement["Condition"][test][variable]) != normalize(value)):
+                raise ValueError
+        if expected:
+            raise ValueError
+    except (AttributeError, KeyError, TypeError, ValueError):
+        if fenced:
+            raise ValueError(f"The {name} fence does not contain the exact provisioning-only write and existing security denies.") from None
+        raise ValueError(f"The {name} policy does not contain the exact reopened access and existing security denies.") from None
+
+
+def verify_bucket_fences(plan, planned, by_address, *, readback, transition_prior=None, opening=False):
+    planned = with_known_data(plan, planned)
+    caller_address = "data.aws_caller_identity.current"
+    if by_address.get(caller_address, {}).get("actions") == ["read"]:
+        raise ValueError("The AWS caller identity read is deferred to apply.")
+    account = planned[caller_address]["values"]["account_id"]
+    environment = plan["variables"]["environment"]["value"]
+    if (not isinstance(account, str) or not re.fullmatch(r"[0-9]{12}", account) or
+            plan["planned_values"]["outputs"]["account_id"]["value"] != account or
+            not isinstance(environment, str) or not re.fullmatch(r"[a-z][a-z0-9]{1,15}", environment)):
+        raise ValueError("The AWS account and environment must identify the provisioning role.")
+    provisioning = f"arn:aws:iam::{account}:role/trove-{environment}-deployer"
+    for name in ("artifacts", "backups"):
+        live_address = f'data.aws_s3_bucket_policy.runtime_fence["{name}"]'
+        intended_address = f"data.aws_iam_policy_document.{name}"
+        bucket_address = f"aws_s3_bucket.{name}"
+        policy_address = f"aws_s3_bucket_policy.{name}"
+        necessary = [bucket_address, policy_address, intended_address]
+        if readback:
+            necessary.append(live_address)
+        if any(address not in planned for address in necessary):
+            raise ValueError(f"The {name} fence requires the existing bucket and known policy documents.")
+        bucket = planned[bucket_address]["values"].get("id")
+        bucket_arn = planned[bucket_address]["values"].get("arn")
+        policy = planned[policy_address]["values"]
+        if not isinstance(bucket, str) or not bucket or bucket_arn != f"arn:aws:s3:::{bucket}" or policy.get("bucket") != bucket:
+            raise ValueError(f"The {name} fence does not identify the existing bucket.")
+        policy_addresses = [intended_address, policy_address]
+        values = [planned[intended_address]["values"].get("json"), policy.get("policy")]
+        if readback:
+            policy_addresses.append(live_address)
+            live = planned[live_address]["values"]
+            if live.get("bucket") != bucket:
+                raise ValueError(f"The {name} fence readback does not identify the existing bucket.")
+            values.append(live.get("policy"))
+        for address in policy_addresses:
+            change = by_address.get(address, {})
+            unknown = change.get("after_unknown", {})
+            if ("read" in change.get("actions", []) or unknown is True or
+                    isinstance(unknown, dict) and any(unknown.get(key) for key in ("bucket", "policy", "json"))):
+                raise ValueError(f"The {name} fence verification is deferred to apply.")
+        try:
+            documents = [json.loads(value) for value in values]
+        except (TypeError, ValueError):
+            raise ValueError(f"The {name} fence policy is missing or unknown.") from None
+        if not all(isinstance(document, dict) and document == documents[0] for document in documents):
+            raise ValueError(f"The {name} fence must already be applied to the existing bucket.")
+        verify_fenced_document(documents[0], name, bucket_arn, provisioning, fenced=not opening)
+        if transition_prior is not None:
+            previous = transition_prior[policy_address]["values"]
+            change = by_address.get(policy_address, {})
+            if (change.get("actions") != ["update"] or change.get("before") != previous or
+                    change.get("after") != policy or
+                    {key: value for key, value in previous.items() if key != "policy"} !=
+                    {key: value for key, value in policy.items() if key != "policy"}):
+                raise ValueError(f"Changing the fence may only update the {name} bucket policy document in place.")
+            verify_fenced_document(json.loads(previous["policy"]), name, bucket_arn, provisioning, fenced=opening)
+
+
+def verify_reopened_access(plan, prior, planned):
+    dns = planned["aws_route53_record.hostname"]["values"]
+    outputs = plan["output_changes"]
+    hostname = outputs["hostname"]["before"]
+    zone = outputs["hosted_zone_id"]["before"]
+    addresses = [prior[f"aws_eip.load_balancer[{index}]"]["values"]["public_ip"] for index in range(2)]
+    if (not hostname or not zone or not all(addresses) or
+            outputs["hostname"]["after"] != hostname or outputs["hosted_zone_id"]["after"] != zone or
+            dns.get("name") != hostname or dns.get("zone_id") != zone or dns.get("type") != "A" or
+            dns.get("ttl") != 300 or set(dns.get("records") or []) != set(addresses)):
+        raise ValueError("Reopening may only restore the existing hostname to the retained load balancer addresses.")
+    entry = planned["aws_eks_access_entry.deploy_function"]["values"]
+    cluster = prior["aws_eks_cluster.this"]["values"]["name"]
+    role = prior["aws_iam_role.deploy_function"]["values"]["arn"]
+    if (not cluster or not role or entry.get("cluster_name") != cluster or entry.get("principal_arn") != role or
+            entry.get("type") != "STANDARD" or entry.get("kubernetes_groups") != ["trove-deployment"]):
+        raise ValueError("Reopening may only restore the deployment function's existing cluster access.")
+
+
+def verify_recovery_policy(plan, before, flags, *, refresh_only, policy_change, desired_policy, prior):
+    change = plan["output_changes"]["recovery_policy"]
+    policy = plan["planned_values"]["outputs"]["recovery_policy"]["value"]
+    if (change.get("after_unknown") is not False or change["after"] != policy or
+            plan["variables"]["recovery_policy"]["value"] != policy):
+        raise ValueError("The planned recovery policy is unknown or inconsistent.")
+    environment = plan["variables"]["environment"]["value"]
+    if (not isinstance(policy, dict) or set(policy) != {"mode", "window_days"} or not (
+            policy["mode"] == "bounded" and type(policy["window_days"]) is int and policy["window_days"] > 0 or
+            policy["mode"] == "disposable" and environment == "dev" and policy["window_days"] is None)):
+        raise ValueError("The planned recovery policy is invalid.")
+    if policy_change and (desired_policy is None or digest_json(desired_policy) != digest_json(policy)):
+        raise ValueError("A recovery policy change requires an explicit matching desired policy.")
+    previous = change["before"]
+    if previous == policy:
+        if policy_change:
+            raise ValueError("A recovery policy change plan must change the applied policy.")
+        return
+    initial = not managed_addresses(prior) and all(value is None for value in before.values())
+    if (not refresh_only and initial and flags == {"runtime_enabled": True, "runtime_access_fenced": False}
+            and previous is None and not policy_change):
+        return
+    if (not policy_change or refresh_only or before != flags or
+            flags != {"runtime_enabled": True, "runtime_access_fenced": False}):
+        raise ValueError("The recovery policy cannot change during refresh, runtime transitions or ordinary setup. Review a separate policy-change plan.")
+    if previous is None:
+        raise ValueError("A recovery policy change requires a known applied policy.")
+    if (any(resource["mode"] == "managed" and
+            (resource["change"]["actions"] != ["no-op"] or resource.get("previous_address") or resource["change"].get("importing") or
+             resource["change"].get("before") != resource["change"].get("after"))
+            for resource in plan.get("resource_changes", [])) or
+            any(resource.get("mode") == "managed" for resource in plan.get("resource_drift", [])) or
+            any(name != "recovery_policy" and not unchanged_output(change)
+                for name, change in plan["output_changes"].items())):
+        raise ValueError("A recovery policy change must be reviewed separately from other infrastructure changes.")
+
+
+def unchanged_output(change):
+    return (change.get("before") == change.get("after") and change.get("after_unknown") is False and
+            change.get("actions", ["no-op"]) == ["no-op"])
+
+
+def verify_initial_fence(plan, prior, planned, resource_changes, by_address, drift):
+    verify_retained_inventory(prior, planned, by_address, drift, refresh_only=False, changing_fence=True)
+    expected = expected_runtime(plan, fenced=False) | PERSISTENT_INSTANCES
+    if managed_addresses(prior) != expected or managed_addresses(planned) != expected - FENCED_ACCESS:
+        raise ValueError("Initial fencing requires the complete open runtime and may only remove its access resources.")
+    if any(resource.get("mode") == "managed" for resource in drift):
+        raise ValueError("Initial fencing requires the managed inventory to be free of drift.")
+    managed = {resource["address"] for resource in resource_changes if resource["mode"] == "managed"}
+    if managed != expected:
+        raise ValueError("Initial fencing requires changes for the complete managed inventory.")
+    for resource in resource_changes:
+        if resource["mode"] != "managed":
+            continue
+        address = resource["address"]
+        change = resource["change"]
+        if resource.get("previous_address") or change.get("importing"):
+            raise ValueError("Initial fencing may not move or adopt managed resources.")
+        if address in FENCED_ACCESS:
+            if change["actions"] != ["delete"] or change.get("before") != prior[address]["values"] or change.get("after") is not None:
+                raise ValueError("Initial fencing may only delete the DNS record and deployment access entry.")
+        elif address not in BUCKET_POLICIES:
+            if (change["actions"] != ["no-op"] or change.get("before") != change.get("after") or
+                    prior[address]["values"] != planned[address]["values"]):
+                raise ValueError("Initial fencing may only change the two access resources and two bucket policies.")
+    if any(name != "runtime_access_fenced" and not unchanged_output(change)
+           for name, change in plan["output_changes"].items()):
+        raise ValueError("Initial fencing may not change unrelated infrastructure outputs.")
+    verify_bucket_fences(plan, planned, by_address, readback=False, transition_prior=prior)
+
+
+def verify_runtime_plan(plan, *, setup=False, policy_change=False, desired_policy=None):
+    if plan.get("errored") is not False:
+        raise ValueError("The AWS infrastructure plan is errored or incomplete.")
+    outputs = plan["planned_values"]["outputs"]
+    changes = plan["output_changes"]
+    flags = {}
+    before = {}
+    for name in ("runtime_enabled", "runtime_access_fenced"):
+        value = outputs[name]["value"]
+        if (type(value) is not bool or changes[name].get("after_unknown") is not False or
+                changes[name]["after"] is not value or plan["variables"][name]["value"] is not value):
+            raise ValueError(f"The planned {name} value is missing, unknown or inconsistent.")
+        flags[name] = value
+        # OpenTofu's prior_state contains refreshed outputs. output_changes.before
+        # records the actual applied output, including for refresh-only plans.
+        previous = changes[name].get("before")
+        if previous is not None and type(previous) is not bool:
+            raise ValueError(f"The previously applied {name} value is invalid.")
+        before[name] = previous
+
+    planned = root_resources(plan["planned_values"])
+    prior = root_resources((plan.get("prior_state") or {}).get("values", {}))
+    resource_changes = plan.get("resource_changes", [])
+    by_address = {resource["address"]: resource["change"] for resource in resource_changes}
+    drift = plan.get("resource_drift", [])
+    if any(resource["address"].startswith("module.") for resource in resource_changes + drift):
+        raise ValueError("The AWS runtime plan contains unexpected nested resource changes.")
+    certificate_enabled = certificate_persistence_enabled(plan)
+    if not certificate_enabled and CERTIFICATE_RUNTIME & (set(prior) | set(planned) | set(by_address) |
+                                                           {resource["address"] for resource in drift}):
+        raise ValueError("Certificate publisher resources must be absent when persistent certificate setup is disabled.")
+    if certificate_enabled and flags["runtime_enabled"] and not CERTIFICATE_RUNTIME <= managed_addresses(planned):
+        raise ValueError("The enabled runtime requires the complete expected runtime certificate publisher inventory.")
+    # OpenTofu 1.13.9 omits resource_changes for a saved refresh-only plan;
+    # ordinary AWS plans include no-op entries for the protected inventory.
+    refresh_only = not resource_changes
+    if len(by_address) != len(resource_changes):
+        raise ValueError("The AWS plan has ambiguous resource changes.")
+    if any(value is None for value in before.values()):
+        # Refreshed prior_state data reads alone are normal on a first plan.
+        # Existing managed resources, drift or applied outputs require a separate
+        # validated legacy migration before entering the lifecycle.
+        if (any(value is not None for value in before.values()) or managed_addresses(prior) or
+                any(resource.get("mode") == "managed" for resource in drift) or
+                any(change.get("before") is not None for change in changes.values()) or
+                any(resource["mode"] == "managed" and (resource["change"].get("before") is not None or
+                    resource["change"].get("actions") != ["create"]) for resource in resource_changes)):
+            raise ValueError("Missing previously applied runtime lifecycle flags require separate legacy reconciliation.")
+    if refresh_only and before != flags:
+        raise ValueError("A refresh-only plan cannot change the applied runtime lifecycle flags.")
+    if refresh_only:
+        verify_retained_inventory(prior, planned, by_address, drift, refresh_only=True)
+    verify_recovery_policy(plan, before, flags, refresh_only=refresh_only, policy_change=policy_change,
+                           desired_policy=desired_policy, prior=prior)
+    if setup or policy_change:
+        if not flags["runtime_enabled"] or flags["runtime_access_fenced"] or before["runtime_access_fenced"] is True:
+            raise ValueError("Normal setup requires an enabled runtime with its access fence already open, or initial provisioning.")
+        for resource in resource_changes:
+            if resource["mode"] != "managed":
+                continue
+            change = resource["change"]
+            if (change["actions"] not in (["no-op"], ["create"], ["update"]) or
+                    change.get("importing") or resource.get("previous_address")):
+                raise ValueError(f"Normal setup cannot remove, replace or adopt {resource['address']}.")
+        for resource in drift:
+            if resource["mode"] == "managed" and any(action in ("delete", "forget") for action in resource["change"]["actions"]):
+                raise ValueError(f"Normal setup cannot recreate a missing resource: {resource['address']}.")
+    for resource in resource_changes:
+        if resource["mode"] == "managed" and any(action in ("delete", "forget") for action in resource["change"]["actions"]):
+            if resource["address"] not in RUNTIME_INSTANCES:
+                raise ValueError(f"The plan deletes or replaces a protected or unknown resource: {resource['address']}.")
+
+    initial_fence = (before == {"runtime_enabled": True, "runtime_access_fenced": False} and
+                     flags == {"runtime_enabled": True, "runtime_access_fenced": True})
+    if initial_fence:
+        verify_initial_fence(plan, prior, planned, resource_changes, by_address, drift)
+        return
+
+    if (not flags["runtime_enabled"] or before["runtime_enabled"] is False) and (
+            not flags["runtime_access_fenced"] or before["runtime_access_fenced"] is not True or before["runtime_enabled"] is None):
+        raise ValueError("Runtime removal and fenced restoration require the previously applied runtime access fence.")
+    removal = (before["runtime_access_fenced"] is True and flags == {"runtime_enabled": False, "runtime_access_fenced": True})
+    if not removal:
+        for resource in resource_changes:
+            if resource["mode"] == "managed" and any(action in ("delete", "forget") for action in resource["change"]["actions"]):
+                raise ValueError("Runtime deletion or replacement requires the verified runtime-removal plan.")
+        for resource in drift:
+            if resource.get("mode") == "managed" and any(action in ("delete", "forget") for action in resource.get("change", {}).get("actions", [])):
+                raise ValueError("A missing managed resource requires separate reconciliation before changing the runtime.")
+
+    if before["runtime_access_fenced"] is True and flags["runtime_enabled"] and not flags["runtime_access_fenced"]:
+        if before["runtime_enabled"] is not True:
+            raise ValueError("Reopening requires a previously applied runtime access fence and an already enabled runtime.")
+        verify_retained_inventory(prior, planned, by_address, drift, refresh_only=False, changing_fence=True)
+        expected = expected_runtime(plan, fenced=True) | PERSISTENT_INSTANCES
+        if managed_addresses(prior) != expected or managed_addresses(planned) != expected | FENCED_ACCESS:
+            raise ValueError("Reopening requires the complete fenced runtime and may only add its access resources.")
+        if any(resource["mode"] == "managed" for resource in drift):
+            raise ValueError("Reopening requires the complete managed inventory to be free of drift.")
+        for resource in resource_changes:
+            if resource["mode"] != "managed":
+                continue
+            address = resource["address"]
+            change = resource["change"]
+            if resource.get("previous_address") or change.get("importing"):
+                raise ValueError("Reopening may not move or adopt managed resources.")
+            if address in FENCED_ACCESS:
+                if change["actions"] != ["create"] or change.get("before") is not None:
+                    raise ValueError("Reopening may only recreate the DNS record and deployment access entry.")
+            elif address not in BUCKET_POLICIES:
+                if (address not in expected or change["actions"] != ["no-op"] or
+                        change.get("before") != change.get("after") or prior[address]["values"] != planned[address]["values"]):
+                    raise ValueError("Reopening may only change the intended access and bucket policies.")
+        changed_managed = {resource["address"] for resource in resource_changes if resource["mode"] == "managed"}
+        if changed_managed != expected | FENCED_ACCESS:
+            raise ValueError("Reopening requires a change entry for the complete inventory and both intended access resources.")
+        verify_reopened_access(plan, prior, planned)
+        verify_bucket_fences(plan, planned, by_address, readback=False, transition_prior=prior, opening=True)
+        raise ValueError("Reopening requires independently verified, single-use recovery authorization. No recovery proof verifier is configured.")
+
+    if flags["runtime_access_fenced"] and before["runtime_access_fenced"] is not True:
+        raise ValueError("Initial fencing requires an existing enabled, open runtime.")
+    if not flags["runtime_enabled"] or before["runtime_enabled"] is False or (before["runtime_access_fenced"] is True and flags["runtime_access_fenced"]):
+        if not flags["runtime_access_fenced"] or before["runtime_access_fenced"] is not True or before["runtime_enabled"] is None:
+            raise ValueError("Runtime removal and fenced restoration require the previously applied runtime access fence.")
+        verify_retained_inventory(prior, planned, by_address, drift, refresh_only=refresh_only)
+        for resource in resource_changes:
+            if resource["mode"] != "managed":
+                continue
+            if resource["address"] not in PERSISTENT_INSTANCES | RUNTIME_INSTANCES:
+                raise ValueError("The fenced plan contains changes to an unknown managed instance.")
+            if resource.get("previous_address") or resource["change"].get("importing"):
+                raise ValueError("The fenced plan may not move or adopt managed resources.")
+        if (FENCED_ACCESS & (set(prior) | set(planned) | set(by_address)) or
+                any(resource["address"] in FENCED_ACCESS for resource in drift)):
+            raise ValueError("Public DNS and automated deployment access must already be absent while the runtime is fenced.")
+        verify_bucket_fences(plan, planned, by_address, readback=not flags["runtime_enabled"])
+        if flags["runtime_enabled"]:
+            if managed_addresses(planned) != PERSISTENT_INSTANCES | expected_runtime(plan, fenced=True):
+                raise ValueError("Fenced restoration requires the complete expected runtime inventory.")
+            if not refresh_only and {resource["address"] for resource in resource_changes if resource["mode"] == "managed"} != managed_addresses(planned):
+                raise ValueError("Fenced restoration requires change entries for the complete expected runtime inventory.")
+            if any(resource["mode"] == "managed" and resource["address"] not in PERSISTENT_INSTANCES and
+                   resource["change"]["actions"] not in (["no-op"], ["create"], ["update"]) for resource in resource_changes):
+                raise ValueError("Fenced restoration may only recreate or update the replaceable runtime.")
+            return
+        if managed_addresses(planned) != PERSISTENT_INSTANCES:
+            raise ValueError("Runtime removal must retain exactly the existing persistent resource inventory.")
+        if before["runtime_enabled"] is False and managed_addresses(prior) != PERSISTENT_INSTANCES:
+            raise ValueError("A disabled runtime cannot retain managed runtime instances.")
+        deleted = set()
+        for resource in resource_changes:
+            if resource["mode"] == "managed" and resource["address"] not in PERSISTENT_INSTANCES:
+                if resource["address"] not in RUNTIME_INSTANCES or resource["change"]["actions"] != ["delete"]:
+                    raise ValueError("Runtime removal may only delete known replaceable runtime instances.")
+                deleted.add(resource["address"])
+        if deleted != managed_addresses(prior) - PERSISTENT_INSTANCES:
+            raise ValueError("Runtime removal must account for every existing replaceable runtime instance.")
+        checks = [check for check in plan.get("checks", []) if check["address"]["to_display"] == "output.runtime_enabled"]
+        if (len(checks) != 1 or checks[0]["status"] != "pass" or not checks[0].get("instances") or
+                any(instance["status"] != "pass" for instance in checks[0]["instances"])):
+            raise ValueError("The runtime-off fence precondition must have passed during planning.")
+
+
+def file_digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def configuration_digest(directory):
+    files = {path for pattern in ("*.tf", "*.tf.json", "*.tofu", "*.tofu.json", "*.tftpl")
+             for path in directory.glob(pattern)} | {directory / ".terraform.lock.hcl"}
+    if directory.name == "aws":
+        files |= {directory / "../../tools" / name for name in ("deploy_function.py", "set_aws_revision.py")}
+    else:
+        modules = directory.parent / "modules"
+        files |= {path for pattern in ("*.tf", "*.tf.json", "*.tofu", "*.tofu.json", "*.tftpl")
+                  for path in modules.rglob(pattern)}
+        files |= {directory / "../.." / name for name in (
+            "tools/setup.py", "argocd-apps/aws/project.yaml", "argocd-apps/aws/root-app.yaml",
+            "bootstrap/helm-values/base.yaml", "bootstrap/helm-values/aws.yaml",
+        )}
+    return hashlib.sha256(json.dumps([(os.path.relpath(path, directory), file_digest(path))
+                                     for path in sorted(files)]).encode()).hexdigest()
+
+
+def private_file(path):
+    metadata = path.lstat()
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
+        raise ValueError("The AWS plan and receipt must be private, regular files owned by the operator.")
+    return metadata
+
+
+def validate_planning_arguments(arguments, directory, plan_file, *, mode="runtime"):
+    if not arguments or arguments[0] != "plan":
+        raise ValueError("A receipt requires a full OpenTofu planning invocation.")
+    outputs = []
+    refresh_only = False
+    destroy = False
+    iterator = iter(arguments[1:])
+    for argument in iterator:
+        option = argument.removeprefix("-") if argument.startswith("--") else argument
+        name, _, value = option.partition("=")
+        if name in ("-target-file", "-exclude", "-exclude-file") or (name == "-refresh" and value not in ("", "true")):
+            raise ValueError("Receipt creation requires a full refreshed plan.")
+        if name == "-target" and not (mode == "cluster" and value == "helm_release.argocd"):
+            raise ValueError("Receipt creation requires a full refreshed plan.")
+        if name == "-destroy":
+            if mode != "cluster-teardown" or value not in ("", "true"):
+                raise ValueError("Destruction requires a separately reviewed cluster-teardown plan.")
+            destroy = True
+        if name == "-out":
+            outputs.append(value if "=" in option else next(iterator, ""))
+        if name == "-refresh-only":
+            refresh_only = value != "false"
+    if (mode == "cluster-teardown") != destroy or destroy and refresh_only:
+        raise ValueError("Cluster teardown requires a saved full destroy plan.")
+    if len(outputs) != 1 or not outputs[0] or (directory / outputs[0]).resolve() != plan_file:
+        raise ValueError("Receipt creation requires exactly one matching saved-plan output path.")
+    return refresh_only
+
+
+def digest_json(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def explicit_variable_files(arguments, directory):
+    files = []
+    iterator = iter(arguments[1:])
+    for argument in iterator:
+        option = argument.removeprefix("-") if argument.startswith("--") else argument
+        name, separator, value = option.partition("=")
+        if name in ("-var", "-var-file", "-out"):
+            value = value if separator else next(iterator, "")
+            if not value:
+                raise ValueError("A planning argument is missing its value.")
+            if name == "-var-file":
+                files.append(str(directory / value))
+    return files
+
+
+def variable_inputs(directory, explicit):
+    implicit = set(directory.glob("*.auto.tfvars")) | set(directory.glob("*.auto.tfvars.json"))
+    implicit |= {path for name in ("terraform.tfvars", "terraform.tfvars.json")
+                 if (path := directory / name).exists() or path.is_symlink()}
+
+    def binding(path):
+        resolved = path.resolve(strict=True)
+        if not resolved.is_file():
+            raise ValueError("AWS variable inputs must be regular files.")
+        return {"path": str(path), "resolved": str(resolved), "sha256": file_digest(resolved)}
+
+    return {"implicit": [binding(path) for path in sorted(implicit)],
+            "explicit": [binding(Path(path)) for path in explicit],
+            "environment_sha256": digest_json({name: value for name, value in os.environ.items() if name.startswith("TF_VAR_")})}
+
+
+def archive_binding(plan, directory):
+    if not plan["variables"]["runtime_enabled"]["value"]:
+        return None
+    planned = root_resources(plan["planned_values"])
+    address = "aws_lambda_function.deploy"
+    values = planned[address]["values"]
+    filename = values.get("filename")
+    source_hash = values.get("source_code_hash")
+    if not isinstance(filename, str) or not isinstance(source_hash, str):
+        raise ValueError("The deployment Lambda archive path and source code hash must be known in the saved plan.")
+    expected = directory / ".terraform/deploy-function.zip"
+    path = directory / filename
+    if not path.is_file() or not expected.is_file():
+        raise ValueError("The deployment Lambda archive is missing or invalid.")
+    if path.resolve(strict=True) != expected.resolve(strict=True) or path.is_symlink():
+        raise ValueError("The deployment Lambda plan must use the configured local archive.")
+    for resource in plan.get("resource_changes", []):
+        if resource["address"] == address:
+            change = resource["change"]
+            unknown = change.get("after_unknown", {})
+            after = change.get("after") or {}
+            if (unknown is True or isinstance(unknown, dict) and (unknown.get("filename") or unknown.get("source_code_hash")) or
+                    after.get("filename") != filename or after.get("source_code_hash") != source_hash):
+                raise ValueError("The deployment Lambda archive path or source code hash is unknown or inconsistent in the saved plan.")
+    sha256 = file_digest(path)
+    if base64.b64encode(bytes.fromhex(sha256)).decode() != source_hash:
+        raise ValueError("The deployment Lambda archive bytes do not match the saved plan's source code hash.")
+    return {"path": str(expected), "sha256": sha256}
+
+
+def ledger_directory(directory):
+    ledger = directory / ".trove-plan-ledger"
+    ledger.mkdir(mode=0o700, exist_ok=True)
+    metadata = ledger.lstat()
+    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
+        raise ValueError("The AWS plan ledger must be a private directory owned by the operator.")
+    return ledger
+
+
+def ledger_entry(ledger, identifier, kind):
+    if not isinstance(identifier, str) or not re.fullmatch(r"[0-9a-f]{64}", identifier):
+        raise ValueError("The saved plan receipt identifier is invalid.")
+    return ledger / f"{identifier}.{kind}"
+
+
+def write_ledger_entry(path, record):
+    # Issue and consumption records are written once, flushed before proceeding,
+    # and never removed or overwritten by the wrapper.
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+    with os.fdopen(descriptor, "w") as stream:
+        json.dump(record, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    descriptor = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def require_issued_receipt(ledger, receipt, *, permit_consumed=False):
+    issue = ledger_entry(ledger, receipt["receipt_id"], "issued")
+    consumed = ledger_entry(ledger, receipt["receipt_id"], "consumed")
+    if private_file(issue).st_mode & 0o222 or json.loads(issue.read_text()) != receipt:
+        raise ValueError("The saved plan receipt does not match its immutable issuance record.")
+    if not permit_consumed and (consumed.exists() or consumed.is_symlink()):
+        raise ValueError("The saved plan receipt has already been consumed. Create and review a new plan.")
+
+
+def consume_receipt(ledger, receipt, reason):
+    path = ledger_entry(ledger, receipt["receipt_id"], "consumed")
+    try:
+        write_ledger_entry(path, {"reason": reason})
+    except FileExistsError:
+        raise ValueError("The saved plan receipt has already been consumed. Create and review a new plan.") from None
+
+
+def supersede_receipts(ledger, plan_file):
+    # Revocation must survive sidecar loss as well as deliberate replanning.
+    for issue in ledger.glob("*.issued"):
+        private_file(issue)
+        record = json.loads(issue.read_text())
+        if record["plan"] != str(plan_file):
+            continue
+        require_issued_receipt(ledger, record, permit_consumed=True)
+        consumed = ledger_entry(ledger, record["receipt_id"], "consumed")
+        if not (consumed.exists() or consumed.is_symlink()):
+            consume_receipt(ledger, record, "superseded")
+
+
+def command_json(command):
+    return json.loads(subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout)
+
+
+def provisioning_identity(environment):
+    region = os.environ.get("AWS_REGION")
+    if (not isinstance(region, str) or not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-[0-9]+", region) or
+            os.environ.get("AWS_DEFAULT_REGION") != region):
+        raise ValueError("The provisioning session must identify one AWS region.")
+    identity = command_json(["aws", "sts", "get-caller-identity", "--region", region, "--output", "json"])
+    account = identity["Account"]
+    if not re.fullmatch(r"[0-9]{12}", account) or not re.fullmatch(r"[a-z][a-z0-9]{1,15}", environment):
+        raise ValueError("The provisioning session account or environment is invalid.")
+    role_name = f"trove-{environment}-deployer"
+    if not re.fullmatch(rf"arn:aws:sts::{account}:assumed-role/{role_name}/[^/]+", identity["Arn"]):
+        raise ValueError("The current AWS session is not the environment provisioning role.")
+    return {"account": account, "role": f"arn:aws:iam::{account}:role/{role_name}", "region": region}
+
+
+def backend_binding(directory, identity, environment):
+    data_directory = (directory / os.environ.get("TF_DATA_DIR", ".terraform")).resolve(strict=True)
+    metadata = json.loads((data_directory / "terraform.tfstate").read_text())
+    backend = metadata["backend"]
+    config = backend["config"]
+    if (backend["type"] != "s3" or config["bucket"] != f"trove-{environment}-tofu-state-{identity['account']}" or
+            config["region"] != identity["region"] or not isinstance(config["key"], str) or not config["key"]):
+        raise ValueError("The initialized S3 backend does not identify the provisioning environment and region.")
+    # The operator's STS session must also be the backend's credential source.
+    overrides = ("access_key", "secret_key", "token", "profile", "role_arn", "assume_role",
+                 "assume_role_with_web_identity", "shared_credentials_file", "shared_credentials_files",
+                 "shared_config_files", "endpoint", "endpoints", "sts_endpoint", "iam_endpoint",
+                 "dynamodb_endpoint", "s3_endpoint", "custom_ca_bundle")
+    if any(config.get(name) for name in overrides):
+        raise ValueError("The AWS state backend must use the provisioning session and standard service endpoints.")
+    workspace_result = subprocess.run(["tofu", f"-chdir={directory}", "workspace", "show"],
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, text=True)
+    workspace = workspace_result.stdout.strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", workspace):
+        raise ValueError("The effective OpenTofu workspace is unknown.")
+    return {"configuration_sha256": digest_json(backend), "data_directory": str(data_directory),
+            "workspace": workspace, "bucket": config["bucket"], "key": config["key"], "region": config["region"]}
+
+
+def operator_binding(directory, environment):
+    identity = provisioning_identity(environment)
+    return {"identity": identity, "backend": backend_binding(directory, identity, environment)}
+
+
+def verify_infrastructure_identity(plan, binding, environment):
+    identity = binding["identity"]
+    outputs = plan["planned_values"]["outputs"]
+    caller_address = "data.aws_caller_identity.current"
+    resources = with_known_data(plan, root_resources(plan["planned_values"]))
+    caller = resources[caller_address]["values"]
+    for resource in plan.get("resource_changes", []):
+        if resource["address"] == caller_address and resource["change"]["actions"] != ["no-op"]:
+            raise ValueError("The AWS caller identity read is deferred to apply.")
+    role = identity["role"].split("/")[-1]
+    if (plan["variables"]["environment"]["value"] != environment or plan["variables"]["region"]["value"] != identity["region"] or
+            outputs["region"]["value"] != identity["region"] or caller["account_id"] != identity["account"] or
+            outputs["account_id"]["value"] != identity["account"] or
+            not re.fullmatch(rf"arn:aws:sts::{identity['account']}:assumed-role/{role}/[^/]+", caller["arn"])):
+        raise ValueError("The saved infrastructure plan does not match the current provisioning identity and region.")
+
+
+def live_fence_evidence(outputs, identity, environment, *, expected_policies=None):
+    if (outputs.get("account_id") != identity["account"] or outputs.get("region") != identity["region"] or
+            outputs.get("runtime_access_fenced") is not True or type(outputs.get("runtime_enabled")) is not bool):
+        raise ValueError("Removal requires the applied infrastructure fence in the provisioning environment.")
+    aws = ["aws", "--region", identity["region"], "--output", "json"]
+    evidence = {}
+    for name, output in (("artifacts", "artifact_bucket"), ("backups", "backup_bucket")):
+        bucket = outputs[output]
+        if not isinstance(bucket, str) or not bucket:
+            raise ValueError("Removal requires the applied persistent bucket identities.")
+        readback = command_json(aws + ["s3api", "get-bucket-policy", "--bucket", bucket,
+                                       "--expected-bucket-owner", identity["account"]])
+        document = json.loads(readback["Policy"])
+        verify_fenced_document(document, name, f"arn:aws:s3:::{bucket}", identity["role"])
+        if expected_policies is not None and (bucket, document) != expected_policies[name]:
+            raise ValueError(f"The live {name} bucket fence differs from the reviewed plan.")
+        evidence[name] = {"bucket": bucket, "policy_sha256": digest_json(document)}
+    if outputs["runtime_enabled"]:
+        hostname, zone, cluster = (outputs.get(name) for name in ("hostname", "hosted_zone_id", "cluster_name"))
+        if (not isinstance(hostname, str) or not hostname or not isinstance(zone, str) or not zone or
+                cluster != f"trove-{environment}"):
+            raise ValueError("Removal requires the exact applied runtime access identities.")
+        hostname = hostname.rstrip(".").lower() + "."
+        records = command_json(aws + ["route53", "list-resource-record-sets", "--hosted-zone-id", zone])
+        record_sets = records["ResourceRecordSets"]
+        if (not isinstance(record_sets, list) or records.get("IsTruncated") or records.get("NextToken") or
+                any(record["Name"].rstrip(".").lower() + "." == hostname for record in record_sets)):
+            raise ValueError("The runtime hostname must be absent from the live hosted zone before removal.")
+        principal = f"arn:aws:iam::{identity['account']}:role/trove-{environment}-deploy"
+        entries = command_json(aws + ["eks", "list-access-entries", "--cluster-name", cluster])
+        principals = entries["accessEntries"]
+        if (not isinstance(principals, list) or any(not isinstance(value, str) for value in principals) or
+                entries.get("nextToken") or entries.get("NextToken") or principal in principals):
+            raise ValueError("Automated deployment access must be absent from the live cluster before removal.")
+        evidence["access"] = {"hostname": hostname, "zone": zone, "cluster": cluster, "principal": principal}
+    return evidence
+
+
+def runtime_removal_evidence(plan, directory, binding, environment):
+    if plan["variables"]["runtime_enabled"]["value"]:
+        return None
+    current = command_json(["tofu", f"-chdir={directory}", "state", "pull"])
+    lineage, serial = current["lineage"], current["serial"]
+    if not isinstance(lineage, str) or not lineage or type(serial) is not int or serial < 0:
+        raise ValueError("The current infrastructure state has no known identity or serial.")
+    outputs = {name: value["value"] for name, value in current["outputs"].items()}
+    changes = plan["output_changes"]
+    names = ["runtime_enabled", "runtime_access_fenced"]
+    if outputs.get("runtime_enabled") is True:
+        names += ["hostname", "hosted_zone_id", "cluster_name"]
+    for name in names:
+        if name not in changes or changes[name].get("before") != outputs.get(name):
+            raise ValueError("The applied runtime access identities differ from the reviewed removal plan.")
+    resources = root_resources(plan["planned_values"])
+    policies = {}
+    for name in ("artifacts", "backups"):
+        values = resources[f"aws_s3_bucket_policy.{name}"]["values"]
+        policies[name] = (values["bucket"], json.loads(values["policy"]))
+    return {"state_lineage": lineage, "state_serial": serial,
+            "fence": live_fence_evidence(outputs, binding["identity"], environment, expected_policies=policies)}
+
+
+def verify_cluster_plan(plan, directory, binding, environment, *, teardown):
+    if plan.get("errored") is not False:
+        raise ValueError("The AWS cluster plan is errored or incomplete.")
+    identity = binding["identity"]
+    variables = plan["variables"]
+    infrastructure = directory.parent / "aws"
+    backend = backend_binding(infrastructure, identity, environment)
+    # terraform_remote_state uses the default workspace in this configuration.
+    if (backend["workspace"] != "default" or binding["backend"]["workspace"] != "default" or
+            variables["region"]["value"] != identity["region"] or
+            variables["state_bucket"]["value"] != backend["bucket"] or
+            variables["infrastructure_state_key"]["value"] != backend["key"] or
+            binding["backend"]["key"] == backend["key"]):
+        raise ValueError("The cluster plan does not identify the initialized infrastructure state and separate cluster state.")
+    address = "data.terraform_remote_state.infrastructure"
+    inference = variables["inference_provider"]["value"] is not None
+    allowed = CLUSTER_ROOT_INSTANCES | ({INFERENCE_TEAMS} if inference else set())
+    certificate_wiring = "certificate_generation" in variables
+    allowed |= CERTIFICATE_CLUSTER_INSTANCES if certificate_wiring else set()
+    allowed_data = CLUSTER_DATA | (CERTIFICATE_CLUSTER_DATA if certificate_wiring else set())
+    snapshots = [root_resources(plan["planned_values"], inference=inference),
+                 root_resources((plan.get("prior_state") or {}).get("values", {}), inference=inference)]
+
+    def authorized(resource):
+        return (resource["mode"] == "managed" and resource["address"] in allowed or
+                resource["mode"] == "data" and resource["address"] in allowed_data)
+
+    if any(not authorized(resource) for snapshot in snapshots for resource in snapshot.values()):
+        raise ValueError("The AWS cluster plan contains unknown resource instances.")
+    changes = plan.get("resource_changes", [])
+    drift = plan.get("resource_drift", [])
+    if (len({resource["address"] for resource in changes}) != len(changes) or
+            len({resource["address"] for resource in drift}) != len(drift) or
+            any(not authorized(resource) for resource in changes + drift)):
+        raise ValueError("The AWS cluster plan contains ambiguous or unknown resource changes.")
+    # A destroy plan can retain the remote-state read only in prior_state.
+    state = next((snapshot[address]["values"] for snapshot in snapshots if address in snapshot), None)
+    if (not state or state["backend"] != "s3" or state.get("workspace") not in (None, "default") or
+            state["config"] != {"bucket": backend["bucket"], "key": backend["key"], "region": identity["region"]}):
+        raise ValueError("The cluster plan lacks a known infrastructure state read.")
+    for resource in plan.get("resource_changes", []):
+        if resource["address"] == address and resource["change"]["actions"] != ["no-op"]:
+            raise ValueError("The infrastructure state read cannot be deferred to cluster apply.")
+    current = command_json(["tofu", f"-chdir={infrastructure}", "state", "pull"])
+    lineage, serial = current["lineage"], current["serial"]
+    if not isinstance(lineage, str) or not lineage or type(serial) is not int or serial < 0:
+        raise ValueError("The current infrastructure state has no known identity or serial.")
+    outputs = {name: value["value"] for name, value in current["outputs"].items()}
+    if (outputs.get("account_id") != identity["account"] or outputs.get("region") != identity["region"] or
+            outputs.get("runtime_enabled") is not True or type(outputs.get("runtime_access_fenced")) is not bool or
+            outputs.get("cluster_name") != f"trove-{environment}" or not outputs.get("cluster_endpoint")):
+        raise ValueError("Current infrastructure has no verified, enabled EKS runtime.")
+    if outputs["runtime_access_fenced"] is not teardown:
+        if teardown:
+            raise ValueError("Cluster teardown requires an applied infrastructure access fence.")
+        raise ValueError("Current infrastructure is fenced. Cluster installation and updates are blocked.")
+    if state["outputs"] != outputs:
+        raise ValueError("Current infrastructure outputs differ from the reviewed cluster plan. Create and review a new plan.")
+    managed = [resource for resource in changes if resource["mode"] == "managed"]
+    if teardown:
+        planned, prior = snapshots
+        if (managed_addresses(planned) or
+                (inference and INFERENCE_TEAMS not in managed_addresses(prior)) or
+                {resource["address"] for resource in managed} != managed_addresses(prior) or
+                any(resource["mode"] == "managed" for resource in drift) or
+                any(resource.get("previous_address") or resource.get("deposed") or resource["change"].get("importing") or
+                    resource["change"]["actions"] != ["delete"] or resource["change"].get("after") is not None or
+                    resource["change"].get("before") != prior[resource["address"]]["values"] for resource in managed)):
+            raise ValueError("Cluster teardown may only remove the complete existing managed cluster inventory.")
+    elif any(resource.get("previous_address") or resource.get("deposed") or resource["change"].get("importing") or
+             resource["change"]["actions"] not in (["create"], ["update"], ["no-op"])
+             for resource in managed + [resource for resource in drift if resource["mode"] == "managed"]):
+        raise ValueError("Ordinary cluster setup cannot remove, replace or adopt managed resources.")
+    return {"backend": backend, "state_lineage": lineage, "state_serial": serial, "outputs_sha256": digest_json(outputs),
+            "fence": live_fence_evidence(outputs, identity, environment) if teardown else None}
+
+
+def operator_plan(args):
+    directory = Path(args.configuration).resolve(strict=True)
+    expected_root = "aws-cluster" if args.mode in ("cluster", "cluster-teardown") else "aws"
+    if directory != (Path(__file__).resolve().parents[1] / "terraform" / expected_root).resolve(strict=True):
+        raise ValueError("The AWS operator requires the canonical configuration in its own checkout.")
+    candidate = directory / args.plan_file
+    plan_file = candidate.parent.resolve(strict=True) / candidate.name
+    # Serialize operations that share either an output directory or the AWS
+    # configuration and its generated Lambda archive. No lock files persist.
+    with ExitStack() as locks:
+        for path in sorted({directory, plan_file.parent} | ({directory.parent / "aws"} if directory.name == "aws-cluster" else set())):
+            descriptor = os.open(path, os.O_RDONLY)
+            locks.callback(os.close, descriptor)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("Another saved-plan operation is using this configuration or output directory.") from None
+        return operator_plan_locked(args, directory, plan_file)
+
+
+def operator_plan_locked(args, directory, plan_file):
+    receipt_file = plan_file.with_name(plan_file.name + ".trove-receipt")
+    environment = os.environ.get("TROVE_ENVIRONMENT") or "dev"
+    cluster = args.mode in ("cluster", "cluster-teardown")
+    # Ignore injected options for the planning, state and workspace reads.
+    for name in list(os.environ):
+        if name == "TF_CLI_ARGS" or name.startswith("TF_CLI_ARGS_"):
+            os.environ.pop(name)
+    binding = operator_binding(directory, environment)
+    base = {"configuration": str(directory), "configuration_sha256": configuration_digest(directory),
+            "environment": environment, "mode": args.mode, "plan": str(plan_file),
+            "operator": binding, "desired_policy": args.desired_policy}
+    tofu = ["tofu", f"-chdir={directory}"]
+    os.umask(0o077)
+    ledger = ledger_directory(directory)
+    status = 0
+    if args.operator == "plan":
+        expected_refresh = validate_planning_arguments(args.arguments, directory, plan_file, mode=args.mode)
+        explicit = explicit_variable_files(args.arguments, directory)
+        arguments_sha256 = digest_json(args.arguments)
+        inputs = variable_inputs(directory, explicit)
+        if receipt_file.exists() or receipt_file.is_symlink():
+            private_file(receipt_file)
+            old = json.loads(receipt_file.read_text())
+            if old.get("plan") != str(plan_file):
+                raise ValueError("The previous saved-plan receipt identifies a different output path.")
+            require_issued_receipt(ledger, old, permit_consumed=True)
+            receipt_file.unlink()
+        supersede_receipts(ledger, plan_file)
+        previous = private_file(plan_file) if plan_file.exists() or plan_file.is_symlink() else None
+        status = subprocess.run(tofu + args.arguments).returncode
+        detailed = any(option in ("-detailed-exitcode", "--detailed-exitcode", "-detailed-exitcode=true", "--detailed-exitcode=true")
+                       for option in args.arguments)
+        if status != 0 and not (status == 2 and detailed):
+            return status
+        current = private_file(plan_file)
+        if previous and (previous.st_ino, previous.st_mtime_ns, previous.st_ctime_ns) == (current.st_ino, current.st_mtime_ns, current.st_ctime_ns):
+            raise ValueError("The planning invocation did not write a new saved plan.")
+        identifier = secrets.token_hex(32)
+    else:
+        private_file(receipt_file)
+        receipt = json.loads(receipt_file.read_text())
+        require_issued_receipt(ledger, receipt)
+        expected_refresh = receipt["refresh_only"]
+        if type(expected_refresh) is not bool:
+            raise ValueError("The saved plan receipt is invalid.")
+        explicit = [entry["path"] for entry in receipt["variable_inputs"]["explicit"]]
+        inputs = variable_inputs(directory, explicit)
+        arguments_sha256 = receipt["planning_arguments_sha256"]
+        identifier = receipt["receipt_id"]
+    private_file(plan_file)
+    record = base | {"plan_sha256": file_digest(plan_file), "refresh_only": expected_refresh,
+                     "receipt_id": identifier, "variable_inputs": inputs, "planning_arguments_sha256": arguments_sha256}
+    if args.operator == "apply" and any(receipt.get(key) != value for key, value in record.items()):
+        raise ValueError("The saved plan or its variable inputs do not match its private validation receipt. Create and review a new plan.")
+    shown = subprocess.run(tofu + ["show", "-json", str(plan_file)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
+    plan = json.loads(shown.stdout)
+    if cluster:
+        record["infrastructure"] = verify_cluster_plan(plan, directory, binding, environment, teardown=args.mode == "cluster-teardown")
+    else:
+        if expected_refresh != (not plan.get("resource_changes")):
+            raise ValueError("The saved plan refresh mode does not match the planning invocation.")
+        verify_infrastructure_identity(plan, binding, environment)
+        verify_runtime_plan(plan, setup=args.mode == "setup", policy_change=args.mode == "policy-change",
+                            desired_policy=args.desired_policy)
+        record["archive"] = archive_binding(plan, directory)
+        record["removal_fence"] = runtime_removal_evidence(plan, directory, binding, environment)
+    record["planned_variables_sha256"] = digest_json(plan["variables"])
+    if (file_digest(plan_file) != record["plan_sha256"] or configuration_digest(directory) != record["configuration_sha256"] or
+            variable_inputs(directory, explicit) != inputs or operator_binding(directory, environment) != binding):
+        raise ValueError("The saved plan, configuration or variable inputs changed during validation.")
+    if args.operator == "plan":
+        write_ledger_entry(ledger_entry(ledger, identifier, "issued"), record)
+        with receipt_file.open("x") as stream:
+            json.dump(record, stream)
+        print("AWS saved plan verified and receipt recorded.", flush=True)
+        return status
+    if receipt != record:
+        raise ValueError("The saved plan's variables, runtime or archive do not match its issuance record.")
+    # Persist consumption before invoking apply, even if the child fails or is
+    # interrupted. Restoring the original sidecar cannot undo the ledger entry.
+    consume_receipt(ledger, receipt, "apply")
+    receipt_file.unlink()
+    if (file_digest(plan_file) != record["plan_sha256"] or configuration_digest(directory) != record["configuration_sha256"] or
+            variable_inputs(directory, explicit) != inputs or operator_binding(directory, environment) != binding):
+        raise ValueError("The saved plan, configuration or variable inputs changed immediately before apply.")
+    if cluster:
+        if verify_cluster_plan(plan, directory, binding, environment, teardown=args.mode == "cluster-teardown") != record["infrastructure"]:
+            raise ValueError("The infrastructure changed immediately before cluster apply.")
+    elif archive_binding(plan, directory) != record["archive"]:
+        raise ValueError("The deployment Lambda archive changed immediately before apply.")
+    if not cluster and runtime_removal_evidence(plan, directory, binding, environment) != record["removal_fence"]:
+        raise ValueError("The applied infrastructure or live fence changed immediately before removal.")
+    print("AWS saved plan and receipt verified.", flush=True)
+    return subprocess.run(tofu + ["apply", str(plan_file)]).returncode
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", choices=("runtime", "setup", "policy-change", "cluster", "cluster-teardown"), default="runtime",
+                        help="Setup permits only ordinary, non-destructive provisioning changes.")
+    parser.add_argument("--operator", choices=("plan", "apply"))
+    parser.add_argument("--configuration")
+    parser.add_argument("--plan-file")
+    parser.add_argument("--desired-policy", type=json.loads)
+    parser.add_argument("arguments", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    try:
+        if (args.mode == "policy-change") != (args.desired_policy is not None):
+            raise ValueError("Policy-change requires an explicit desired recovery policy; other modes cannot set one.")
+        if args.operator:
+            if not args.configuration or not args.plan_file:
+                raise ValueError("The operator requires a configuration and saved-plan path.")
+            return operator_plan(args)
+        if args.mode in ("cluster", "cluster-teardown"):
+            raise ValueError("Cluster validation requires the operator and live infrastructure state.")
+        verify_runtime_plan(json.load(sys.stdin), setup=args.mode == "setup", policy_change=args.mode == "policy-change",
+                            desired_policy=args.desired_policy)
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
+        # JSON may contain sensitive infrastructure values. Report only the
+        # known validation message or a generic malformed-plan error.
+        message = str(error) if type(error) is ValueError else "The AWS plan is missing required validation evidence."
+        print(f"AWS infrastructure plan rejected: {message}", file=sys.stderr)
+        return 1
+    print("AWS infrastructure plan verified.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import test_aws_guardrails  # noqa: E402
+import verify_aws_runtime_plan  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -107,6 +108,9 @@ class OpenTofuContractTests(unittest.TestCase):
         # The spend limit owns the deploy function's reserved concurrency; OpenTofu only ignores it.
         self.assertNotRegex(source, r"reserved_concurrent_executions\s*=")
         self.assertIn("ignore_changes = [reserved_concurrent_executions]", source)
+        self.assertNotIn('data "aws_lambda_functions"', source)
+        self.assertRegex(source, r'check "deploy_function_not_blocked" \{\s+data "aws_lambda_function" "deploy" \{\s+function_name = local\.deploy_function')
+        self.assertIn("data.aws_lambda_function.deploy.reserved_concurrent_executions != 0", source)
         # The server refuses a versioned artifact bucket; only the backup bucket is versioned.
         self.assertEqual(re.findall(r'^resource "aws_s3_bucket_versioning" "[a-z_]+" \{\n\s+bucket = (\S+)', source, re.MULTILINE),
                          ["aws_s3_bucket.backups.id"])
@@ -124,6 +128,30 @@ class OpenTofuContractTests(unittest.TestCase):
     def test_aws_persistent_resources_have_destroy_protection(self):
         test_aws_guardrails.verify_guards(TERRAFORM / "aws")
 
+    def test_aws_managed_runtime_resources_are_gated(self):
+        root = TERRAFORM / "aws"
+        source = "\n".join(path.read_text() for path in sorted(root.glob("*.tf")))
+        resources = {f"{kind}.{name}": body for kind, name, body in re.findall(
+            r'^resource "([a-z0-9_]+)" "([a-z_]+)" \{\n(.*?)^\}', source, re.MULTILINE | re.DOTALL)}
+        self.assertEqual(set(resources), verify_aws_runtime_plan.PERSISTENT_RESOURCES | verify_aws_runtime_plan.RUNTIME_RESOURCES)
+        self.assertEqual(test_aws_guardrails.PERSISTENT_RESOURCES, verify_aws_runtime_plan.PERSISTENT_RESOURCES)
+        gated_collections = (
+            "var.runtime_enabled", "length(local.zones)", "local.session_manager",
+            "local.runtime_workloads", "local.workload_policies",
+        )
+        for address, body in resources.items():
+            with self.subTest(resource=address):
+                if address in test_aws_guardrails.PERSISTENT_RESOURCES:
+                    self.assertNotRegex(body, r"(?m)^\s+enabled\s+=\s+var\.runtime_")
+                elif re.search(r"(?m)^  (count|for_each)\s*=", body):
+                    self.assertTrue(any(gate in body for gate in gated_collections))
+                else:
+                    self.assertRegex(body, r"(?m)^    enabled\s+=\s+var\.runtime_enabled")
+        self.assertIn("zones    = var.runtime_enabled ?", source)
+        self.assertIn('session_manager = var.runtime_enabled && var.api_access == "production" ? 1 : 0', source)
+        self.assertIn("runtime_workloads = { for name, workload in local.workloads : name => workload if var.runtime_enabled }", source)
+        self.assertIn("workload_policies = var.runtime_enabled ?", source)
+
     def test_aws_storage_policy_does_not_depend_on_runtime_resources(self):
         # The persistent bucket policies must stay attached without the workload roles.
         storage = (TERRAFORM / "aws/storage.tf").read_text()
@@ -133,6 +161,26 @@ class OpenTofuContractTests(unittest.TestCase):
     def test_aws_guardrail_tests_exist(self):
         self.assertTrue(list((TERRAFORM / "aws" / "tests").glob("*.tftest.hcl")))
         self.assertTrue(list((TERRAFORM / "aws-cluster" / "tests").glob("*.tftest.hcl")))
+
+    def test_aws_guardrail_run_overrides_do_not_shadow_shared_mocks(self):
+        root = TERRAFORM / "aws/tests"
+        guardrails = (root / "guardrails.tftest.hcl").read_text()
+        first_run = re.search(r'^run "', guardrails, re.MULTILINE).start()
+        shared = set(re.findall(r'^override_(?:data|resource) \{\n  target = (.+)$', guardrails[:first_run], re.MULTILINE))
+        for path, text in (("guardrails", guardrails[first_run:]),
+                           ("persistent_destroy", (root / "negative/persistent_destroy.tftest.hcl").read_text())):
+            local = set(re.findall(r'^  override_(?:data|resource) \{\n    target = (.+)$', text, re.MULTILINE))
+            with self.subTest(fixture=path):
+                self.assertFalse(shared & local)
+
+    def test_aws_cluster_run_overrides_do_not_shadow_shared_mocks(self):
+        for path in (TERRAFORM / "aws-cluster/tests").glob("*.tftest.hcl"):
+            text = path.read_text()
+            first_run = re.search(r'^run "', text, re.MULTILINE).start()
+            shared = set(re.findall(r'^override_(?:data|resource) \{\n  target = (.+)$', text[:first_run], re.MULTILINE))
+            local = set(re.findall(r'^  override_(?:data|resource) \{\n    target = (.+)$', text[first_run:], re.MULTILINE))
+            with self.subTest(fixture=path.name):
+                self.assertFalse(shared & local)
 
     def test_aws_guardrail_tests_use_isolated_harness(self):
         workflow = (ROOT.parent / ".github/workflows/infrastructure.yml").read_text()
@@ -157,7 +205,7 @@ class OpenTofuContractTests(unittest.TestCase):
             prefix = guardrails[:re.search(r'^run "', guardrails, re.MULTILINE).start()]
             negative_test = (negative / test_aws_guardrails.NEGATIVE_TEST_FILE).read_text()
             self.assertEqual(negative_test, prefix + (ROOT / test_aws_guardrails.NEGATIVE_FIXTURE).read_text())
-            self.assertEqual(len(re.findall(r'^run "', negative_test, re.MULTILINE)), 1)
+            self.assertEqual(re.findall(r'^run "([^"]+)"', negative_test, re.MULTILINE), test_aws_guardrails.NEGATIVE_TEST_RUNS)
             for fixture in (positive, negative):
                 self.assertFalse(list(fixture.glob("*.tfvars*")))
                 self.assertFalse((fixture / "backend.hcl").exists())
@@ -187,7 +235,7 @@ class OpenTofuContractTests(unittest.TestCase):
                 test_aws_guardrails.verify_test_result(events, 0, 1, negative=False, errored_state=state, stderr_present=stderr)
 
     def test_aws_guardrail_harness_requires_protected_destroy_refusal_and_retained_inventory(self):
-        summary = {"type": "test_summary", "test_summary": {"status": "pass", "passed": 1,
+        summary = {"type": "test_summary", "test_summary": {"status": "pass", "passed": 2,
                                                               "failed": 0, "errored": 0, "skipped": 0}}
         instances = sorted(test_aws_guardrails.PERSISTENT_INSTANCES)
         context = {"@level": "error", "@testfile": test_aws_guardrails.NEGATIVE_TEST_FILE,
@@ -203,13 +251,13 @@ class OpenTofuContractTests(unittest.TestCase):
         warnings = [{**context, "@level": "warn", "type": "diagnostic", "diagnostic": {
             "severity": "warning", "summary": warning,
         }} for warning in ("Resource targeting is in effect", "Applied changes may be incomplete")]
-        expected = [summary, cleanup, *errors, *warnings]
-        test_aws_guardrails.verify_test_result(expected, 0, 1, negative=True, errored_state=True, stderr_present=False)
+        expected = [summary, cleanup, *errors]
+        test_aws_guardrails.verify_test_result(expected, 0, 2, negative=True, errored_state=True, stderr_present=False)
         # OpenTofu may stop walking protected dependencies following a refusal.
-        test_aws_guardrails.verify_test_result([summary, cleanup, errors[0], *warnings], 0, 1,
+        test_aws_guardrails.verify_test_result([summary, cleanup, errors[0]], 0, 2,
                                                negative=True, errored_state=True, stderr_present=False)
         with self.assertRaises(RuntimeError):
-            test_aws_guardrails.verify_test_result(expected, 0, 1, negative=True, errored_state=False, stderr_present=False)
+            test_aws_guardrails.verify_test_result(expected, 0, 2, negative=True, errored_state=False, stderr_present=False)
         unexpected = [
             {"@level": "error", "@message": "Unexpected untyped error"},
             {"level": "error", "message": "Unexpected error level"},
@@ -219,13 +267,13 @@ class OpenTofuContractTests(unittest.TestCase):
              "diagnostic": {"severity": "warning", "summary": "Unexpected", "detail": "Unexpected"}},
         ]
         incomplete_cleanup = {**cleanup, "test_cleanup": {"failed_resources": [{"instance": name} for name in instances[:-1]]}}
-        rejected = [([summary, cleanup, *warnings], False), (expected + [errors[0]], False), (expected, True),
+        rejected = [([summary, cleanup], False), (expected + warnings, False), (expected + [errors[0]], False), (expected, True),
                     ([summary, incomplete_cleanup, *errors], False),
                     ([summary, {**cleanup, "@message": "Unexpected cleanup error"}, *errors], False)]
         rejected.extend((expected + [event], False) for event in unexpected)
         for events, stderr in rejected:
             with self.subTest(case=len(events), stderr=stderr), self.assertRaises(RuntimeError):
-                test_aws_guardrails.verify_test_result(events, 0, 1, negative=True, errored_state=True, stderr_present=stderr)
+                test_aws_guardrails.verify_test_result(events, 0, 2, negative=True, errored_state=True, stderr_present=stderr)
 
     def test_aws_cluster_reads_only_outputs_that_aws_defines(self):
         source = "\n".join(path.read_text() for path in sorted((TERRAFORM / "aws-cluster").glob("*.tf")))

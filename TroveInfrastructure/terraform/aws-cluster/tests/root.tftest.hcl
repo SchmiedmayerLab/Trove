@@ -552,4 +552,3 @@ run "identity_provider_reaches_the_realm_import" {
     error_message = "The root carries no placeholder."
   }
 }
-

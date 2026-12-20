@@ -13,6 +13,8 @@ import shutil
 import subprocess
 import tempfile
 
+from verify_aws_runtime_plan import PERSISTENT_INSTANCES, PERSISTENT_RESOURCES
+
 
 INFRASTRUCTURE = Path(__file__).resolve().parents[1]
 AWS = INFRASTRUCTURE / "terraform/aws"
@@ -24,32 +26,12 @@ TOOLS = {Path("tools/deploy_function.py"), Path("tools/set_aws_revision.py")}
 REQUIRED_INPUTS = {GUARDRAILS, NEGATIVE_FIXTURE, LOCK_FILE, *TOOLS}
 NEGATIVE_TEST_FILE = "tests/persistent_destroy.tftest.hcl"
 NEGATIVE_TEST_RUN = "destroy_protected_environment"
+NEGATIVE_TEST_RUNS = ["create_fenced_runtime", NEGATIVE_TEST_RUN]
 NEGATIVE_CLEANUP_MESSAGE = (
     f"OpenTofu left some resources in state after executing {NEGATIVE_TEST_FILE}/{NEGATIVE_TEST_RUN}, "
     "these left-over resources can be viewed by reading the statefile written to disk(errored_test.tfstate) "
     "and they need to be cleaned up manually:"
 )
-PERSISTENT_RESOURCES = {
-    f"{kind}.{name}"
-    for kind in (
-        "aws_s3_bucket", "aws_s3_bucket_public_access_block",
-        "aws_s3_bucket_server_side_encryption_configuration", "aws_s3_bucket_policy",
-    )
-    for name in ("artifacts", "backups")
-} | {
-    "aws_s3_bucket_versioning.backups",
-    "aws_s3_bucket_lifecycle_configuration.backups",
-    "aws_secretsmanager_secret.deployment",
-    "aws_secretsmanager_secret.inference_provider_key",
-}
-DEPLOYMENT_SECRETS = {
-    "server-db-credentials", "server-runtime-db-credentials", "server-cleanup-db-credentials",
-    "keycloak-db-credentials", "keycloak-admin-credentials", "server-credentials",
-    "source-identity-keyring", "identity-provider-credentials", "inference-keyring", "directory-credentials",
-}
-PERSISTENT_INSTANCES = (PERSISTENT_RESOURCES - {"aws_secretsmanager_secret.deployment"}) | {
-    f'aws_secretsmanager_secret.deployment["{name}"]' for name in DEPLOYMENT_SECRETS
-}
 
 
 def verify_guards(source):
@@ -100,11 +82,11 @@ def prepare_fixture(directory, *, negative):
         first_run = re.search(r'^run "', guardrails, re.MULTILINE)
         if not first_run:
             raise RuntimeError("Guardrail mock configuration has no test runs.")
-        # Reuse exactly the provider mocks, overrides and variables of the
-        # ordinary test. Destroy planning can evaluate unrelated runtime fields.
+        # Reuse the ordinary mocks, then create and remove the fenced runtime
+        # with the original persistent resource protection in place.
         negative_test = guardrails[:first_run.start()] + (INFRASTRUCTURE / NEGATIVE_FIXTURE).read_text()
-        if len(re.findall(r'^run "', negative_test, re.MULTILINE)) != 1:
-            raise RuntimeError("The destroy fixture must have exactly one test run.")
+        if re.findall(r'^run "([^"]+)"', negative_test, re.MULTILINE) != NEGATIVE_TEST_RUNS:
+            raise RuntimeError("The destroy fixture must create and remove the fenced runtime before teardown.")
         (config / NEGATIVE_TEST_FILE).write_text(negative_test)
     else:
         shutil.copyfile(INFRASTRUCTURE / GUARDRAILS, fixture / GUARDRAILS)
@@ -137,12 +119,7 @@ def verify_test_result(events, returncode, expected_runs, *, negative, errored_s
         if kind == "test_cleanup":
             cleanups.append(event)
         if diagnostic_warning or level in ("warn", "warning"):
-            if (not negative or not diagnostic_warning or event.get("@level") != "warn" or
-                    event.get("@testfile") != NEGATIVE_TEST_FILE or event.get("@testrun") != NEGATIVE_TEST_RUN or
-                    event["diagnostic"]["summary"] not in (
-                        "Resource targeting is in effect", "Applied changes may be incomplete")):
-                raise RuntimeError(f"Unexpected warning-level test event: {kind}")
-            continue
+            raise RuntimeError(f"Unexpected warning-level test event: {kind}")
         if level not in ("error", "fatal", "panic") and not diagnostic_error:
             continue
         if (not negative or event.get("@level") != "error" or event.get("@testfile") != NEGATIVE_TEST_FILE or

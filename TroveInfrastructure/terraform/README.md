@@ -19,6 +19,7 @@ Each infrastructure configuration provisions one cloud provider with that provid
 
 Every infrastructure configuration exposes these outputs, which the deployment steps read on either provider.
 A configuration may add provider-specific outputs.
+The AWS configuration omits runtime outputs while its runtime is disabled, preserves its environment outputs, and exposes `runtime_enabled` and `runtime_access_fenced` for rebuilds. Normal AWS cluster installation requires the runtime to be enabled with its access fence open.
 
 | Output | Value |
 | --- | --- |

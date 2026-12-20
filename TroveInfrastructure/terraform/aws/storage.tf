@@ -66,6 +66,28 @@ data "aws_iam_policy_document" "artifacts" {
     }
   }
 
+  # Keep stale workload sessions from changing retained artifacts during a rebuild.
+  dynamic "statement" {
+    for_each = var.runtime_access_fenced ? [true] : []
+    content {
+      sid       = "WritesByProvisioningRoleOnlyWhileFenced"
+      effect    = "Deny"
+      actions   = ["s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:DeleteObjectVersion"]
+      resources = ["${aws_s3_bucket.artifacts.arn}/*"]
+
+      principals {
+        type        = "*"
+        identifiers = ["*"]
+      }
+
+      condition {
+        test     = "ArnNotEquals"
+        variable = "aws:PrincipalArn"
+        values   = [local.provisioning_role_arn]
+      }
+    }
+  }
+
   statement {
     sid       = "TransportSecurity"
     effect    = "Deny"
@@ -204,7 +226,7 @@ data "aws_iam_policy_document" "backups" {
     condition {
       test     = "ArnNotEquals"
       variable = "aws:PrincipalArn"
-      values   = concat([local.provisioning_role_arn], [for name in local.backup_workloads : "arn:aws:iam::${local.account_id}:role/${local.workload_role_names[name]}"])
+      values   = var.runtime_access_fenced ? [local.provisioning_role_arn] : concat([local.provisioning_role_arn], [for name in local.backup_workloads : "arn:aws:iam::${local.account_id}:role/${local.workload_role_names[name]}"])
     }
   }
 
@@ -257,4 +279,16 @@ resource "aws_s3_bucket_policy" "backups" {
   lifecycle {
     prevent_destroy = true
   }
+}
+
+# Read the existing policies before removing runtime resources. The read must
+# not depend on the managed policies: they must already be fenced, rather
+# than updated as part of the runtime-off apply.
+data "aws_s3_bucket_policy" "runtime_fence" {
+  for_each = !var.runtime_enabled && var.runtime_access_fenced ? {
+    artifacts = aws_s3_bucket.artifacts.id
+    backups   = aws_s3_bucket.backups.id
+  } : {}
+
+  bucket = each.value
 }

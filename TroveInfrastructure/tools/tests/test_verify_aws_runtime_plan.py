@@ -1,0 +1,1145 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+"""Check the AWS saved-plan gate using synthetic plans and a local operator stand-in."""
+
+import base64
+import copy
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import verify_aws_runtime_plan as validator  # noqa: E402
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+ARCHIVE_BYTES = b"synthetic deployment zip bytes"
+ARCHIVE_HASH = base64.b64encode(hashlib.sha256(ARCHIVE_BYTES).digest()).decode()
+ACCOUNT = "111122223333"
+REGION = "us-west-2"
+POLICY = {"mode": "bounded", "window_days": 14}
+PROVISIONING = f"arn:aws:iam::{ACCOUNT}:role/trove-dev-deployer"
+DESIRED_POLICY = {"mode": "disposable", "window_days": None}
+RUNTIME_OUTPUTS = {"hostname": "dev.trove.example.org", "hosted_zone_id": "Z0123456789EXAMPLE", "cluster_name": "trove-dev"}
+BUCKET_OUTPUTS = {"artifact_bucket": "trove-dev-artifacts-example", "backup_bucket": "trove-dev-backups-example"}
+
+
+def fenced_policy(name, bucket):
+    arn = f"arn:aws:s3:::{bucket}"
+    objects = f"{arn}/*"
+    statements = []
+    def deny(sid, actions, resources, condition):
+        statements.append({"Sid": sid, "Effect": "Deny", "Principal": "*", "Action": actions,
+                           "Resource": resources, "Condition": condition})
+    provisioning = {"ArnNotEquals": {"aws:PrincipalArn": PROVISIONING}}
+    if name == "artifacts":
+        deny("VersioningByProvisioningRoleOnly", "s3:PutBucketVersioning", arn, provisioning)
+        deny("WritesByProvisioningRoleOnlyWhileFenced",
+             ["s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:DeleteObjectVersion"], objects, provisioning)
+    else:
+        deny("WritesByBackupRolesOnly", ["s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"], objects, provisioning)
+        deny("VersionDeletionByProvisioningRoleOnly", "s3:DeleteObjectVersion", objects, provisioning)
+    deny("TransportSecurity", "s3:*", [arn, objects], {"Bool": {"aws:SecureTransport": "false"}})
+    return {"Version": "2012-10-17", "Statement": statements}
+
+
+def resource_values(plan, address):
+    return next(resource["values"] for resource in plan["planned_values"]["root_module"]["resources"]
+                if resource["address"] == address)
+
+
+def set_flag(plan, name, value, previous):
+    plan["variables"][name]["value"] = value
+    plan["planned_values"]["outputs"][name]["value"] = value
+    plan["output_changes"][name].update(after=value, before=previous)
+    if "prior_state" in plan:
+        # The JSON prior_state contains refreshed outputs, not the applied ones.
+        plan["prior_state"]["values"]["outputs"][name]["value"] = value
+
+
+def removal_plan():
+    outputs = {"runtime_enabled": False, "runtime_access_fenced": True, "recovery_policy": POLICY}
+    resources = []
+    changes = []
+    for address in sorted(validator.PERSISTENT_INSTANCES):
+        values = {"id": address}
+        resources.append({"address": address, "mode": "managed", "values": values})
+        changes.append({"address": address, "mode": "managed", "change": {
+            "actions": ["no-op"], "before": values, "after": values,
+        }})
+    plan = {
+        "errored": False,
+        "variables": {name: {"value": value} for name, value in outputs.items()} | {"environment": {"value": "dev"}, "api_access": {"value": "development"}, "region": {"value": REGION}},
+        "output_changes": {name: {"before": POLICY if name == "recovery_policy" else True, "after": value, "after_unknown": False} for name, value in outputs.items()},
+        "planned_values": {"outputs": {name: {"value": value} for name, value in outputs.items()} | {"account_id": {"value": ACCOUNT}, "region": {"value": REGION}},
+                           "root_module": {"resources": resources}},
+        "resource_changes": changes,
+        "checks": [{"address": {"to_display": "output.runtime_enabled"}, "status": "pass", "instances": [{"status": "pass"}]}],
+    }
+    for name in ("artifacts", "backups"):
+        bucket = f"trove-dev-{name}-example"
+        policy = json.dumps(fenced_policy(name, bucket))
+        resource_values(plan, f"aws_s3_bucket.{name}").update(id=bucket, arn=f"arn:aws:s3:::{bucket}")
+        resource_values(plan, f"aws_s3_bucket_policy.{name}").update(bucket=bucket, policy=policy)
+        resources.extend([
+            {"address": f'data.aws_s3_bucket_policy.runtime_fence["{name}"]', "mode": "data",
+             "values": {"bucket": bucket, "policy": policy}},
+            {"address": f"data.aws_iam_policy_document.{name}", "mode": "data", "values": {"json": policy}},
+        ])
+    resources.append({"address": "data.aws_caller_identity.current", "mode": "data", "values": {"account_id": ACCOUNT, "arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/trove-dev-deployer/planning"}})
+    runtime = {"address": "aws_eks_cluster.this", "mode": "managed", "values": {"id": "fixture"}}
+    changes.append({"address": runtime["address"], "mode": "managed", "change": {"actions": ["delete"], "before": runtime["values"], "after": None}})
+    plan["prior_state"] = {"values": copy.deepcopy(plan["planned_values"])}
+    plan["prior_state"]["values"]["root_module"]["resources"].append(runtime)
+    for name, value in RUNTIME_OUTPUTS.items():
+        plan["output_changes"][name] = {"before": value, "after": None, "after_unknown": False}
+    return plan
+
+
+def setup_plan():
+    plan = removal_plan()
+    set_flag(plan, "runtime_enabled", True, None)
+    set_flag(plan, "runtime_access_fenced", False, None)
+    plan.pop("prior_state")
+    plan["output_changes"]["recovery_policy"]["before"] = None
+    for name in RUNTIME_OUTPUTS:
+        plan["output_changes"].pop(name)
+    for resource in plan["resource_changes"]:
+        if resource["mode"] == "managed":
+            resource["change"].update(actions=["create"], before=None)
+    values = {"filename": "./.terraform/deploy-function.zip", "source_code_hash": ARCHIVE_HASH}
+    plan["planned_values"]["root_module"]["resources"].append({"address": "aws_lambda_function.deploy", "mode": "managed", "values": values})
+    plan["resource_changes"].append({"address": "aws_lambda_function.deploy", "mode": "managed", "change": {"actions": ["create"], "before": None, "after": values}})
+    return plan
+
+
+def restoration_plan(api_access="development"):
+    plan = removal_plan()
+    for name in RUNTIME_OUTPUTS:
+        plan["output_changes"].pop(name)
+    set_flag(plan, "runtime_enabled", True, False)
+    plan["variables"]["api_access"]["value"] = api_access
+    prior = plan["prior_state"]["values"]["root_module"]["resources"]
+    prior.pop()
+    plan["resource_changes"].pop()
+    for address in sorted(validator.expected_runtime(plan, fenced=True)):
+        values = {"id": address}
+        if address == "aws_lambda_function.deploy":
+            values.update(filename="./.terraform/deploy-function.zip", source_code_hash=ARCHIVE_HASH)
+        plan["planned_values"]["root_module"]["resources"].append({"address": address, "mode": "managed", "values": values})
+        plan["resource_changes"].append({"address": address, "mode": "managed", "change": {"actions": ["create"], "before": None, "after": values}})
+    return plan
+
+
+def existing_setup_plan():
+    plan = setup_plan()
+    plan["prior_state"] = {"values": copy.deepcopy(plan["planned_values"])}
+    set_flag(plan, "runtime_enabled", True, True)
+    set_flag(plan, "runtime_access_fenced", False, False)
+    plan["output_changes"]["recovery_policy"]["before"] = POLICY
+    for resource in plan["resource_changes"]:
+        change = resource["change"]
+        change.update(actions=["no-op"], before=change["after"])
+    return plan
+
+
+def reopening_plan():
+    plan = restoration_plan()
+    set_flag(plan, "runtime_enabled", True, True)
+    set_flag(plan, "runtime_access_fenced", False, True)
+    hostname = "dev.trove.example.org"
+    zone = "Z0123456789EXAMPLE"
+    addresses = ["192.0.2.1", "192.0.2.2"]
+    role = f"arn:aws:iam::{ACCOUNT}:role/trove-dev-deploy"
+    resource_values(plan, "aws_eks_cluster.this")["name"] = "trove-dev"
+    resource_values(plan, "aws_iam_role.deploy_function")["arn"] = role
+    for index, address in enumerate(addresses):
+        resource_values(plan, f"aws_eip.load_balancer[{index}]")["public_ip"] = address
+    for name, value in (("hostname", hostname), ("hosted_zone_id", zone)):
+        plan["output_changes"][name] = {"before": value, "after": value, "after_unknown": False}
+        plan["planned_values"]["outputs"][name] = {"value": value}
+    plan["prior_state"]["values"] = copy.deepcopy(plan["planned_values"])
+    for resource in plan["resource_changes"]:
+        resource["change"].update(actions=["no-op"], before=resource["change"]["after"])
+    access = {
+        "aws_route53_record.hostname": {"name": hostname, "zone_id": zone, "type": "A", "ttl": 300, "records": addresses},
+        "aws_eks_access_entry.deploy_function": {"cluster_name": "trove-dev", "principal_arn": role, "type": "STANDARD", "kubernetes_groups": ["trove-deployment"]},
+    }
+    for address, values in access.items():
+        plan["planned_values"]["root_module"]["resources"].append({"address": address, "mode": "managed", "values": values})
+        plan["resource_changes"].append({"address": address, "mode": "managed", "change": {"actions": ["create"], "before": None, "after": values}})
+    for name in ("artifacts", "backups"):
+        address = f"aws_s3_bucket_policy.{name}"
+        values = resource_values(plan, address)
+        before = copy.deepcopy(values)
+        policy = json.loads(values["policy"])
+        if name == "artifacts":
+            policy["Statement"] = [statement for statement in policy["Statement"] if statement["Sid"] != "WritesByProvisioningRoleOnlyWhileFenced"]
+        else:
+            policy["Statement"][0]["Condition"]["ArnNotEquals"]["aws:PrincipalArn"] = [PROVISIONING] + [
+                f"arn:aws:iam::{ACCOUNT}:role/trove-dev-{role}" for role in ("trove-db-backup", "keycloak-db-backup", "artifact-backup")]
+        values["policy"] = json.dumps(policy)
+        next(resource["change"] for resource in plan["resource_changes"] if resource["address"] == address).update(
+            actions=["update"], before=before, after=values)
+        resource_values(plan, f"data.aws_iam_policy_document.{name}")["json"] = values["policy"]
+    return plan
+
+
+def initial_fence_plan():
+    plan = reopening_plan()
+    before = plan["prior_state"]["values"]
+    plan["prior_state"]["values"] = copy.deepcopy(plan["planned_values"])
+    plan["planned_values"] = before
+    set_flag(plan, "runtime_access_fenced", True, False)
+    for resource in plan["resource_changes"]:
+        change = resource["change"]
+        change["before"], change["after"] = change["after"], change["before"]
+        if change["actions"] == ["create"]:
+            change["actions"] = ["delete"]
+    return plan
+
+
+def refresh_plan():
+    plan = restoration_plan()
+    set_flag(plan, "runtime_enabled", True, True)
+    set_flag(plan, "runtime_access_fenced", False, False)
+    plan["prior_state"]["values"] = copy.deepcopy(plan["planned_values"])
+    plan.pop("resource_changes")
+    return plan
+
+
+class RuntimePlanTests(unittest.TestCase):
+    def test_open_tofu_plan_time_data_reads_can_exist_only_in_prior_state(self):
+        for factory in (removal_plan, restoration_plan, initial_fence_plan):
+            plan = factory()
+            planned = plan["planned_values"]["root_module"]["resources"]
+            prior = plan["prior_state"]["values"]["root_module"]["resources"]
+            prior[:] = [resource for resource in prior if resource["mode"] == "managed"] + [
+                copy.deepcopy(resource) for resource in planned if resource["mode"] == "data"]
+            planned[:] = [resource for resource in planned if resource["mode"] == "managed"]
+            with self.subTest(factory=factory.__name__):
+                validator.verify_runtime_plan(plan)
+        plan = setup_plan()
+        planned = plan["planned_values"]["root_module"]["resources"]
+        plan["prior_state"] = {"values": {"root_module": {"resources": [
+            resource for resource in planned if resource["mode"] == "data"]}}}
+        planned[:] = [resource for resource in planned if resource["mode"] == "managed"]
+        binding = {"identity": {"account": ACCOUNT, "region": REGION, "role": PROVISIONING}}
+        validator.verify_infrastructure_identity(plan, binding, "dev")
+        validator.verify_runtime_plan(plan, setup=True)
+
+    def test_complete_fenced_removal_passes(self):
+        validator.verify_runtime_plan(removal_plan())
+
+    def test_removal_requires_known_successful_precondition_and_live_readbacks(self):
+        for name in ("artifacts", "backups"):
+            address = f'data.aws_s3_bucket_policy.runtime_fence["{name}"]'
+            for change in ({"actions": ["read"]}, {"actions": ["no-op"], "after_unknown": {"policy": True}}):
+                with self.subTest(bucket=name, change=change), self.assertRaisesRegex(ValueError, "deferred"):
+                    plan = removal_plan()
+                    plan["resource_changes"].append({"address": address, "mode": "data", "change": change})
+                    validator.verify_runtime_plan(plan)
+            plan = removal_plan()
+            live = next(resource for resource in plan["planned_values"]["root_module"]["resources"] if resource["address"] == address)
+            live["values"]["policy"] = "{}"
+            with self.assertRaisesRegex(ValueError, "already be applied"):
+                validator.verify_runtime_plan(plan)
+        plan = removal_plan()
+        plan["checks"][0]["status"] = "unknown"
+        with self.assertRaisesRegex(ValueError, "precondition must have passed"):
+            validator.verify_runtime_plan(plan)
+        plan = removal_plan()
+        plan["checks"][0]["instances"][0]["status"] = "unknown"
+        with self.assertRaisesRegex(ValueError, "precondition must have passed"):
+            validator.verify_runtime_plan(plan)
+
+    def test_removal_rejects_missing_or_recreated_buckets(self):
+        for name in ("artifacts", "backups"):
+            address = f"aws_s3_bucket.{name}"
+            with self.subTest(bucket=name):
+                plan = removal_plan()
+                resources = plan["planned_values"]["root_module"]["resources"]
+                resources[:] = [resource for resource in resources if resource["address"] != address]
+                with self.assertRaisesRegex(ValueError, "persistent resource inventory"):
+                    validator.verify_runtime_plan(plan)
+                plan = removal_plan()
+                change = next(resource["change"] for resource in plan["resource_changes"] if resource["address"] == address)
+                change.update(actions=["create"], before=None)
+                with self.assertRaisesRegex(ValueError, "cannot add, remove or change"):
+                    validator.verify_runtime_plan(plan)
+                plan = removal_plan()
+                plan["resource_drift"] = [{"address": address}]
+                with self.assertRaisesRegex(ValueError, "free of drift"):
+                    validator.verify_runtime_plan(plan)
+
+    def test_recreation_cannot_open_fenced_runtime_in_same_plan(self):
+        plan = removal_plan()
+        for name, value in (("runtime_enabled", True), ("runtime_access_fenced", False)):
+            plan["variables"][name]["value"] = value
+            plan["planned_values"]["outputs"][name]["value"] = value
+            plan["output_changes"][name]["after"] = value
+        plan["output_changes"]["runtime_enabled"]["before"] = False
+        with self.assertRaisesRegex(ValueError, "previously applied runtime access fence"):
+            validator.verify_runtime_plan(plan)
+
+    def test_setup_only_allows_ordinary_non_destructive_changes(self):
+        initial = setup_plan()
+        validator.verify_runtime_plan(initial, setup=True)
+        for actions in (["no-op"], ["update"]):
+            plan = existing_setup_plan()
+            for resource in plan["resource_changes"]:
+                resource["change"]["actions"] = actions
+            validator.verify_runtime_plan(plan, setup=True)
+        for change in ({"actions": ["delete"]}, {"actions": ["delete", "create"]},
+                       {"actions": ["no-op"], "importing": {"id": "fixture"}}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "Normal setup cannot remove, replace or adopt"):
+                plan = existing_setup_plan()
+                runtime = next(resource for resource in plan["resource_changes"] if resource["address"] == "aws_eks_cluster.this")
+                runtime["change"] = change
+                validator.verify_runtime_plan(plan, setup=True)
+        plan = existing_setup_plan()
+        plan["resource_drift"] = [{"address": "aws_eks_cluster.this", "mode": "managed", "change": {"actions": ["delete"]}}]
+        with self.assertRaisesRegex(ValueError, "cannot recreate a missing resource"):
+            validator.verify_runtime_plan(plan, setup=True)
+        with self.assertRaisesRegex(ValueError, "enabled runtime with its access fence already open"):
+            validator.verify_runtime_plan(removal_plan(), setup=True)
+
+    def test_missing_lifecycle_flags_require_genuinely_new_environment(self):
+        for flags in ((None, None), (True, None), (None, False)):
+            plan = existing_setup_plan()
+            for name, value in zip(("runtime_enabled", "runtime_access_fenced"), flags):
+                plan["output_changes"][name]["before"] = value
+            with self.subTest(flags=flags), self.assertRaisesRegex(ValueError, "legacy reconciliation"):
+                validator.verify_runtime_plan(plan, setup=True)
+        plan = setup_plan()
+        plan["output_changes"]["recovery_policy"]["before"] = POLICY
+        with self.assertRaisesRegex(ValueError, "legacy reconciliation"):
+            validator.verify_runtime_plan(plan, setup=True)
+        plan = setup_plan()
+        plan["resource_changes"][0]["change"]["actions"] = ["update"]
+        with self.assertRaisesRegex(ValueError, "legacy reconciliation"):
+            validator.verify_runtime_plan(plan, setup=True)
+
+    def test_removal_requires_applied_fence_and_absent_ingress(self):
+        for name, previous in (("runtime_access_fenced", False), ("runtime_access_fenced", None), ("runtime_enabled", None)):
+            plan = removal_plan()
+            plan["output_changes"][name]["before"] = previous
+            with self.subTest(name=name, previous=previous), self.assertRaisesRegex(ValueError, "previously applied"):
+                validator.verify_runtime_plan(plan)
+        for address in validator.FENCED_ACCESS:
+            resource = {"address": address, "mode": "managed", "values": {"id": "fixture"}}
+            for location in ("prior", "planned", "changes", "drift"):
+                plan = removal_plan()
+                if location == "prior":
+                    plan["prior_state"]["values"]["root_module"]["resources"].append(resource)
+                elif location == "planned":
+                    plan["planned_values"]["root_module"]["resources"].append(resource)
+                elif location == "changes":
+                    plan["resource_changes"].append(resource | {"change": {"actions": ["delete"]}})
+                else:
+                    plan["resource_drift"] = [resource | {"change": {"actions": ["delete"]}}]
+                with self.subTest(address=address, location=location), self.assertRaisesRegex(ValueError, "must already be absent"):
+                    validator.verify_runtime_plan(plan)
+
+    def test_matching_documents_must_contain_exact_denies(self):
+        for name in ("artifacts", "backups"):
+            for defect in ("empty", "allow", "extra_principal", "wrong_resource", "missing_tls", "wrong_account", "extra_action"):
+                plan = removal_plan()
+                bucket = resource_values(plan, f"aws_s3_bucket.{name}")["id"]
+                document = fenced_policy(name, bucket)
+                statements = document["Statement"]
+                if defect == "empty":
+                    statements.clear()
+                elif defect == "allow":
+                    statements[0]["Effect"] = "Allow"
+                elif defect == "extra_principal":
+                    statements[0]["Condition"]["ArnNotEquals"]["aws:PrincipalArn"] = [PROVISIONING, "arn:aws:iam::111122223333:role/unrelated"]
+                elif defect == "wrong_resource":
+                    statements[0]["Resource"] = "*"
+                elif defect == "missing_tls":
+                    statements.pop()
+                elif defect == "wrong_account":
+                    statements[0]["Condition"]["ArnNotEquals"]["aws:PrincipalArn"] = PROVISIONING.replace(ACCOUNT, "222233334444")
+                else:
+                    statements[0]["Action"] = ["s3:*"]
+                policy = json.dumps(document)
+                resource_values(plan, f"aws_s3_bucket_policy.{name}")["policy"] = policy
+                resource_values(plan, f"data.aws_iam_policy_document.{name}")["json"] = policy
+                resource_values(plan, f'data.aws_s3_bucket_policy.runtime_fence["{name}"]')["policy"] = policy
+                prior_policy = next(resource for resource in plan["prior_state"]["values"]["root_module"]["resources"]
+                                    if resource["address"] == f"aws_s3_bucket_policy.{name}")
+                prior_policy["values"]["policy"] = policy
+                with self.subTest(bucket=name, defect=defect), self.assertRaisesRegex(ValueError, "exact provisioning-only"):
+                    validator.verify_runtime_plan(plan)
+
+    def test_runtime_deletion_is_limited_to_the_exact_inventory(self):
+        for address in ("aws_s3_bucket.unexpected", 'aws_secretsmanager_secret.deployment["unexpected"]',
+                        "aws_subnet.public[2]", 'aws_iam_role.workload["unexpected"]'):
+            plan = removal_plan()
+            plan["resource_changes"][-1]["address"] = address
+            with self.subTest(address=address), self.assertRaisesRegex(ValueError, "protected or unknown"):
+                validator.verify_runtime_plan(plan)
+        plan = removal_plan()
+        plan["resource_changes"].pop()
+        with self.assertRaisesRegex(ValueError, "account for every existing"):
+            validator.verify_runtime_plan(plan)
+        plan = removal_plan()
+        plan["prior_state"]["values"]["root_module"]["resources"].append({"address": "aws_s3_bucket.unexpected", "mode": "managed", "values": {}})
+        with self.assertRaisesRegex(ValueError, "persistent resource inventory"):
+            validator.verify_runtime_plan(plan)
+
+    def test_fenced_restoration_preserves_exact_inventory(self):
+        validator.verify_runtime_plan(restoration_plan())
+        for defect in ("missing", "unexpected", "change", "changed-values", "move", "drift"):
+            plan = restoration_plan()
+            resources = plan["planned_values"]["root_module"]["resources"]
+            change = plan["resource_changes"][0]
+            if defect == "missing":
+                resources.pop(0)
+            elif defect == "unexpected":
+                resources.append({"address": 'aws_secretsmanager_secret.deployment["unexpected"]', "mode": "managed", "values": {}})
+            elif defect == "change":
+                change["change"]["actions"] = ["update"]
+            elif defect == "changed-values":
+                resources[0]["values"] = {"id": "different"}
+            elif defect == "move":
+                change["previous_address"] = "aws_s3_bucket.other"
+            else:
+                plan["resource_drift"] = [{"address": change["address"], "mode": "managed"}]
+            with self.subTest(defect=defect), self.assertRaises(ValueError):
+                validator.verify_runtime_plan(plan)
+
+    def test_setup_and_refresh_cannot_publish_changed_lifecycle_flags(self):
+        validator.verify_runtime_plan(refresh_plan(), setup=True)
+        validator.verify_runtime_plan(refresh_plan())
+        for plan in (setup_plan(), refresh_plan()):
+            set_flag(plan, "runtime_enabled", True, True)
+            set_flag(plan, "runtime_access_fenced", False, True)
+            with self.assertRaises(ValueError):
+                validator.verify_runtime_plan(plan, setup=True)
+        for name in ("runtime_enabled", "runtime_access_fenced"):
+            for setup in (True, False):
+                plan = refresh_plan()
+                after = plan["output_changes"][name]["after"]
+                set_flag(plan, name, after, not after)
+                with self.subTest(name=name, setup=setup), self.assertRaisesRegex(ValueError, "refresh-only plan cannot change"):
+                    validator.verify_runtime_plan(plan, setup=setup)
+        plan = refresh_plan()
+        plan["resource_drift"] = [{"address": "aws_s3_bucket.backups", "mode": "managed", "change": {"actions": ["delete"]}}]
+        with self.assertRaisesRegex(ValueError, "free of drift"):
+            validator.verify_runtime_plan(plan, setup=True)
+
+    def test_restoration_requires_complete_inventory_for_access_mode(self):
+        for api_access in ("development", "production"):
+            plan = restoration_plan(api_access)
+            validator.verify_runtime_plan(plan)
+            for address in ("aws_eks_cluster.this", "aws_vpc.this", 'aws_iam_role.workload["server"]'):
+                incomplete = copy.deepcopy(plan)
+                resources = incomplete["planned_values"]["root_module"]["resources"]
+                resources[:] = [resource for resource in resources if resource["address"] != address]
+                with self.subTest(api_access=api_access, address=address), self.assertRaisesRegex(ValueError, "complete expected runtime"):
+                    validator.verify_runtime_plan(incomplete)
+        plan = restoration_plan("development")
+        plan["variables"]["api_access"]["value"] = "production"
+        with self.assertRaisesRegex(ValueError, "complete expected runtime"):
+            validator.verify_runtime_plan(plan)
+
+    def test_reopening_allows_only_exact_access_and_bucket_policy_changes(self):
+        with self.assertRaisesRegex(ValueError, "No recovery proof verifier is configured"):
+            validator.verify_runtime_plan(reopening_plan())
+        for address in ("aws_s3_bucket_lifecycle_configuration.backups", "aws_secretsmanager_secret.inference_provider_key", "aws_eks_cluster.this"):
+            plan = reopening_plan()
+            change = next(resource["change"] for resource in plan["resource_changes"] if resource["address"] == address)
+            change["actions"] = ["update"]
+            with self.subTest(address=address), self.assertRaises(ValueError):
+                validator.verify_runtime_plan(plan)
+        for name in ("artifacts", "backups"):
+            for defect in ("empty", "broader", "wrong_prior", "replace", "missing"):
+                plan = reopening_plan()
+                address = f"aws_s3_bucket_policy.{name}"
+                change = next(resource["change"] for resource in plan["resource_changes"] if resource["address"] == address)
+                if defect == "empty" or defect == "broader":
+                    values = resource_values(plan, address)
+                    policy = json.loads(values["policy"])
+                    if defect == "empty":
+                        policy["Statement"] = []
+                    else:
+                        policy["Statement"][0]["Action"] = "s3:*"
+                    values["policy"] = json.dumps(policy)
+                    resource_values(plan, f"data.aws_iam_policy_document.{name}")["json"] = values["policy"]
+                elif defect == "wrong_prior":
+                    change["before"]["policy"] = "{}"
+                elif defect == "replace":
+                    change["actions"] = ["delete", "create"]
+                else:
+                    resources = plan["planned_values"]["root_module"]["resources"]
+                    resources[:] = [resource for resource in resources if resource["address"] != address]
+                with self.subTest(bucket=name, defect=defect), self.assertRaises(ValueError):
+                    validator.verify_runtime_plan(plan)
+        for address, attribute, value in (("aws_route53_record.hostname", "records", ["192.0.2.3"]),
+                                          ("aws_route53_record.hostname", "name", "wrong.example.org"),
+                                          ("aws_eks_access_entry.deploy_function", "kubernetes_groups", ["system:masters"]),
+                                          ("aws_eks_access_entry.deploy_function", "principal_arn", PROVISIONING)):
+            plan = reopening_plan()
+            resource_values(plan, address)[attribute] = value
+            with self.subTest(address=address, attribute=attribute), self.assertRaisesRegex(ValueError, "Reopening may only restore"):
+                validator.verify_runtime_plan(plan)
+        plan = reopening_plan()
+        plan["resource_changes"] = [resource for resource in plan["resource_changes"] if resource["address"] != "aws_route53_record.hostname"]
+        with self.assertRaisesRegex(ValueError, "both intended access resources"):
+            validator.verify_runtime_plan(plan)
+
+    def test_open_runtime_and_initial_fence_reject_destructive_runtime_changes(self):
+        for actions in (["delete"], ["delete", "create"], ["create", "delete"], ["forget"]):
+            plan = setup_plan()
+            set_flag(plan, "runtime_enabled", True, True)
+            set_flag(plan, "runtime_access_fenced", False, False)
+            plan["output_changes"]["recovery_policy"]["before"] = POLICY
+            next(resource for resource in plan["resource_changes"] if resource["address"] == "aws_eks_cluster.this")["change"]["actions"] = actions
+            with self.subTest(actions=actions), self.assertRaisesRegex(ValueError, "verified runtime-removal plan"):
+                validator.verify_runtime_plan(plan)
+        validator.verify_runtime_plan(initial_fence_plan())
+        for address, actions in (("aws_eks_cluster.this", ["delete", "create"]),
+                                 ("aws_iam_role.node", ["update"]),
+                                 ("aws_s3_bucket_policy.artifacts", ["delete", "create"]),
+                                 ("aws_route53_record.hostname", ["no-op"])):
+            plan = initial_fence_plan()
+            next(resource for resource in plan["resource_changes"] if resource["address"] == address)["change"]["actions"] = actions
+            with self.subTest(address=address, actions=actions), self.assertRaises(ValueError):
+                validator.verify_runtime_plan(plan)
+
+    def test_recovery_policy_changes_require_separate_open_policy_plan(self):
+        def change_policy(plan):
+            policy = {"mode": "disposable", "window_days": None}
+            plan["variables"]["recovery_policy"]["value"] = policy
+            plan["planned_values"]["outputs"]["recovery_policy"]["value"] = policy
+            plan["output_changes"]["recovery_policy"]["after"] = policy
+
+        for factory in (refresh_plan, removal_plan, restoration_plan, initial_fence_plan, reopening_plan):
+            plan = factory()
+            change_policy(plan)
+            for policy_change in (False, True):
+                with self.subTest(factory=factory.__name__, policy_change=policy_change), self.assertRaises(ValueError):
+                    validator.verify_runtime_plan(plan, policy_change=policy_change)
+        plan = reopening_plan()
+        set_flag(plan, "runtime_access_fenced", False, False)
+        for resource in plan["resource_changes"]:
+            change = resource["change"]
+            change.update(actions=["no-op"], before=change["after"])
+        change_policy(plan)
+        with self.assertRaisesRegex(ValueError, "separate policy-change plan"):
+            validator.verify_runtime_plan(plan, setup=True)
+        with self.assertRaisesRegex(ValueError, "explicit matching desired policy"):
+            validator.verify_runtime_plan(plan, policy_change=True)
+        with self.assertRaisesRegex(ValueError, "explicit matching desired policy"):
+            validator.verify_runtime_plan(plan, policy_change=True, desired_policy=POLICY)
+        validator.verify_runtime_plan(plan, policy_change=True, desired_policy=DESIRED_POLICY)
+        next(resource for resource in plan["resource_changes"] if resource["address"] == "aws_eks_cluster.this")["change"]["actions"] = ["update"]
+        with self.assertRaisesRegex(ValueError, "reviewed separately"):
+            validator.verify_runtime_plan(plan, policy_change=True, desired_policy=DESIRED_POLICY)
+
+    def test_certificate_publisher_inventory_matches_persistent_store_setup(self):
+        plan = restoration_plan()
+        arn = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:tls-certificate-AbCd12"
+        plan["variables"]["certificate_secret_arn"] = {"value": arn}
+        with self.assertRaisesRegex(ValueError, "complete expected runtime"):
+            validator.verify_runtime_plan(plan)
+        for address in validator.CERTIFICATE_RUNTIME:
+            values = {"id": address}
+            plan["planned_values"]["root_module"]["resources"].append({"address": address, "mode": "managed", "values": values})
+            plan["resource_changes"].append({"address": address, "mode": "managed", "change": {"actions": ["create"], "before": None, "after": values}})
+        validator.verify_runtime_plan(plan)
+        plan["variables"]["certificate_secret_arn"]["value"] = None
+        with self.assertRaisesRegex(ValueError, "exact environment certificate store ARN"):
+            validator.verify_runtime_plan(plan)
+        plan["variables"].pop("certificate_secret_arn")
+        with self.assertRaisesRegex(ValueError, "must be absent"):
+            validator.verify_runtime_plan(plan)
+        rehearsal = json.loads(json.dumps(restoration_plan()).replace("trove-dev-", "trove-tlsrehearsal-"))
+        rehearsal["variables"]["environment"]["value"] = "tlsrehearsal"
+        rehearsal["variables"]["certificate_secret_arn"] = {"value": None}
+        validator.verify_runtime_plan(rehearsal)
+        # Rehearsal also excludes the publisher roles, even with a malformed certificate input.
+        plan["variables"]["environment"]["value"] = "tlsrehearsal"
+        plan["variables"]["certificate_secret_arn"] = {"value": arn}
+        with self.assertRaisesRegex(ValueError, "must be absent"):
+            validator.verify_runtime_plan(plan)
+
+    def test_cluster_nested_inventory_and_teardown_authority(self):
+        outputs = {"account_id": ACCOUNT, "region": REGION, "runtime_enabled": True,
+                   "runtime_access_fenced": True, "cluster_endpoint": "https://fixture.example.org"} | RUNTIME_OUTPUTS | BUCKET_OUTPUTS
+        backend = {"bucket": "fixture-state", "key": "aws/terraform.tfstate", "workspace": "default"}
+        binding = {"identity": {"account": ACCOUNT, "region": REGION, "role": PROVISIONING},
+                   "backend": backend | {"key": "cluster/terraform.tfstate"}}
+        state = {"lineage": "fixture", "serial": 1, "outputs": {name: {"value": value} for name, value in outputs.items()}}
+        remote = {"address": "data.terraform_remote_state.infrastructure", "mode": "data", "values": {
+            "backend": "s3", "config": {"bucket": backend["bucket"], "key": backend["key"], "region": REGION}, "outputs": outputs}}
+        managed = [{"address": address, "mode": "managed", "values": {"id": address}} for address in sorted(validator.CLUSTER_ROOT_INSTANCES)]
+        nested = {"address": validator.INFERENCE_TEAMS, "mode": "managed", "values": {"id": "teams"}}
+        child = {"address": "module.inference_provider", "resources": [nested]}
+        plan = {"errored": False, "variables": {"region": {"value": REGION}, "state_bucket": {"value": backend["bucket"]},
+                "infrastructure_state_key": {"value": backend["key"]}, "inference_provider": {"value": {"model": "fixture"}}},
+                "planned_values": {"root_module": {"resources": []}},
+                "prior_state": {"values": {"root_module": {"resources": [remote] + managed, "child_modules": [child]}}},
+                "resource_changes": [resource | {"change": {"actions": ["delete"], "before": resource["values"], "after": None}}
+                                     for resource in managed + [nested]]}
+
+        def verify(candidate, *, teardown=True):
+            with patch.object(validator, "backend_binding", return_value=backend), \
+                    patch.object(validator, "command_json", return_value=state), \
+                    patch.object(validator, "live_fence_evidence", return_value={"verified": "fixture"}):
+                return validator.verify_cluster_plan(candidate, Path("/fixture/aws-cluster"), binding, "dev", teardown=teardown)
+
+        verify(plan)
+        for defect in ("unknown-root", "unknown-module", "unknown-child", "duplicate-child", "duplicate-root", "duplicate-change",
+                       "missing-change", "missing-configured-child", "wrong-before", "managed-drift", "unconfigured"):
+            candidate = copy.deepcopy(plan)
+            prior = candidate["prior_state"]["values"]["root_module"]
+            children = prior["child_modules"]
+            changes = candidate["resource_changes"]
+            if defect == "unknown-root":
+                extra = {"address": "terraform_data.unrelated", "mode": "managed", "values": {"id": "unknown"}}
+                prior["resources"].append(extra)
+                changes.append(extra | {"change": {"actions": ["delete"], "before": extra["values"], "after": None}})
+            elif defect == "unknown-module":
+                children.append({"address": "module.unknown", "resources": []})
+            elif defect == "unknown-child":
+                children[0]["resources"][0]["address"] = "module.inference_provider.terraform_data.teams[1]"
+            elif defect == "duplicate-child":
+                children[0]["resources"].append(children[0]["resources"][0])
+            elif defect == "duplicate-root":
+                prior["resources"].append(prior["resources"][-1])
+            elif defect == "duplicate-change":
+                changes.append(changes[-1])
+            elif defect == "missing-change":
+                changes.pop()
+            elif defect == "missing-configured-child":
+                children.clear()
+                changes[:] = [change for change in changes if change["address"] != validator.INFERENCE_TEAMS]
+            elif defect == "wrong-before":
+                changes[-1]["change"]["before"] = {"id": "different"}
+            elif defect == "managed-drift":
+                candidate["resource_drift"] = [changes[-1]]
+            else:
+                candidate["variables"]["inference_provider"]["value"] = None
+            with self.subTest(defect=defect), self.assertRaises(ValueError):
+                verify(candidate)
+
+        certificate = copy.deepcopy(plan)
+        certificate["variables"]["certificate_generation"] = {"value": "fixture-generation"}
+        certificate_resources = [{"address": address, "mode": "managed", "values": {"id": address}}
+                                 for address in ("terraform_data.certificate_activation[0]", "terraform_data.certificate_activation_refresh")]
+        certificate_data = [{"address": address, "mode": "data", "values": {"id": address}}
+                            for address in ("data.aws_secretsmanager_secret.certificate[0]",
+                                            "data.aws_secretsmanager_secret.certificate_at_activation[0]",
+                                            'data.kubernetes_resource.certificate_candidate["root"]',
+                                            'data.kubernetes_resource.certificate_candidate["infrastructure"]',
+                                            'data.kubernetes_resource.certificate_candidate["publisher"]')]
+        certificate["prior_state"]["values"]["root_module"]["resources"].extend(certificate_resources + certificate_data)
+        certificate["resource_changes"].extend(
+            resource | {"change": {"actions": ["delete"], "before": resource["values"], "after": None}}
+            for resource in certificate_resources
+        )
+        verify(certificate)
+
+        outputs["runtime_access_fenced"] = False
+        state["outputs"]["runtime_access_fenced"]["value"] = False
+        with self.assertRaisesRegex(ValueError, "requires an applied infrastructure access fence"):
+            verify(plan)
+        # The same precisely configured child is valid during ordinary setup.
+        plan["planned_values"] = plan["prior_state"]["values"]
+        plan["prior_state"] = {"values": {"root_module": {"resources": [remote]}}}
+        for change in plan["resource_changes"]:
+            change["change"].update(actions=["create"], after=change["change"]["before"], before=None)
+        verify(plan, teardown=False)
+        for action in (["delete"], ["delete", "create"], ["create", "delete"]):
+            candidate = copy.deepcopy(plan)
+            candidate["resource_changes"][0]["change"]["actions"] = action
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, "Ordinary cluster setup cannot remove"):
+                verify(candidate, teardown=False)
+        for defect in ("import", "move", "deposed", "destructive-drift"):
+            candidate = copy.deepcopy(plan)
+            resource = candidate["resource_changes"][0]
+            if defect == "import":
+                resource["change"]["importing"] = {"id": "existing"}
+            elif defect == "move":
+                resource["previous_address"] = "terraform_data.old"
+            elif defect == "deposed":
+                resource["deposed"] = "fixture"
+            else:
+                candidate["resource_drift"] = [resource | {"change": {"actions": ["delete"]}}]
+            with self.subTest(defect=defect), self.assertRaisesRegex(ValueError, "Ordinary cluster setup cannot remove"):
+                verify(candidate, teardown=False)
+
+    def test_receipt_creation_itself_rejects_partial_or_mismatched_commands(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            plan = root / "fixture.tfplan"
+            self.assertFalse(validator.validate_planning_arguments(["plan", "-out=fixture.tfplan"], root, plan))
+            self.assertTrue(validator.validate_planning_arguments(["plan", "-refresh-only", "-out=fixture.tfplan"], root, plan))
+            for arguments in (["apply", "fixture.tfplan"], ["plan", "-target=aws_eks_cluster.this", "-out=fixture.tfplan"],
+                              ["plan", "--exclude-file=fixture.txt", "-out=fixture.tfplan"], ["plan", "-refresh=false", "-out=fixture.tfplan"],
+                              ["plan", "-out=other.tfplan"], ["plan", "-out=other.tfplan", "-out=fixture.tfplan"]):
+                with self.subTest(arguments=arguments), self.assertRaises(ValueError):
+                    validator.validate_planning_arguments(arguments, root, plan)
+
+    def test_lambda_archive_binding_requires_exact_known_plan_hash_and_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / ".terraform").mkdir()
+            archive = root / ".terraform/deploy-function.zip"
+            archive.write_bytes(ARCHIVE_BYTES)
+            plan = setup_plan()
+            self.assertEqual(validator.archive_binding(plan, root)["sha256"], hashlib.sha256(ARCHIVE_BYTES).hexdigest())
+            for field, value in (("filename", "other.zip"), ("source_code_hash", "unknown")):
+                defective = setup_plan()
+                resource_values(defective, "aws_lambda_function.deploy")[field] = value
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    validator.archive_binding(defective, root)
+            plan["resource_changes"][-1]["change"]["after_unknown"] = {"source_code_hash": True}
+            with self.assertRaisesRegex(ValueError, "unknown or inconsistent"):
+                validator.archive_binding(plan, root)
+            archive.unlink()
+            with self.assertRaisesRegex(ValueError, "missing"):
+                validator.archive_binding(setup_plan(), root)
+            self.assertIsNone(validator.archive_binding(removal_plan(), root))
+
+    def test_variable_input_binding_covers_implicit_and_explicit_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            for name in ("terraform.tfvars", "terraform.tfvars.json", "a.auto.tfvars", "b.auto.tfvars.json", "fixture.tfvars"):
+                (root / name).write_text("synthetic")
+            explicit = validator.explicit_variable_files(["plan", "-var-file=fixture.tfvars", "--var-file", "terraform.tfvars", "-var", "test=fixture"], root)
+            self.assertEqual(explicit, [str(root / "fixture.tfvars"), str(root / "terraform.tfvars")])
+            original = validator.variable_inputs(root, explicit)
+            self.assertEqual(len(original["implicit"]), 4)
+            self.assertEqual(len(original["explicit"]), 2)
+            self.assertNotIn("synthetic", json.dumps(original))
+            for name in ("terraform.tfvars", "terraform.tfvars.json", "a.auto.tfvars", "b.auto.tfvars.json", "fixture.tfvars"):
+                path = root / name
+                path.write_text("changed")
+                with self.subTest(name=name):
+                    self.assertNotEqual(validator.variable_inputs(root, explicit), original)
+                path.write_text("synthetic")
+
+    def test_operator_verifies_before_apply(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "TroveInfrastructure"
+            account = root / "aws/account"
+            account.mkdir(parents=True)
+            config = root / "terraform/aws"
+            config.mkdir(parents=True)
+            (config.parent / "aws-cluster").mkdir()
+            tools = root / "tools"
+            tools.mkdir()
+            shutil.copyfile(ROOT / "aws/account/tofu-operator.sh", account / "tofu-operator.sh")
+            shutil.copyfile(ROOT / "tools/verify_aws_runtime_plan.py", tools / "verify_aws_runtime_plan.py")
+            operator = account / "aws-operator.sh"
+            operator.write_text('#!/usr/bin/env bash\nexec "$@"\n')
+            operator.chmod(0o700)
+            (config / ".terraform.lock.hcl").write_text("fixture")
+            (config / ".terraform").mkdir()
+            backend = config / ".terraform/terraform.tfstate"
+            backend_config = {"bucket": f"trove-dev-tofu-state-{ACCOUNT}", "key": "aws/terraform.tfstate", "region": REGION}
+            backend.write_text(json.dumps({"backend": {"type": "s3", "config": backend_config}}))
+            aws = Path(directory) / "aws"
+            aws.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args[0] == 'sts':
+    result = {"Account": os.environ.get("MOCK_ACCOUNT", "111122223333"),
+              "Arn": os.environ.get("MOCK_ROLE", "arn:aws:sts::111122223333:assumed-role/trove-dev-deployer/test")}
+elif 'get-bucket-policy' in args:
+    bucket = args[args.index('--bucket') + 1]
+    policies = json.loads(Path(os.environ['FENCE_POLICIES']).read_text())
+    if os.environ.get('REORDER_BUCKET') == bucket:
+        policies[bucket]['Statement'].reverse()
+    result = {'Policy': json.dumps(policies[bucket])}
+    if os.environ.get('BAD_BUCKET') == bucket:
+        result = {'Policy': '{}'}
+elif 'list-resource-record-sets' in args:
+    late = os.environ.get('LATE_DNS_READ')
+    changed = bool(late and Path(late).exists())
+    if late:
+        Path(late).touch()
+    result = {'ResourceRecordSets': [{'Name': 'dev.trove.example.org.'}] if os.environ.get('LIVE_DNS') or changed else []}
+elif 'list-access-entries' in args:
+    result = {'accessEntries': ['arn:aws:iam::111122223333:role/trove-dev-deploy'] if os.environ.get('LIVE_ENTRY') else []}
+else:
+    sys.exit(1)
+print(json.dumps(result))
+""")
+            aws.chmod(0o700)
+            archive = config / ".terraform/deploy-function.zip"
+            archive.write_bytes(ARCHIVE_BYTES)
+            source = config / "main.tf"
+            source.write_text("fixture")
+            for name in ("deploy_function.py", "set_aws_revision.py"):
+                (tools / name).write_text("fixture")
+            tofu = Path(directory) / "tofu"
+            tofu.write_text('''#!/usr/bin/env bash
+set -euo pipefail
+cd "${1#-chdir=}"
+if [ "$2" = state ]; then
+  if [ -n "${LATE_INFRA_STATE:-}" ]; then
+    if [ -f "$STATE_READS" ]; then cat "$LATE_INFRA_STATE"; exit; fi
+    touch "$STATE_READS"
+  fi
+  cat "$INFRA_STATE"; exit
+fi
+if [ "$2" = workspace ]; then printf '%s\n' "${MOCK_WORKSPACE:-default}"; exit; fi
+printf '%s\\n' "$2" >> "$CALLS"
+if [ "$2" = show ]; then cat "$4"; fi
+if [ "$2" = apply ] && [ "${FAIL_APPLY:-}" = yes ]; then exit 9; fi
+if [ "$2" = plan ]; then
+  DESTINATION=""
+  for ARGUMENT in "$@"; do
+    if [[ "$ARGUMENT" == -out=* ]]; then DESTINATION="${ARGUMENT#-out=}"; fi
+  done
+  [ -n "$DESTINATION" ] && cp "$PLAN_JSON" "$DESTINATION"
+  for ARGUMENT in "$@"; do
+    if [ "$ARGUMENT" = -detailed-exitcode ]; then exit 2; fi
+  done
+fi
+''')
+            tofu.chmod(0o700)
+            plan_file = Path(directory) / "plan.json"
+            saved = config / "fixture.tfplan"
+            receipt = config / "fixture.tfplan.trove-receipt"
+            calls = Path(directory) / "calls"
+            state_file = Path(directory) / "infra-state.json"
+            applied_outputs = {"account_id": ACCOUNT, "region": REGION, "runtime_enabled": True,
+                               "runtime_access_fenced": True} | RUNTIME_OUTPUTS | BUCKET_OUTPUTS
+            state_file.write_text(json.dumps({"lineage": "fixture-lineage", "serial": 1,
+                                              "outputs": {name: {"value": value} for name, value in applied_outputs.items()}}))
+            policies = Path(directory) / "policies.json"
+            policies.write_text(json.dumps({bucket: fenced_policy(name, bucket) for name, bucket in
+                                            zip(("artifacts", "backups"), BUCKET_OUTPUTS.values())}))
+            env = {"PATH": f"{directory}:{os.environ['PATH']}", "CALLS": str(calls), "PLAN_JSON": str(plan_file),
+                   "AWS_REGION": REGION, "AWS_DEFAULT_REGION": REGION, "INFRA_STATE": str(state_file),
+                   "FENCE_POLICIES": str(policies)}
+            command = ["bash", str(account / "tofu-operator.sh"), str(config)]
+
+            def run(arguments, *, expected=0, environment=env):
+                result = subprocess.run(command + arguments, env=environment, capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                return result
+
+            def generate(plan, *, setup=False, refresh=False, detailed=False, expected=0, extra=(), environment=env):
+                plan_file.write_text(json.dumps(plan))
+                arguments = (["--setup"] if setup else []) + ["plan", "-out=fixture.tfplan"]
+                if refresh:
+                    arguments.append("-refresh-only")
+                if detailed:
+                    arguments.append("-detailed-exitcode")
+                calls.write_text("")
+                run(arguments + list(extra), expected=expected, environment=environment)
+
+            for arguments in (["plan"], ["plan", "-refresh=false", "-out=fixture.tfplan"],
+                              ["plan", "-target=aws_eks_cluster.this", "-out=fixture.tfplan"], ["apply"],
+                              ["plan", "-target-file=fixture.txt", "-out=fixture.tfplan"],
+                              ["plan", "-target-file", "fixture.txt", "-out=fixture.tfplan"],
+                              ["plan", "--exclude-file=fixture.txt", "-out=fixture.tfplan"],
+                              ["plan", "-exclude-file", "fixture.txt", "-out=fixture.tfplan"],
+                              ["apply", "-refresh-only"], ["refresh"], ["import", "fixture", "fixture"],
+                              ["state", "rm", "fixture"], ["workspace", "new", "fixture"],
+                              ["init", "-migrate-state"], ["init", "-force-copy"], ["providers", "lock"],
+                              ["--policy-change", "plan", "-out=fixture.tfplan"]):
+                with self.subTest(arguments=arguments):
+                    run(arguments, expected=1)
+                    self.assertFalse(calls.exists())
+            outside = Path(directory) / "arbitrary"
+            outside.mkdir()
+            for action in ("apply", "destroy", "import", "plan"):
+                result = subprocess.run([*command[:-1], str(outside), action], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertFalse(calls.exists())
+            run(["output", "-raw", "artifact_bucket"])
+            run(["init", "-backend-config=backend.hcl"])
+            self.assertEqual(calls.read_text().splitlines(), ["output", "init"])
+            calls.unlink()
+            descriptor = os.open(config, os.O_RDONLY)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                run(["plan", "-out=fixture.tfplan"], expected=1)
+                self.assertFalse(calls.exists())
+            finally:
+                os.close(descriptor)
+            # An otherwise valid arbitrary saved plan cannot be applied.
+            saved.write_text(json.dumps(removal_plan()))
+            saved.chmod(0o600)
+            run(["apply", "fixture.tfplan"], expected=1)
+            self.assertFalse(calls.exists())
+            self.assertFalse(receipt.exists())
+            plan = removal_plan()
+            plan["checks"][0]["status"] = "unknown"
+            generate(plan, expected=1)
+            self.assertFalse(receipt.exists())
+            self.assertEqual(calls.read_text().splitlines(), ["plan", "show"])
+            generate(removal_plan())
+            self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
+            run(["--setup", "apply", "fixture.tfplan"], expected=1)
+            run(["apply", "fixture.tfplan"], expected=1, environment=env | {"TROVE_ENVIRONMENT": "prod"})
+            other = config / "copied.tfplan"
+            shutil.copyfile(saved, other)
+            shutil.copyfile(receipt, config / "copied.tfplan.trove-receipt")
+            other.chmod(0o600)
+            (config / "copied.tfplan.trove-receipt").chmod(0o600)
+            run(["apply", other.name], expected=1)
+            self.assertEqual(calls.read_text().splitlines(), ["plan", "show"])
+            original = saved.read_bytes()
+            saved.write_bytes(original + b" ")
+            run(["apply", "fixture.tfplan"], expected=1)
+            saved.write_bytes(original)
+            source.write_text("changed configuration")
+            run(["apply", "fixture.tfplan"], expected=1)
+            source.write_text("fixture")
+            for name in ("override.tofu", "override.tofu.json"):
+                override = config / name
+                override.write_text("synthetic")
+                run(["apply", "fixture.tfplan"], expected=1)
+                override.unlink()
+            for altered in ({"MOCK_ACCOUNT": "222233334444"}, {"MOCK_ROLE": "arn:aws:sts::111122223333:assumed-role/not-deployer/test"},
+                            {"AWS_REGION": "us-east-1", "AWS_DEFAULT_REGION": "us-east-1"}, {"MOCK_WORKSPACE": "different"}):
+                run(["apply", "fixture.tfplan"], expected=1, environment=env | altered)
+            for key, value in (("key", "different-state"), ("bucket", "different-bucket"), ("region", "us-east-1")):
+                backend.write_text(json.dumps({"backend": {"type": "s3", "config": backend_config | {key: value}}}))
+                run(["apply", "fixture.tfplan"], expected=1)
+            backend.write_text(json.dumps({"backend": {"type": "s3", "config": backend_config}}))
+            self.assertEqual(calls.read_text().splitlines(), ["plan", "show"])
+            for altered in ({"BAD_BUCKET": BUCKET_OUTPUTS["artifact_bucket"]}, {"BAD_BUCKET": BUCKET_OUTPUTS["backup_bucket"]},
+                            {"REORDER_BUCKET": BUCKET_OUTPUTS["artifact_bucket"]}, {"REORDER_BUCKET": BUCKET_OUTPUTS["backup_bucket"]},
+                            {"LIVE_DNS": "yes"}, {"LIVE_ENTRY": "yes"}):
+                calls.write_text("")
+                run(["apply", "fixture.tfplan"], expected=1, environment=env | altered)
+                self.assertNotIn("apply", calls.read_text().splitlines())
+            calls.write_text("plan\nshow\n")
+            run(["apply", "fixture.tfplan"])
+            self.assertFalse(receipt.exists())
+            self.assertEqual(calls.read_text().splitlines(), ["plan", "show", "show", "apply"])
+            run(["apply", "fixture.tfplan"], expected=1)
+            # A copied receipt is unusable even after an actual apply failure.
+            generate(removal_plan())
+            late_dns = Path(directory) / "late-dns-read"
+            calls.write_text("")
+            run(["apply", "fixture.tfplan"], expected=1, environment=env | {"LATE_DNS_READ": str(late_dns)})
+            self.assertTrue(late_dns.exists())
+            self.assertNotIn("apply", calls.read_text().splitlines())
+            run(["apply", "fixture.tfplan"], expected=1)
+            generate(removal_plan())
+            issued = receipt.read_bytes()
+            identifier = json.loads(issued)["receipt_id"]
+            ledger = config / ".trove-plan-ledger"
+            self.assertEqual(ledger.stat().st_mode & 0o777, 0o700)
+            issue = ledger / f"{identifier}.issued"
+            self.assertEqual(issue.stat().st_mode & 0o777, 0o400)
+            # A sidecar alone cannot authorize apply after issuance evidence is lost.
+            withheld = ledger / "withheld-synthetic-issue"
+            issue.rename(withheld)
+            calls.write_text("")
+            run(["apply", "fixture.tfplan"], expected=1)
+            self.assertEqual(calls.read_text(), "")
+            withheld.rename(issue)
+            run(["apply", "fixture.tfplan"], expected=9, environment=env | {"FAIL_APPLY": "yes"})
+            self.assertTrue((ledger / f"{identifier}.consumed").is_file())
+            self.assertEqual((ledger / f"{identifier}.consumed").stat().st_mode & 0o777, 0o400)
+            receipt.write_bytes(issued)
+            receipt.chmod(0o600)
+            calls.write_text("")
+            run(["apply", "fixture.tfplan"], expected=1)
+            self.assertEqual(calls.read_text(), "")
+            # Replanning uses a new issuance even when an old sidecar was restored.
+            generate(removal_plan())
+            self.assertNotEqual(json.loads(receipt.read_text())["receipt_id"], identifier)
+            unconsumed = receipt.read_bytes()
+            old_identifier = json.loads(unconsumed)["receipt_id"]
+            receipt.unlink()
+            generate(removal_plan())
+            self.assertTrue((ledger / f"{old_identifier}.consumed").is_file())
+            replacement = receipt.read_bytes()
+            receipt.write_bytes(unconsumed)
+            calls.write_text("")
+            run(["apply", "fixture.tfplan"], expected=1)
+            self.assertEqual(calls.read_text(), "")
+            receipt.write_bytes(replacement)
+            run(["apply", "fixture.tfplan"])
+            # Setup validates detailed-exitcode and refresh plans in the same way.
+            implicit = config / "terraform.tfvars"
+            implicit.write_text("synthetic")
+            explicit = Path(directory) / "site.tfvars"
+            explicit.write_text("synthetic external input")
+            auto = config / "site.auto.tfvars.json"
+            auto.write_text("{}")
+            generate(setup_plan(), setup=True, detailed=True, expected=2,
+                     extra=("-var-file", str(explicit), "-var=example=synthetic-cli-value"))
+            contents = receipt.read_text()
+            self.assertNotIn("synthetic-cli-value", contents)
+            self.assertNotIn("synthetic external input", contents)
+            run(["apply", "fixture.tfplan"], expected=1)
+            for path in (implicit, explicit, auto):
+                original = path.read_bytes()
+                path.write_bytes(original + b" changed")
+                run(["--setup", "apply", "fixture.tfplan"], expected=1)
+                path.write_bytes(original)
+            added = config / "unexpected.auto.tfvars"
+            added.write_text("synthetic")
+            run(["--setup", "apply", "fixture.tfplan"], expected=1)
+            added.unlink()
+            run(["--setup", "apply", "fixture.tfplan"], expected=1, environment=env | {"TF_VAR_example": "changed"})
+            archive.write_bytes(b"different archive bytes")
+            run(["--setup", "apply", "fixture.tfplan"], expected=1)
+            archive.write_bytes(ARCHIVE_BYTES)
+            calls.write_text("plan\nshow\n")
+            run(["--setup", "apply", "fixture.tfplan"])
+            self.assertEqual(calls.read_text().splitlines(), ["plan", "show", "show", "apply"])
+            plan = setup_plan()
+            runtime = next(resource for resource in plan["resource_changes"] if resource["address"] == "aws_eks_cluster.this")
+            runtime["change"]["actions"] = ["delete", "create"]
+            generate(plan, setup=True, expected=1)
+            self.assertFalse(receipt.exists())
+            plan = setup_plan()
+            resource_values(plan, "aws_lambda_function.deploy")["source_code_hash"] = "wrong"
+            generate(plan, setup=True, expected=1)
+            self.assertFalse(receipt.exists())
+            generate(refresh_plan(), setup=True, refresh=True)
+            run(["--setup", "apply", "fixture.tfplan"])
+            self.assertEqual(calls.read_text().splitlines(), ["plan", "show", "show", "apply"])
+            generate(refresh_plan(), setup=True, expected=1)
+            plan = setup_plan()
+            plan["variables"]["environment"]["value"] = "prod"
+            generate(plan, setup=True, expected=1)
+            self.assertFalse(receipt.exists())
+            plan = refresh_plan()
+            set_flag(plan, "runtime_access_fenced", False, True)
+            generate(plan, setup=True, refresh=True, expected=1)
+            self.assertFalse(receipt.exists())
+
+            plan = reopening_plan()
+            plan["recovery_authorization"] = {"verified": True}
+            generate(plan, expected=1)
+            self.assertFalse(receipt.exists())
+            run(["apply", "fixture.tfplan"], expected=1)
+            self.assertNotIn("apply", calls.read_text().splitlines())
+            plan = setup_plan()
+            resource_values(plan, "data.aws_caller_identity.current")["arn"] = f"arn:aws:sts::{ACCOUNT}:assumed-role/other-role/session"
+            generate(plan, setup=True, expected=1)
+            self.assertFalse(receipt.exists())
+
+            plan = existing_setup_plan()
+            plan["variables"]["recovery_policy"]["value"] = DESIRED_POLICY
+            plan["planned_values"]["outputs"]["recovery_policy"]["value"] = DESIRED_POLICY
+            plan["output_changes"]["recovery_policy"]["after"] = DESIRED_POLICY
+            plan_file.write_text(json.dumps(plan))
+            desired = ["--policy-change", "--desired-policy", json.dumps(DESIRED_POLICY)]
+            wrong = ["--policy-change", "--desired-policy", json.dumps(POLICY)]
+            run(wrong + ["plan", "-out=fixture.tfplan"], expected=1)
+            run(desired + ["plan", "-out=fixture.tfplan"])
+            self.assertEqual(json.loads(receipt.read_text())["desired_policy"], DESIRED_POLICY)
+            run(wrong + ["apply", "fixture.tfplan"], expected=1)
+            run(desired + ["apply", "fixture.tfplan"])
+
+            # Cluster saved plans bind the current infrastructure state revision,
+            # and use a distinct explicit teardown mode while the runtime is fenced.
+            cluster = config.parent / "aws-cluster"
+            (cluster / ".terraform").mkdir()
+            (cluster / ".terraform.lock.hcl").write_text("fixture")
+            (cluster / "main.tf").write_text("fixture")
+            for name in ("tools/setup.py", "argocd-apps/aws/project.yaml", "argocd-apps/aws/root-app.yaml",
+                         "bootstrap/helm-values/base.yaml", "bootstrap/helm-values/aws.yaml"):
+                source_file = root / name
+                source_file.parent.mkdir(parents=True, exist_ok=True)
+                source_file.write_text("fixture")
+            (cluster / ".terraform/terraform.tfstate").write_text(json.dumps({
+                "backend": {"type": "s3", "config": backend_config | {"key": "aws-cluster/terraform.tfstate"}}}))
+            state_file = Path(directory) / "infra-state.json"
+            cluster_env = env | {"INFRA_STATE": str(state_file)}
+            command = ["bash", str(account / "tofu-operator.sh"), str(cluster)]
+            outputs = applied_outputs | {"runtime_access_fenced": False, "cluster_endpoint": "https://fixture.example.org"}
+
+            def state(serial, values):
+                state_file.write_text(json.dumps({"lineage": "fixture-lineage", "serial": serial,
+                                                  "outputs": {name: {"value": value} for name, value in values.items()}}))
+
+            def cluster_plan(values, *, teardown=False):
+                remote = {"address": "data.terraform_remote_state.infrastructure", "mode": "data", "values": {
+                    "backend": "s3", "config": backend_config, "outputs": values}}
+                managed = {"address": "helm_release.argocd", "mode": "managed", "values": {"id": "fixture"}}
+                return {"errored": False, "variables": {"region": {"value": REGION},
+                            "state_bucket": {"value": backend_config["bucket"]},
+                            "infrastructure_state_key": {"value": backend_config["key"]}, "inference_provider": {"value": None}},
+                        "planned_values": {"root_module": {"resources": [remote] if teardown else [remote, managed]}},
+                        "prior_state": {"values": {"root_module": {"resources": [remote, managed] if teardown else [remote]}}},
+                        "resource_changes": [remote | {"change": {"actions": ["no-op"]}},
+                            managed | {"change": {"actions": ["delete"] if teardown else ["create"],
+                                                   "before": managed["values"] if teardown else None,
+                                                   "after": None if teardown else managed["values"]}}]}
+
+            state(1, outputs)
+            generate(cluster_plan(outputs), environment=cluster_env)
+            calls.write_text("")
+            manifest = root / "argocd-apps/aws/root-app.yaml"
+            manifest.write_text("changed")
+            run(["apply", "fixture.tfplan"], expected=1, environment=cluster_env)
+            manifest.write_text("fixture")
+            self.assertNotIn("apply", calls.read_text().splitlines())
+            state(2, outputs | {"runtime_access_fenced": True})
+            run(["apply", "fixture.tfplan"], expected=1, environment=cluster_env)
+            self.assertNotIn("apply", calls.read_text().splitlines())
+            state(2, outputs)
+            run(["apply", "fixture.tfplan"], expected=1, environment=cluster_env)
+            self.assertNotIn("apply", calls.read_text().splitlines())
+            state(3, outputs | {"cluster_endpoint": "https://replacement.example.org"})
+            run(["apply", "fixture.tfplan"], expected=1, environment=cluster_env)
+            self.assertNotIn("apply", calls.read_text().splitlines())
+            state(4, outputs)
+            generate(cluster_plan(outputs), environment=cluster_env)
+            late_state = Path(directory) / "late-infra-state.json"
+            late_state.write_text(json.dumps({"lineage": "fixture-lineage", "serial": 5,
+                                             "outputs": {name: {"value": value} for name, value in
+                                                         (outputs | {"runtime_access_fenced": True}).items()}}))
+            late_env = cluster_env | {"LATE_INFRA_STATE": str(late_state),
+                                      "STATE_READS": str(Path(directory) / "state-read")}
+            calls.write_text("")
+            run(["apply", "fixture.tfplan"], expected=1, environment=late_env)
+            self.assertNotIn("apply", calls.read_text().splitlines())
+            # The receipt was consumed before the final check, so it cannot be replayed.
+            run(["apply", "fixture.tfplan"], expected=1, environment=cluster_env)
+            generate(cluster_plan(outputs), environment=cluster_env)
+            run(["apply", "fixture.tfplan"], environment=cluster_env)
+            self.assertIn("apply", calls.read_text().splitlines())
+
+            fenced = outputs | {"runtime_access_fenced": True}
+            state(5, fenced)
+            teardown = cluster_plan(fenced, teardown=True)
+            nested = {"address": validator.INFERENCE_TEAMS, "mode": "managed", "values": {"id": "teams"}}
+            teardown["variables"]["inference_provider"]["value"] = {"model": "fixture"}
+            teardown["prior_state"]["values"]["root_module"]["child_modules"] = [
+                {"address": "module.inference_provider", "resources": [nested]}]
+            teardown["resource_changes"].append(nested | {"change": {"actions": ["delete"], "before": nested["values"], "after": None}})
+            plan_file.write_text(json.dumps(teardown))
+            run(["plan", "-out=fixture.tfplan"], expected=1, environment=cluster_env)
+            run(["--cluster-teardown", "plan", "-destroy", "-out=fixture.tfplan"], environment=cluster_env)
+            run(["apply", "fixture.tfplan"], expected=1, environment=cluster_env)
+            calls.write_text("")
+            run(["--cluster-teardown", "apply", "fixture.tfplan"], expected=1,
+                environment=cluster_env | {"REORDER_BUCKET": BUCKET_OUTPUTS["backup_bucket"]})
+            self.assertNotIn("apply", calls.read_text().splitlines())
+            run(["--cluster-teardown", "apply", "fixture.tfplan"], environment=cluster_env)
+            run(["--cluster-teardown", "apply", "fixture.tfplan"], expected=1, environment=cluster_env)
+
+
+if __name__ == "__main__":
+    unittest.main()

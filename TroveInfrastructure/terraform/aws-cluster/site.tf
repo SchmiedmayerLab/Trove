@@ -100,6 +100,11 @@ resource "terraform_data" "site_values" {
 
   lifecycle {
     precondition {
+      condition     = local.runtime_access_open
+      error_message = "Normal site rendering requires the AWS runtime access fence to be open. A fenced runtime requires a separate recovery bootstrap."
+    }
+
+    precondition {
       condition = try(
         local.recovery_mode == "bounded" ? (
           local.recovery_policy.window_days > 0 && floor(local.recovery_policy.window_days) == local.recovery_policy.window_days
@@ -127,7 +132,7 @@ resource "terraform_data" "site_values" {
         length(local.infrastructure.secrets_manager_endpoint_ips) > 0 &&
         length(local.infrastructure.load_balancer_addresses) == length(local.infrastructure.load_balancer_subnet_ids)
       )
-      error_message = "The ../aws outputs lack the API or endpoint addresses; run tofu apply -refresh-only there first."
+      error_message = "The ../aws outputs lack the API or endpoint addresses; review and apply a saved refresh-only plan there first."
     }
   }
 }
