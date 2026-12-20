@@ -63,7 +63,7 @@ final class FHIRValidationShadow: Sendable {
             increment(.cancelled, path: path)
             return
         }
-        guard !containsRecording(graph) else {
+        guard !Self.containsRecording(graph) else {
             return
         }
         let start = DispatchTime.now().uptimeNanoseconds
@@ -102,8 +102,11 @@ final class FHIRValidationShadow: Sendable {
     private func counter(_ category: Category, path: Path) -> Counter {
         counters[path.rawValue][category.rawValue]
     }
+}
 
-    private func containsRecording(_ graph: ExchangeGraph) -> Bool {
+
+extension FHIRValidationShadow {
+    static func containsRecording(_ graph: ExchangeGraph) -> Bool {
         graph.bundle.entry?.contains { entry in
             switch entry.resource {
             case .documentReference, .binary: return true

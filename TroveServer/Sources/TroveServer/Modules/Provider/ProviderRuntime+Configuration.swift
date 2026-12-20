@@ -23,7 +23,8 @@ extension ProviderRuntime {
         studies: StudyRepository,
         limits: EventSubmissionLimits.Configuration,
         validator: FHIRValidationClient,
-        shadowObserver: FHIRValidationShadow? = nil
+        shadowObserver: FHIRValidationShadow? = nil,
+        eventRouter: FHIRLiveEventRouter = .init()
     ) async throws -> ProviderRuntime {
         let database = application.db(.psql)
         guard let configuration else {
@@ -54,7 +55,8 @@ extension ProviderRuntime {
             limits: limits,
             client: client,
             dormantRetention: configuration.dormantCredentialRetention,
-            shadowObserver: shadowObserver
+            shadowObserver: shadowObserver,
+            eventRouter: eventRouter
         )
         let service = workerService(
             configuration, registrationIDs: registrations.registrationIDs, workers: [client.provider: worker], on: database

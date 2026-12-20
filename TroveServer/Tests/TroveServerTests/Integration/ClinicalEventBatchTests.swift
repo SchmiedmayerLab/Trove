@@ -8,6 +8,7 @@
 
 import Crypto
 import Foundation
+import Synchronization
 import Testing
 import TroveAPIServer
 @testable import TroveServer
@@ -106,34 +107,48 @@ struct ClinicalEventBatchTests {
     @Test
     func cancellationDuringComparisonLeavesTheAcceptedBatchPrefixRecoverable() async throws {
         let calls = ValidationCalls()
+        let comparisons = Mutex(0)
         let shadow = FHIRValidationShadow {
-            withUnsafeCurrentTask { $0?.cancel() }
+            let count = comparisons.withLock { count in
+                count += 1
+                return count
+            }
+            if count == 2 { withUnsafeCurrentTask { $0?.cancel() } }
             return .valid
         }
         let validator = Self.validator { _ = await calls.next() }
         try await TestApp.withApp(validator: validator, syntheticShadowObserver: shadow) { app, _ in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
-            let bytes = try LocalPointEventFixture.bytes(source: fixture.source)
-            let submission = try Self.submission(bytes, fixture: fixture)
-            let event = try FHIRPointProjection.project(validatedBytes: bytes, validatorIdentity: Self.identity)
+            let firstBytes = try LocalPointEventFixture.bytes(source: fixture.source)
+            let secondBytes = try LocalPointEventFixture.bytes(source: fixture.source, sequence: 2)
+            let thirdBytes = try LocalPointEventFixture.bytes(source: fixture.source, sequence: 3)
+            let submissions = try [firstBytes, secondBytes, thirdBytes].map { try Self.submission($0, fixture: fixture) }
+            let firstEvent = try FHIRPointProjection.project(validatedBytes: firstBytes, validatorIdentity: Self.identity)
             let task = Task {
                 try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                     _ = try await app.grove[ClinicalEventService.self].acceptBatch(
-                        [submission, submission], sourceID: fixture.source.id, installation: fixture.installation
+                        submissions, sourceID: fixture.source.id, installation: fixture.installation
                     )
                 }
             }
             await #expect(throws: CancellationError.self) { try await task.value }
-            #expect(await calls.invocations == 1)
+            #expect(await calls.invocations == 2)
             #expect(shadow.count(.cancelled, path: .participant) == 1)
-            #expect(shadow.count(.nativeValid, path: .participant) == 0)
-            try await ClinicalEventStoreTests.expectRows(events: 1, nodes: event.nodes.count, facts: 1, grants: 2, on: app.db)
-            let receipt = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                try await TestApp.clinicalService(database: app.db, validator: Self.validator())
-                    .accept(submission: submission, sourceID: fixture.source.id, installation: fixture.installation)
+            #expect(shadow.count(.nativeValid, path: .participant) == 1)
+            // Only the first member reached custody before the second validation was cancelled.
+            try await ClinicalEventStoreTests.expectRows(events: 1, nodes: firstEvent.nodes.count, facts: 1, grants: 2, on: app.db)
+            try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                let service = TestApp.clinicalService(database: app.db, validator: Self.validator())
+                let recovered = try await service.accept(submission: submissions[0], sourceID: fixture.source.id, installation: fixture.installation)
+                #expect(recovered.payloadSHA256 == FHIRValidationClient.digest(firstBytes))
+                try await ClinicalEventStoreTests.expectRows(events: 1, nodes: recovered.nodeCount, facts: 1, grants: 2, on: app.db)
+                let retried = try await service.accept(submission: submissions[1], sourceID: fixture.source.id, installation: fixture.installation)
+                #expect(retried.payloadSHA256 == FHIRValidationClient.digest(secondBytes))
+                #expect(retried.eventID != recovered.eventID)
+                try await ClinicalEventStoreTests.expectRows(
+                    events: 2, nodes: recovered.nodeCount + retried.nodeCount, facts: 2, grants: 4, on: app.db
+                )
             }
-            #expect(receipt.payloadSHA256 == FHIRValidationClient.digest(bytes))
-            try await ClinicalEventStoreTests.expectRows(events: 1, nodes: receipt.nodeCount, facts: 1, grants: 2, on: app.db)
         }
     }
 
