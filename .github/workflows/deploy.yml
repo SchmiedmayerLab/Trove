@@ -74,6 +74,20 @@ jobs:
           python3 -B TroveInfrastructure/tools/deploy_candidate.py plan --revision "$SOURCE_REVISION" \
             --hostname "$TROVE_HOSTNAME" --candidate "$RUNNER_TEMP/candidate/candidate.json" \
             --request "$RUNNER_TEMP/request.json" --output "$GITHUB_OUTPUT" "${skip[@]}"
+      - name: Check the deployment role configuration
+        if: steps.plan.outputs.action == 'deploy'
+        env:
+          AWS_DEPLOY_ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          if [[ ! "$DEPLOY_ENVIRONMENT" =~ ^[a-z][a-z0-9]{1,15}$ ]]; then
+            echo "::error::The deployment environment name must match the AWS account setup."
+            exit 1
+          fi
+          if [[ ! "$AWS_DEPLOY_ROLE_ARN" =~ ^arn:aws:iam::[0-9]{12}:role/trove-"$DEPLOY_ENVIRONMENT"-github-deploy$ ]]; then
+            echo "::error::The deployment environment must provide a valid AWS_DEPLOY_ROLE_ARN secret."
+            exit 1
+          fi
       - name: Obtain the deployment role
         if: steps.plan.outputs.action == 'deploy'
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
