@@ -351,7 +351,8 @@ extension DatabaseRuntimePrivilegesTests {
             """)
             .run()
         try await sql.raw("""
-            GRANT SELECT, INSERT ON public.audit_events, public.published_studies, public.study_delegations, public.study_publication_candidates,
+            GRANT SELECT, INSERT ON public.audit_events, public.invitation_code_retirements, public.published_studies,
+                public.study_delegations, public.study_publication_candidates,
                 public.enrollment_consents, public.source_bindings, public.source_installations,
                 public.source_identity_keys, public.source_identity_key_envelopes,
                 public.task_observation_sources, public.task_observation_derivations,

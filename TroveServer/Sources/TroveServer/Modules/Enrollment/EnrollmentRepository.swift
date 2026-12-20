@@ -28,8 +28,8 @@ final class EnrollmentRepository: Module, Sendable {
             .all()
     }
 
-    func listByParticipantId(_ participantId: UUID) async throws -> [Enrollment] {
-        try await Enrollment.query(on: database)
+    func listByParticipantId(_ participantId: UUID, on transaction: (any Database)? = nil) async throws -> [Enrollment] {
+        try await Enrollment.query(on: transaction ?? database)
             .filter(\.$participant.$id == participantId)
             .all()
     }
@@ -42,22 +42,36 @@ final class EnrollmentRepository: Module, Sendable {
             .first()
     }
 
-    func create(_ enrollment: Enrollment, period: EnrollmentPeriod = .ongoing) async throws -> Enrollment {
+    func create(
+        _ enrollment: Enrollment, period: EnrollmentPeriod, on transaction: any Database, invitation: RecoveryInvitationCode? = nil
+    ) async throws -> Enrollment {
+        guard transaction.inTransaction else { throw AuditError.transactionRequired }
         try period.validate()
-        return try await database.transaction { transaction in
-            // Holds the lifecycle state until the enrollment commits, so a concurrent pause or closure waits for it.
-            try await StudyLifecycle.current(studyID: enrollment.$study.id, on: transaction).requireRecruitment()
-            try await enrollment.save(on: transaction)
-            guard let stored = try await Enrollment.find(enrollment.requireID(), on: transaction), let start = stored.createdAt else {
-                throw ServerError.unexpectedError
+        if let codeID = enrollment.$invitationCode.id {
+            guard let invitation, let redemption = invitation.redemption, invitation.codeID == codeID,
+                  invitation.studyID == enrollment.$study.id, redemption.participantID == enrollment.$participant.id,
+                  redemption.enrollmentID == enrollment.id, redemption.revision == enrollment.currentRevision,
+                  let code = try await InvitationCodeRepository.lock(id: codeID, study: invitation.studyID, on: transaction),
+                  code.enrollment == nil, code.expiresAt.map({ $0 > Date() }) ?? true,
+                  try await InvitationCodeRepository.retirement(codeID, on: transaction) == nil,
+                  try await RecoveryInvitationCode.codeCreation(codeID, on: transaction) == invitation.createdAtMicroseconds else {
+                throw ServerError.badRequest("Invalid or expired invitation code")
             }
-            if let end = try period.resolve(at: start) {
-                stored.endsAt = end
-                try await stored.save(on: transaction)
-            }
-            guard let result = try await Enrollment.find(stored.requireID(), on: transaction) else { throw ServerError.unexpectedError }
-            return result
+        } else if invitation != nil {
+            throw RecoveryGateError.mismatch
         }
+        // Holds the lifecycle state until the enrollment commits, so a concurrent pause or closure waits for it.
+        try await StudyLifecycle.current(studyID: enrollment.$study.id, on: transaction).requireRecruitment()
+        try await enrollment.save(on: transaction)
+        guard let stored = try await Enrollment.find(enrollment.requireID(), on: transaction), let start = stored.createdAt else {
+            throw ServerError.unexpectedError
+        }
+        if let end = try period.resolve(at: start) {
+            stored.endsAt = end
+            try await stored.save(on: transaction)
+        }
+        guard let result = try await Enrollment.find(stored.requireID(), on: transaction) else { throw ServerError.unexpectedError }
+        return result
     }
 
     func update(_ enrollment: Enrollment) async throws -> Enrollment {

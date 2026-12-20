@@ -126,7 +126,7 @@ WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
         'inference_connection_check_attempts', 'hosted_authoring_attempts', 'hosted_authoring_allowance_limits',
         'inference_platform_default', 'inference_platform_default_eligibility', 'integration_credentials',
         'integration_credential_versions', 'integration_credential_assignments',
-        'team_memberships', 'team_invitations', 'researcher_identities', 'study_grants', 'initial_teams',
+        'team_memberships', 'team_invitations', 'researcher_identities', 'study_grants', 'initial_teams', 'invitation_code_retirements',
         'recovery_environment', 'recovery_scopes', 'recovery_operations', 'recovery_pending',
         'recovery_writer_attempts', 'recovery_study_identities'))
     AND EXISTS (
@@ -216,6 +216,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     public.participants, public.invitation_codes, public.stored_artifacts,
     public.notification_devices
 TO :"runtime_name";
+-- Ordinary code admission retains append-only native retirement evidence.
+GRANT SELECT, INSERT ON public.invitation_code_retirements TO :"runtime_name";
 REVOKE ALL (id, participant_id, study_id, invitation_code_id, current_revision, state_version,
     ends_at, withdrawn_at, participation_data, created_at, updated_at, task_closure_base) ON public.enrollments FROM :"runtime_name";
 GRANT SELECT, INSERT ON public.enrollments TO :"runtime_name";

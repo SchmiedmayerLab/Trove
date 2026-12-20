@@ -1259,6 +1259,8 @@ extension Components {
             case collection_reconciliation_issued = "collection.reconciliation.issued"
             case collection_reconciliation_completed = "collection.reconciliation.completed"
             case enrollment_withdrawn = "enrollment.withdrawn"
+            case study_invitationCode_deleted = "study.invitation-code.deleted"
+            case study_invitationCode_redeemed = "study.invitation-code.redeemed"
             case study_published = "study.published"
             case study_publication_disclosure = "study.publication.disclosure"
             case study_draft_deleted = "study.draft.deleted"
@@ -10221,8 +10223,10 @@ extension Components {
             public var id: Swift.String
             /// - Remark: Generated from `#/components/schemas/InvitationCodeResponse/studyId`.
             public var studyId: Swift.String
+            /// The available code, omitted after redemption.
+            ///
             /// - Remark: Generated from `#/components/schemas/InvitationCodeResponse/code`.
-            public var code: Swift.String
+            public var code: Swift.String?
             /// - Remark: Generated from `#/components/schemas/InvitationCodeResponse/used`.
             public var used: Swift.Bool
             /// - Remark: Generated from `#/components/schemas/InvitationCodeResponse/enrollmentId`.
@@ -10234,14 +10238,14 @@ extension Components {
             /// - Parameters:
             ///   - id:
             ///   - studyId:
-            ///   - code:
+            ///   - code: The available code, omitted after redemption.
             ///   - used:
             ///   - enrollmentId:
             ///   - expiresAt:
             public init(
                 id: Swift.String,
                 studyId: Swift.String,
-                code: Swift.String,
+                code: Swift.String? = nil,
                 used: Swift.Bool,
                 enrollmentId: Swift.String? = nil,
                 expiresAt: Foundation.Date? = nil
