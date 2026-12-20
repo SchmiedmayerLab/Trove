@@ -60,6 +60,24 @@ struct FHIRPointProjectionTests {
         #expect(event.participants == [.init(system: "https://study.example.org/fhir/identifiers/participant", value: "participant-001")])
     }
 
+    @Test
+    func rejectsPackedMultipleRecordsAtTheSingleRecordBoundary() throws {
+        var packer = ExchangeBundlePacker(kind: .active)
+        for name in ["HealthKitBodyWeightEvent", "HealthKitWorkoutEvent"] {
+            let url = try #require(Bundle.module.url(forResource: name, withExtension: "json"))
+            let record = try ExchangeRecord(validating: Data(contentsOf: url))
+            try #require(packer.insert(record) == .inserted)
+        }
+        let graph = try packer.bundle(packedAt: Date())
+        try #require(graph.records().count == 2)
+        #expect {
+            try FHIRPointProjection.project(validatedBytes: graph.json, validatorIdentity: "test-validator")
+        } throws: { error in
+            let error = error as? ServerError
+            return error?.status.code == 422 && error?.detail == "Invalid or unsupported Grove FHIR event"
+        }
+    }
+
     @Test(arguments: ["timestamp", "type"])
     func sharedRequiredHeadersCannotBeBypassed(field: String) throws {
         let bytes = try changed { $0.removeValue(forKey: field) }
