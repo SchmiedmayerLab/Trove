@@ -247,6 +247,15 @@ def inventory(operator, path, api, kind, plural, namespace="trove", *, explicit_
     return result
 
 
+def archive_generation_binding(e, outputs):
+    generation = e.data["site"].get("archive_generation")
+    try:
+        setup.archive_generation.require_applied(generation, outputs, e.name)
+    except ValueError as error:
+        raise setup.Stop(str(error)) from None
+    return generation
+
+
 def barman_evidence(operator, path, infrastructure):
     """Observe the protected archive through the scoped, typed Kubernetes reader."""
     e = operator.e
@@ -254,6 +263,7 @@ def barman_evidence(operator, path, infrastructure):
     require(outputs["account_id"] == e.account and outputs["region"] == e.region and
             outputs["cluster_name"] == e.cluster and outputs["recovery_policy"]["mode"] == "bounded",
             "Expected the applied protected recovery environment.")
+    generation = archive_generation_binding(e, outputs)
     bucket = setup.verify_aws_runtime_plan.applied_backup_bucket(infrastructure, outputs, e.name)
     expected = {
         "configuration": {"destinationPath": f"s3://{bucket}/databases", "s3Credentials": {"inheritFromIAMRole": True},
@@ -272,8 +282,7 @@ def barman_evidence(operator, path, infrastructure):
         observed = {"store": [store["metadata"]["uid"], store["spec"]]}
         for name, cluster in clusters.items():
             spec = cluster["spec"]
-            plugins = [{"name": "barman-cloud.cloudnative-pg.io", "isWALArchiver": True,
-                        "parameters": {"barmanObjectName": "trove-backup"}}]
+            plugins = setup.archive_generation.plugins(generation, name)
             require(setup.encode(spec.get("plugins")) == setup.encode(plugins) and "backup" not in spec,
                     "Unexpected database archive target or autonomous backup settings.")
             role = outputs.get(name.replace("-", "_") + "_backup_role_arn")
@@ -314,6 +323,11 @@ def applications(operator, state, apps, stage, phase):
                 "Missing persisted bootstrap revision.")
     saved = resource(state, "kubernetes_manifest", "root")
     marker = resource(state, "terraform_data", "certificate_activation", 0)
+    try:
+        setup.archive_generation.require_existing_root(e.data["site"].get("archive_generation"),
+                                                       resource(state, "terraform_data", "site_values"), root is not None and saved is not None)
+    except ValueError as error:
+        raise setup.Stop(str(error)) from None
     if root is None:
         require((stage == "argocd" or stage == "cluster-closed" and phase == "prepare")
                 and not apps and saved is None and marker is None and (not initial or initial["input"] == e.revision),
@@ -857,6 +871,12 @@ def cluster_evidence(operator, path, state, store, stage, phase, *, infrastructu
         require(helm and helm["name"] == helm["namespace"] == "argocd" and helm["status"] == "deployed",
                 "Argo CD Helm bootstrap is incomplete.")
     staged, issuing, ready = applications(operator, state, apps, stage, phase)
+    if operator.e.data["recovery_policy"]["mode"] == "bounded":
+        generation = operator.e.data["site"].get("archive_generation")
+        for name, cluster in custom("postgresql.cnpg.io/v1", "Cluster", "clusters").items():
+            require(name in setup.archive_generation.DATABASES and
+                    setup.encode(cluster["spec"].get("plugins")) == setup.encode(setup.archive_generation.plugins(generation, name)),
+                    "Existing database archive target differs from the applied generation.")
     if staged:
         require({"ingressroutes.traefik.io", "certificates.cert-manager.io"} <= crds.keys(),
                 "Candidate ingress or issuance API is missing.")
@@ -944,6 +964,7 @@ def observe(operator, stage, phase, kubeconfig=None, *, first_use_job_uid=None):
     store = certificate_store(operator, stage, phase)
     evidence = {"states": states, "runtime_lifecycle": None, "certificate": store}
     if states["aws"] is None:
+        require(e.data["site"].get("archive_generation") is None, setup.archive_generation.TRANSITION_REQUIRED)
         require(stage == "infrastructure" and phase == "prepare" and states["aws-cluster"] is None,
                 "Missing applied lifecycle or orphaned cluster state.")
         clusters = c.aws("eks", "list-clusters")
@@ -957,6 +978,7 @@ def observe(operator, stage, phase, kubeconfig=None, *, first_use_job_uid=None):
                 setup.encode(values["recovery_policy"]) == setup.encode(e.data["recovery_policy"]),
                 "Applied runtime lifecycle or recovery policy differs.")
         evidence["runtime_lifecycle"] = lifecycle
+        archive_generation_binding(e, values)
         require(values["account_id"] == e.account and values["region"] == e.region and
                 values["hostname"] == e.data["hostname"] and values["hosted_zone_id"] == e.data["hosted_zone_id"]
                 and values["cluster_name"] == e.cluster and values["tags"]["Environment"] == e.name

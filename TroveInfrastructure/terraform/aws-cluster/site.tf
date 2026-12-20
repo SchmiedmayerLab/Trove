@@ -52,6 +52,7 @@ locals {
   site_values = {
     infrastructure_overlay            = local.infrastructure_overlay
     recovery_mode                     = local.recovery_mode
+    archive_generation                = var.archive_generation == null ? "" : var.archive_generation
     apps_overlay                      = local.consumers_ready ? var.overlay : "closed"
     consumers_ready                   = tostring(local.consumers_ready)
     certificate_publisher_suspended   = tostring(!local.consumers_ready || !local.certificate_active)
@@ -248,6 +249,19 @@ resource "terraform_data" "site_values" {
 
     precondition {
       condition = (
+        var.archive_generation == try(local.infrastructure.archive_generation, null) &&
+        (var.archive_generation == null || (local.recovery_mode == "bounded" && local.infrastructure.tags.Environment == "dev"))
+      )
+      error_message = "The archive generation must match the independently applied bounded dev archive binding."
+    }
+
+    precondition {
+      condition     = var.archive_generation == null || !var.certificate_serving_ready
+      error_message = "Named archive generation activation requires independently verified source checkpoint and fresh generation authority."
+    }
+
+    precondition {
+      condition = (
         var.staging_certificate == (local.infrastructure.cluster_name == "trove-tlsrehearsal") &&
         var.staging_certificate == startswith(lower(local.infrastructure.hostname), "tlsrehearsal.") &&
         var.staging_certificate == try(local.infrastructure.tls_rehearsal, false)
@@ -283,7 +297,7 @@ resource "terraform_data" "site_values" {
     precondition {
       condition = alltrue([
         for name, value in local.site_values :
-        contains(local.encoded_site_values, name) || can(regex(endswith(name, "_peers") || name == "default_tags" ? "^[][{}\":,./A-Za-z0-9_ -]+$" : "^[A-Za-z0-9:/.,_-]+$", value))
+        contains(local.encoded_site_values, name) || (name == "archive_generation" && value == "") || can(regex(endswith(name, "_peers") || name == "default_tags" ? "^[][{}\":,./A-Za-z0-9_ -]+$" : "^[A-Za-z0-9:/.,_-]+$", value))
       ])
       error_message = "A site value contains characters outside its expected set."
     }

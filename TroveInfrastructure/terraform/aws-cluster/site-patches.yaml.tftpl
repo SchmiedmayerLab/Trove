@@ -230,6 +230,22 @@
                 - op: replace
                   path: /spec/configuration/destinationPath
                   value: "s3://${backup_bucket}/databases"
+%{ if archive_generation != "" }
+            - target:
+                kind: Cluster
+                name: trove-db
+              patch: |
+                - op: add
+                  path: /spec/plugins/0/parameters/serverName
+                  value: "trove-db-${archive_generation}"
+            - target:
+                kind: Cluster
+                name: keycloak-db
+              patch: |
+                - op: add
+                  path: /spec/plugins/0/parameters/serverName
+                  value: "keycloak-db-${archive_generation}"
+%{ endif }
             - patch: |
                 apiVersion: postgresql.cnpg.io/v1
                 kind: Cluster

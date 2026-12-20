@@ -79,6 +79,20 @@ variable "recovery_journal_binding" {
   }
 }
 
+variable "archive_generation" {
+  description = "Persistent archive generation approved in a separate bounded dev recovery transition. Null preserves legacy names."
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.archive_generation == null ? true : (
+      var.environment == "dev" && var.recovery_policy.mode == "bounded" &&
+      can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.archive_generation))
+    )
+    error_message = "An archive generation requires a canonical lowercase UUID and bounded dev recovery."
+  }
+}
+
 variable "region" {
   description = "AWS region of every resource. The account setup permits one region."
   type        = string

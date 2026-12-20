@@ -95,6 +95,7 @@ def render_source(tree, source):
 SITE_VALUES = {
     "infrastructure_overlay": "aws-dev",
     "recovery_mode": "bounded",
+    "archive_generation": "",
     "apps_overlay": "aws-dev",
     "consumers_ready": "true",
     "certificate_publisher_suspended": "false",
@@ -173,14 +174,19 @@ SITE_TEMPLATE = ROOT / "terraform/aws-cluster/site-patches.yaml.tftpl"
 
 
 def site_patches(values):
-    """Render the site template's recovery conditional and plain interpolations."""
+    """Render the site template's nested recovery conditions and plain interpolations."""
+    template, generation_count = re.subn(
+        r'^%\{ if archive_generation != "" }\n(.*?)^%\{ endif }\n',
+        lambda match: match[1] if values["archive_generation"] else "",
+        SITE_TEMPLATE.read_text(), flags=re.MULTILINE | re.DOTALL,
+    )
     template, count = re.subn(
         r'^%\{ if recovery_mode == "bounded" }\n(.*?)^%\{ endif }\n',
         lambda match: match[1] if values["recovery_mode"] == "bounded" else "",
-        SITE_TEMPLATE.read_text(), flags=re.MULTILINE | re.DOTALL,
+        template, flags=re.MULTILINE | re.DOTALL,
     )
-    if count != 1 or "%{" in template:
-        raise AssertionError("The template uses one recovery conditional and plain interpolations")
+    if generation_count != 1 or count != 1 or "%{" in template:
+        raise AssertionError("Unexpected site template conditions")
     return yaml.safe_load(re.sub(r"\$\{([a-z_]+)\}", lambda match: values[match.group(1)], template))
 
 
@@ -1353,6 +1359,18 @@ class DeploymentContractTests(unittest.TestCase):
                 after["metadata"]["annotations"] = before["metadata"]["annotations"]
                 # Only revisions and digests differ; chart versions stay as committed.
                 self.assertEqual(after, before)
+
+    def test_archive_generation_renders_only_the_two_barman_names(self):
+        generation = "12345678-1234-4234-8234-123456789abc"
+        _, _, legacy = render_site(SITE_VALUES, deployment_annotations())
+        _, _, named_archives = render_site(SITE_VALUES | {"archive_generation": generation}, deployment_annotations())
+        for database in ("trove-db", "keycloak-db"):
+            previous = named(legacy["infrastructure"], "Cluster", database)
+            current = named(named_archives["infrastructure"], "Cluster", database)
+            parameters = current["spec"]["plugins"][0]["parameters"]
+            self.assertEqual(parameters.pop("serverName"), f"{database}-{generation}")
+            self.assertEqual(current, previous)
+        self.assertEqual(named_archives, legacy)
 
     def test_aws_site_values_and_a_deployment_leave_no_placeholder(self):
         template = SITE_TEMPLATE.read_text()
