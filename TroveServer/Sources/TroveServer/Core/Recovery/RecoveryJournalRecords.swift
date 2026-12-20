@@ -172,6 +172,7 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
         case withdrawn(RecoveryWithdrawalEffect)
         case studyGrantRevoked(RecoveryStudyGrantEffect)
         case invitationCodeRetired(RecoveryInvitationCodeEffect)
+        case delegationRevoked(RecoveryDelegationEffect)
     }
 
     let schemaVersion: UInt64
@@ -206,20 +207,28 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
                 reservation.scopes.write.contains(.study(team: member.teamID, study: $0.studyID))
             }) else { throw RecoveryJournalError.invalidRecord }
         }
-        if case .studyGrantRevoked(let effect) = outcome {
-            guard case .studyGrant(let request) = reservation.operation else { throw RecoveryJournalError.invalidRecord }
-            try effect.validate(request)
-        }
-        if case .invitationCodeRetired(let effect) = outcome {
-            guard case .invitationCode(let request) = reservation.operation else { throw RecoveryJournalError.invalidRecord }
-            try effect.validate(request)
-        }
+        try validateStudyRestriction(reservation.operation)
         if case .withdrawn(let effect) = outcome {
             guard case .withdrawal(let request) = reservation.operation,
                   effect.resultingVersion == request.predecessorVersion + 1,
                   effect.effectiveAtMicroseconds >= (request.adoptions.last?.acceptedAt ?? request.createdAtMicroseconds) else {
                 throw RecoveryJournalError.invalidRecord
             }
+        }
+    }
+
+    private func validateStudyRestriction(_ operation: RecoveryRestriction) throws {
+        if case .studyGrantRevoked(let effect) = outcome {
+            guard case .studyGrant(let request) = operation else { throw RecoveryJournalError.invalidRecord }
+            try effect.validate(request)
+        }
+        if case .invitationCodeRetired(let effect) = outcome {
+            guard case .invitationCode(let request) = operation else { throw RecoveryJournalError.invalidRecord }
+            try effect.validate(request)
+        }
+        if case .delegationRevoked(let effect) = outcome {
+            guard case .delegation(let request) = operation else { throw RecoveryJournalError.invalidRecord }
+            try request.validate(effect)
         }
     }
 
@@ -230,6 +239,7 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
         if case .withdrawn(let effect) = outcome { try effect.validate() }
         if case .studyGrantRevoked(let effect) = outcome { try effect.validate() }
         if case .invitationCodeRetired(let effect) = outcome { try effect.validate() }
+        if case .delegationRevoked(let effect) = outcome { try effect.validate() }
         if case .restricted(let effect) = outcome {
             try effect.validate()
         }

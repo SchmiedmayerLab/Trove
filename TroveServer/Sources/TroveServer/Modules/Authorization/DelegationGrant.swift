@@ -20,6 +20,8 @@ struct DelegationPage: Sendable {
 struct DelegationGrant: Sendable {
     let id: UUID
     let studyID: UUID
+    let groupID: UUID
+    let grantorMembershipID: UUID
     let grantor: AuditActor
     let clientID: String
     let preset: DelegationPreset
@@ -30,6 +32,8 @@ struct DelegationGrant: Sendable {
     init(
         id: UUID,
         studyID: UUID,
+        groupID: UUID,
+        grantorMembershipID: UUID,
         grantor: AuditActor,
         clientID: String,
         preset: DelegationPreset,
@@ -39,6 +43,8 @@ struct DelegationGrant: Sendable {
     ) {
         self.id = id
         self.studyID = studyID
+        self.groupID = groupID
+        self.grantorMembershipID = grantorMembershipID
         self.grantor = grantor
         self.clientID = clientID
         self.preset = preset
@@ -50,6 +56,8 @@ struct DelegationGrant: Sendable {
     init(row: any SQLRow) throws {
         id = try row.decode(column: "id", as: UUID.self)
         studyID = try row.decode(column: "study_id", as: UUID.self)
+        groupID = try row.decode(column: "group_id", as: UUID.self)
+        grantorMembershipID = try row.decode(column: "grantor_membership_id", as: UUID.self)
         grantor = try .init(
             issuer: row.decode(column: "grantor_issuer", as: String.self),
             subject: row.decode(column: "grantor_subject", as: String.self)
