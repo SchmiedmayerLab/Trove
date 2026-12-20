@@ -24,8 +24,8 @@ struct ClientBackfillDeliveryTests {
         let checkpoint: EventDeliveryJournal.Checkpoint
     }
 
-    @Test
-    func pagedBackfillRecoversLostBatchWithoutResubmittingAcceptedEvents() async throws {
+    @Test(arguments: [16, 256])
+    func pagedBackfillRecoversLostBatchWithoutResubmittingAcceptedEvents(packedRecords: Int) async throws {
         try await TestApp.withApp(token: .participant(subject: "test-participant"), validator: ClinicalEventBatchTests.validator()) { app, token in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
             let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
@@ -41,7 +41,7 @@ struct ClientBackfillDeliveryTests {
             }
             // Reopen before any upload: acquisition does not depend on an uploader staying alive.
             try await ClientDeliveryRecoveryTests.withJournal(url: url, scope: scope, mode: .openExisting) { journal in
-                try await Self.deliver(staged, journal: journal, fixture: fixture, on: app, token: token)
+                try await Self.deliver(staged, journal: journal, fixture: fixture, on: app, token: token, packedRecords: packedRecords)
             }
             try await TestDatabase.withRestartedApplication(app) { reopened in
                 try await configureServices(
@@ -52,7 +52,7 @@ struct ClientBackfillDeliveryTests {
                 )
                 _ = try await TestApp.configureTransport(for: reopened)
                 try await ClientDeliveryRecoveryTests.withJournal(url: url, scope: scope, mode: .openExisting) { journal in
-                    try await Self.recover(staged, journal: journal, fixture: fixture, on: reopened, token: token)
+                    try await Self.recover(staged, journal: journal, fixture: fixture, on: reopened, token: token, packedRecords: packedRecords)
                 }
             }
         }
@@ -94,16 +94,21 @@ extension ClientBackfillDeliveryTests {
     }
 
     private static func deliver(
-        _ staged: Staged, journal: EventDeliveryJournal, fixture: ClinicalEventStoreTests.Fixture, on app: Application, token: String?
+        _ staged: Staged, journal: EventDeliveryJournal, fixture: ClinicalEventStoreTests.Fixture,
+        on app: Application, token: String?, packedRecords: Int
     ) async throws {
+        let firstCount = min(packedRecords, staged.identifiers.count)
         #expect(try await journal.checkpoint(for: fixture.source.id) == staged.checkpoint)
         #expect(try await journal.pendingDeliveryIDs(limit: 128) == staged.identifiers)
         try await ClinicalEventStoreTests.expectRows(events: 0, nodes: 0, facts: 0, grants: 0, on: app.db)
         let transport = ReceiverClientTransport(application: app, token: token, loseBatchResponse: true)
-        let results = try await ClientDeliveryRecoveryTests.drainer(journal: journal, transport: transport).drain(limit: 128)
+        let limits = try EventSubmissionLimits.Configuration(settings: ["COLLECTION_MAX_PACKED_RECORDS": String(packedRecords)])
+        let results = try await ClientDeliveryRecoveryTests.drainer(
+            journal: journal, transport: transport, limits: limits
+        ).drain(limit: 128)
         #expect(results.map(\.deliveryID) == staged.identifiers)
-        #expect(results.suffix(2).map(\.status) == [.delivered, .delivered])
-        for result in results.prefix(16) {
+        #expect(results.dropFirst(firstCount).allSatisfy { $0.status == .delivered })
+        for result in results.prefix(firstCount) {
             guard case .waiting = result.status else {
                 Issue.record("The lost first batch must remain uncertain while the second batch succeeds")
                 continue
@@ -111,24 +116,29 @@ extension ClientBackfillDeliveryTests {
             #expect(try await journal.receipt(for: result.deliveryID) == nil)
         }
         let batches = await transport.batchBodies
-        try #require(batches.count == 2)
-        try ClientDeliveryRecoveryTests.expectPayloads(batches[0], equalTo: Array(staged.payloads.prefix(16)))
-        try ClientDeliveryRecoveryTests.expectPayloads(batches[1], equalTo: Array(staged.payloads.suffix(2)))
+        let remaining = staged.payloads.dropFirst(firstCount)
+        try #require(batches.count == (remaining.isEmpty ? 1 : 2))
+        try ClientDeliveryRecoveryTests.expectPayloads(batches[0], equalTo: Array(staged.payloads.prefix(firstCount)))
+        if !remaining.isEmpty {
+            try ClientDeliveryRecoveryTests.expectPayloads(batches[1], equalTo: Array(remaining))
+        }
         try await expectStored(staged, fixture: fixture, on: app)
     }
 
     private static func recover(
-        _ staged: Staged, journal: EventDeliveryJournal, fixture: ClinicalEventStoreTests.Fixture, on app: Application, token: String?
+        _ staged: Staged, journal: EventDeliveryJournal, fixture: ClinicalEventStoreTests.Fixture,
+        on app: Application, token: String?, packedRecords: Int
     ) async throws {
+        let firstCount = min(packedRecords, staged.identifiers.count)
         #expect(try await journal.checkpoint(for: fixture.source.id) == staged.checkpoint)
         let transport = ReceiverClientTransport(application: app, token: token)
         let drainer = try ClientDeliveryRecoveryTests.drainer(
             journal: journal, transport: transport, now: Date().addingTimeInterval(600)
         )
         let results = try await drainer.drain(limit: 128)
-        #expect(results.map(\.deliveryID) == Array(staged.identifiers.prefix(16)))
+        #expect(results.map(\.deliveryID) == Array(staged.identifiers.prefix(firstCount)))
         #expect(results.allSatisfy { $0.status == .delivered })
-        #expect(await transport.paths.count == 16)
+        #expect(await transport.paths.count == firstCount)
         #expect(await transport.paths.allSatisfy { $0.hasSuffix("/event-receipts/lookup") })
         #expect(await transport.batchBodies.isEmpty)
         for (id, payload) in zip(staged.identifiers, staged.payloads) {

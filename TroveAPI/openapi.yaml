@@ -2578,7 +2578,7 @@ paths:
       summary: Admit a Grove Bundle with independent record outcomes
       description: >
         Submit one Grove active or retraction Bundle for one owned active source, with
-        1–16 record commitments in response order. Active records and retractions cannot mix.
+        1–16,384 record commitments in response order, subject to the configured count and byte budgets. Active records and retractions cannot mix.
         Shared entries travel once. Each commitment names the original staged record's
         ordered entry addresses, exact payload digest and study targets. The receiver
         reconstructs and validates that record before independently committing it.
@@ -2609,7 +2609,7 @@ paths:
               schema:
                 type: array
                 minItems: 1
-                maxItems: 16
+                maxItems: 16384
                 items:
                   $ref: '#/components/schemas/EventBatchResult'
         '400':
@@ -6371,8 +6371,8 @@ components:
         records:
           type: array
           minItems: 1
-          maxItems: 16
-          description: Exactly one commitment per lifecycle record, in response order; entry addresses preserve original record custody.
+          maxItems: 16384
+          description: Exactly one commitment per lifecycle record, in response order; entry addresses preserve original record custody. The deployment's packed-record budget defaults to 256, subject to the byte budgets.
           items:
             $ref: '#/components/schemas/RecordBundleMember'
 

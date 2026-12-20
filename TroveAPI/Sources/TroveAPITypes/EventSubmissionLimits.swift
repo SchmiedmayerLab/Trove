@@ -21,4 +21,7 @@ public enum EventSubmissionLimits {
     public static let maximumEnvelopeBytes = 24 * 1024 * 1024
     /// Independently committed events in one source-specific request.
     public static let maximumBatchEvents = 16
+    /// Independently committed lifecycle records in a packed exchange Bundle.
+    /// Encoded and decoded byte ceilings also apply.
+    public static let maximumPackedRecords = 16_384
 }

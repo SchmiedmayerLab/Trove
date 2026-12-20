@@ -8,6 +8,7 @@
 
 import CTroveDeliverySQLite
 import Foundation
+import TroveAPITypes
 
 
 /// Account-scoped query-checkpoint, staging and custody transactions. Does not perform queries or networking.
@@ -272,7 +273,9 @@ extension DeliveryJournal {
 
     /// Selects ready events in insertion order; blocked work cannot starve a later source.
     public func readyDeliveryIDs(at now: Date, limit: Int = 16) throws -> [UUID] {
-        guard (1...128).contains(limit), now.timeIntervalSince1970.isFinite else { throw JournalError.invalidConfiguration }
+        guard (1...EventSubmissionLimits.maximumPackedRecords).contains(limit), now.timeIntervalSince1970.isFinite else {
+            throw JournalError.invalidConfiguration
+        }
         return try database.query(
             "SELECT id FROM delivery WHERE receipt IS NULL AND blocked IS NULL AND retry_after <= ? ORDER BY rowid LIMIT ?",
             [.real(now.timeIntervalSince1970), .integer(Int64(limit))]

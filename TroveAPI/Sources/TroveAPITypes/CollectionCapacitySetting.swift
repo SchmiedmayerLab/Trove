@@ -12,6 +12,7 @@ public enum CollectionCapacitySetting: String, CaseIterable, Sendable {
     case bundleBytes = "COLLECTION_MAX_BUNDLE_BYTES"
     case envelopeBytes = "COLLECTION_MAX_ENVELOPE_BYTES"
     case batchRecords = "COLLECTION_MAX_BATCH_RECORDS"
+    case packedRecords = "COLLECTION_MAX_PACKED_RECORDS"
     case exportBundleBytes = "STUDY_EXPORT_MAX_BUNDLE_BYTES"
     case exportPageBytes = "STUDY_EXPORT_MAX_PAGE_BYTES"
     case pendingBytes = "COLLECTION_MAX_PENDING_BYTES"

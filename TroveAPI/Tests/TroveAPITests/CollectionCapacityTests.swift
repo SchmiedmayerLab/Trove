@@ -18,12 +18,15 @@ struct CollectionCapacityTests {
     func configurationKeepsSeparateBudgetsAndRejectsUnusableCombinations() throws {
         let defaults = try EventDeliveryCapacityConfiguration()
         #expect(defaults.admission.recordBytes == 4 * 1024 * 1024)
+        #expect(defaults.admission.batchRecords == 16)
+        #expect(defaults.admission.packedRecords == 256)
         #expect(defaults.journal.maximumBytes == 64 * 1024 * 1024)
         #expect(defaults.journal.maximumRecordingBytes == 128 * 1024 * 1024)
         #expect(defaults.journal.maximumPendingRecordingBytes == 4 * 1024 * 1024 * 1024)
         let configured = try EventDeliveryCapacityConfiguration(settings: [
             "COLLECTION_MAX_RECORD_BYTES": "6291456", "COLLECTION_MAX_BUNDLE_BYTES": "6292480",
             "COLLECTION_MAX_ENVELOPE_BYTES": "9437184", "COLLECTION_MAX_BATCH_RECORDS": "3",
+            "COLLECTION_MAX_PACKED_RECORDS": "16384",
             "COLLECTION_MAX_PENDING_BYTES": "134217728", "COLLECTION_MAX_RECORDING_BYTES": "268435456",
             "COLLECTION_MAX_PENDING_RECORDING_BYTES": "8589934592"
         ])
@@ -32,6 +35,13 @@ struct CollectionCapacityTests {
         #expect(configured.journal.maximumRecordingBytes == 256 * 1024 * 1024)
         #expect(configured.journal.maximumPendingRecordingBytes == 8 * 1024 * 1024 * 1024)
         #expect(configured.admission.batchRecords == 3)
+        #expect(configured.admission.packedRecords == 16_384)
+        #expect(throws: (any Error).self) {
+            try EventDeliveryCapacityConfiguration(settings: ["COLLECTION_MAX_PACKED_RECORDS": "16385"])
+        }
+        #expect(throws: (any Error).self) {
+            try EventDeliveryCapacityConfiguration(settings: ["COLLECTION_MAX_BATCH_RECORDS": "17"])
+        }
         #expect(throws: (any Error).self) { try EventDeliveryCapacityConfiguration(settings: ["COLLECTION_MAX_RECORD_BYTES": "6291456"]) }
         #expect(throws: (any Error).self) { try EventDeliveryCapacityConfiguration(settings: ["COLLECTION_MAX_DATABASE_BYTES": "1"]) }
     }
