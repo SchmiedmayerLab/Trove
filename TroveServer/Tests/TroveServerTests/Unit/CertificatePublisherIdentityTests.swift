@@ -68,7 +68,7 @@ struct CertificatePublisherIdentityTests {
             .init(key: "Environment", value: Self.site.environment), .init(key: "Hostname", value: Self.site.hostname),
             .init(key: "managed-by", value: "external-secrets"), .init(key: "ActiveGeneration", value: "generation"),
             .init(key: "ClusterUID", value: "cluster"), .init(key: "ServingSecretUID", value: "object"),
-            .init(key: "ServingBootstrap", value: "empty")
+            .init(key: "ServingBootstrap", value: "empty"), .init(key: "BootstrapIntent", value: "registered:generation:cluster:object:empty")
         ]
         let valid = SecretsManager.DescribeSecretResponse(arn: Self.site.arn, name: "tls-certificate", tags: tags)
         let registration = try configuration.identity.registration(valid, generation: configuration.generation)
@@ -76,7 +76,7 @@ struct CertificatePublisherIdentityTests {
         #expect(registration.binding.clusterUID == "cluster")
         #expect(registration.binding.servingSecretUID == "object")
         #expect(registration.authority.permitsEmpty)
-        for key in ["ActiveGeneration", "ClusterUID", "ServingSecretUID", "ServingBootstrap"] {
+        for key in ["ActiveGeneration", "ClusterUID", "ServingSecretUID", "ServingBootstrap", "BootstrapIntent"] {
             let missing = tags.filter { $0.key != key }
             #expect(throws: (any Error).self) {
                 try configuration.identity.registration(.init(arn: Self.site.arn, name: "tls-certificate", tags: missing), generation: "generation")
@@ -93,6 +93,20 @@ struct CertificatePublisherIdentityTests {
         #expect(throws: CertificatePublisher.Failure.conflict) {
             try configuration.identity.registration(.init(arn: Self.site.arn, name: "tls-certificate", tags: invalid), generation: "generation")
         }
+        let unconfirmedReady = tags.filter { $0.key != "ServingBootstrap" } + [.init(key: "ServingBootstrap", value: "ready")]
+        let extraTag = tags + [.init(key: "Unexpected", value: "extra")]
+        for unverified in [unconfirmedReady, extraTag] {
+            #expect(throws: (any Error).self) {
+                try configuration.identity.registration(.init(arn: Self.site.arn, name: "tls-certificate", tags: unverified), generation: "generation")
+            }
+        }
+        let confirmedReady = unconfirmedReady.filter { $0.key != "BootstrapIntent" } + [
+            .init(key: "BootstrapIntent", value: "registered:generation:cluster:object:ready")
+        ]
+        let ready = try configuration.identity.registration(
+            .init(arn: Self.site.arn, name: "tls-certificate", tags: confirmedReady), generation: "generation"
+        )
+        #expect(!ready.authority.permitsEmpty)
     }
 
     @Test
