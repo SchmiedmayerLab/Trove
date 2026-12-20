@@ -236,6 +236,55 @@ class CIResultTests(unittest.TestCase):
         self.assertEqual(evidence["with"]["artifact-ids"], "${{ inputs.evidence-artifact-id }}")
         self.assertNotIn("name", evidence["with"])
         credentials = next(step for step in job["steps"] if "configure-aws-credentials" in step.get("uses", ""))
+        role_check = steps[steps.index(credentials) - 1]
+        self.assertEqual(credentials["if"], "steps.plan.outputs.action == 'deploy'")
+        self.assertEqual(role_check["if"], credentials["if"])
+        self.assertEqual(role_check["env"], {
+            "AWS_DEPLOY_ROLE_ARN": credentials["with"]["role-to-assume"],
+            "DEPLOY_ENVIRONMENT": "${{ inputs.environment }}",
+        })
+        for role, expected in (
+            ("", 1),
+            ("trove-dev-github-deploy", 1),
+            ("arn:unknown:iam::000000000000:role/trove-dev-github-deploy", 1),
+            ("arn:aws:iam::000000000000:role/unfinished/", 1),
+            ("arn:aws:iam::000000000000:role/trove-dev:github-deploy", 1),
+            ("arn:aws:iam::000000000000:role/trove-staging-github-deploy", 1),
+            ("arn:aws:iam::000000000000:role/trove-dev-github-deploy ", 1),
+            ("arn:aws:iam::000000000000:role/trove-dev-github-deploy", 0),
+        ):
+            with self.subTest(role=role):
+                result = subprocess.run(
+                    ["bash", "-c", role_check["run"]],
+                    env={"AWS_DEPLOY_ROLE_ARN": role, "DEPLOY_ENVIRONMENT": "dev"},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, expected)
+                output = result.stdout + result.stderr
+                if role:
+                    self.assertNotIn(role, output)
+                self.assertNotIn("000000000000", output)
+                if expected:
+                    self.assertIn("valid AWS_DEPLOY_ROLE_ARN secret", output)
+                else:
+                    self.assertEqual(output, "")
+        for environment, expected in (("staging", 0), ("prod", 0), ("a", 1), ("dev-test", 1), ("bad/name", 1), ("A1", 1)):
+            with self.subTest(environment=environment):
+                result = subprocess.run(
+                    ["bash", "-c", role_check["run"]],
+                    env={
+                        "AWS_DEPLOY_ROLE_ARN": f"arn:aws:iam::000000000000:role/trove-{environment}-github-deploy",
+                        "DEPLOY_ENVIRONMENT": environment,
+                    },
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, expected)
+                output = result.stdout + result.stderr
+                self.assertNotIn("000000000000", output)
+                if expected:
+                    self.assertIn("deployment environment name must match the AWS account setup", output)
+                else:
+                    self.assertEqual(output, "")
         self.assertRegex(credentials["uses"], r"@[0-9a-f]{40}$")
         self.assertEqual(credentials["with"]["role-to-assume"], "${{ secrets.AWS_DEPLOY_ROLE_ARN }}")
         self.assertIs(credentials["with"]["mask-aws-account-id"], True)
