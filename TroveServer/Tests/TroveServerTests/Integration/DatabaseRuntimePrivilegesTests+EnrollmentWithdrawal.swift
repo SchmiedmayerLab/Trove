@@ -87,7 +87,7 @@ extension EnrollmentSchemaTests {
     @Test
     func withdrawnEnrollmentIsRetainedDuringAdministrativeChanges() async throws {
         try await TestApp.withApp { app, _ in
-            let (withdrawn, active) = try await makeEnrollments(on: app.db)
+            let (withdrawn, active) = try await makeEnrollments(on: app.db, withInvitation: false)
             let id = try withdrawn.requireId()
             let sql = try #require(app.db as? any SQLDatabase)
             for statement: SQLQueryString in [
@@ -144,7 +144,7 @@ private func verifySQLiteReplacement(on database: any Database) async throws {
         INSERT OR REPLACE INTO enrollments (
             id, participant_id, study_id, invitation_code_id, current_revision, participation_data, created_at
         )
-        VALUES (\(bind: UUID()), \(bind: active.$participant.id), \(bind: active.$study.id),
+        VALUES (\(bind: UUID()), \(bind: active.$participant.id), \(bind: withdrawn.$study.id),
             \(bind: withdrawn.$invitationCode.id), 1, '{}', 0)
         """,
         "UPDATE OR REPLACE enrollments SET id = \(bind: id) WHERE id = \(bind: activeID)",
@@ -153,7 +153,7 @@ private func verifySQLiteReplacement(on database: any Database) async throws {
         WHERE id = \(bind: activeID)
         """,
         """
-        UPDATE OR REPLACE enrollments SET invitation_code_id = \(bind: withdrawn.$invitationCode.id)
+        UPDATE OR REPLACE enrollments SET study_id = \(bind: withdrawn.$study.id), invitation_code_id = \(bind: withdrawn.$invitationCode.id)
         WHERE id = \(bind: activeID)
         """
     ] {
@@ -189,19 +189,27 @@ private func verifySQLiteUnrelatedWrites(
     #expect(try await Enrollment.query(on: database).count() == 3)
 }
 
-private func makeEnrollments(on database: any Database) async throws -> (withdrawn: Enrollment, active: Enrollment) {
+private func makeEnrollments(
+    on database: any Database, withInvitation: Bool = true
+) async throws -> (withdrawn: Enrollment, active: Enrollment) {
     let group = try await GroupFixtures.createGroup(on: database)
     let study = try await StudyFixtures.createStudy(on: database, groupId: group.requireId(), title: "Withdrawal")
     let otherStudy = try await StudyFixtures.createStudy(on: database, groupId: group.requireId(), title: "Other")
     let participant = try await ParticipantFixtures.createParticipant(on: database)
     let otherParticipant = try await ParticipantFixtures.createParticipant(on: database, identityProviderId: "other-participant")
-    let invitation = InvitationCode(studyId: try study.requireId(), code: "withdrawal-test")
-    try await invitation.save(on: database)
+    let invitationID: UUID?
+    if withInvitation {
+        let invitation = InvitationCode(studyId: try study.requireId(), code: "withdrawal-test")
+        try await invitation.save(on: database)
+        invitationID = try invitation.requireId()
+    } else {
+        invitationID = nil
+    }
     let enrollment = Enrollment(
         participantId: try participant.requireId(),
         studyId: try study.requireId(),
         currentRevision: 1,
-        invitationCodeId: try invitation.requireId()
+        invitationCodeId: invitationID
     )
     try await enrollment.save(on: database)
     let stored = try #require(try await Enrollment.find(enrollment.requireID(), on: database))
