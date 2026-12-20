@@ -1022,16 +1022,55 @@ bound verification are part of application-level recovery qualification. The
 SQL can check declared/retained bounds and the FHIR attachment hash, but cannot
 rederive every decoded row bound from the stored bytes.
 
-The reader refuses any database containing a completed `study_export_files`
-record. Export recovery requires reading the immutable file descriptor and binding
-its job and attempt to the corresponding execution and manifest. Validate its
-byte count, segment size, roots SHA-256, full content SHA-256 and attempt ownership.
-Read the exact versions of the roots, proof nodes and segments under that attempt,
-verify the authenticated binary forest and segment lengths in stream order as
-`StudyExportArchiveStorage.Descriptor.download` does, and verify the final content
-hash. Include those object versions in the closure before qualifying exports.
-The artifact reader alone does not qualify a complete recovery checkpoint or
-establish current authorization.
+The Python artifact reader refuses databases containing completed
+`study_export_files` records. `StudyExportRecoveryClosure.verify` supplies the
+native verification for closed recovery. It enumerates ready files against
+sealed capture, job, execution, index and attempt records in one read-only
+snapshot. It verifies the sealed subject owners and each captured member's
+historical enrollment, participant and study identities. It refuses unresolved
+attempts, orphan records, invalid descriptors and excess ledger rows, jobs,
+objects or stored bytes. It validates the required roots, proof and segment
+objects with the native archive traversal and verifies the
+complete archive checksum. Its result contains study owner, job and attempt
+identities, the canonical scope digest, descriptor content identity and each
+required immutable version, key, length and SHA-256. Raw scopes and archive bytes stay private.
+
+An operator adapter must identify the same recovered database generation and
+open a repeatable-read read-only transaction with `row_security=off`, finite
+statement, lock and transaction timeouts within the recovery budget, and a
+trusted `pg_catalog, public` search path without temporary tables. The reader
+checks that all required relations are persistent ordinary tables without
+inheritance or row-level security, bounds all export-ledger rows before
+aggregate checks, and enforces the overall snapshot deadline. The
+SQLite synthetic lane requires query-only access and refuses temporary relations.
+`StudyExportRecoveryClosure.verify` requires an independently selected version
+inventory for every completed study, job and attempt. It uses
+`RecoveryExportVersionReader` to verify exact version headers, lengths, empty
+custom metadata and descriptor-authenticated bytes, returning the verified
+version observations. The operator must establish the selected generation's
+`BackupTarget`, checkpoint scope, study owner, account and bucket, and select
+exactly one immutable `VersionBinding` for each archive key. Supply a read-only
+S3 transport with bounded, cancellable readback, a verified regional endpoint,
+no redirects or retries, and unambiguous response headers. Reject delete
+markers, unexpected metadata, duplicates and ambiguity, and never fall back
+to a current-version lookup. After native verification, the
+adapter must reconcile the verified object keys exactly with those bindings and
+carry their `application/octet-stream` content identity and empty metadata into
+the artifact closure. For an archive key, the backup locator is `artifacts/`
+followed by that key, and the owner is the study UUID in lowercase. The native
+result must originate from verification inside the trusted adapter, with no
+caller-supplied verified flag or replacement list of keys and hashes.
+
+Independent inventory provenance and journal reauthorization remain required
+before recovery admission. No live release path is established by this verifier.
+
+The Python artifact query also checks all source relations for persistence,
+inheritance and row-level security before reading any application rows, under
+read-only snapshot settings and a catalog-only `pg_catalog` search path. It refuses completed
+exports until the native adapter
+and version reconciliation are integrated. Archive verification establishes
+historical custody. Recovery admission still requires current journal
+reauthorization and the other checkpoint checks.
 
 Physical pruning is disabled. Require a complete version and marker inventory, durable holds across generations, verified base and WAL dependencies, artifact and key pins, an approved exact plan and an executor that rechecks under exclusion and verifies the result. Preserve active archives and journal history.
 
@@ -1095,6 +1134,37 @@ A restore needs the version of the `source-identity-keyring` secret that holds t
 The keyring is not append-only: it holds one to eight keys, and `rewrap` seals an envelope again under the current key, after which an older key can be removed ([`SourceIdentityKeyring.swift`](../TroveServer/Sources/TroveServer/Modules/Source/SourceIdentityKeyring.swift), `init` and `rewrap`).
 The artifact copy job therefore records, daily before it copies, the secret's version IDs and their staging labels, never its value, from `secretsmanager:DescribeSecret` on that one secret.
 For a restore to a point in time, independently establish the exact keyring versions and required key identifiers from the recovered data. A timestamped version record is supporting evidence. Verify the required versions are retained and can decrypt the recovered envelopes.
+The internal native source verifier, `SourceIdentityKeyStore.verifyRetainedEnvelopes`,
+reads the entire recovered source binding, identity and append-only envelope ledger,
+including revoked sources. It requires a fenced read-only repeatable-read PostgreSQL
+snapshot with row security disabled, persistent public tables without row-level
+security or inheritance, the exact effective schema order `pg_catalog, public`, a statement timeout of at most 15 seconds, a lock timeout of at most
+2 seconds and a transaction timeout of at most 30 seconds. It refuses RLS-enabled
+relations even when the operator would bypass the policy. The caller must supply
+the independently verified protected keyring for each required key ID.
+It authenticates each original context and compares the decrypted key's SHA-256
+with its immutable identity commitment. It returns aggregate counts without
+rewrapping, exposing keys or changing source state. Missing identities, missing
+historical encryption keys, inconsistent sequence history and invalid envelopes
+block verification. The reader bounds projected context and envelope fields before
+materialization and refuses more than 10,000 source identities or 80,000 envelopes.
+
+`RecoveryCredentialVerification` provides per-version native proof for retained
+team inference credentials and active or retired platform inference credentials.
+The caller supplies the independently verified immutable provider reference,
+sealed bytes and the corresponding protected encryption keyring. The reader
+matches the recovered credential ledger and derives the exact AWS secret name from
+the native team or platform owner binding. It authenticates the original native context,
+checks credential validity and, for platform versions, authenticates the recorded
+rotation request tag and predecessor. It returns only an authenticated version
+count. Pending platform credentials and other integration adapters require separate
+native recovery verification. Independent custody evidence must bind the AWS account,
+region and configured deployment namespace, and the provider and keyring versions.
+The external version inventory, protected secret retrieval and keyring custody,
+and binding these per-version results to the complete
+required credential inventory remain separate recovery requirements. These
+primitives do not establish activation authority or grant access.
+
 Secrets Manager can remove a version without a staging label. Preserve independently verified retention pins for every required version until all dependent recovery points have been retired.
 
 The keyring is not copied to the backup bucket.
