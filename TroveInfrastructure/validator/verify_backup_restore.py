@@ -18,11 +18,15 @@ import os
 from pathlib import Path
 import re
 import socket
+import sys
 import time
 from typing import Literal, TypedDict
 import uuid
 
 from verify_process_restart import Checkpoint, add_stack_arguments, require, run_verification
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import recovery_artifacts
 
 DATABASE_EVIDENCE = Path(__file__).with_name("database_evidence.sql")
 MAX_OBJECTS = 16
@@ -308,6 +312,26 @@ class RestoreCheckpoint(Checkpoint):
         observations.append(lines)
         return result
 
+    def retained_objects(self, objects: list[BackupObject],
+                         interrupted: tuple[InterruptedArtifact, ...]) -> list[BackupObject]:
+        """Qualify retained bytes against the recovered database before object restore."""
+        self.assert_stopped()
+        required = recovery_artifacts.collect(self.sql)
+        by_key = {item["key"]: item for item in objects}
+        require(len(by_key) == len(objects), "Duplicate logical backup object")
+        retained = []
+        for artifact in required:
+            item = by_key.get(artifact.logical_key)
+            require(item is not None and item["bytes"] == artifact.content.size
+                    and "sha256:" + item["sha256"] == artifact.content.sha256
+                    and item["contentType"] == artifact.content.content_type
+                    and item["metadata"] == {}, "Retained artifact differs from recovered database")
+            retained.append(item)
+        interrupted_keys = {item.key for item in interrupted if item.has_object}
+        require(set(by_key) == {item["key"] for item in retained} | interrupted_keys,
+                "Synthetic backup has an unowned or missing fixture object")
+        return retained
+
     def restore_objects(self, backup: Path, objects: list[BackupObject]) -> None:
         self.assert_stopped()
         require(self.sql(f"SELECT count(*) FROM pg_roles WHERE rolname='{self.name}';") == "0",
@@ -382,7 +406,12 @@ class RestoreCheckpoint(Checkpoint):
         restored = self.table_digests()
         require(restored == tables, "Restored application rows differ from the backup")
         self.authorize_replacement(restored, current)
+        retained = self.retained_objects(objects, interrupted)
         self.restore_objects(backup, objects)
+        self.summary["retainedArtifactEvidence"] = {
+            "objects": len(retained), "bytes": sum(item["bytes"] for item in retained),
+            "source": "recovered-stored-artifacts-and-accepted-references",
+        }
         self.provision_runtime()  # Reapply reviewed permissions; never restore old role grants.
         require(self.sql(f"SELECT has_table_privilege('{self.name}', 'audit_events', 'UPDATE') OR "
                          f"has_table_privilege('{self.name}', 'clinical_events', 'DELETE') OR "
@@ -391,9 +420,8 @@ class RestoreCheckpoint(Checkpoint):
         self.assert_stopped()
         require(all(not item["State"]["Running"] for item in json.loads(self.run(["docker", "inspect", *originals]))),
                 "Original stores are still available")
-        interrupted_keys = {item.key for item in interrupted}
         cleanup_login = self.provision_database_login(self.name + "_cleanup", "synthetic-" + uuid.uuid4().hex, cleanup=True)
-        self.check_artifact_cleanup(interrupted, [item for item in objects if item["key"] not in interrupted_keys],
+        self.check_artifact_cleanup(interrupted, retained,
                                     cleanup_env={**self.env, **cleanup_login})
         self.assert_stopped()
         self.summary["restore"] = {"databaseSHA256": digest, "databaseBytes": dump.stat().st_size,

@@ -8,23 +8,35 @@ import Testing
 @testable import TroveServer
 
 
-private actor ArchiveTestStorage: ObjectStorageProvider {
+actor ArchiveTestStorage: ObjectStorageProvider {
     enum Failure: Error {
         case invalidPUT
         case missingObject
         case uncertainPUT
         case deleteFailed
         case segmentDenied
+        case ambiguousObject
     }
 
     private var objects: [String: Data] = [:]
     private var uncertainKey: String?
     private var cancelReadKey: String?
+    private var ambiguousReadKey: String?
+    private var readDelay: Duration?
     private var deleteFails = false
     private var authorizedSegments = 0
     private(set) var downloads: [String] = []
 
     var lengths: [String: Int] { objects.mapValues(\.count) }
+
+    var evidence: [StudyExportArchiveStorage.ObjectEvidence] {
+        objects.map { key, bytes in
+            StudyExportArchiveStorage.ObjectEvidence(
+                key: key, byteCount: bytes.count, sha256: SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            )
+        }
+        .sorted { $0.key < $1.key }
+    }
 
     func upload(body: HTTPBody, key: String, contentType: String) async throws {
         guard case .known(let length) = body.length, let count = Int(exactly: length),
@@ -39,6 +51,8 @@ private actor ArchiveTestStorage: ObjectStorageProvider {
 
     func downloadBody(key: String) async throws -> HTTPBody {
         downloads.append(key)
+        if let readDelay { try await ContinuousClock().sleep(for: readDelay) }
+        if key == ambiguousReadKey { throw Failure.ambiguousObject }
         guard let bytes = objects[key] else { throw Failure.missingObject }
         if key == cancelReadKey {
             withUnsafeCurrentTask { $0?.cancel() }
@@ -73,11 +87,148 @@ private actor ArchiveTestStorage: ObjectStorageProvider {
 
     func cancelOnGET(_ key: String) { cancelReadKey = key }
 
+    func ambiguousOnGET(_ key: String) { ambiguousReadKey = key }
+
+    func delayReads(by delay: Duration) { readDelay = delay }
+
     func failNextDelete() { deleteFails = true }
 
     func authorizeFirstSegment() throws {
         guard authorizedSegments == 0 else { throw Failure.segmentDenied }
         authorizedSegments += 1
+    }
+}
+
+
+struct StudyExportArchiveRecoveryTests {
+    private typealias Format = StudyExportArchiveStorage
+
+    @Test(arguments: [0, 1, 2, 5, 8, 11, 17])
+    func evidenceContainsEveryRequiredObjectExactlyOnce(byteCount: Int) async throws {
+        let provider = ArchiveTestStorage()
+        let storage = ObjectStorageService(provider: provider)
+        let sink = try StudyExportArchiveSink(storage: storage, jobID: UUID(), segmentSize: 2)
+        try await sink.write(Data((0..<byteCount).map { UInt8($0) }))
+        let descriptor = try await sink.finish()
+        let sibling = try StudyExportArchiveSink(storage: storage, jobID: descriptor.scope.jobID, segmentSize: 2)
+        try await sibling.write(Data("unrelated".utf8))
+        _ = try await sibling.finish()
+        let expected = await provider.evidence.filter { $0.key.hasPrefix(descriptor.scope.prefix + "/") }
+        let storedBytes = UInt64(expected.reduce(0) { $0 + $1.byteCount })
+        let evidence = try await descriptor.recoveryEvidence(
+            from: storage, maximumObjects: expected.count, maximumStoredBytes: storedBytes
+        )
+        #expect(evidence == expected)
+        let downloads = await provider.downloads
+        #expect(downloads.sorted() == expected.map(\.key))
+        #expect(Set(downloads).count == downloads.count)
+    }
+
+    @Test
+    func budgetRejectsMetadataBytesAndObjectCountBeforeReading() async throws {
+        let provider = ArchiveTestStorage()
+        let storage = ObjectStorageService(provider: provider)
+        let sink = try StudyExportArchiveSink(storage: storage, jobID: UUID(), segmentSize: 2)
+        try await sink.write(Data("abcde".utf8))
+        let descriptor = try await sink.finish()
+        // Three segments, one proof, one roots object with two digests.
+        let requiredBytes = UInt64(5 + 4 * Format.digestSize)
+        await #expect(throws: Format.Failure.recoveryBudgetExceeded) {
+            _ = try await descriptor.recoveryEvidence(from: storage, maximumObjects: 4, maximumStoredBytes: requiredBytes)
+        }
+        await #expect(throws: Format.Failure.recoveryBudgetExceeded) {
+            _ = try await descriptor.recoveryEvidence(from: storage, maximumObjects: 5, maximumStoredBytes: requiredBytes - 1)
+        }
+        #expect(await provider.downloads.isEmpty)
+        #expect(try await descriptor.recoveryEvidence(from: storage, maximumObjects: 5, maximumStoredBytes: requiredBytes).count == 5)
+    }
+
+    @Test(arguments: [UInt64.max, UInt64(1) << 60])
+    func overflowCannotAuthorizeTraversal(byteCount: UInt64) async throws {
+        let provider = ArchiveTestStorage()
+        let descriptor = Format.Descriptor(
+            scope: .init(jobID: UUID(), attemptID: UUID()),
+            byteCount: byteCount,
+            segmentSize: 1,
+            rootsSHA256: Data(repeating: 0, count: Format.digestSize),
+            contentSHA256: String(repeating: "0", count: 64)
+        )
+        await #expect(throws: Format.Failure.recoveryBudgetExceeded) {
+            _ = try await descriptor.recoveryEvidence(
+                from: ObjectStorageService(provider: provider), maximumObjects: .max, maximumStoredBytes: .max
+            )
+        }
+        #expect(await provider.downloads.isEmpty)
+    }
+
+    @Test(arguments: ["roots", "proofs/1/0", "segments/2"], ["missing", "tampered", "oversized", "truncated"])
+    func missingOrTamperedObjectsCannotReturnEvidence(path: String, alteration: String) async throws {
+        let provider = ArchiveTestStorage()
+        let storage = ObjectStorageService(provider: provider)
+        let sink = try StudyExportArchiveSink(storage: storage, jobID: UUID(), segmentSize: 2)
+        try await sink.write(Data("abcde".utf8))
+        let descriptor = try await sink.finish()
+        let key = descriptor.scope.prefix + "/" + path
+        let length = try #require(await provider.lengths[key])
+        switch alteration {
+        case "missing": await provider.replace(key, with: nil)
+        case "tampered": try await provider.corrupt(key)
+        case "oversized": await provider.replace(key, with: Data(repeating: 0, count: length + 1))
+        case "truncated": await provider.replace(key, with: Data(repeating: 0, count: length - 1))
+        default: Issue.record("Unknown synthetic alteration")
+        }
+        await #expect(throws: (any Error).self) {
+            _ = try await descriptor.recoveryEvidence(from: storage, maximumObjects: 10, maximumStoredBytes: 1024)
+        }
+    }
+
+    @Test
+    func ambiguousReadbackRefusesArchive() async throws {
+        let provider = ArchiveTestStorage()
+        let storage = ObjectStorageService(provider: provider)
+        let sink = try StudyExportArchiveSink(storage: storage, jobID: UUID(), segmentSize: 2)
+        try await sink.write(Data("abcde".utf8))
+        let descriptor = try await sink.finish()
+        await provider.ambiguousOnGET(descriptor.scope.segmentKey(2))
+        await #expect(throws: ArchiveTestStorage.Failure.ambiguousObject) {
+            _ = try await descriptor.recoveryEvidence(from: storage, maximumObjects: 10, maximumStoredBytes: 1024)
+        }
+    }
+
+    @Test(arguments: ["", "abcde"])
+    func wholeContentDigestIsRequiredEvenForEmptyArchive(content: String) async throws {
+        let provider = ArchiveTestStorage()
+        let storage = ObjectStorageService(provider: provider)
+        let sink = try StudyExportArchiveSink(storage: storage, jobID: UUID(), segmentSize: 2)
+        try await sink.write(Data(content.utf8))
+        let original = try await sink.finish()
+        let descriptor = Format.Descriptor(
+            scope: original.scope,
+            byteCount: original.byteCount,
+            segmentSize: original.segmentSize,
+            rootsSHA256: original.rootsSHA256,
+            contentSHA256: String(repeating: "0", count: 64)
+        )
+        await #expect(throws: Format.Failure.integrityMismatch) {
+            _ = try await descriptor.recoveryEvidence(from: storage, maximumObjects: 10, maximumStoredBytes: 1024)
+        }
+        let expectedKeys = await provider.evidence.map(\.key)
+        #expect(await provider.downloads.sorted() == expectedKeys)
+    }
+
+    @Test
+    func cancellationCannotReturnPartialEvidence() async throws {
+        let provider = ArchiveTestStorage()
+        let storage = ObjectStorageService(provider: provider)
+        let sink = try StudyExportArchiveSink(storage: storage, jobID: UUID(), segmentSize: 2)
+        try await sink.write(Data("abcdef".utf8))
+        let descriptor = try await sink.finish()
+        await provider.cancelOnGET(descriptor.scope.segmentKey(1))
+        let task = Task {
+            try await descriptor.recoveryEvidence(from: storage, maximumObjects: 10, maximumStoredBytes: 1024)
+        }
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(await provider.downloads.last == descriptor.scope.segmentKey(1))
     }
 }
 

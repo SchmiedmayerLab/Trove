@@ -110,7 +110,7 @@ class ObjectVersion:
 
 @dataclass(frozen=True)
 class KeyIdentity:
-    purpose: Literal["source-identity", "inference", "platform-credential"]
+    purpose: Literal["source-identity", "inference", "platform-credential", "inference-credential"]
     key_id: str
 
 
@@ -208,7 +208,7 @@ class Artifact:
 
 @dataclass(frozen=True)
 class RequiredKey:
-    purpose: Literal["source-identity", "inference", "platform-credential"]
+    purpose: Literal["source-identity", "inference", "platform-credential", "inference-credential"]
     key_id: str
     ref: KeyRef
 
@@ -428,7 +428,7 @@ def _key_ref(ref: KeyRef) -> None:
 
 
 def _key_identity(purpose: str, key_id: str) -> None:
-    _require(type(purpose) is str and purpose in ("source-identity", "inference", "platform-credential"),
+    _require(type(purpose) is str and purpose in ("source-identity", "inference", "platform-credential", "inference-credential"),
              "Unknown key purpose")
     _text(key_id)
 
@@ -784,6 +784,24 @@ def _validate_objects(versions: tuple[ObjectVersion, ...], scope: Scope, observe
     return objects, groups
 
 
+def validate_key_versions(versions: tuple[KeyVersion, ...], scope: Scope, observed_at: datetime) -> dict[KeyRef, KeyVersion]:
+    """Check scoped version metadata shared by qualification and retention planning."""
+    _scope(scope, scope)
+    _time(observed_at)
+    keys = _unique(versions, KeyVersion, lambda item: item.ref)
+    for version in keys.values():
+        _scope(version.scope, scope)
+        _key_ref(version.ref)
+        _time(version.created_at)
+        _require(version.created_at <= observed_at, "Key observation predates version")
+        for identity in _unique(version.identities, KeyIdentity, lambda item: (item.purpose, item.key_id)).values():
+            _key_identity(identity.purpose, identity.key_id)
+        for flag in (version.active, version.pinned, version.retirement_ready):
+            _boolean(flag)
+        _require(not (version.active and version.retirement_ready), "Active key marked ready for retirement")
+    return keys
+
+
 def _validate_inventory(inventory: Inventory, policy: RetentionPolicy) -> tuple:
     _record(inventory, Inventory)
     _record(policy, RetentionPolicy)
@@ -795,17 +813,7 @@ def _validate_inventory(inventory: Inventory, policy: RetentionPolicy) -> tuple:
              "Partial inventory or unresolved shared roots")
     objects, groups = _validate_objects(inventory.objects, inventory.scope, inventory.observed_at)
 
-    keys = _unique(inventory.keys, KeyVersion, lambda item: item.ref)
-    for version in keys.values():
-        _scope(version.scope, inventory.scope)
-        _key_ref(version.ref)
-        _time(version.created_at)
-        _require(version.created_at <= inventory.observed_at, "Key observation predates version")
-        for identity in _unique(version.identities, KeyIdentity, lambda item: (item.purpose, item.key_id)).values():
-            _key_identity(identity.purpose, identity.key_id)
-        for flag in (version.active, version.pinned, version.retirement_ready):
-            _boolean(flag)
-        _require(not (version.active and version.retirement_ready), "Active key marked ready for retirement")
+    keys = validate_key_versions(inventory.keys, inventory.scope, inventory.observed_at)
 
     archives = _unique(inventory.archives, Archive, lambda item: item.server_name)
     systems = {}

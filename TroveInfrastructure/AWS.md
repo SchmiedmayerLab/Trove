@@ -971,6 +971,99 @@ The [plan verifier](tools/verify_aws_runtime_plan.py) accepts the legacy transit
 Review an isolated in-place replacement of the two legacy rules with the upload rule at `aws_s3_bucket_lifecycle_configuration.backups`, the bucket policy update and the two database role policy updates. Keep runtime access open and unchanged.
 Transition apply is disabled. It requires verified prerequisites, a separate guarded execution path and explicit owner approval. Verify the effective rules, versioning and denies before reconciling the ObjectStore. Check the pinned plugin's retention behavior, archive writes, reads and aborts. Re-inventory exact versions and verify a restore before relying on any point.
 
+The [artifact evidence reader](tools/recovery_artifacts.py) collects required
+`stored_artifacts` rows and reconciles them in both directions with accepted
+consents, publications, task completions and clinical recording attachments.
+The query runs in a read-only PostgreSQL transaction. It checks custody and
+content identity against the domain references and derives the logical keys
+from the registry. Staging, ready and discarding rows without accepted references,
+unpublished export attempts and rebuildable derived caches are outside this
+retained closure. A publication candidate or recording upload receipt alone
+does not create an accepted reference. Their backup versions are preserved for
+separate accounting.
+
+For immutable backup evidence, the caller supplies the independently identified
+recovered database scope, the expected backup target, the verified version
+inventory and exact scoped version bindings from the selected checkpoint. The
+reader requests each bound version under the expected bucket owner, checks
+its inventory identity, streams and hashes its bytes, and verifies content type
+and user metadata. Stored artifacts are written without custom user metadata.
+An unbound historical version or current S3 listing cannot determine a generation.
+The scheduled S3 copy does not produce these scoped checkpoint bindings.
+The returned artifact records are private planner inputs. Public reports use
+aggregate counts and sizes.
+
+The snapshot refuses more than 10,000 registry rows or 10,000 accepted
+references, more than 64 MiB of task or recording source evidence per domain,
+or more than 8 MiB of projected rows. Individual task receipts, sessions and
+occurrences are limited to 64 KiB and published task plans to 1 MiB. The SQL
+has a 60-second statement timeout.
+No truncated result is a valid closure. The operator's SQL adapter must suppress
+raw query diagnostics and keep the private result in memory.
+
+Task references also bind the stored receipt to its confirmed session, accepted
+consent, occurrence, published instrument and questionnaire digest. The subject
+identifier comes from the recovered study and enrollment UUIDs. Consent,
+publication and task artifacts have one accepted reference each. Recording
+artifacts can be retained by multiple compatible clinical attachments.
+
+Recording evidence supports the two HealthKit CSV recording formats (workout
+route and heartbeat series). It checks the canonical v1 declaration, encoding,
+source and stored sizes/digests, committed transfer receipt, participant/source,
+measurement period and decoding evidence against the admitted DocumentReference
+and its SHA-256-verified event. The declaration must select exactly the event
+consents naming that recording output. The admitted document must use the pinned
+registry's `text/csv` media type and an unambiguous HealthKit source extension.
+Formats requiring the SensorKit, provider or clinical-document catalogs are
+refused until their authoritative validators are
+integrated. For compressed recordings, the exact backup readback verifies the
+stored representation. Independent source decompression, CSV parsing and row
+bound verification are part of application-level recovery qualification. The
+SQL can check declared/retained bounds and the FHIR attachment hash, but cannot
+rederive every decoded row bound from the stored bytes.
+
+The Python artifact reader refuses databases containing completed
+`study_export_files` records. `StudyExportRecoveryClosure.verify` supplies the
+native verification for closed recovery. It enumerates ready files against
+sealed capture, job, execution, index and attempt records in one read-only
+snapshot. It verifies the sealed subject owners and each captured member's
+historical enrollment, participant and study identities. It refuses unresolved
+attempts, orphan records, invalid descriptors and excess ledger rows, jobs,
+objects or stored bytes. It validates the required roots, proof and segment
+objects with the native archive traversal and verifies the
+complete archive checksum. Its result contains study owner, job and attempt
+identities, the canonical scope digest, descriptor content identity and each
+required key, length and SHA-256. Raw scopes and archive bytes stay private.
+
+An operator adapter must identify the same recovered database generation and
+open a repeatable-read read-only transaction with `row_security=off`, finite
+statement, lock and transaction timeouts within the recovery budget, and a
+trusted `pg_catalog, public` search path without temporary tables. The reader
+checks that all required relations are persistent ordinary tables without
+inheritance or row-level security, bounds all export-ledger rows before
+aggregate checks, and enforces the overall snapshot deadline. The
+SQLite synthetic lane requires query-only access and refuses temporary relations.
+Its isolated storage provider must map each archive key to exactly one immutable
+`VersionBinding` in the selected generation's `BackupTarget`, checking the
+checkpoint scope, study owner, bucket, key, version and inventory length. It
+must stream only that exact version using the `exact_version_stream` readback
+rules and bounded, cancellable reads. Reject delete markers, unexpected
+metadata, duplicates and ambiguity, and never fall back to a current-version lookup. After native verification, the
+adapter must reconcile the verified object keys exactly with those bindings and
+carry their `application/octet-stream` content identity and empty metadata into
+the artifact closure. For an archive key, the backup locator is `artifacts/`
+followed by that key, and the owner is the study UUID in lowercase. The native
+result must originate from verification inside the trusted adapter, with no
+caller-supplied verified flag or replacement list of keys and hashes.
+
+The Python artifact query also checks all source relations for persistence,
+inheritance and row-level security before reading any application rows, under
+read-only snapshot settings and a catalog-only `pg_catalog` search path. It refuses completed
+exports until the native adapter
+and version reconciliation are integrated. Archive verification establishes
+historical custody. Recovery admission still requires current journal
+reauthorization and the other checkpoint checks.
+
 Physical pruning is disabled. Require a complete version and marker inventory, durable holds across generations, verified base and WAL dependencies, artifact and key pins, an approved exact plan and an executor that rechecks under exclusion and verifies the result. Preserve active archives and journal history.
 
 The pinned CloudNativePG 1.30.1 (chart 0.29.1) still accepts the built-in `barmanObjectStore` backup, which is deprecated since 1.26 and which the CloudNativePG documentation announces for removal in 1.32.0.

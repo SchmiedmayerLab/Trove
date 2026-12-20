@@ -367,6 +367,43 @@ used for receipt retries and a new post-restore revocation, so these are distinc
 checks. This proves retention of a restriction already present in the backup,
 not reconciliation of a restriction created afterward.
 
+Before restoring objects, the harness queries the recovered application database
+for the retained artifact registry and accepted domain references. It derives
+object keys using the case-sensitive `ArtifactReference.key` convention, checks
+owner and study/source custody, and compares the required bytes, SHA-256 and
+content type against the backup manifest. The only additional objects permitted
+in this synthetic fixture are the known interrupted writes. The full object
+readback checks still compare the actual restored objects to the manifest.
+
+The native PostgreSQL artifact-query fixture exercises the production SQL against
+a disposable database populated with synthetic consent, publication, confirmed
+task and recording evidence. It mirrors the relevant migration columns and types
+and can seed inconsistent states to verify refusals. The full logical restore
+harness above runs against application migrations. To execute the small native
+query fixture with installed PostgreSQL 18.7 binaries, use:
+
+```sh
+TROVE_RECOVERY_POSTGRES_BIN=/absolute/path/to/postgresql/bin \
+  python3 -B -m unittest discover -s TroveInfrastructure/tools/tests -p test_recovery_artifact_sql.py -v
+```
+
+The host fixture starts its own Unix-socket-only database in a temporary
+directory. Alternatively, use the same digest-pinned, locally cached PostgreSQL
+18.7 / TimescaleDB image as the process-restart fixture:
+
+```sh
+TROVE_RECOVERY_POSTGRES_DOCKER=1 \
+  python3 -B -m unittest discover -s TroveInfrastructure/tools/tests -p test_recovery_artifact_sql.py -v
+```
+
+Choose one mode. The Docker fixture requires a local Unix Docker endpoint and
+refuses a missing image without pulling. It runs a uniquely named, automatically
+removed container with networking disabled, a read-only root filesystem and
+private temporary files and database socket. It checks PostgreSQL 18.7 before
+loading data, bounds the container lifetime to ten minutes with a ten-second
+termination grace, and removes the exact owned container when the tests finish.
+Without either explicit mode, the native cases are skipped.
+
 The same fixture includes four interrupted artifact records: a PUT that never
 completed, an uploaded but unverified object, a verified but unaccepted object,
 and a deletion followed by a late PUT. After exact restoration, the restricted

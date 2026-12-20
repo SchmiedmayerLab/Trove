@@ -7,6 +7,39 @@ import SQLKit
 import TroveAPIServer
 
 
+/// Validates immutable ready-job fields against a trusted capture header. Both
+/// live authorization and closed recovery can validate this record without
+/// making a recovered record an authorized export or granting access to it.
+struct StudyExportReadyRecord: Sendable {
+    let manifest: Components.Schemas.FrozenExport
+    private let jobID: UUID
+
+    init(snapshot: ExportMembership.Header, manifestData: Data, recordCount: Int) throws {
+        var result = try JSONDecoder().decode(Components.Schemas.FrozenExport.self, from: manifestData)
+        guard UUID(uuidString: result.id) == snapshot.id, UUID(uuidString: result.studyId) == snapshot.studyID,
+              result.status == .ready, result.sha256 != nil, result.recordCount == recordCount,
+              try result.scope.map({ try ExportScope.sameSelection($0, snapshot.scope) }) == true else {
+            throw ServerError.unexpectedError
+        }
+        result.scope = snapshot.scope
+        manifest = result
+        jobID = snapshot.id
+    }
+
+    func archiveDescriptor(persisted: Data, attemptID: UUID) throws -> StudyExportArchiveStorage.Descriptor {
+        guard let bytes = manifest.byteCount, let byteCount = UInt64(exactly: bytes) else {
+            throw ServerError.conflict("Export requires execution")
+        }
+        let descriptor = try JSONDecoder().decode(StudyExportArchiveStorage.Descriptor.self, from: persisted)
+        guard descriptor.scope.jobID == jobID, descriptor.scope.attemptID == attemptID else {
+            throw ServerError.internalServerError("Stored export descriptor mismatch")
+        }
+        try descriptor.requireContent(byteCount: byteCount, sha256: manifest.sha256)
+        return descriptor
+    }
+}
+
+
 struct AuthorizedExport: Sendable {
     enum PageFailure: Error {
         case memberExceedsBudget
@@ -24,15 +57,11 @@ struct AuthorizedExport: Sendable {
             pending.preparation = try await StudyExportDispatch(sql: sql).preparation(for: snapshot.id)
             return pending
         }
-        var result = try JSONDecoder().decode(Components.Schemas.FrozenExport.self, from: row.decode(column: "manifest", as: Data.self))
-        let scope = snapshot.scope
-        guard UUID(uuidString: result.id) == snapshot.id, UUID(uuidString: result.studyId) == snapshot.studyID,
-              result.status == .ready, result.sha256 != nil, result.recordCount == (try row.decode(column: "record_count", as: Int.self)),
-              try result.scope.map({ try ExportScope.sameSelection($0, scope) }) == true else {
-            throw ServerError.unexpectedError
-        }
-        result.scope = scope
-        return result
+        return try StudyExportReadyRecord(
+            snapshot: snapshot,
+            manifestData: row.decode(column: "manifest", as: Data.self),
+            recordCount: row.decode(column: "record_count", as: Int.self)
+        ).manifest
     }
 
     func page(offset: Int, limit: Int) async throws -> Components.Schemas.FrozenExportPage {
@@ -81,21 +110,20 @@ struct AuthorizedExport: Sendable {
     }
 
     func archiveDescriptor() async throws -> StudyExportArchiveStorage.Descriptor {
-        let summary = try await manifest()
-        guard summary.status == .ready, let bytes = summary.byteCount, let byteCount = UInt64(exactly: bytes),
-              let row = try await sql.raw("""
-                  SELECT attempt_id, content_descriptor FROM study_export_files WHERE id = \(bind: snapshot.id)
-                  """)
-                  .first() else {
+        guard let row = try await sql.raw("""
+            SELECT manifest, record_count, attempt_id, content_descriptor
+            FROM study_export_files WHERE id = \(bind: snapshot.id)
+            """)
+            .first() else {
             throw ServerError.conflict("Export requires execution")
         }
-        let persisted = try row.decode(column: "content_descriptor", as: Data.self)
-        let descriptor = try JSONDecoder().decode(StudyExportArchiveStorage.Descriptor.self, from: persisted)
-        guard descriptor.scope.jobID == snapshot.id,
-              descriptor.scope.attemptID == (try row.decode(column: "attempt_id", as: UUID.self)) else {
-            throw ServerError.internalServerError("Stored export descriptor mismatch")
-        }
-        try descriptor.requireContent(byteCount: byteCount, sha256: summary.sha256)
-        return descriptor
+        let ready = try StudyExportReadyRecord(
+            snapshot: snapshot,
+            manifestData: row.decode(column: "manifest", as: Data.self),
+            recordCount: row.decode(column: "record_count", as: Int.self)
+        )
+        return try ready.archiveDescriptor(
+            persisted: row.decode(column: "content_descriptor", as: Data.self), attemptID: row.decode(column: "attempt_id", as: UUID.self)
+        )
     }
 }
