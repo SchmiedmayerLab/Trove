@@ -7,7 +7,7 @@
 #
 
 locals {
-  oidc_issuer = replace(aws_eks_cluster.this.identity[0].oidc[0].issuer, "https://", "")
+  oidc_issuer = var.runtime_enabled ? replace(aws_eks_cluster.this.identity[0].oidc[0].issuer, "https://", "") : null
 
   # Roles for Kubernetes service accounts. Each role trusts exactly one
   # service account through the cluster's OIDC provider.
@@ -67,6 +67,8 @@ locals {
     }
   })
 
+  runtime_workloads = { for name, workload in local.workloads : name => workload if var.runtime_enabled }
+
   inference_platform_secrets = "arn:aws:secretsmanager:${var.region}:${local.account_id}:secret:${local.inference_platform_namespace}-*"
 
   # The key prefixes of the artifact bucket that the cleanup role lists and
@@ -74,6 +76,9 @@ locals {
   # StudyExportArchiveStorage.Scope.prefix and DerivedArtifactCache.root.
   artifact_cleanup_list_prefixes   = ["study-export-archives/*", "derived/*"]
   artifact_cleanup_delete_prefixes = ["artifacts/", "study-export-archives/", "derived/"]
+
+  # The backup bucket policy uses these names without depending on created roles.
+  workload_role_names = { for name in keys(local.workloads) : name => "${local.name}-${name}" }
 
   # The roles that may write the backup bucket.
   backup_workloads = ["trove-db-backup", "keycloak-db-backup", "artifact-backup"]
@@ -102,7 +107,7 @@ locals {
   }
 
   # Inline policies by workload. Values may be unknown until apply; the keys are static.
-  workload_policies = merge(local.database_backup_policies, {
+  workload_policies = var.runtime_enabled ? merge(local.database_backup_policies, {
     load-balancer-controller = local.load_balancer_controller_policy
 
     # Exactly the bucket permissions from AWS.md. Changing versioning is not
@@ -258,7 +263,7 @@ locals {
         Resource = data.aws_secretsmanager_secret.certificate[0].arn
       }]
     })
-  })
+  }) : {}
 
   # The AWS Load Balancer Controller policy without the Cognito, ACM, WAF and
   # Shield statements, which the account boundary denies; the controller needs
@@ -376,7 +381,7 @@ locals {
 }
 
 data "aws_iam_policy_document" "workload_trust" {
-  for_each = local.workloads
+  for_each = local.runtime_workloads
 
   statement {
     actions = ["sts:AssumeRoleWithWebIdentity"]
@@ -401,16 +406,17 @@ data "aws_iam_policy_document" "workload_trust" {
 }
 
 resource "aws_iam_role" "workload" {
-  for_each = local.workloads
+  for_each = local.runtime_workloads
 
-  name                 = "${local.name}-${each.key}"
+  name                 = local.workload_role_names[each.key]
+  path                 = "/"
   assume_role_policy   = data.aws_iam_policy_document.workload_trust[each.key].json
   permissions_boundary = local.permissions_boundary
 }
 
 resource "aws_iam_role_policy_attachment" "workload" {
   for_each = merge([
-    for workload, settings in local.workloads : {
+    for workload, settings in local.runtime_workloads : {
       for policy in settings.managed : "${workload}/${policy}" => { role = workload, policy = policy }
     }
   ]...)

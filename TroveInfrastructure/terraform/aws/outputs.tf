@@ -10,27 +10,27 @@
 
 output "cluster_name" {
   description = "EKS cluster name."
-  value       = aws_eks_cluster.this.name
+  value       = var.runtime_enabled ? aws_eks_cluster.this.name : null
 }
 
 output "cluster_endpoint" {
   description = "EKS Kubernetes API endpoint."
-  value       = aws_eks_cluster.this.endpoint
+  value       = var.runtime_enabled ? aws_eks_cluster.this.endpoint : null
 }
 
 output "load_balancer_addresses" {
   description = "Elastic IP addresses of the load balancer, in public subnet order."
-  value       = aws_eip.load_balancer[*].public_ip
+  value       = var.runtime_enabled ? aws_eip.load_balancer[*].public_ip : null
 }
 
 output "secret_reader_identity" {
   description = "Role that External Secrets assumes to read the deployment secrets."
-  value       = aws_iam_role.workload["secret-reader"].arn
+  value       = var.runtime_enabled ? aws_iam_role.workload["secret-reader"].arn : null
 }
 
 output "credentials_command" {
   description = "Writes the cluster credentials to the local kubeconfig."
-  value       = "aws eks update-kubeconfig --region ${var.region} --name ${aws_eks_cluster.this.name} --alias ${aws_eks_cluster.this.name}"
+  value       = var.runtime_enabled ? "aws eks update-kubeconfig --region ${var.region} --name ${aws_eks_cluster.this.name} --alias ${aws_eks_cluster.this.name}" : null
 }
 
 # AWS outputs for the site values in ../../AWS.md.
@@ -47,22 +47,22 @@ output "tags" {
 
 output "vpc_id" {
   description = "VPC of the cluster, for the AWS Load Balancer Controller."
-  value       = aws_vpc.this.id
+  value       = var.runtime_enabled ? aws_vpc.this.id : null
 }
 
 output "kubernetes_service_ip" {
   description = "Address of the kubernetes.default Service."
-  value       = cidrhost(local.service_cidr, 1)
+  value       = var.runtime_enabled ? cidrhost(local.service_cidr, 1) : null
 }
 
 output "kubernetes_api_private_ips" {
   description = "Private addresses of the EKS API in the cluster subnets. Empty until the first plan after the cluster exists."
-  value       = sort([for interface in data.aws_network_interface.api : interface.private_ip])
+  value       = var.runtime_enabled ? sort([for interface in data.aws_network_interface.api : interface.private_ip]) : null
 }
 
 output "storage_endpoint_ips" {
   description = "Private addresses of the S3 and STS interface endpoints."
-  value       = sort([for key, interface in data.aws_network_interface.storage_endpoint : interface.private_ip if !startswith(key, "secretsmanager-")])
+  value       = var.runtime_enabled ? sort([for key, interface in data.aws_network_interface.storage_endpoint : interface.private_ip if !startswith(key, "secretsmanager-")]) : null
 }
 
 output "sts_endpoint_ips" {
@@ -72,7 +72,7 @@ output "sts_endpoint_ips" {
 
 output "secrets_manager_endpoint_ips" {
   description = "Private addresses of the Secrets Manager interface endpoint."
-  value       = sort([for key, interface in data.aws_network_interface.storage_endpoint : interface.private_ip if startswith(key, "secretsmanager-")])
+  value       = var.runtime_enabled ? sort([for key, interface in data.aws_network_interface.storage_endpoint : interface.private_ip if startswith(key, "secretsmanager-")]) : null
 }
 
 output "source_identity_keyring_secret" {
@@ -82,17 +82,17 @@ output "source_identity_keyring_secret" {
 
 output "load_balancer_subnet_ids" {
   description = "Public subnet IDs for the load balancer, in the order of the allocation IDs."
-  value       = aws_subnet.public[*].id
+  value       = var.runtime_enabled ? aws_subnet.public[*].id : null
 }
 
 output "load_balancer_allocation_ids" {
   description = "Elastic IP allocation IDs for the load balancer, in public subnet order."
-  value       = aws_eip.load_balancer[*].allocation_id
+  value       = var.runtime_enabled ? aws_eip.load_balancer[*].allocation_id : null
 }
 
 output "load_balancer_controller_role_arn" {
   description = "Role of the AWS Load Balancer Controller service account."
-  value       = aws_iam_role.workload["load-balancer-controller"].arn
+  value       = var.runtime_enabled ? aws_iam_role.workload["load-balancer-controller"].arn : null
 }
 
 output "tls_rehearsal" {
@@ -102,23 +102,23 @@ output "tls_rehearsal" {
 }
 
 output "hostname" {
-  description = "Deployment hostname with its A record on the load balancer addresses."
-  value       = local.hostname
+  description = "Runtime hostname; its public A record is withheld while access is fenced."
+  value       = var.runtime_enabled ? local.hostname : null
 }
 
 output "server_role_arn" {
   description = "Role of the trove-server service account."
-  value       = aws_iam_role.workload["server"].arn
+  value       = var.runtime_enabled ? aws_iam_role.workload["server"].arn : null
 }
 
 output "hosted_zone_id" {
   description = "Hosted zone of the hostname, for the cert-manager DNS-01 issuer."
-  value       = data.aws_route53_zone.this.zone_id
+  value       = var.runtime_enabled ? data.aws_route53_zone.this.zone_id : null
 }
 
 output "cert_manager_role_arn" {
   description = "Role of the cert-manager service account for DNS-01 validation."
-  value       = aws_iam_role.workload["cert-manager"].arn
+  value       = var.runtime_enabled ? aws_iam_role.workload["cert-manager"].arn : null
 }
 
 output "artifact_bucket" {
@@ -127,8 +127,8 @@ output "artifact_bucket" {
 }
 
 output "deployment_group" {
-  description = "Kubernetes group of the deployment function, which may get and patch the root Application."
-  value       = one(aws_eks_access_entry.deploy_function.kubernetes_groups)
+  description = "Kubernetes group of the deployment function, which may get and patch the root Application when access is open."
+  value       = var.runtime_enabled ? (var.runtime_access_fenced ? local.deployment_group : one(aws_eks_access_entry.deploy_function.kubernetes_groups)) : null
 }
 
 output "session_manager_instance_id" {
@@ -158,22 +158,22 @@ output "backup_bucket" {
 
 output "trove_db_backup_role_arn" {
   description = "Role of the trove-db cluster's service account for its backups."
-  value       = aws_iam_role.workload["trove-db-backup"].arn
+  value       = var.runtime_enabled ? aws_iam_role.workload["trove-db-backup"].arn : null
 }
 
 output "keycloak_db_backup_role_arn" {
   description = "Role of the keycloak-db cluster's service account for its backups."
-  value       = aws_iam_role.workload["keycloak-db-backup"].arn
+  value       = var.runtime_enabled ? aws_iam_role.workload["keycloak-db-backup"].arn : null
 }
 
 output "artifact_backup_role_arn" {
   description = "Role of the trove-artifact-backup service account that copies the artifacts."
-  value       = aws_iam_role.workload["artifact-backup"].arn
+  value       = var.runtime_enabled ? aws_iam_role.workload["artifact-backup"].arn : null
 }
 
 output "artifact_cleanup_role_arn" {
   description = "Role of the trove-artifact-cleanup service account that deletes expired artifacts."
-  value       = aws_iam_role.workload["artifact-cleanup"].arn
+  value       = var.runtime_enabled ? aws_iam_role.workload["artifact-cleanup"].arn : null
 }
 
 output "account_id" {
@@ -183,7 +183,7 @@ output "account_id" {
 
 output "database_operator_role_arn" {
   description = "Role of the database operator Job's service account, which imports the inference provider's key."
-  value       = aws_iam_role.workload["database-operator"].arn
+  value       = var.runtime_enabled ? aws_iam_role.workload["database-operator"].arn : null
 }
 
 output "inference_provider_key_secret" {
@@ -210,4 +210,24 @@ output "certificate_publisher_role_arn" {
   description = "Role of the trusted certificate publisher service account, absent in tlsrehearsal."
   value       = try(aws_iam_role.workload["certificate-publisher"].arn, null)
   depends_on  = [aws_iam_role_policy.workload]
+}
+
+output "runtime_enabled" {
+  description = "Whether the replaceable runtime is provisioned."
+  value       = var.runtime_enabled
+
+  precondition {
+    condition = var.runtime_enabled ? true : try(
+      var.runtime_access_fenced &&
+      jsondecode(data.aws_s3_bucket_policy.runtime_fence["artifacts"].policy) == jsondecode(data.aws_iam_policy_document.artifacts.json) &&
+      jsondecode(data.aws_s3_bucket_policy.runtime_fence["backups"].policy) == jsondecode(data.aws_iam_policy_document.backups.json),
+      false
+    )
+    error_message = "Before disabling the runtime, apply and verify the artifact and backup bucket write fences with the runtime still enabled."
+  }
+}
+
+output "runtime_access_fenced" {
+  description = "Whether the runtime DNS and automated deployment access are withheld and persistent S3 writes restricted to provisioning."
+  value       = var.runtime_access_fenced
 }

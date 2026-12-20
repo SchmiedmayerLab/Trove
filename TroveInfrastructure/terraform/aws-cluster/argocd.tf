@@ -28,6 +28,13 @@ resource "helm_release" "argocd" {
   ]
   wait    = true
   timeout = 600
+
+  lifecycle {
+    precondition {
+      condition     = local.runtime_access_open
+      error_message = "Normal Argo CD installation requires the AWS runtime access fence to be open. A fenced runtime requires a separate recovery bootstrap."
+    }
+  }
 }
 
 resource "kubernetes_manifest" "project" {
@@ -75,6 +82,11 @@ resource "kubernetes_manifest" "root" {
   }
 
   lifecycle {
+    precondition {
+      condition     = local.runtime_access_open
+      error_message = "Normal root Application installation requires the AWS runtime access fence to be open."
+    }
+
     precondition {
       condition     = local.site_patches != null
       error_message = "The site values do not render into valid Kustomize patches."

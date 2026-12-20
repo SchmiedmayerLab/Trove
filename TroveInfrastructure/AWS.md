@@ -120,11 +120,13 @@ A real run uses `{"stage": 1}` or `{"stage": 2}` with `--invocation-type Event`,
 
 [`aws-operator.sh`](aws/account/aws-operator.sh) runs one command with one-hour credentials of the provisioning role in its environment.
 It ignores the caller's AWS configuration, credentials files and `AWS_` variables except `AWS_CA_BUNDLE`.
-[`tofu-operator.sh`](aws/account/tofu-operator.sh) and [`kubectl-operator.sh`](aws/account/kubectl-operator.sh) run OpenTofu, kubectl or Helm through it, for example `./tofu-operator.sh DIRECTORY plan` or `./kubectl-operator.sh KUBECONFIG kubectl get nodes`.
+[`tofu-operator.sh`](aws/account/tofu-operator.sh) and [`kubectl-operator.sh`](aws/account/kubectl-operator.sh) run OpenTofu, kubectl or Helm through it, for example `./tofu-operator.sh DIRECTORY --setup plan -out=deployment.tfplan` or `./kubectl-operator.sh KUBECONFIG kubectl get nodes`. The AWS infrastructure operator validates each saved plan when planning and again before applying it. It creates a private `PLAN.trove-receipt` alongside the plan, binding the plan bytes to the checkout, configuration, provisioning account, role and region, initialized backend and workspace, planning mode and variable inputs. Keep both files at their original paths until apply, together with the original variable files and environment inputs. Preserve the exact deployment Lambda ZIP generated during planning at `.terraform/deploy-function.zip` when the runtime is enabled. The operator checks its bytes against the saved plan’s source code hash before apply. The private `.trove-plan-ledger/` directory in each AWS configuration records issuance and consumption independently of the sidecar. Apply records consumption before running OpenTofu, so a failed apply requires a new reviewed plan and restoring a sidecar cannot replay a consumed receipt.
 The operator scripts use the environment `dev` unless `TROVE_ENVIRONMENT` names another one.
 For deployment secret provisioning and certificate verification, set `EXPECTED_ENVIRONMENT` from the approved deployment record, independently of the wrapper setting.
 Pass it as `--environment` even for the default environment, for example `--environment dev`.
 For other environments, export the matching `TROVE_ENVIRONMENT` before starting the wrapper.
+
+Ordinary setup orchestration uses `tofu-operator.sh DIRECTORY --setup plan -detailed-exitcode -out=PLAN` and, after approval of that saved plan, `tofu-operator.sh DIRECTORY --setup apply PLAN`. Exit codes zero and two indicate valid plans with no changes or with changes, respectively. The setup validator permits creation and in-place updates only, refuses a fenced or disabled runtime, and rejects removal, replacement, import or recreation of missing resources. Existing infrastructure with missing lifecycle flags requires separate validated reconciliation. A refresh-only setup step also uses a reviewed saved plan, with `-refresh-only` on the planning command. Change an applied recovery policy separately, using `--policy-change --desired-policy '{"mode":"bounded","window_days":14}' plan -out=PLAN` and, after approval, the same desired policy with `apply PLAN`. The explicit policy must match the plan and its receipt. Refresh and runtime rebuild plans must preserve the applied policy.
 
 ### Limits
 
@@ -133,11 +135,11 @@ For other environments, export the matching `TROVE_ENVIRONMENT` before starting 
 - The stop binds the provisioning role. Roles it created carry the boundary and are not stopped.
 - The provisioning role can start Session Manager port forwarding to instances in the region. Such a session can reach instance metadata and the credentials of instance roles.
 - A cluster autoscaler that still runs can scale a node group up again within its maximum.
-- After a stage, controllers in the cluster no longer run. Finalizers of load balancer Services and volume claims cannot complete, so `tofu destroy` may need the node groups scaled up first, which needs `--resume`.
+- After a stage, controllers in the cluster no longer run. Finalizers of load balancer Services and volume claims cannot complete, so an approved environment retirement may need the node groups scaled up first, which needs `--resume`.
 
 ### Account Removal
 
-1. Remove the deployment as described under [Deployment Removal](#deployment-removal), retaining the stored certificate until the environment is retired separately. Resources and roles it created are not part of the stack.
+1. Complete the separately approved environment retirement described under [Deployment Removal](#deployment-removal), including a separate decision on the retained certificate. The account setup does not own the runtime resources and roles.
 2. The administrator detaches the stop policy if the spend limit acted, deletes the operator's access keys and deletes the stack:
 
    ```sh
@@ -172,13 +174,13 @@ All resources carry the tags `Project=Trove` and `Environment=ENVIRONMENT`.
 Trusted AWS provisioning requires the reviewed setup integration for the retained certificate store, application secrets, candidate staging and certificate activation. Complete its review before trusted environment setup. The setup integration follows this order with the environment's provisioning role:
 
 1. Validate the environment and private deployment record, provision or verify the retained certificate store through the reviewed setup workflow, and supply its exact `certificate_secret_arn` before infrastructure planning. The isolated TLS rehearsal skips the retained store.
-2. Prepare the ignored `backend.hcl` and `terraform.tfvars` site configuration in `TroveInfrastructure/terraform/aws` with the state bucket, hosted zone, allowed API addresses and the verified certificate ARN where applicable. Initialize OpenTofu and apply the reviewed infrastructure plan.
-3. Refresh the infrastructure outputs once after the first apply. EKS creates its private API interfaces with the cluster, and a refresh records their addresses in the `kubernetes_api_private_ips` output. Until it has run, a plan of the [cluster configuration](terraform/aws-cluster) stops with `The ../aws outputs lack the API or endpoint addresses; run tofu apply -refresh-only there first.`
+2. Prepare the ignored `backend.hcl` and `terraform.tfvars` site configuration in `TroveInfrastructure/terraform/aws` with the state bucket, hosted zone, allowed API addresses and the verified certificate ARN where applicable. Initialize OpenTofu and use the reviewed setup plan and apply procedure.
+3. Refresh the infrastructure outputs once after the first apply through a reviewed saved refresh-only plan. EKS creates its private API interfaces with the cluster, and a refresh records their addresses in the `kubernetes_api_private_ips` output. Until it has run, a plan of the [cluster configuration](terraform/aws-cluster) stops with `The ../aws outputs lack the API or endpoint addresses; review and apply a saved refresh-only plan there first.`
 4. Provision application secrets through the reviewed setup integration after the infrastructure containers exist. The retained certificate was verified before infrastructure planning and remains outside the deployment-secret lifecycle.
 5. Write the environment kubeconfig using the `credentials_command` output. Continue with [Certificate Bootstrap](#certificate-bootstrap) and [Argo CD and Site Values](#argo-cd-and-site-values).
 
-A plan without changes lists `data.aws_lambda_function.deploy` as read during apply and ends with `Plan: 0 to add, 0 to change, 0 to destroy.`
-The check block `deploy_function_not_blocked`, which reports a spend stop of the deploy function, reads the function again on every apply, so `tofu plan -detailed-exitcode` exits with 2 also when nothing changes.
+The operator requires a full refreshed plan saved with `-out` for infrastructure changes.
+The check block `deploy_function_not_blocked` reads the exact deployment function and reports if its reserved concurrency is zero. An absent function can report a lookup warning before first creation or after runtime removal.
 
 The application secret helper used by setup generates the values listed under [Identity and Storage](#identity-and-storage), except `identity-provider-credentials`, `inference-provider-key` and `directory-credentials`, and passes each to the AWS CLI on standard input, so no value appears in the OpenTofu state, files, command arguments or output.
 A rerun keeps existing values.
@@ -187,8 +189,9 @@ The source identity keyring and the inference keyring are never replaced, becaus
 
 The node group runs two on-demand `t3.large` amd64 nodes.
 IAM cannot restrict the instance types of a managed node group, so `eks.tf` fixes the instance type, capacity type and size, and the apply fails when EKS reports other values.
-The dev environment deletes its OpenTofu-managed secrets at once on destroy, so it can be rebuilt the same day; other environments keep deleted secrets recoverable for seven days.
+During approved environment retirement, Secrets Manager deletes dev secrets immediately and keeps deleted secrets recoverable for seven days in other environments.
 `secret_recovery_window_days` overrides either default.
+The secret containers have destroy protection in OpenTofu in every environment.
 
 ### Kubernetes API Access
 
@@ -203,8 +206,7 @@ Both keep private access for nodes, pods and other clients in the private subnet
 The production setting also sends the control plane's `audit` and `authenticator` logs to the CloudWatch log group `/aws/eks/trove-ENVIRONMENT/cluster`, kept for seven days. The development setting keeps no control plane logs.
 The log group exists in both settings, so it is never deleted while EKS still writes to it.
 If the group exists outside the state, an apply fails with `ResourceAlreadyExistsException`; import the group with `tofu import aws_cloudwatch_log_group.cluster /aws/eks/trove-ENVIRONMENT/cluster` or delete it first.
-Switching between the settings changes the cluster in place and adds or removes the instance, its role, profile and security group.
-The instance keeps no state; an apply after a new Amazon Linux image is published replaces it with one on that image.
+Switching settings changes the cluster in place and adds or removes the instance, its role, profile and security group. The instance keeps no state. A change that removes or replaces a runtime resource, including a replacement of the instance after an Amazon Linux image update, requires the reviewed runtime removal and restoration procedure.
 In the production setting, the operator reaches the API through Session Manager, from `terraform/aws` with credentials of the provisioning role:
 
 1. Install the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) for the AWS CLI. Its macOS package installer needs administrator rights; the signed `session-manager-plugin` binary from the macOS bundle also works from a directory on `PATH`.
@@ -300,7 +302,9 @@ Use IAM to restrict `s3:PutBucketVersioning` to designated bucket administrators
 The bucket policy from OpenTofu denies it to every principal except the provisioning role and denies requests without TLS.
 
 A second bucket of the same kind holds the backups described under [Backups](#backups).
-Its bucket policy denies writing and deleting objects to every principal except the three backup roles above and the provisioning role, and denies requests without TLS.
+Its bucket policy denies writing and deleting objects to every principal except the three backup roles above and the provisioning role, denies version deletion except by the provisioning role, and denies requests without TLS.
+The policy uses the exact account-qualified, root-path IAM role names declared by the configuration, independently of the created workload roles.
+The exceptions only limit the deny; the workload policies still grant the individual actions and prefixes.
 The backup bucket is versioned and keeps noncurrent versions for seven days, as described under [Backups](#backups).
 The S3 interface endpoint's policy admits requests only to the two buckets and reads of the ECR image layer bucket `prod-REGION-starport-layer-bucket`, from which nodes pull the EKS add-on images.
 With private DNS, requests in the VPC to the regional S3 names of this region pass the endpoint, and a request to another bucket fails with `403 AccessDenied`, for example an agent update on the Session Manager instance.
@@ -603,8 +607,9 @@ For a restore to a point in time, use the version marked `AWSCURRENT` in the fir
 Secrets Manager can remove a version without a staging label; after replacing the keyring, keep the earlier version's `AWSPREVIOUS` label, or add a label with `aws secretsmanager update-secret-version-stage`, for as long as backups need it.
 
 The keyring is not copied to the backup bucket.
-In the dev environment, `tofu destroy` deletes the secret at once without a recovery window, while a backup bucket that holds objects remains, so those backups cannot be decrypted afterwards.
-Other environments keep deleted secrets recoverable for seven days; production also needs an escrow copy of the keyring outside this deployment, which `tofu destroy` does not reach.
+OpenTofu protects its secret container from destruction. Retained data also depends on preserving the required secret versions.
+Approved retirement must account for every dependent backup before deleting keys. The dev deletion window is zero days.
+Production also needs an escrow copy of the keyring outside this deployment.
 
 ### Restore Check
 
@@ -631,7 +636,7 @@ kubectl wait -n trove --for=condition=Ready cluster/trove-db-restore cluster/key
 To recover to an earlier time, add `recoveryTarget: {targetTime: "2026-12-01T10:00:00Z"}` to `bootstrap.recovery`.
 The server and Keycloak keep using `trove-db` and `keycloak-db`; the NetworkPolicies do not admit them to the restored clusters.
 The restored clusters' volumes are kept like all `trove-ebs` volumes.
-Remove the clusters after the check, then their volumes as under [Deployment Removal](#deployment-removal):
+After the check, remove the two restore clusters and delete the volumes individually identified as belonging to those test clusters:
 
 ```bash
 kubectl delete cluster -n trove trove-db-restore keycloak-db-restore
@@ -681,7 +686,7 @@ Replace a lost cluster from its backups instead, through the infrastructure over
    kubectl wait -n trove --for=condition=Ready cluster/trove-db --timeout=30m
    ```
 
-4. Check the server name it archives under and its `ContinuousArchiving` condition, and delete the retained volume of the lost cluster as under [Deployment Removal](#deployment-removal):
+4. Check the server name it archives under and its `ContinuousArchiving` condition. Preserve the lost cluster’s retained volume until recovery has been verified and its disposal approved:
 
    ```bash
    kubectl get cluster -n trove trove-db -o jsonpath='{.spec.plugins[0].parameters.serverName}{"\n"}'
@@ -723,16 +728,16 @@ The variable `staging_certificate` must match the environment, as described unde
 After [provisioning](#provisioning), the reviewed setup integration performs the following cluster steps with the provisioning role in `TroveInfrastructure/terraform/aws-cluster`:
 
 1. Copy `backend.hcl.example` to `backend.hcl` and `terraform.tfvars.example` to `terraform.tfvars`, and set the state bucket, the region and the commit that the root starts from. Git ignores both files. In the production API setting, start the port forward and set `kubernetes_api_url`.
-2. Run `tofu init -backend-config=backend.hcl`.
-3. Run `tofu apply -target=helm_release.argocd` once to install Argo CD, whose resource definitions the project and root need at planning time.
-4. Run `tofu plan -out=cluster.tfplan`, review the plan, and run `tofu apply cluster.tfplan`.
+2. Run `../../aws/account/tofu-operator.sh . init -backend-config=backend.hcl`.
+3. Run `../../aws/account/tofu-operator.sh . plan -target=helm_release.argocd -out=argocd.tfplan`, review it, then run `../../aws/account/tofu-operator.sh . apply argocd.tfplan` to install Argo CD. Its resource definitions are required to plan the project and root.
+4. Run `../../aws/account/tofu-operator.sh . plan -out=cluster.tfplan`, review the plan, and run `../../aws/account/tofu-operator.sh . apply cluster.tfplan`. The operator binds the cluster plan to the current infrastructure state and checks that the runtime remains enabled, unchanged and open immediately before apply.
 
 After the first apply, the children stay at the placeholder revision `DEPLOYMENT_REVISION` and do not synchronize until the operator command under [Revision and Image Digests](#revision-and-image-digests) has run; this state is expected and is no failure.
 
 `make validate` renders the overlays locally, and `python3 tools/render_charts.py argocd-apps/aws DIRECTORY` renders their charts the way Argo CD does.
 The [deployment tests](tools/tests/test_deployment.py) render the root with test site values and annotations and then each child, and fail on any remaining placeholder.
 
-Apply again after the infrastructure outputs change, for example when EKS replaces its private API interfaces during a version update or a spend limit stage has released the load balancer addresses: run `tofu apply -refresh-only` in `terraform/aws` and then plan and apply here.
+Apply again after the infrastructure outputs change, for example when EKS replaces its private API interfaces during a version update or a spend limit stage has released the load balancer addresses: review and apply a saved refresh-only plan through the AWS infrastructure operator, then plan and apply here.
 The apply changes only the site values.
 
 ## Identity Provider
@@ -907,7 +912,7 @@ The server sends requests to the provider's endpoint and reaches the platform cr
 A NetworkPolicy selects addresses, not host names, so by default the server may connect to every public address on the port of `base_url`, 443 unless the URL names another.
 When the provider's addresses are known, `egress_cidrs`, such as `["192.0.2.0/24"]`, admits only those ranges on that port, also private ones; the server connects only to the endpoint of a registered route either way.
 The operator Job reaches the STS and Secrets Manager endpoints; its NetworkPolicy admits the addresses of the S3 and STS endpoints, which the site values list together, and those of the Secrets Manager endpoint.
-Platform credentials are secrets that the server and the operator create outside the OpenTofu state, one per credential; the removal script under [Deployment Removal](#deployment-removal) deletes them.
+Platform credentials are secrets that the server and the operator create outside the OpenTofu state, one per credential; the retirement procedure under [Deployment Removal](#deployment-removal) accounts for them separately.
 
 ## Directory Lookup
 
@@ -949,6 +954,8 @@ security find-generic-password -w -s KEYCHAIN_ITEM \
 The server reads the password from `/run/secrets/directory/password` at start, so a changed password applies after the server pods restart. It does not appear in the repository, the rendered manifests, the site values or the OpenTofu state.
 
 ## Revision and Image Digests
+
+Normal candidate deployment requires an enabled, unfenced runtime. During fenced runtime recreation the normal root installation is blocked and the automated deployment function has no EKS access entry. Keep manual candidate deployment paused until the separate recovery bootstrap and qualification are approved.
 
 The root's `spec.source.targetRevision` and six annotations in its `spec.source.kustomize.commonAnnotations` select what runs: `troveplatform.org/revision` with the commit, `troveplatform.org/server-digest`, `troveplatform.org/web-digest`, `troveplatform.org/fhir-validator-digest` and `troveplatform.org/document-extractor-digest` with the image digests, and `troveplatform.org/fhir-validator-identity` with the validator identity that the server expects.
 Committed replacements in the [AWS Argo CD overlay](argocd-apps/aws/kustomization.yaml) copy them into every child that reads this repository, the Traefik values source, and the image digests and the pod annotation with the validator identity of the `apps` Application; chart versions stay as committed.
@@ -1358,21 +1365,48 @@ The log volume depends on the API traffic; check the log group's ingestion in th
 
 ## Deployment Removal
 
-`tofu destroy` removes every resource in the OpenTofu state and leaves the account setup, the hosted zone and the state bucket.
-Before step 1, complete [Certificate Verification](#certificate-verification) for the production issuer, fence its publisher and any outstanding publication attempts, and preserve the evidence outside the cluster. Unset `certificate_generation` and set `certificate_serving_ready=false` before initializing another trusted cluster.
+### Persistent Environment Resources
+
+The two existing OpenTofu roots and backend keys own the infrastructure and the cluster configuration.
+The `terraform/aws` root protects the artifact and backup buckets, their public access blocks, encryption and policies, the backup versioning and lifecycle configuration, and the managed Secrets Manager containers with `prevent_destroy`.
+Both buckets also disable forced deletion. The artifact bucket stays unversioned and backup retention is unchanged.
+
+A full destroy or replacement of a protected resource fails during planning while its resource block and lifecycle rule are present.
+Before applying infrastructure changes, review the complete plan for persistent resource address changes, replacements, missing configurations, policy removal or weakened settings. Removing a resource block also removes its lifecycle protection. Out-of-band deletion and in-place policy or retention changes require separate controls.
+`runtime_enabled` controls the replaceable AWS resources and defaults to `true`. Runtime resources keep their original OpenTofu addresses and runtime outputs are absent while it is disabled. The AWS cluster configuration refuses to operate against that state. While access is fenced it also refuses normal Argo CD, site and root Application installation; cluster removal can still use the provisioning role.
+`runtime_access_fenced` defaults to `false`. Setting it to `true` removes the public A record and the deployment function's EKS access entry, and restricts writes and deletions in both S3 buckets to the provisioning role. The bucket policies remain attached and the provisioning role retains cluster administration.
+Do not use targeted plans or state changes to circumvent this protection.
+
+### Runtime Rebuild
+
+Keep the existing environment, account setup, backend keys, bucket objects, secret values and stored certificate. Use the following sequence for an approved rebuild after recovery and certificate qualification.
+
+1. Verify account, region and environment identity, backend state lineage, persistent resource identities, the running revision and image digests, and costs. Drain uploads, stop application writes, imports, cleanup and automated deployments, and verify a coordinated checkpoint for both databases, their WAL, retained artifacts, required key versions and current restrictions. Verify the stored certificate and key privately, close the public consumers, suspend the publisher and establish independent old-publisher fencing before changing the registration or removing the cluster. Retain required log evidence and recovery copies before removing runtime resources.
+2. With `runtime_enabled = true`, set `runtime_access_fenced = true` and review and apply the infrastructure plan. This transition permits only the two access removals and two bucket policy updates. Verify that both bucket policies restrict writes to provisioning, that public DNS and the deployment function's cluster access are removed, and that the provisioning role still reaches the Kubernetes API. DNS removal does not revoke cached names, direct load balancer access or existing sessions. Keep application traffic, database and credential writes, jobs and imports fenced separately, and invalidate or drain old sessions before reusing workload role names.
+3. Remove the cluster applications and controller-owned load balancers, validation records and other replaceable resources while the cluster API and controllers work. Use `tofu-operator.sh ../../terraform/aws-cluster --cluster-teardown plan -destroy -out=cluster-off.tfplan`, then `tofu-operator.sh ../../terraform/aws-cluster --cluster-teardown apply cluster-off.tfplan` after reviewing and approving the removal. Verify the empty cluster inventory before disabling the runtime. Retained database volumes and snapshots remain recovery sources until restoration is verified and their individual disposal approved.
+4. Set `runtime_enabled = false`, keeping `runtime_access_fenced = true`. Use `tofu-operator.sh ../../terraform/aws plan -out=runtime-off.tfplan` from `TroveInfrastructure/aws/account`. The operator requires the plan-time fence precondition to pass, both existing bucket policy readbacks to be known and equal to their fenced configuration, and the persistent resource inventory to remain unchanged. Apply the reviewed saved plan through the same operator. Both cluster teardown and runtime removal recheck and bind the live bucket policies and the absence of the hostname and deployment access entry immediately before apply. Verify that the buckets, policies, secret containers and both backend keys survive, and record remaining volumes, snapshots and storage charges.
+5. Set `runtime_enabled = true` with the fence still applied. Review and apply the runtime creation plan through the operator, then refresh the infrastructure outputs for the new private API and endpoint addresses. Verify replacement role paths, trust, permissions and the new cluster issuer. Stop at the fenced runtime. Normal cluster installation and candidate deployment are unavailable in this recovery phase. The ordinary application overlays create database clusters, an internet-facing load balancer and scheduled workloads, and their WAL archival needs write access to the backup bucket. A separately reviewed recovery bootstrap must restore and qualify the retained data privately before application access can open.
+6. Require verified restoration of both databases, current identity and restriction reconciliation, artifact integrity and decryption, retained credential references, valid TLS, the candidate image digests, fresh sign-in and sign-out, and revocation before approving access. The operator blocks reopening until it can verify and consume independent recovery authorization bound to this environment, the restored runtime and the exact access-reopening plan. The normal installation procedure must not be used to bypass recovery.
+
+Runtime teardown retains the existing storage and secret charges. Budgets and account-level spend stops remain in force. A stopped environment requires explicit recovery before any rebuild step that depends on its controllers or blocked permissions.
+
+### Approved Environment Retirement
+
+Reserve the following procedure for permanent removal of an environment. It deletes data and credentials. Inventory the retained data, secret versions, objects, volumes and snapshots, verify any required recovery copies, then obtain explicit approval of the deletion scope, protection changes and retirement plan before executing any step.
+Fence writers before removing data and keep keys while retained data still requires them. Apply the infrastructure access fence as in step 2 of Runtime Rebuild before cluster teardown. An approved retirement configuration must explicitly account for each protected resource and its safeguards before OpenTofu can remove them.
 
 Kubernetes controllers create the load balancer, its security groups, the database volumes and the DNS-01 validation record outside the state.
 Remove them while the cluster still runs, in this order:
 
-1. Run `tofu destroy` in `terraform/aws-cluster`, which removes Argo CD so it no longer recreates them. Applications whose resources carry the pre-delete finalizer of the Calico chart remain as objects without a controller; they go away with the cluster.
+1. From `terraform/aws-cluster`, plan removal with `../../aws/account/tofu-operator.sh . --cluster-teardown plan -destroy -out=cluster-off.tfplan` and apply the approved plan with `../../aws/account/tofu-operator.sh . --cluster-teardown apply cluster-off.tfplan`. This removes Argo CD so it no longer recreates the applications. Applications whose resources carry the pre-delete finalizer of the Calico chart remain as objects without a controller; they go away with the cluster.
 2. Delete the Certificate, so cert-manager removes the TXT record `_acme-challenge.HOSTNAME` that it created in the hosted zone.
 3. Delete the Traefik Service; the controller deletes the NLB and its security groups within about a minute.
-4. Delete the volume claims and then the retained volumes.
-5. Delete the platform inference credentials, which the server and the database operator created outside the state.
-6. Run `tofu destroy` in `terraform/aws`.
+4. Delete the approved volume claims and retained volumes, and empty the approved artifact and backup buckets.
+5. After retiring dependent data, delete the approved platform inference credentials, which the server and the database operator created outside the state.
+6. Apply the separately reviewed retirement plan in `terraform/aws`.
 
-The destroy keeps the [stored certificate](#stored-certificate) outside OpenTofu state.
-It costs 0.40 USD per month while it exists. Retire it only by a separate decision after verifying the exact ARN, the last version, recovery requirements and the absence of consumers.
+Runtime rebuild keeps the [stored certificate](#stored-certificate) outside OpenTofu state.
+It costs 0.40 USD per month while it exists. Delete it only in a separately approved retirement after verifying the exact ARN, the last version, recovery requirements and the absence of consumers and publication attempts.
 
 Set `CERTIFICATE_NAME` to `trove-main-tls-cert` in development, staging and production. Only `tlsrehearsal` uses `trove-rehearsal-tls-cert`.
 Run steps 2 to 5 from `terraform/aws`.
@@ -1384,16 +1418,9 @@ kubectl delete pvc -n trove --all         # trove-ebs retains the volumes
 aws ec2 describe-volumes --region "$(tofu output -raw region)" \
   --filters Name=tag:ebs.csi.aws.com/cluster,Values=true "Name=tag:Environment,Values=$ENVIRONMENT" \
   --query 'Volumes[].VolumeId' --output text
-aws ec2 delete-volume --region "$(tofu output -raw region)" --volume-id VOLUME_ID   # for each listed volume
+aws ec2 delete-volume --region "$(tofu output -raw region)" --volume-id VOLUME_ID   # for each approved volume ID
 aws s3 rm "s3://$(tofu output -raw artifact_bucket)" --recursive
-python3 ../../tools/remove_aws_platform_credentials.py --region "$(tofu output -raw region)" \
-  --namespace "$(tofu output -raw inference_platform_namespace)" \
-  --recovery-window-days "$(tofu output -raw secret_recovery_window_days)"
 ```
-
-[The removal script](tools/remove_aws_platform_credentials.py) deletes only the secrets named `trove-ENVIRONMENT-inference-platform-` followed by a credential UUID, with the recovery window of the deployment's other secrets: at once in the dev environment, where it also deletes those already scheduled for deletion, and after `secret_recovery_window_days`, seven days by default, in the others.
-A rebuild with the same environment name within that window needs these secrets deleted without recovery first, because the first credential of a route has the same name again.
-It then lists every secret with that prefix that remains, in the dev environment also those scheduled for deletion, and exits with 1 when one remains.
 
 The backup bucket is versioned, so `aws s3 rm` leaves its versions.
 Only the provisioning role may delete versions.
@@ -1415,17 +1442,29 @@ done
 rm -f versions.json result.json
 ```
 
-Deleting the volumes and emptying the buckets remove study data, artifacts and their backups; copy what must be kept, and the source identity keyring, first.
-A bucket is not deleted while it holds objects.
-Outside the dev environment, Secrets Manager keeps deleted secrets recoverable for seven days, and a new apply within that time needs them restored with `aws secretsmanager restore-secret` and imported.
-If a spend limit stage has stopped the cluster's controllers, scale the node group up after the account setup's resume step before removing these resources.
-AWS removes the deployment function's network interfaces some minutes after the function, so the destroy in `terraform/aws` can wait on its security group.
+Verify the deletion inventory against the approved scope. After retiring dependent data, remove the platform inference credentials if the entire credential namespace is approved for deletion:
 
-After the destroy, these keep billing:
+```bash
+python3 ../../tools/remove_aws_platform_credentials.py --region "$(tofu output -raw region)" \
+  --namespace "$(tofu output -raw inference_platform_namespace)" \
+  --recovery-window-days "$(tofu output -raw secret_recovery_window_days)"
+```
+
+[The removal script](tools/remove_aws_platform_credentials.py) deletes secrets named `trove-ENVIRONMENT-inference-platform-` followed by a credential UUID, with the configured recovery window.
+It deletes them immediately in dev, including those already scheduled for deletion, and uses seven days by default elsewhere.
+It lists remaining secrets under that prefix, including those scheduled for deletion in dev, and exits with 1 when one remains.
+
+Deleting the volumes and emptying the buckets removes study data, artifacts and their backups. Verify required recovery copies, including dependent key versions, before deleting any of them.
+A bucket is not deleted while it holds objects.
+Outside the dev environment, Secrets Manager keeps deleted secrets recoverable for the configured recovery window, seven days by default.
+If a spend limit stage has stopped the cluster's controllers, scale the node group up after the account setup's resume step before removing these resources.
+AWS removes the deployment function's network interfaces some minutes after the function, so the retirement in `terraform/aws` can wait on its security group.
+
+After retirement, any of the following that remain keep billing:
 
 - The hosted zone and the state bucket, which belong to the account setup.
 - EBS volumes, snapshots and objects that were not deleted with the commands above.
 - The TXT record `_acme-challenge.HOSTNAME` in the hosted zone if the Certificate was not deleted first; delete it in Route 53.
-- The stored certificate `tls-certificate` until environment retirement.
-- The artifact and backup buckets while they hold objects; the destroy then stops with an error and leaves them.
+- The independently stored certificate `tls-certificate` until its separately approved retirement.
+- The artifact and backup buckets while they hold objects, and retained Secrets Manager containers.
 

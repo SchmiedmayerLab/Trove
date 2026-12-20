@@ -6,8 +6,9 @@
 # SPDX-License-Identifier: MIT
 #
 
-# Offline checks of the properties the account guardrails depend on. The AWS
-# provider is mocked; nothing is created.
+# Offline checks of the properties the account guardrails depend on. Some
+# computed values require mocked apply. Run through tools/test_aws_guardrails.py
+# to isolate and clean up the synthetic resources.
 
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
@@ -27,6 +28,9 @@ mock_provider "aws" {
   mock_data "aws_lambda_function" {
     defaults = { reserved_concurrent_executions = -1 }
   }
+  mock_data "aws_s3_bucket_policy" {
+    defaults = { policy = "{}" }
+  }
   mock_data "aws_route53_zone" {
     defaults = { zone_id = "Z0123456789EXAMPLE", arn = "arn:aws:route53:::hostedzone/Z0123456789EXAMPLE" }
   }
@@ -43,6 +47,8 @@ mock_provider "aws" {
   mock_resource "aws_iam_openid_connect_provider" {
     defaults = { arn = "arn:aws:iam::111122223333:oidc-provider/oidc.eks.us-west-2.amazonaws.com/id/EXAMPLE" }
   }
+  # Deliberately unrelated to the declared workload names. A persistent policy
+  # must not take its write exceptions from provider-returned workload ARNs.
   mock_resource "aws_iam_role" {
     defaults = { arn = "arn:aws:iam::111122223333:role/trove-dev-example" }
   }
@@ -79,7 +85,116 @@ variables {
   api_allowed_cidrs      = ["198.51.100.0/24"]
 }
 
+# Plan other environments before the dev fixture creates synthetic state.
+
+run "other_environment" {
+  command = plan
+  variables {
+    environment   = "test"
+    dns_zone_name = "Trove.Example.org."
+  }
+
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = { tags = { Environment = "test", Hostname = "test.trove.example.org", managed-by = "external-secrets" } }
+  }
+
+  assert {
+    condition = (
+      alltrue([for secret in aws_secretsmanager_secret.deployment : secret.recovery_window_in_days == 7]) &&
+      aws_secretsmanager_secret.inference_provider_key.recovery_window_in_days == 7 && output.secret_recovery_window_days == 7
+    )
+    error_message = "Other environments keep deleted secrets recoverable for a week."
+  }
+
+  assert {
+    condition = alltrue([
+      for role in concat([aws_iam_role.cluster, aws_iam_role.node, aws_iam_role.deploy_function], values(aws_iam_role.workload)) :
+      startswith(role.name, "trove-test-") && role.permissions_boundary == "arn:aws:iam::111122223333:policy/trove-test-boundary"
+    ]) && aws_eks_cluster.this.name == "trove-test" && output.hostname == "test.trove.example.org"
+    error_message = "Names and the boundary follow the environment."
+  }
+}
+
+run "staging_uses_a_configured_bounded_window" {
+  command = plan
+  variables {
+    environment     = "staging"
+    recovery_policy = { mode = "bounded", window_days = 21 }
+  }
+
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = { tags = { Environment = "staging", Hostname = "staging.trove.example.org", managed-by = "external-secrets" } }
+  }
+
+
+  assert {
+    condition     = output.recovery_policy.mode == "bounded" && output.recovery_policy.window_days == 21
+    error_message = "Staging must use the configured bounded recovery window."
+  }
+}
+
+run "production_defaults_to_bounded_recovery" {
+  command = plan
+  variables {
+    environment = "prod"
+  }
+
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = { tags = { Environment = "prod", Hostname = "prod.trove.example.org", managed-by = "external-secrets" } }
+  }
+
+
+  assert {
+    condition     = output.recovery_policy.mode == "bounded" && output.recovery_policy.window_days == 14
+    error_message = "Production requires bounded recovery."
+  }
+}
+
+run "disposable_staging_is_invalid" {
+  command = plan
+  variables {
+    environment     = "staging"
+    recovery_policy = { mode = "disposable" }
+  }
+
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = { tags = { Environment = "staging", Hostname = "staging.trove.example.org", managed-by = "external-secrets" } }
+  }
+
+  expect_failures = [var.recovery_policy]
+}
+
+run "disposable_production_is_invalid" {
+  command = plan
+  variables {
+    environment     = "prod"
+    recovery_policy = { mode = "disposable" }
+  }
+
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = { tags = { Environment = "prod", Hostname = "prod.trove.example.org", managed-by = "external-secrets" } }
+  }
+
+  expect_failures = [var.recovery_policy]
+}
+
+run "initial_runtime_uses_scoped_deployment_check" {
+  command = plan
+
+  assert {
+    condition     = output.runtime_enabled && aws_lambda_function.deploy.function_name == "trove-dev-deploy"
+    error_message = "Initial provisioning and its spend-stop check use the exact environment function name."
+  }
+}
+
 run "deploy_function" {
+  command = plan
+
   assert {
     condition = (
       aws_lambda_function.deploy.function_name == "trove-dev-deploy" &&
@@ -125,16 +240,21 @@ run "deploy_function" {
   }
 }
 
-run "plan_shows_a_blocked_deploy_function" {
+run "development" {
+  command = apply
+
+  # Distinct JSON makes the attachment assertions detect swapped policies. The
+  # policy statement inputs are checked separately below.
   override_data {
-    target = data.aws_lambda_function.deploy
-    values = { reserved_concurrent_executions = 0 }
+    target = data.aws_iam_policy_document.artifacts
+    values = { json = "{\"Id\":\"artifacts-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
   }
 
-  expect_failures = [check.deploy_function_not_blocked]
-}
+  override_data {
+    target = data.aws_iam_policy_document.backups
+    values = { json = "{\"Id\":\"backups-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
 
-run "development" {
   assert {
     condition     = local.tags == { Project = "Trove", Environment = "dev" }
     error_message = "Default tags name the project and environment."
@@ -172,8 +292,8 @@ run "development" {
   }
 
   assert {
-    condition     = alltrue([for secret in aws_secretsmanager_secret.deployment : secret.recovery_window_in_days == 0])
-    error_message = "The dev environment deletes secrets at once, so it can be rebuilt the same day."
+    condition     = alltrue([for secret in aws_secretsmanager_secret.deployment : secret.recovery_window_in_days == 0]) && aws_secretsmanager_secret.inference_provider_key.recovery_window_in_days == 0
+    error_message = "The dev deletion window remains zero days for approved retirement."
   }
 
   assert {
@@ -353,11 +473,29 @@ run "development" {
 
   assert {
     condition = (
+      aws_s3_bucket_policy.artifacts.bucket == aws_s3_bucket.artifacts.id &&
+      aws_s3_bucket_policy.artifacts.policy == data.aws_iam_policy_document.artifacts.json &&
+      data.aws_iam_policy_document.artifacts.json != data.aws_iam_policy_document.backups.json &&
+      length(data.aws_iam_policy_document.artifacts.statement) == 2 &&
+      data.aws_iam_policy_document.artifacts.statement[0].sid == "VersioningByProvisioningRoleOnly" &&
       data.aws_iam_policy_document.artifacts.statement[0].actions == toset(["s3:PutBucketVersioning"]) &&
       data.aws_iam_policy_document.artifacts.statement[0].effect == "Deny" &&
-      one(data.aws_iam_policy_document.artifacts.statement[0].condition).values == tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"])
+      data.aws_iam_policy_document.artifacts.statement[0].resources == toset([aws_s3_bucket.artifacts.arn]) &&
+      one(data.aws_iam_policy_document.artifacts.statement[0].condition) == {
+        test = "ArnNotEquals", variable = "aws:PrincipalArn", values = tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"])
+      } &&
+      data.aws_iam_policy_document.artifacts.statement[1].sid == "TransportSecurity" &&
+      data.aws_iam_policy_document.artifacts.statement[1].effect == "Deny" &&
+      data.aws_iam_policy_document.artifacts.statement[1].actions == toset(["s3:*"]) &&
+      data.aws_iam_policy_document.artifacts.statement[1].resources == toset([aws_s3_bucket.artifacts.arn, "${aws_s3_bucket.artifacts.arn}/*"]) &&
+      one(data.aws_iam_policy_document.artifacts.statement[1].condition) == {
+        test = "Bool", variable = "aws:SecureTransport", values = tolist(["false"])
+      } &&
+      alltrue([for statement in data.aws_iam_policy_document.artifacts.statement :
+        one(statement.principals).type == "*" && toset(one(statement.principals).identifiers) == toset(["*"])
+      ])
     )
-    error_message = "Only the provisioning role may change bucket versioning."
+    error_message = "The artifact bucket policy denies versioning changes to all except provisioning and denies insecure transport to all."
   }
 
   assert {
@@ -440,27 +578,66 @@ run "development" {
       aws_s3_bucket_public_access_block.backups.restrict_public_buckets &&
       one(one(aws_s3_bucket_server_side_encryption_configuration.backups.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256" &&
       one(aws_s3_bucket_versioning.backups.versioning_configuration).status == "Enabled" &&
-      [for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : one(rule.noncurrent_version_expiration).noncurrent_days if length(rule.noncurrent_version_expiration) > 0] == [7]
+      toset([for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : rule.id]) == toset(["expire-noncurrent-versions", "remove-expired-delete-markers"]) &&
+      alltrue([for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : rule.status == "Enabled"]) &&
+      [for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : one(rule.noncurrent_version_expiration).noncurrent_days if length(rule.noncurrent_version_expiration) > 0] == [7] &&
+      [for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : one(rule.noncurrent_version_expiration).noncurrent_days if rule.id == "expire-noncurrent-versions"] == [7] &&
+      [for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : one(rule.abort_incomplete_multipart_upload).days_after_initiation if rule.id == "expire-noncurrent-versions"] == [7] &&
+      [for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : one(rule.expiration).expired_object_delete_marker if rule.id == "remove-expired-delete-markers"] == [true]
     )
-    error_message = "The backup bucket has no Object Lock, blocks public access, uses SSE-S3 and keeps overwritten or deleted objects for seven days."
+    error_message = "The backup bucket blocks public access, uses SSE-S3, keeps noncurrent versions and incomplete uploads for seven days, and removes expired delete markers."
   }
 
   assert {
     condition = (
+      aws_s3_bucket_policy.backups.bucket == aws_s3_bucket.backups.id &&
+      aws_s3_bucket_policy.backups.policy == data.aws_iam_policy_document.backups.json &&
+      length(data.aws_iam_policy_document.backups.statement) == 3 &&
+      data.aws_iam_policy_document.backups.statement[0].sid == "WritesByBackupRolesOnly" &&
       data.aws_iam_policy_document.backups.statement[0].effect == "Deny" &&
       data.aws_iam_policy_document.backups.statement[0].actions == toset(["s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]) &&
-      one(data.aws_iam_policy_document.backups.statement[0].condition).test == "ArnNotEquals" &&
-      toset(local.backup_workloads) == toset(["trove-db-backup", "keycloak-db-backup", "artifact-backup"]) &&
-      one(data.aws_iam_policy_document.backups.statement[0].condition).values == tolist(concat(
-        ["arn:aws:iam::111122223333:role/trove-dev-deployer"],
-        [for name in ["trove-db-backup", "keycloak-db-backup", "artifact-backup"] : aws_iam_role.workload[name].arn]
-      )) &&
+      data.aws_iam_policy_document.backups.statement[0].resources == toset(["${aws_s3_bucket.backups.arn}/*"]) &&
+      one(data.aws_iam_policy_document.backups.statement[0].condition) == {
+        test = "ArnNotEquals", variable = "aws:PrincipalArn", values = tolist([
+          "arn:aws:iam::111122223333:role/trove-dev-deployer",
+          "arn:aws:iam::111122223333:role/trove-dev-trove-db-backup",
+          "arn:aws:iam::111122223333:role/trove-dev-keycloak-db-backup",
+          "arn:aws:iam::111122223333:role/trove-dev-artifact-backup",
+        ])
+      } &&
+      data.aws_iam_policy_document.backups.statement[1].sid == "VersionDeletionByProvisioningRoleOnly" &&
       data.aws_iam_policy_document.backups.statement[1].actions == toset(["s3:DeleteObjectVersion"]) &&
       data.aws_iam_policy_document.backups.statement[1].effect == "Deny" &&
-      one(data.aws_iam_policy_document.backups.statement[1].condition).values == tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"]) &&
-      one(data.aws_iam_policy_document.backups.statement[2].condition).variable == "aws:SecureTransport"
+      data.aws_iam_policy_document.backups.statement[1].resources == toset(["${aws_s3_bucket.backups.arn}/*"]) &&
+      one(data.aws_iam_policy_document.backups.statement[1].condition) == {
+        test = "ArnNotEquals", variable = "aws:PrincipalArn", values = tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"])
+      } &&
+      data.aws_iam_policy_document.backups.statement[2].sid == "TransportSecurity" &&
+      data.aws_iam_policy_document.backups.statement[2].effect == "Deny" &&
+      data.aws_iam_policy_document.backups.statement[2].actions == toset(["s3:*"]) &&
+      data.aws_iam_policy_document.backups.statement[2].resources == toset([aws_s3_bucket.backups.arn, "${aws_s3_bucket.backups.arn}/*"]) &&
+      one(data.aws_iam_policy_document.backups.statement[2].condition) == {
+        test = "Bool", variable = "aws:SecureTransport", values = tolist(["false"])
+      } &&
+      alltrue([for statement in data.aws_iam_policy_document.backups.statement :
+        one(statement.principals).type == "*" && toset(one(statement.principals).identifiers) == toset(["*"])
+      ])
     )
     error_message = "Only the backup roles and the provisioning role may write the backup bucket, only the provisioning role may delete versions, and every request uses TLS."
+  }
+
+  assert {
+    condition = (
+      toset(local.backup_workloads) == toset(["trove-db-backup", "keycloak-db-backup", "artifact-backup"]) &&
+      alltrue([for name in local.backup_workloads :
+        aws_iam_role.workload[name].path == "/" &&
+        aws_iam_role.workload[name].name == "trove-dev-${name}" &&
+        contains(one(data.aws_iam_policy_document.backups.statement[0].condition).values,
+        "arn:aws:iam::111122223333:role/${aws_iam_role.workload[name].name}") &&
+        !contains(one(data.aws_iam_policy_document.backups.statement[0].condition).values, aws_iam_role.workload[name].arn)
+      ])
+    )
+    error_message = "The exact backup role ARNs follow the root role path and declared names, independently of unrelated provider-returned ARNs."
   }
 
   assert {
@@ -483,8 +660,8 @@ run "development" {
       "server-db-credentials", "server-runtime-db-credentials", "server-cleanup-db-credentials", "keycloak-db-credentials",
       "keycloak-admin-credentials", "server-credentials", "source-identity-keyring", "identity-provider-credentials",
       "inference-keyring", "directory-credentials",
-    ]) && aws_secretsmanager_secret.inference_provider_key.name == "inference-provider-key"
-    error_message = "The eleven secrets from AWS.md exist."
+    ]) && alltrue([for name, secret in aws_secretsmanager_secret.deployment : secret.name == name]) && aws_secretsmanager_secret.inference_provider_key.name == "inference-provider-key"
+    error_message = "The eleven secret containers retain their existing names."
   }
 
   assert {
@@ -508,6 +685,8 @@ run "development" {
 
   assert {
     condition = alltrue([
+      output.runtime_enabled == true,
+      output.runtime_access_fenced == false,
       output.cluster_name == "trove-dev",
       output.cluster_endpoint != null,
       output.load_balancer_addresses == ["198.51.100.10", "198.51.100.10"],
@@ -534,7 +713,40 @@ run "development" {
   }
 }
 
+run "plan_shows_a_blocked_deploy_function" {
+  command = plan
+
+  override_data {
+    target = data.aws_iam_policy_document.artifacts
+    values = { json = "{\"Id\":\"artifacts-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.backups
+    values = { json = "{\"Id\":\"backups-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_lambda_function.deploy
+    values = { reserved_concurrent_executions = 0 }
+  }
+
+  expect_failures = [check.deploy_function_not_blocked]
+}
+
 run "production" {
+  command = plan
+
+  override_data {
+    target = data.aws_iam_policy_document.artifacts
+    values = { json = "{\"Id\":\"artifacts-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.backups
+    values = { json = "{\"Id\":\"backups-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
   variables {
     api_access        = "production"
     api_allowed_cidrs = []
@@ -589,6 +801,7 @@ run "production" {
 }
 
 run "staging_keeps_trusted_tls_and_a_custom_hostname" {
+  command = plan
   variables {
     environment = "staging"
     hostname    = "preview.trove.example.org"
@@ -620,6 +833,7 @@ run "staging_refuses_the_rehearsal_hostname" {
 }
 
 run "tls_rehearsal_has_no_platform_certificate_access" {
+  command = plan
   variables {
     environment            = "tlsrehearsal"
     certificate_secret_arn = null
@@ -649,34 +863,6 @@ run "tls_rehearsal_refuses_a_hostname_override" {
   }
 
   expect_failures = [var.hostname]
-}
-
-run "other_environment" {
-  variables {
-    environment   = "test"
-    dns_zone_name = "Trove.Example.org."
-  }
-
-  override_data {
-    target = data.aws_secretsmanager_secret.certificate[0]
-    values = { tags = { Environment = "test", Hostname = "test.trove.example.org", managed-by = "external-secrets" } }
-  }
-
-  assert {
-    condition = (
-      alltrue([for secret in aws_secretsmanager_secret.deployment : secret.recovery_window_in_days == 7]) &&
-      aws_secretsmanager_secret.inference_provider_key.recovery_window_in_days == 7 && output.secret_recovery_window_days == 7
-    )
-    error_message = "Other environments keep deleted secrets recoverable for a week."
-  }
-
-  assert {
-    condition = alltrue([
-      for role in concat([aws_iam_role.cluster, aws_iam_role.node, aws_iam_role.deploy_function], values(aws_iam_role.workload)) :
-      startswith(role.name, "trove-test-") && role.permissions_boundary == "arn:aws:iam::111122223333:policy/trove-test-boundary"
-    ]) && aws_eks_cluster.this.name == "trove-test" && output.hostname == "test.trove.example.org"
-    error_message = "Names and the boundary follow the environment."
-  }
 }
 
 run "kubernetes_version_below_1_35" {
@@ -720,6 +906,18 @@ run "secret_recovery_window_is_bounded" {
 }
 
 run "disposable_dev_retains_existing_storage_and_keys" {
+  command = plan
+
+  override_data {
+    target = data.aws_iam_policy_document.artifacts
+    values = { json = "{\"Id\":\"artifacts-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.backups
+    values = { json = "{\"Id\":\"backups-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
   variables {
     recovery_policy = { mode = "disposable" }
   }
@@ -736,47 +934,6 @@ run "disposable_dev_retains_existing_storage_and_keys" {
     )
     error_message = "Disposable mode changes the recovery policy while keeping the existing versioned backup bucket and key resources."
   }
-}
-
-run "staging_uses_a_configured_bounded_window" {
-  variables {
-    environment     = "staging"
-    recovery_policy = { mode = "bounded", window_days = 21 }
-  }
-
-  assert {
-    condition     = output.recovery_policy.mode == "bounded" && output.recovery_policy.window_days == 21
-    error_message = "Staging must use the configured bounded recovery window."
-  }
-}
-
-run "production_defaults_to_bounded_recovery" {
-  variables {
-    environment = "prod"
-  }
-
-  assert {
-    condition     = output.recovery_policy.mode == "bounded" && output.recovery_policy.window_days == 14
-    error_message = "Production requires bounded recovery."
-  }
-}
-
-run "disposable_staging_is_invalid" {
-  command = plan
-  variables {
-    environment     = "staging"
-    recovery_policy = { mode = "disposable" }
-  }
-  expect_failures = [var.recovery_policy]
-}
-
-run "disposable_production_is_invalid" {
-  command = plan
-  variables {
-    environment     = "prod"
-    recovery_policy = { mode = "disposable" }
-  }
-  expect_failures = [var.recovery_policy]
 }
 
 run "disposable_with_a_window_is_invalid" {
@@ -876,4 +1033,322 @@ run "certificate_refuses_wrong_management_tag" {
     values = { tags = { Environment = "dev", Hostname = "dev.trove.example.org", managed-by = "other" } }
   }
   expect_failures = [data.aws_secretsmanager_secret.certificate]
+}
+
+run "fenced_runtime_rejects_invalid_hostname" {
+  command = plan
+
+  variables {
+    runtime_access_fenced = true
+    hostname              = "dev.outside.example.org"
+  }
+
+  expect_failures = [var.hostname]
+}
+
+run "runtime_off_requires_fence" {
+  command = plan
+
+  variables {
+    runtime_enabled = false
+  }
+
+  expect_failures = [var.runtime_enabled]
+}
+
+run "runtime_fenced" {
+  command = apply
+
+  variables {
+    runtime_access_fenced = true
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.artifacts
+    values = { json = "{\"Id\":\"artifacts-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.backups
+    values = { json = "{\"Id\":\"backups-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  assert {
+    condition = (
+      output.runtime_enabled && output.runtime_access_fenced &&
+      aws_route53_record.hostname == null && aws_eks_access_entry.deploy_function == null &&
+      aws_eks_access_entry.provisioning.principal_arn == "arn:aws:iam::111122223333:role/trove-dev-deployer" &&
+      aws_eks_access_policy_association.provisioning.policy_arn == "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy" &&
+      output.cluster_endpoint != null && output.deployment_group == "trove-deployment" &&
+      length(data.aws_s3_bucket_policy.runtime_fence) == 0
+    )
+    error_message = "Fencing the running runtime withholds public DNS and automated deployment access while keeping provisioning access and the cluster outputs."
+  }
+
+  assert {
+    condition = (
+      output.artifact_bucket == "trove-dev-artifacts-example" && output.backup_bucket == "trove-dev-backups-example" &&
+      aws_s3_bucket_policy.artifacts.bucket == output.artifact_bucket && aws_s3_bucket_policy.backups.bucket == output.backup_bucket &&
+      aws_s3_bucket_policy.artifacts.policy == data.aws_iam_policy_document.artifacts.json &&
+      aws_s3_bucket_policy.backups.policy == data.aws_iam_policy_document.backups.json &&
+      length(data.aws_iam_policy_document.artifacts.statement) == 3 &&
+      toset([for statement in data.aws_iam_policy_document.artifacts.statement : statement.sid]) == toset([
+        "VersioningByProvisioningRoleOnly", "WritesByProvisioningRoleOnlyWhileFenced", "TransportSecurity",
+      ]) &&
+      alltrue([for statement in data.aws_iam_policy_document.artifacts.statement :
+        statement.effect == "Deny" && statement.actions == toset(["s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:DeleteObjectVersion"]) &&
+        statement.resources == toset(["${aws_s3_bucket.artifacts.arn}/*"]) &&
+        one(statement.principals).type == "*" && toset(one(statement.principals).identifiers) == toset(["*"]) &&
+        one(statement.condition) == {
+          test = "ArnNotEquals", variable = "aws:PrincipalArn", values = tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"])
+        } if statement.sid == "WritesByProvisioningRoleOnlyWhileFenced"
+      ]) &&
+      length(data.aws_iam_policy_document.backups.statement) == 3 &&
+      data.aws_iam_policy_document.backups.statement[0].sid == "WritesByBackupRolesOnly" &&
+      data.aws_iam_policy_document.backups.statement[0].effect == "Deny" &&
+      data.aws_iam_policy_document.backups.statement[0].actions == toset(["s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]) &&
+      data.aws_iam_policy_document.backups.statement[0].resources == toset(["${aws_s3_bucket.backups.arn}/*"]) &&
+      one(data.aws_iam_policy_document.backups.statement[0].condition) == {
+        test = "ArnNotEquals", variable = "aws:PrincipalArn", values = tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"])
+      }
+    )
+    error_message = "The existing bucket policies stay attached and refuse artifact and backup writes by every role except provisioning during the fence."
+  }
+}
+
+run "runtime_off_rejects_unfenced_artifacts" {
+  command = plan
+
+  variables {
+    runtime_enabled       = false
+    runtime_access_fenced = true
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.artifacts
+    values = { json = "{\"Id\":\"artifacts-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.backups
+    values = { json = "{\"Id\":\"backups-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_s3_bucket_policy.runtime_fence["artifacts"]
+    values = { policy = "{\"Id\":\"artifacts-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_s3_bucket_policy.runtime_fence["backups"]
+    values = { policy = "{\"Id\":\"backups-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  expect_failures = [output.runtime_enabled]
+}
+
+run "runtime_off_rejects_unfenced_backups" {
+  command = plan
+
+  variables {
+    runtime_enabled       = false
+    runtime_access_fenced = true
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.artifacts
+    values = { json = "{\"Id\":\"artifacts-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.backups
+    values = { json = "{\"Id\":\"backups-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_s3_bucket_policy.runtime_fence["artifacts"]
+    values = { policy = "{\"Id\":\"artifacts-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_s3_bucket_policy.runtime_fence["backups"]
+    values = { policy = "{\"Id\":\"backups-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  expect_failures = [output.runtime_enabled]
+}
+
+run "runtime_off_retains_environment" {
+  command = apply
+
+  variables {
+    runtime_enabled       = false
+    runtime_access_fenced = true
+    api_access            = "production"
+    api_allowed_cidrs     = []
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.artifacts
+    values = { json = "{\"Id\":\"artifacts-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.backups
+    values = { json = "{\"Id\":\"backups-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_s3_bucket_policy.runtime_fence["artifacts"]
+    values = { policy = "{\"Id\":\"artifacts-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_s3_bucket_policy.runtime_fence["backups"]
+    values = { policy = "{\"Id\":\"backups-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  assert {
+    condition = alltrue([
+      for resource in [
+        aws_vpc.this, aws_internet_gateway.this, aws_route_table.public, aws_eip.nat, aws_nat_gateway.this,
+        aws_route_table.private, aws_security_group.endpoints, aws_vpc_security_group_ingress_rule.endpoints,
+        aws_iam_role.cluster, aws_iam_role_policy_attachment.cluster, aws_cloudwatch_log_group.cluster,
+        aws_eks_cluster.this, aws_iam_openid_connect_provider.cluster, aws_eks_access_entry.provisioning,
+        aws_eks_access_policy_association.provisioning, aws_iam_role.node, aws_launch_template.nodes,
+        aws_eks_node_group.this, aws_route53_record.hostname, aws_iam_role.deploy_function,
+        aws_cloudwatch_log_group.deploy_function, aws_iam_role_policy.deploy_function, aws_security_group.deploy_function,
+        aws_vpc_security_group_egress_rule.deploy_function, aws_vpc_security_group_ingress_rule.api_from_deploy_function,
+        aws_lambda_function.deploy, aws_eks_access_entry.deploy_function,
+        data.aws_availability_zones.available, data.aws_iam_policy_document.s3_endpoint,
+        data.aws_iam_policy_document.cluster_trust, data.aws_iam_policy_document.node_trust,
+        data.aws_network_interfaces.api, data.aws_route53_zone.this, data.archive_file.deploy_function,
+        data.aws_iam_policy_document.deploy_function_trust,
+      ] : resource == null
+    ])
+    error_message = "All singleton runtime resources and their data sources are absent while the runtime is disabled."
+  }
+
+  assert {
+    condition = alltrue([
+      for collection in [
+        aws_subnet.public, aws_subnet.private, aws_route_table_association.public, aws_route_table_association.private,
+        aws_vpc_endpoint.interface, aws_eip.load_balancer, aws_iam_role_policy_attachment.node,
+        aws_eks_addon.before_nodes, aws_eks_addon.after_nodes, aws_iam_role.workload, aws_iam_role_policy_attachment.workload,
+        aws_iam_role_policy.workload, aws_iam_role.session_manager, aws_iam_role_policy_attachment.session_manager,
+        aws_iam_instance_profile.session_manager, aws_security_group.session_manager, aws_vpc_security_group_egress_rule.session_manager,
+        aws_vpc_security_group_ingress_rule.api_from_session_manager, aws_instance.session_manager,
+        data.aws_network_interface.api, data.aws_network_interface.storage_endpoint, data.aws_iam_policy_document.workload_trust,
+        data.aws_ssm_parameter.session_manager_ami,
+      ] : length(collection) == 0
+    ])
+    error_message = "All runtime collections are empty, including in the configuration that would otherwise create Session Manager."
+  }
+
+  assert {
+    condition = (
+      !output.runtime_enabled && output.runtime_access_fenced && alltrue([
+        for value in [
+          output.cluster_name, output.cluster_endpoint, output.load_balancer_addresses, output.secret_reader_identity,
+          output.credentials_command, output.vpc_id, output.kubernetes_service_ip, output.kubernetes_api_private_ips,
+          output.storage_endpoint_ips, output.secrets_manager_endpoint_ips, output.load_balancer_subnet_ids,
+          output.load_balancer_allocation_ids, output.load_balancer_controller_role_arn, output.hostname, output.server_role_arn,
+          output.hosted_zone_id, output.cert_manager_role_arn, output.deployment_group, output.session_manager_instance_id,
+          output.port_forward_command, output.trove_db_backup_role_arn, output.keycloak_db_backup_role_arn,
+          output.artifact_backup_role_arn, output.artifact_cleanup_role_arn, output.database_operator_role_arn,
+        ] : value == null
+      ]) &&
+      output.artifact_bucket == "trove-dev-artifacts-example" && output.backup_bucket == "trove-dev-backups-example" &&
+      output.source_identity_keyring_secret == "source-identity-keyring" &&
+      output.inference_provider_key_secret == "inference-provider-key" &&
+      output.inference_platform_namespace == "trove-dev-inference-platform" &&
+      output.region == "us-west-2" && output.account_id == "111122223333" &&
+      output.secret_recovery_window_days == 0 &&
+      output.recovery_policy.mode == "bounded" && output.recovery_policy.window_days == 14
+    )
+    error_message = "Runtime outputs disappear and persistent environment outputs retain their original identities and recovery configuration."
+  }
+
+  assert {
+    condition = (
+      !aws_s3_bucket.artifacts.force_destroy && !aws_s3_bucket.backups.force_destroy &&
+      aws_s3_bucket_public_access_block.artifacts.block_public_policy && aws_s3_bucket_public_access_block.backups.block_public_policy &&
+      one(one(aws_s3_bucket_server_side_encryption_configuration.artifacts.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256" &&
+      one(one(aws_s3_bucket_server_side_encryption_configuration.backups.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256" &&
+      one(aws_s3_bucket_versioning.backups.versioning_configuration).status == "Enabled" &&
+      [for rule in aws_s3_bucket_lifecycle_configuration.backups.rule : one(rule.noncurrent_version_expiration).noncurrent_days if length(rule.noncurrent_version_expiration) > 0] == [7] &&
+      aws_s3_bucket_policy.artifacts.bucket == output.artifact_bucket && aws_s3_bucket_policy.backups.bucket == output.backup_bucket &&
+      aws_s3_bucket_policy.artifacts.policy == data.aws_iam_policy_document.artifacts.json &&
+      aws_s3_bucket_policy.backups.policy == data.aws_iam_policy_document.backups.json &&
+      anytrue([for statement in data.aws_iam_policy_document.artifacts.statement :
+        statement.sid == "WritesByProvisioningRoleOnlyWhileFenced" && statement.effect == "Deny" &&
+        one(statement.condition).test == "ArnNotEquals" && one(statement.condition).variable == "aws:PrincipalArn" &&
+        one(statement.condition).values == tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"])
+      ]) &&
+      one(data.aws_iam_policy_document.backups.statement[0].condition).values == tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"]) &&
+      length(aws_secretsmanager_secret.deployment) == 10 &&
+      alltrue([for name, secret in aws_secretsmanager_secret.deployment : secret.name == name]) &&
+      aws_secretsmanager_secret.inference_provider_key.name == "inference-provider-key"
+    )
+    error_message = "The original bucket safeguards, provisioning-only write fences and all eleven secret containers remain managed during runtime removal."
+  }
+}
+
+run "runtime_recreated_while_fenced" {
+  command = apply
+
+  variables {
+    runtime_access_fenced = true
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.artifacts
+    values = { json = "{\"Id\":\"artifacts-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.backups
+    values = { json = "{\"Id\":\"backups-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  assert {
+    condition = (
+      output.runtime_enabled && output.runtime_access_fenced && output.cluster_name == "trove-dev" &&
+      length(aws_subnet.private) == 2 && length(aws_iam_role.workload) == length(local.workloads) &&
+      output.cluster_endpoint != null && aws_eks_access_entry.provisioning.principal_arn == "arn:aws:iam::111122223333:role/trove-dev-deployer" &&
+      aws_route53_record.hostname == null && aws_eks_access_entry.deploy_function == null &&
+      output.artifact_bucket == "trove-dev-artifacts-example" &&
+      output.backup_bucket == "trove-dev-backups-example" &&
+      output.source_identity_keyring_secret == "source-identity-keyring" &&
+      one(data.aws_iam_policy_document.backups.statement[0].condition).values == tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"])
+    )
+    error_message = "Runtime recreation restores the original runtime addresses and outputs while keeping public access and storage writes fenced."
+  }
+}
+
+run "runtime_reopen_after_qualification" {
+  command = plan
+
+  override_data {
+    target = data.aws_iam_policy_document.artifacts
+    values = { json = "{\"Id\":\"artifacts-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.backups
+    values = { json = "{\"Id\":\"backups-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  assert {
+    condition = (
+      output.runtime_enabled && !output.runtime_access_fenced &&
+      aws_route53_record.hostname.name == "dev.trove.example.org" &&
+      aws_eks_access_entry.deploy_function.kubernetes_groups == toset(["trove-deployment"]) &&
+      length(data.aws_iam_policy_document.artifacts.statement) == 2 &&
+      length(one(data.aws_iam_policy_document.backups.statement[0].condition).values) == 4 &&
+      output.artifact_bucket == "trove-dev-artifacts-example" &&
+      output.backup_bucket == "trove-dev-backups-example"
+    )
+    error_message = "Opening a qualified runtime restores the original DNS record, deployment access and backup write exceptions without changing persistent buckets."
+  }
 }

@@ -23,6 +23,8 @@ override_data {
   target = data.terraform_remote_state.infrastructure
   values = {
     outputs = {
+      runtime_enabled                   = true
+      runtime_access_fenced             = false
       cluster_name                      = "trove-dev"
       cluster_endpoint                  = "https://EXAMPLE.gr7.eu-central-1.eks.amazonaws.com"
       region                            = "eu-central-1"
@@ -74,9 +76,9 @@ run "disposable_development_uses_the_disposable_infrastructure_overlay" {
       !strcontains(local.site_patches[0].patch, "trove-backup") &&
       !strcontains(local.site_patches[0].patch, "trove-artifact-backup") &&
       !strcontains(local.site_patches[0].patch, "serviceAccountTemplate") &&
-      strcontains(local.site_patches[1].patch, "TroveInfrastructure/apps/aws-dev")
+      strcontains(local.site_patches[1].patch, "TroveInfrastructure/apps/closed")
     )
-    error_message = "Disposable recovery omits the backup patches and keeps development sizing for the applications."
+    error_message = "Disposable recovery omits the backup patches and keeps consumers closed until certificate activation."
   }
 }
 
@@ -91,7 +93,7 @@ run "disposable_recovery_is_independent_of_sizing" {
     condition = (
       terraform_data.site_values.input.infrastructure_overlay == "aws-disposable" &&
       strcontains(local.site_patches[0].patch, "TroveInfrastructure/infrastructure/aws-disposable") &&
-      strcontains(local.site_patches[1].patch, "TroveInfrastructure/apps/aws")
+      strcontains(local.site_patches[1].patch, "TroveInfrastructure/apps/closed")
     )
     error_message = "Environment identity determines which lifecycle modes are allowed, regardless of sizing."
   }

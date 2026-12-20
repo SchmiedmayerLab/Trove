@@ -17,6 +17,25 @@ variable "environment" {
   }
 }
 
+variable "runtime_enabled" {
+  description = "Provision the replaceable AWS runtime. Disable only after applying the runtime access fence and removing the cluster-root resources."
+  type        = bool
+  default     = true
+  nullable    = false
+
+  validation {
+    condition     = var.runtime_enabled || var.runtime_access_fenced
+    error_message = "Disabling the runtime requires runtime_access_fenced to be true."
+  }
+}
+
+variable "runtime_access_fenced" {
+  description = "Withhold the public DNS record and deployment-function cluster access, and restrict artifact and backup bucket writes to the provisioning role."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "recovery_policy" {
   description = "Application recovery policy. Bounded recovery uses a positive whole number of days for the database recovery window. Disposable development omits the managed backup workloads. Changing the policy keeps the existing storage and key resources."
   type = object({
@@ -101,10 +120,15 @@ variable "hostname" {
     )
     error_message = "The disposable tlsrehearsal environment requires its default hostname. Other environments cannot use that hostname."
   }
+
+  validation {
+    condition     = var.hostname == null || var.hostname == "" || try(endswith(trimsuffix(lower(var.hostname), "."), ".${trimsuffix(lower(var.dns_zone_name), ".")}"), false)
+    error_message = "The hostname must be a name inside the hosted zone."
+  }
 }
 
 variable "secret_recovery_window_days" {
-  description = "Days Secrets Manager keeps a deleted secret recoverable. Defaults to 0 for the dev environment, so it can be destroyed and rebuilt at once, and 7 otherwise."
+  description = "Days Secrets Manager keeps a deleted secret recoverable. Defaults to 0 for the dev environment and 7 otherwise. Managed secret containers are protected from accidental destroy."
   type        = number
   default     = null
 
