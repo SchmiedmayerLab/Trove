@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import hashlib
 from io import BytesIO
 import json
+import re
 from pathlib import Path
 import sys
 import unittest
@@ -64,9 +65,27 @@ class ArtifactEvidenceTests(unittest.TestCase):
                          {'application/pdf', 'application/zip', 'application/fhir+json', 'application/octet-stream'})
         self.assertEqual({item.logical_key for item in closure if item.content.content_type == 'application/pdf'},
                          {data['references'][0]['key']})
-        self.assertIn('BEGIN TRANSACTION READ ONLY', query.call_args.args[0])
+        self.assertIn('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY', query.call_args.args[0])
         self.assertIn('FROM public.stored_artifacts', query.call_args.args[0])
         self.assertIn('FROM public.study_export_files', query.call_args.args[0])
+
+    def test_snapshot_guards_every_public_source_before_any_data_read(self):
+        query = Path(__file__).resolve().parents[1] / 'recovery_artifacts.sql'
+        sql = query.read_text()
+        guard_start = sql.index('DO $artifact_snapshot_guard$')
+        guard_end = sql.index('$artifact_snapshot_guard$;', guard_start)
+        guard = sql[guard_start:guard_end]
+        sources = set(re.findall(r'\bpublic\.([a-z_][a-z_0-9]*)', sql))
+        inspected = set(re.findall(r"\('([a-z_][a-z_0-9]*)'\)", guard.split("FROM (VALUES", 1)[1].split(") AS required", 1)[0]))
+        self.assertEqual(sources, inspected)
+        self.assertIn('study_export_files', inspected)
+        self.assertLess(sql.index('SET LOCAL search_path = pg_catalog;'), guard_start)
+        self.assertLess(sql.index('SET LOCAL row_security = off'), guard_start)
+        self.assertLess(guard_end, sql.index('WITH registry AS MATERIALIZED'))
+        for predicate in ("c.relkind <> 'r'", "c.relpersistence <> 'p'", 'c.relrowsecurity', 'c.relforcerowsecurity',
+                          'i.inhrelid = c.oid OR i.inhparent = c.oid', 'pg_my_temp_schema() <> 0',
+                          "ARRAY['pg_catalog']::pg_catalog.name[]"):
+            self.assertIn(predicate, guard)
 
     def test_corrupt_registry_and_reference_refuse(self):
         def mutations(data):

@@ -49,9 +49,21 @@ struct TeamAdministrationAccess: Sendable {
 extension AuthorizationService {
     /// Choose one qualifying study so the roster read can fence and recheck the same grant.
     private static func ledStudy(of group: UUID, _ actor: AuditActor, on database: any Database) async throws -> UUID? {
-        try await TeamAuthority.studyGrants(of: actor, group: group, study: nil, on: database)
+        let studies = try await TeamAuthority.studyGrants(of: actor, group: group, study: nil, on: database)
             .compactMap { $0.value.contains(.principalInvestigator) ? $0.key : nil }
-            .min { $0.uuidString < $1.uuidString }
+            .sorted { $0.uuidString < $1.uuidString }
+        for study in studies {
+            do {
+                try await RecoveryStudyGrantRestriction.requireAvailable(study, on: database)
+                return study
+            } catch RecoveryGateError.pending {
+                continue
+            } catch is RecoveryGateError {
+                throw GroupService.recoveryUnavailable
+            }
+        }
+        if !studies.isEmpty { throw GroupService.recoveryUnavailable }
+        return nil
     }
 
     /// Prepares the administration of a team by one of its administrators or by a platform administrator.

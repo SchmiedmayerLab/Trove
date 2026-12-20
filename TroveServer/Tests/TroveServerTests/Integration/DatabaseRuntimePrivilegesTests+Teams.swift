@@ -180,7 +180,10 @@ extension DatabaseRuntimePrivilegesTests {
             try await AuthContext.$current.withValue(TeamFixtures.context("administrator")) {
                 _ = try await groups.listMembers(groupID: team, after: nil, limit: 50)
                 _ = try await groups.setMemberRole(groupID: team, membershipID: investigator, role: .admin, expectedVersion: 1)
-                let named = try await groups.grantStudyAccess(studyID: study, membershipID: investigator, kind: .principalInvestigator)
+                let tag = try await groups.listStudyAccess(studyID: study).tag
+                let named = try await groups.grantStudyAccess(
+                    studyID: study, membershipID: investigator, kind: .principalInvestigator, expectedPI: tag
+                )
                 _ = try await groups.revokeStudyAccess(studyID: study, grantID: named.grant.id)
                 _ = try await groups.removeMember(groupID: team, membershipID: member)
             }

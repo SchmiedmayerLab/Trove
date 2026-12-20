@@ -24,7 +24,7 @@ enum SourceRepositoryKind: String, Codable, Sendable {
 extension SourceBinding {
     var repositoryScope: BusinessIdentifier {
         get throws {
-            try BusinessIdentifier(system: IdentifierSystem(identifierRoot + "/repository"), value: repositoryKind.rawValue)
+            try Self.repositoryScope(identifierRoot: identifierRoot, repositoryKind: repositoryKind)
         }
     }
 
@@ -34,6 +34,10 @@ extension SourceBinding {
                 owner: (participantID, id), keyID: keyID, epoch: keyEpoch, identifierRoot: identifierRoot, repository: repositoryScope
             )
         }
+    }
+
+    static func repositoryScope(identifierRoot: String, repositoryKind: SourceRepositoryKind) throws -> BusinessIdentifier {
+        try BusinessIdentifier(system: IdentifierSystem(identifierRoot + "/repository"), value: repositoryKind.rawValue)
     }
 
     func matchesOutputRepository(_ repository: SourceRepositoryKind?) -> Bool {

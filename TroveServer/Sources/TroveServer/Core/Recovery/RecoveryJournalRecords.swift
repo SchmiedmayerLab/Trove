@@ -199,12 +199,14 @@ struct RecoveryJournalReservation: Codable, Equatable, Sendable {
 }
 
 
+// swiftlint:disable:next file_types_order
 struct RecoveryJournalResult: Codable, Equatable, Sendable {
     enum Outcome: Codable, Equatable, Sendable {
         case rejected
         case unchanged
         case restricted(RecoveryMembershipEffect)
         case withdrawn(RecoveryWithdrawalEffect)
+        case studyGrantRevoked(RecoveryStudyGrantEffect)
     }
 
     let schemaVersion: UInt64
@@ -239,6 +241,10 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
                 reservation.scopes.write.contains(.study(team: member.teamID, study: $0.studyID))
             }) else { throw RecoveryJournalError.invalidRecord }
         }
+        if case .studyGrantRevoked(let effect) = outcome {
+            guard case .studyGrant(let request) = reservation.operation else { throw RecoveryJournalError.invalidRecord }
+            try effect.validate(request)
+        }
         if case .withdrawn(let effect) = outcome {
             guard case .withdrawal(let request) = reservation.operation,
                   effect.resultingVersion == request.predecessorVersion + 1,
@@ -253,6 +259,7 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
             throw RecoveryJournalError.invalidRecord
         }
         if case .withdrawn(let effect) = outcome { try effect.validate() }
+        if case .studyGrantRevoked(let effect) = outcome { try effect.validate() }
         if case .restricted(let effect) = outcome {
             try effect.validate()
         }

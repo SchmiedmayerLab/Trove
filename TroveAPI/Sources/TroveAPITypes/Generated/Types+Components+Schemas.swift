@@ -7418,16 +7418,26 @@ extension Components {
         }
         /// - Remark: Generated from `#/components/schemas/StudyAccessGrantList`.
         public struct StudyAccessGrantList: Codable, Hashable, Sendable {
+            /// Strong PI state tag, including vacancy and retained PI incarnations. Supply it in If-Match when naming a principal investigator.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrantList/principalInvestigatorStateTag`.
+            public var principalInvestigatorStateTag: Swift.String
             /// - Remark: Generated from `#/components/schemas/StudyAccessGrantList/grants`.
             public var grants: [Components.Schemas.StudyAccessGrant]
             /// Creates a new `StudyAccessGrantList`.
             ///
             /// - Parameters:
+            ///   - principalInvestigatorStateTag: Strong PI state tag, including vacancy and retained PI incarnations. Supply it in If-Match when naming a principal investigator.
             ///   - grants:
-            public init(grants: [Components.Schemas.StudyAccessGrant]) {
+            public init(
+                principalInvestigatorStateTag: Swift.String,
+                grants: [Components.Schemas.StudyAccessGrant]
+            ) {
+                self.principalInvestigatorStateTag = principalInvestigatorStateTag
                 self.grants = grants
             }
             public enum CodingKeys: String, CodingKey {
+                case principalInvestigatorStateTag
                 case grants
             }
         }

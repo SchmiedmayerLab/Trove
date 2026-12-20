@@ -371,6 +371,10 @@ extension RecoveryMembershipServiceTests {
             let study = min(setup.fixture.first.uuidString, setup.fixture.second.uuidString)
             let key = study == setup.fixture.first.uuidString ? setup.fixture.child : setup.fixture.sibling
             try await setup.fixture.probe(key).register(on: gates)
+            #expect(try await TeamMemberTests.members(team, token: investigator, app: app).status == .ok)
+            #expect(try await TeamMemberTests.members(team, token: admin, app: app).status == .ok)
+            let sibling = key == setup.fixture.child ? setup.fixture.sibling : setup.fixture.child
+            try await setup.fixture.probe(sibling).register(on: gates)
             #expect(try await TeamMemberTests.members(team, token: investigator, app: app).status == .serviceUnavailable)
             #expect(try await TeamMemberTests.members(team, token: admin, app: app).status == .ok)
         }

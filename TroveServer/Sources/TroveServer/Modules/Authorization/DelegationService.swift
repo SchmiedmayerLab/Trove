@@ -9,6 +9,7 @@
 import Fluent
 import Foundation
 import Grove
+import SQLKit
 
 
 /// Grant management only; operation permissions remain in AuthorizationService.
@@ -81,6 +82,10 @@ final class DelegationService: Module, @unchecked Sendable {
         let access = try await authorizationService.delegation.prepare(.apply, operation: .inspect)
         return try await studyRepository.database.transaction { transaction in
             try await TeamRows.useReadCommitted(on: transaction)
+            // A delegation's grantor incarnation and client binding require their own journal evidence.
+            guard let sql = transaction as? any SQLDatabase, try await RecoveryWithdrawal.inactive(on: sql) else {
+                throw GroupService.recoveryUnavailable
+            }
             let study = try await self.studyRepository.lockStudy(id: studyID, on: transaction)
             let audit = try await self.authorizationService.delegation.recheck(access, stage: .apply, study: study, on: transaction)
             let role = try await TeamAuthority.role(of: context.auditContext.actor, in: study.$group.id, on: transaction)

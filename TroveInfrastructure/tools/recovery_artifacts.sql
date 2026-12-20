@@ -1,8 +1,41 @@
 -- SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 -- SPDX-License-Identifier: MIT
 -- One PostgreSQL snapshot. LIMIT + 1 detects overflow without qualifying a partial closure.
-BEGIN TRANSACTION READ ONLY;
+BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+-- Application relations below are explicitly qualified. Exclude public overloads.
+SET LOCAL search_path = pg_catalog;
+SET LOCAL row_security = off;
 SET LOCAL statement_timeout = '60s';
+SET LOCAL lock_timeout = '15s';
+SET LOCAL transaction_timeout = '120s';
+-- Refuse ambiguous catalog state before planning or reading application tables.
+-- Even a privileged reader must not qualify an RLS-enabled relation; a role
+-- change or an inherited relation could otherwise hide a completed export.
+DO $artifact_snapshot_guard$
+BEGIN
+    IF pg_catalog.current_setting('transaction_read_only') <> 'on'
+       OR pg_catalog.current_setting('transaction_isolation') <> 'repeatable read'
+       OR pg_catalog.current_setting('row_security') <> 'off'
+       OR pg_catalog.current_schemas(false) <> ARRAY['pg_catalog']::pg_catalog.name[]
+       OR pg_catalog.pg_my_temp_schema() <> 0 THEN
+        RAISE EXCEPTION 'Unsafe recovered artifact snapshot';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM (VALUES
+            ('clinical_event_nodes'), ('clinical_events'), ('clinical_recording_attachments'),
+            ('enrollment_consents'), ('enrollments'), ('published_studies'), ('recording_transfer_attempts'),
+            ('recording_transfer_receipts'), ('recording_transfers'), ('source_bindings'), ('stored_artifacts'),
+            ('studies'), ('study_export_files'), ('task_completions'), ('task_occurrences'), ('task_sessions')
+        ) AS required(name)
+        LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = 'public'
+        LEFT JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname::text = required.name
+        WHERE c.oid IS NULL OR c.relkind <> 'r' OR c.relpersistence <> 'p' OR c.relrowsecurity OR c.relforcerowsecurity
+           OR EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid = c.oid OR i.inhparent = c.oid)
+    ) THEN
+        RAISE EXCEPTION 'Unsafe recovered artifact relation';
+    END IF;
+END;
+$artifact_snapshot_guard$;
 WITH registry AS MATERIALIZED (
     SELECT id, owner_id, CASE WHEN octet_length(purpose) <= 32 THEN purpose END AS purpose,
            CASE WHEN octet_length(digest) = 64 THEN digest END AS digest, byte_count, study_id, group_id,

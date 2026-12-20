@@ -106,6 +106,7 @@ extension StudyDataQuery {
     func lockFrozenOwners(_ header: ExportMembership.Header, scope: ExportScope) async throws {
         guard database.inTransaction else { throw AuditError.transactionRequired }
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
+        try await RecoveryStudyGrantRestriction.requireAvailable(header.studyID, on: database)
         let lock: SQLQueryString
         switch sql.dialect.name {
         case "postgresql":

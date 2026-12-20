@@ -611,11 +611,17 @@ paths:
         `study-editor` and `principal-investigator`. The study's principal investigator grants `data-reader`,
         `data-exporter`, `audit-reader` and `study-editor`. Both may grant to themselves. The membership must be an active membership of the
         study's team; a removed membership returns 409. A study has one principal investigator: naming
-        another revokes the current grant in the same transaction. Writes `study.access.granted`, and
+        another revokes the current grant in the same transaction. Principal investigator assignments require the
+        exact principalInvestigatorStateTag from the access-grants list in If-Match, including a vacant study.
+        A stale or missing tag returns 412. Other grant kinds do not use this precondition. Writes `study.access.granted`, and
         `study.access.revoked` for a replaced principal investigator, in the study's scope. Returns 200 with
         the existing grant when the member already holds it.
       parameters:
         - $ref: '#/components/parameters/StudyId'
+        - name: If-Match
+          in: header
+          description: The strong PI state tag for a principal investigator assignment. Required for that grant kind.
+          schema: {type: string}
       requestBody:
         required: true
         content:
@@ -8459,8 +8465,11 @@ components:
 
     StudyAccessGrantList:
       type: object
-      required: [grants]
+      required: [grants, principalInvestigatorStateTag]
       properties:
+        principalInvestigatorStateTag:
+          type: string
+          description: Strong PI state tag, including vacancy and retained PI incarnations. Supply it in If-Match when naming a principal investigator.
         grants:
           type: array
           items: {$ref: '#/components/schemas/StudyAccessGrant'}

@@ -12,6 +12,10 @@ extension RecoveryGateRepository {
         try await pending(kind: 0, scope: team)
     }
 
+    func pendingStudy(_ study: UUID) async throws -> RecoveryGateRecord? {
+        try await pending(kind: 1, scope: study)
+    }
+
     func pendingWithdrawal(_ enrollment: UUID) async throws -> RecoveryGateRecord? {
         try await pending(kind: 2, scope: enrollment)
     }
