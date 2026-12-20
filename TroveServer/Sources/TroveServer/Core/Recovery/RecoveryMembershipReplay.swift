@@ -1,0 +1,304 @@
+// SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+// SPDX-License-Identifier: MIT
+
+import Fluent
+import Foundation
+import SQLKit
+
+
+/// Operator-only, on an isolated physical restore. The caller must independently qualify the checkpoint,
+/// fence external writers throughout, and supply the trusted ordered result digests through the frozen tip.
+/// Each result commits to its reservation. Never derive this evidence from the restore or journal listing.
+struct RecoveryMembershipReplay: Sendable {
+    private static let actor = AuditActor(issuer: "urn:trove:recovery", subject: "membership-replay")
+
+    let gates: RecoveryGateRepository
+    let store: any RecoveryJournalStore
+    let epochStarts: [RecoveryJournal.EpochStart]
+    let principal: RecoveryMembershipRuntime.PrincipalResolver
+
+    func replay(sealedCut: UInt64, resultDigests: [Data]) async throws {
+        let history = try await verify(sealedCut: sealedCut, resultDigests: resultDigests)
+        try await gates.transaction { transaction, sql in
+            let prefix = try await lockRestore(on: sql)
+            guard prefix >= sealedCut, prefix <= history.tip else { throw RecoveryGateError.mismatch }
+            var lastReceipted: [UUID: UInt64] = [:]
+            for entry in history.entries.prefix(Int(prefix)) {
+                try Task.checkCancellation()
+                guard let result = entry.result else { throw RecoveryGateError.pending }
+                if result.sequence > sealedCut, case .restricted = result.outcome {
+                    let id = entry.reservation.operation.membershipID
+                    lastReceipted[id] = result.sequence
+                }
+                try await receipt(entry.reservation, result, insert: false, on: sql)
+            }
+            for entry in history.entries.dropFirst(Int(sealedCut)) {
+                try Task.checkCancellation()
+                guard let result = entry.result else { throw RecoveryGateError.pending }
+                let insert = result.sequence > prefix
+                if case .restricted(let effect) = result.outcome {
+                    let request = entry.reservation.operation
+                    let latest = lastReceipted[request.membershipID] == result.sequence
+                    try await restrict(request, effect, apply: insert, latest: latest, on: transaction)
+                }
+                if insert {
+                    try await receipt(entry.reservation, result, insert: true, on: sql)
+                }
+            }
+        }
+    }
+
+    private func verify(sealedCut: UInt64, resultDigests: [Data]) async throws -> RecoveryJournal.History {
+        let journal = try RecoveryJournal(store: store, reservationAuthority: gates, binding: gates.writer, epochStarts: epochStarts)
+        let tip = UInt64(resultDigests.count)
+        let history = try await journal.history(minimumTip: tip)
+        guard sealedCut <= tip, history.tip == tip, history.sealedPrefix == tip else { throw RecoveryJournalError.incompleteHistory }
+        var audits = Set<UUID>()
+        for (entry, digest) in zip(history.entries, resultDigests) {
+            guard let result = entry.result, try RecoveryJournalEncoding.digest(RecoveryJournalEncoding.encode(result)) == digest else {
+                throw RecoveryJournalError.conflictingBytes
+            }
+            try entry.reservation.operation.requireResultCapacity()
+            if case .restricted(let effect) = result.outcome {
+                let team = entry.reservation.operation.teamID
+                let scopes = Set(effect.grants.map { RecoveryScopeID.study(team: team, study: $0.studyID) }).union([.team(team)])
+                let ids = [effect.auditID] + effect.invitations.map(\.auditID) + effect.grants.map(\.auditID)
+                guard entry.reservation.scopes == RecoveryJournalScopes(read: [], write: Array(scopes)),
+                      ids.allSatisfy({ audits.insert($0).inserted }) else { throw RecoveryJournalError.invalidRecord }
+            }
+        }
+        return history
+    }
+
+    private func lockRestore(on sql: any SQLDatabase) async throws -> UInt64 {
+        let writer = try await sql.raw("SELECT singleton FROM public.recovery_writer_attempts WHERE singleton FOR UPDATE NOWAIT").first()
+        guard writer != nil,
+              try await sql.raw("""
+                  SELECT singleton FROM public.recovery_environment WHERE singleton AND NOT active
+                      AND environment_id = \(bind: gates.writer.environmentID) AND generation = \(bind: gates.writer.datasetGeneration)
+                      AND epoch = \(bind: gates.databaseEpoch) FOR UPDATE
+                  """)
+                  .all().count == 1 else { throw RecoveryGateError.inactive }
+        let pending = try await sql.raw("SELECT 1 FROM public.recovery_pending LIMIT 1").first()
+        guard pending == nil,
+              let count = try await sql.raw("""
+                  SELECT count(*) AS total FROM public.recovery_operations
+                  HAVING count(*) FILTER (WHERE NOT sealed OR attempt_id IS NOT NULL) = 0
+                  """)
+                  .first(decodingColumn: "total", as: Int64.self) else { throw RecoveryGateError.pending }
+        return UInt64(count)
+    }
+
+    /// Rebuild the original sealed binding only with the effect and its recovery audit, in the same transaction.
+    private func receipt(
+        _ reservation: RecoveryJournalReservation, _ result: RecoveryJournalResult, insert: Bool, on sql: any SQLDatabase
+    ) async throws {
+        let operation = try RecoveryGateOperation(reservation)
+        let binding = reservation.binding
+        guard let epoch = Int64(exactly: binding.writerEpoch) else { throw RecoveryGateError.invalid }
+        let slot = Int64(reservation.sequence)
+        let digest = result.reservationDigest
+        let bytes = try RecoveryJournalEncoding.encode(result)
+        if insert {
+            try await sql.raw("""
+                INSERT INTO public.recovery_operations (operation_id, environment_id, generation, epoch, request, scopes,
+                    candidate, reservation, winner, outbox, sealed)
+                VALUES (\(bind: operation.id), \(bind: binding.environmentID), \(bind: binding.datasetGeneration), \(bind: epoch),
+                    \(bind: operation.requestBytes), \(bind: operation.scopes.json)::text::jsonb, \(bind: slot),
+                    \(bind: digest), \(bind: digest), \(bind: bytes), true)
+                """)
+                .run()
+        }
+        guard try await sql.raw("""
+            SELECT 1 FROM public.recovery_operations WHERE operation_id = \(bind: operation.id)
+                AND environment_id = \(bind: binding.environmentID) AND generation = \(bind: binding.datasetGeneration)
+                AND epoch = \(bind: epoch) AND candidate = \(bind: slot) AND request = \(bind: operation.requestBytes)
+                AND scopes = \(bind: operation.scopes.json)::text::jsonb AND reservation = \(bind: digest)
+                AND winner = reservation AND outbox = \(bind: bytes) AND sealed AND attempt_id IS NULL
+            """)
+            .all().count == 1 else { throw RecoveryGateError.mismatch }
+    }
+}
+
+
+extension RecoveryMembershipReplay {
+    private func restrict(
+        _ request: RecoveryMembershipOperation, _ effect: RecoveryMembershipEffect, apply: Bool, latest: Bool, on transaction: any Database
+    ) async throws {
+        let team = request.teamID
+        let id = request.membershipID
+        guard let sql = transaction as? any SQLDatabase, try await TeamRows.lock(team, on: transaction) != nil,
+              let member = try await TeamMembershipRepository.find(id, in: team, on: transaction),
+              try await principal(member.member, transaction) == request.principalID else { throw RecoveryGateError.missingTarget }
+        let removing = effect.state == .removed
+        guard !apply || (member.removedAt == nil && member.role.rawValue == request.predecessorRole.rawValue
+            && UInt64(exactly: member.version) == request.predecessorVersion) else { throw RecoveryGateError.mismatch }
+        for invitation in effect.invitations {
+            try await revoke(invitation, member: member, recipient: removing, apply: apply, on: sql)
+        }
+        let remaining = try await TeamMembershipRepository.restrictionInvitations(
+            of: member.member, in: team, includeRecipient: removing, on: transaction
+        )
+        guard remaining.isEmpty, try await TeamMembershipRepository.lock(id, in: team, on: transaction) != nil else {
+            throw RecoveryGateError.mismatch
+        }
+        if removing {
+            try await revokeGrants(effect.grants, member: member, apply: apply, on: transaction)
+        }
+        if apply {
+            try await update(member, effect, on: sql)
+        }
+        if apply || latest || removing {
+            try await verifyMembership(request, effect, on: sql)
+        }
+        let event = AuditEvent(
+            context: .init(actor: Self.actor, correlationID: effect.auditID),
+            action: removing ? .teamMemberRemoved : .teamMemberRoleChanged,
+            scope: .group(groupID: team),
+            target: .init(id: id, version: removing ? nil : "researcher")
+        )
+        try await audit(event, apply: apply, on: sql)
+    }
+
+    private func verifyMembership(
+        _ request: RecoveryMembershipOperation, _ effect: RecoveryMembershipEffect, on sql: any SQLDatabase
+    ) async throws {
+        guard let version = Int64(exactly: effect.resultingVersion) else { throw RecoveryGateError.mismatch }
+        let time = timestamp(effect.effectiveAtMicroseconds)
+        let state: SQLQueryString = effect.state == .removed
+            ? """
+              role = \(bind: request.predecessorRole.rawValue) AND removed_at = \(time)
+                  AND removed_by_issuer = \(bind: Self.actor.issuer) AND removed_by_subject = \(bind: Self.actor.subject)
+              """
+            : "role = 'researcher' AND updated_at = \(time) AND removed_at IS NULL AND removed_by_issuer IS NULL AND removed_by_subject IS NULL"
+        guard try await sql.raw("""
+            SELECT id FROM public.team_memberships
+            WHERE id = \(bind: request.membershipID) AND group_id = \(bind: request.teamID) AND version = \(bind: version) AND \(state)
+            """)
+            .all().count == 1 else { throw RecoveryGateError.mismatch }
+    }
+
+    private func revokeGrants(
+        _ grants: [RecoveryMembershipEffect.GrantRevocation], member: TeamMemberRecord, apply: Bool, on transaction: any Database
+    ) async throws {
+        guard let sql = transaction as? any SQLDatabase else { throw RecoveryGateError.unsupportedDatabase }
+        let active = try await TeamMembershipRepository.lockActive(of: member.member, in: member.groupID, on: transaction)
+        guard active == nil || active?.id == member.id else { throw RecoveryGateError.mismatch }
+        for grant in grants {
+            try await revoke(grant, member: member, apply: apply, on: sql)
+        }
+        guard try await StudyAccessRepository.active(membership: member.id, on: transaction, limit: 1).isEmpty else {
+            throw RecoveryGateError.mismatch
+        }
+    }
+
+    // Ordinary repositories use the current clock. Replay must retain the original cutoff to the microsecond.
+    private func timestamp(_ micros: Int64) -> SQLQueryString {
+        """
+        (TIMESTAMPTZ 'epoch' + \(bind: micros / 1_000_000)::bigint * INTERVAL '1 second'
+            + \(bind: micros % 1_000_000)::bigint * INTERVAL '1 microsecond')
+        """
+    }
+
+    private func update(_ member: TeamMemberRecord, _ effect: RecoveryMembershipEffect, on sql: any SQLDatabase) async throws {
+        let time = timestamp(effect.effectiveAtMicroseconds)
+        let change: SQLQueryString = effect.state == .removed
+            ? "removed_at = \(time), removed_by_issuer = \(bind: Self.actor.issuer), removed_by_subject = \(bind: Self.actor.subject)"
+            : "role = 'researcher', updated_at = \(time)"
+        guard try await sql.raw("""
+            UPDATE public.team_memberships SET version = version + 1, \(change)
+            WHERE id = \(bind: member.id) AND group_id = \(bind: member.groupID) AND version = \(bind: member.version)
+                AND role = \(bind: member.role.rawValue) AND removed_at IS NULL AND updated_at <= \(time)
+            RETURNING id
+            """)
+            .all().count == 1 else { throw RecoveryGateError.mismatch }
+    }
+
+    private func revoke(
+        _ invitation: RecoveryMembershipEffect.InvitationRevocation, member: TeamMemberRecord, recipient: Bool, apply: Bool, on sql: any SQLDatabase
+    ) async throws {
+        let time = timestamp(invitation.effectiveAtMicroseconds)
+        let id = invitation.invitationID
+        let target: SQLQueryString = """
+            i.id = \(bind: id) AND i.group_id = \(bind: member.groupID) AND i.accepted_at IS NULL
+                AND ((i.created_by_issuer = \(bind: member.member.issuer) AND i.created_by_subject = \(bind: member.member.subject))
+                    OR (\(bind: recipient) AND EXISTS (
+                        SELECT FROM public.researcher_identities p WHERE p.identity_kind = i.identity_kind AND p.identity = i.identity
+                            AND p.issuer = \(bind: member.member.issuer) AND p.subject = \(bind: member.member.subject)
+                    )))
+            """
+        if apply {
+            guard try await sql.raw("""
+                UPDATE public.team_invitations i SET revoked_at = \(time),
+                    revoked_by_issuer = \(bind: Self.actor.issuer), revoked_by_subject = \(bind: Self.actor.subject)
+                WHERE \(target) AND i.revoked_at IS NULL RETURNING id
+                """)
+                .all().count == 1 else { throw RecoveryGateError.mismatch }
+        }
+        guard try await sql.raw("""
+            SELECT id FROM public.team_invitations i WHERE \(target)
+                AND revoked_at = \(time) AND revoked_by_issuer = \(bind: Self.actor.issuer) AND revoked_by_subject = \(bind: Self.actor.subject)
+            """)
+            .all().count == 1 else { throw RecoveryGateError.mismatch }
+        let event = AuditEvent(
+            context: .init(actor: Self.actor, correlationID: invitation.auditID),
+            action: .teamInvitationRevoked,
+            scope: .group(groupID: member.groupID),
+            target: .init(id: id)
+        )
+        try await audit(event, apply: apply, on: sql)
+    }
+
+    private func revoke(
+        _ grant: RecoveryMembershipEffect.GrantRevocation, member: TeamMemberRecord, apply: Bool, on sql: any SQLDatabase
+    ) async throws {
+        let time = timestamp(grant.effectiveAtMicroseconds)
+        let target: SQLQueryString = """
+            id = \(bind: grant.grantID) AND group_id = \(bind: member.groupID) AND membership_id = \(bind: member.id)
+                AND study_id = \(bind: grant.studyID) AND kind = \(bind: grant.kind.rawValue)
+            """
+        if apply {
+            guard try await sql.raw("""
+                UPDATE public.study_grants SET revoked_at = \(time),
+                    revoked_by_issuer = \(bind: Self.actor.issuer), revoked_by_subject = \(bind: Self.actor.subject)
+                WHERE \(target) AND revoked_at IS NULL RETURNING id
+                """)
+                .all().count == 1 else { throw RecoveryGateError.mismatch }
+        }
+        guard try await sql.raw("""
+            SELECT id FROM public.study_grants WHERE \(target) AND revoked_at = \(time)
+                AND revoked_by_issuer = \(bind: Self.actor.issuer) AND revoked_by_subject = \(bind: Self.actor.subject)
+            """)
+            .all().count == 1 else { throw RecoveryGateError.mismatch }
+        let event = AuditEvent(
+            context: .init(actor: Self.actor, correlationID: grant.auditID),
+            action: .studyAccessRevoked,
+            scope: .study(studyID: grant.studyID, groupID: member.groupID),
+            target: .init(id: grant.grantID, version: grant.kind.rawValue)
+        )
+        try await audit(event, apply: apply, on: sql)
+    }
+
+    private func audit(_ event: AuditEvent, apply: Bool, on sql: any SQLDatabase) async throws {
+        if apply {
+            guard let transaction = sql as? any Database else { throw RecoveryGateError.unsupportedDatabase }
+            try await AuditRepository.recordMutation(event, on: transaction)
+        }
+        let scope: SQLQueryString
+        switch event.scope {
+        case .group(let team):
+            scope = "group_id = \(bind: team) AND study_id IS NULL"
+        case let .study(study, team):
+            scope = "group_id = \(bind: team) AND study_id = \(bind: study)"
+        default:
+            throw RecoveryGateError.invalid
+        }
+        guard try await sql.raw("""
+            SELECT id FROM public.audit_events WHERE correlation_id = \(bind: event.context.correlationID)
+                AND actor_issuer = \(bind: Self.actor.issuer) AND actor_subject = \(bind: Self.actor.subject)
+                AND action = \(bind: event.action.rawValue) AND target_id = \(bind: event.target.id) AND outcome = 'succeeded'
+                AND \(scope) AND target_version IS NOT DISTINCT FROM \(bind: event.target.version)
+            """)
+            .all().count == 1 else { throw RecoveryGateError.mismatch }
+    }
+}
