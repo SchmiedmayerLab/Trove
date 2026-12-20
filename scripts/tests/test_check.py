@@ -94,9 +94,15 @@ class VerificationInputTests(unittest.TestCase):
         self.assertIn('/api/v0/revision | jq -r .revision)" = "$SOURCE_REVISION"', stack)
 
     def test_runtime_updates_installed_base_packages_before_adding_libraries(self):
-        dockerfile = (ROOT / "TroveServer/Dockerfile").read_text()
-        runtime = dockerfile.split("# Run image", 1)[1]
-        self.assertLess(runtime.index("apk upgrade --no-cache"), runtime.index("apk add --no-cache"))
+        for path, stage in (("TroveServer/Dockerfile", "# Run image"), ("TroveWeb/Dockerfile", "# ---- Serve stage ----")):
+            with self.subTest(path=path):
+                runtime = (ROOT / path).read_text().split(stage, 1)[1]
+                self.assertLess(runtime.index("apk upgrade --no-cache"), runtime.index("apk add --no-cache"))
+
+    def test_web_runtime_stops_nginx_gracefully(self):
+        # nginx finishes open requests on SIGQUIT; the default SIGTERM drops them.
+        runtime = (ROOT / "TroveWeb/Dockerfile").read_text().split("# ---- Serve stage ----", 1)[1]
+        self.assertEqual(re.findall(r"^STOPSIGNAL (\S+)$", runtime, re.MULTILINE), ["SIGQUIT"])
 
     def test_database_probes_require_final_tcp_server_not_initialization_socket(self):
         for relative_path, expected_count in (
@@ -177,8 +183,8 @@ class VerificationInputTests(unittest.TestCase):
         runtime = (ROOT / "TroveInfrastructure/validator/runtime/Dockerfile").read_text()
         manifest = json.loads((ROOT / "TroveInfrastructure/validator/manifest.json").read_text())["runtimeImages"]
         self.assertEqual(re.findall(r"^FROM (\S+)", runtime, re.MULTILINE), [manifest["base"]])
-        # The server and authoring worker runtimes use the same Wolfi base.
-        for path in ("TroveServer/Dockerfile", "TroveInfrastructure/authoring/Dockerfile"):
+        # The server, web and authoring worker runtimes use the same Wolfi base.
+        for path in ("TroveServer/Dockerfile", "TroveWeb/Dockerfile", "TroveInfrastructure/authoring/Dockerfile"):
             bases = re.findall(r"^FROM (cgr\.dev/chainguard/wolfi-base\S*)", (ROOT / path).read_text(), re.MULTILINE)
             self.assertEqual(bases, [manifest["base"]], path)
         self.assertRegex(manifest["base"], r"^cgr\.dev/chainguard/wolfi-base:latest@sha256:[0-9a-f]{64}$")
