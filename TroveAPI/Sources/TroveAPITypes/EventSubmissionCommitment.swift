@@ -30,6 +30,8 @@ public struct EventSubmissionCommitment: Sendable {
     public let payloadSHA256: String
     public let targetIntent: EventTargetIntent
     public let nodeCount: Int
+    /// The canonical record checked against the supplied original bytes during commitment creation.
+    package let checkedRecord: ExchangeRecord
 
     public init(sourceID: UUID, originalBytes: Data, targets: [EventTargetIntent.Target]) throws {
         guard !originalBytes.isEmpty, originalBytes.count <= EventSubmissionLimits.maximumEventBytes,
@@ -47,6 +49,7 @@ public struct EventSubmissionCommitment: Sendable {
         payloadSHA256 = SHA256.hash(data: originalBytes).map { String(format: "%02x", $0) }.joined()
         targetIntent = try EventTargetIntent(targets: targets)
         nodeCount = envelope.entry.count
+        checkedRecord = record
     }
 
     /// Binds an all-closed refusal to an authenticated source installation and the exact original submission.
