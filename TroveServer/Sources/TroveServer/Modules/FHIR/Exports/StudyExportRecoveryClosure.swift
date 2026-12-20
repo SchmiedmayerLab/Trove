@@ -77,10 +77,7 @@ enum StudyExportRecoveryClosure {
     }
 
     private static let maximumRecordBytes = 1024 * 1024
-    private static let ledgerTables = [
-        "study_export_jobs", "study_export_capture_builds", "study_export_dispatch", "study_export_executions",
-        "study_export_attempts", "study_export_index_builds", "study_export_files", "study_export_capture_members", "study_export_file_members"
-    ]
+    private static let ledgerTables = RecoveryReadSnapshot.Table.exportLedger.map(\.rawValue)
 
     /// The caller owns the read-only transaction and must retain its recovered
     /// generation and selected version bindings through this entire verification.
@@ -111,7 +108,6 @@ enum StudyExportRecoveryClosure {
               (1...120_000).contains(limits.maximumSnapshotMilliseconds) else { throw Failure.invalidLimits }
         let deadline = ContinuousClock().now.advanced(by: .milliseconds(Int64(limits.maximumSnapshotMilliseconds)))
         let sql = try await requireSnapshot(on: database, limits: limits)
-        try await requireRelations(on: sql)
         try await requireLedgerBudget(on: sql, limit: limits.maximumLedgerRows, deadline: deadline)
         let rows = try await readyRows(on: sql, maximumJobs: limits.maximumJobs)
         try checkDeadline(deadline)
@@ -189,30 +185,9 @@ enum StudyExportRecoveryClosure {
     private static func requireSnapshot(on database: any Database, limits: Limits) async throws -> any SQLDatabase {
         guard database.inTransaction, let sql = database as? any SQLDatabase else { throw Failure.snapshotRequired }
         if sql.dialect.name == "postgresql" {
-            // Check the namespace with qualified catalog functions before any
-            // regular relation, operator, or timeout-setting lookup is used.
-            guard let context = try await sql.raw("""
-                SELECT pg_catalog.current_setting('transaction_read_only') AS read_only,
-                       pg_catalog.current_setting('transaction_isolation') AS isolation,
-                       pg_catalog.current_setting('row_security') AS row_security,
-                       pg_catalog.current_schemas(false)::pg_catalog.text AS schemas,
-                       pg_catalog.pg_my_temp_schema()::pg_catalog.int8 AS temp_schema
-                """)
-                .first(), try context.decode(column: "read_only", as: String.self) == "on",
-                try ["repeatable read", "serializable"].contains(context.decode(column: "isolation", as: String.self)),
-                try context.decode(column: "row_security", as: String.self) == "off",
-                try context.decode(column: "schemas", as: String.self) == "{pg_catalog,public}",
-                try context.decode(column: "temp_schema", as: Int64.self) == 0 else { throw Failure.snapshotRequired }
-            guard let row = try await sql.raw("""
-                SELECT (SELECT setting::bigint FROM pg_catalog.pg_settings WHERE name = 'statement_timeout' AND unit = 'ms') AS statement_ms,
-                       (SELECT setting::bigint FROM pg_catalog.pg_settings WHERE name = 'lock_timeout' AND unit = 'ms') AS lock_ms,
-                       (SELECT setting::bigint FROM pg_catalog.pg_settings WHERE name = 'transaction_timeout' AND unit = 'ms') AS transaction_ms
-                """)
-                .first(), let statement = try row.decode(column: "statement_ms", as: Int?.self),
-                let lock = try row.decode(column: "lock_ms", as: Int?.self),
-                let transaction = try row.decode(column: "transaction_ms", as: Int?.self),
-                statement > 0, statement <= min(60_000, limits.maximumSnapshotMilliseconds),
-                lock > 0, lock <= min(15_000, statement), transaction > 0, transaction <= limits.maximumSnapshotMilliseconds else {
+            do {
+                return try await RecoveryReadSnapshot.exportSQL(on: database, maximumSnapshotMilliseconds: limits.maximumSnapshotMilliseconds)
+            } catch is RecoveryReadSnapshot.Failure {
                 throw Failure.snapshotRequired
             }
         } else if sql.dialect.name == "sqlite" {
@@ -223,29 +198,19 @@ enum StudyExportRecoveryClosure {
                   (0...min(15_000, limits.maximumSnapshotMilliseconds)).contains(try busy.decode(column: "timeout", as: Int.self)) else {
                 throw Failure.snapshotRequired
             }
+            try await requireSQLiteRelations(on: sql)
         } else {
             throw Failure.snapshotRequired
         }
         return sql
     }
 
-    private static func requireRelations(on sql: any SQLDatabase) async throws {
-        let required = ledgerTables + ["studies", "enrollments", "participants"]
-        let rows: [any SQLRow]
-        if sql.dialect.name == "postgresql" {
-            rows = try await sql.raw("""
-                SELECT c.relname::text AS name FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = 'public' AND c.relname::text IN (\(binds: required))
-                  AND c.relkind = 'r' AND c.relpersistence = 'p' AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
-                  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid = c.oid OR i.inhparent = c.oid)
-                """)
-                .all()
-        } else {
-            rows = try await sql.raw("""
-                SELECT name FROM pragma_table_list() WHERE schema = 'main' AND type = 'table' AND name IN (\(binds: required))
-                """)
-                .all()
-        }
+    private static func requireSQLiteRelations(on sql: any SQLDatabase) async throws {
+        let required = RecoveryReadSnapshot.Table.exportClosure.map(\.rawValue)
+        let rows = try await sql.raw("""
+            SELECT name FROM pragma_table_list() WHERE schema = 'main' AND type = 'table' AND name IN (\(binds: required))
+            """)
+            .all()
         guard rows.count == required.count, try Set(rows.map { try $0.decode(column: "name", as: String.self) }) == Set(required) else {
             throw Failure.snapshotRequired
         }

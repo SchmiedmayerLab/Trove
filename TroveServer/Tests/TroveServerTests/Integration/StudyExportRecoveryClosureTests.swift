@@ -347,6 +347,44 @@ extension StudyExportRecoveryClosureTests {
         }
     }
 
+    @Test(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil))
+    func sharedSnapshotGuardPreservesCallerSpecificLimitsAndSearchPath() async throws {
+        try await TestApp.withApp { app, _ in
+            try await app.db.transaction { transaction in
+                let sql = try #require(transaction as? any SQLDatabase)
+                try await Self.configurePostgres(sql, limits: Self.standard)
+                _ = try await RecoveryReadSnapshot.exportSQL(on: transaction, maximumSnapshotMilliseconds: 120_000)
+                await #expect(throws: RecoveryReadSnapshot.Failure.self) {
+                    _ = try await RecoveryReadSnapshot.sql(on: transaction, tables: [.sourceBindings])
+                }
+                try await sql.raw("SET LOCAL statement_timeout = 15000").run()
+                try await sql.raw("SET LOCAL lock_timeout = 2000").run()
+                try await sql.raw("SET LOCAL transaction_timeout = 30000").run()
+                _ = try await RecoveryReadSnapshot.sql(on: transaction, tables: [.sourceBindings])
+                _ = try await RecoveryReadSnapshot.exportSQL(on: transaction, maximumSnapshotMilliseconds: 120_000)
+                // The key guard uses the effective catalog-first order. Export
+                // verification additionally requires that order explicitly.
+                try await sql.raw("SET LOCAL search_path = public").run()
+                _ = try await RecoveryReadSnapshot.sql(on: transaction, tables: [.sourceBindings])
+                await #expect(throws: RecoveryReadSnapshot.Failure.self) {
+                    _ = try await RecoveryReadSnapshot.exportSQL(on: transaction, maximumSnapshotMilliseconds: 120_000)
+                }
+            }
+            try await app.db.transaction { transaction in
+                let sql = try #require(transaction as? any SQLDatabase)
+                try await Self.configurePostgres(sql, limits: Self.standard)
+                try await sql.raw("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE READ ONLY").run()
+                try await sql.raw("SET LOCAL statement_timeout = 15000").run()
+                try await sql.raw("SET LOCAL lock_timeout = 2000").run()
+                try await sql.raw("SET LOCAL transaction_timeout = 30000").run()
+                _ = try await RecoveryReadSnapshot.exportSQL(on: transaction, maximumSnapshotMilliseconds: 120_000)
+                await #expect(throws: RecoveryReadSnapshot.Failure.self) {
+                    _ = try await RecoveryReadSnapshot.sql(on: transaction, tables: [.sourceBindings])
+                }
+            }
+        }
+    }
+
     @Test(.enabled(if: Environment.get("TROVE_TEST_POSTGRES_PORT") != nil), arguments: RelationCase.allCases)
     func postgresRefusesDubiousRelations(variant: RelationCase) async throws {
         try await TestApp.withApp { app, _ in
