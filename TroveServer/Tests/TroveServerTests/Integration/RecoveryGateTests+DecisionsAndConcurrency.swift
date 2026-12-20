@@ -28,11 +28,7 @@ extension RecoveryGateTests {
             let result = Data(event.id.uuidString.utf8)
             try await gates.transaction { transaction, sql in
                 _ = try await operation.gate("claim", on: sql, gates: gates)
-                let repository = StudyRepository(database: transaction)
-                let deleted = try await repository.deleteUnusedDraft(
-                    id: fixture.first, expectedGroupID: fixture.team, on: transaction
-                )
-                try #require(deleted != nil)
+                try await Self.exerciseClaimedStudyDeletion(fixture: fixture, on: transaction, sql: sql)
                 try await AuditRepository.recordMutation(event, on: transaction)
                 _ = try await operation.gate("decide_deleted", on: sql, gates: gates, result: result)
             }
@@ -103,6 +99,18 @@ extension RecoveryGateTests {
 
 
 extension RecoveryGateTests {
+    private static func exerciseClaimedStudyDeletion(fixture: Fixture, on transaction: any Database, sql: any SQLDatabase) async throws {
+        let repository = StudyRepository(database: transaction)
+        await #expect(throws: RecoveryGateError.pending) {
+            _ = try await repository.deleteUnusedDraft(id: fixture.first, expectedGroupID: fixture.team, on: transaction)
+        }
+        let deleted = try #require(try await sql.raw("""
+            DELETE FROM studies WHERE id = \(bind: fixture.first) AND group_id = \(bind: fixture.team) RETURNING id
+            """)
+            .first())
+        #expect(try deleted.decode(column: "id", as: UUID.self) == fixture.first)
+    }
+
     private static func expectRetiredStudyCannotBeRecreated(_ study: UUID, team: UUID, on database: any Database) async throws {
         await #expect {
             _ = try await StudyFixtures.createStudy(on: database, groupId: team, id: study, title: "Replacement")
