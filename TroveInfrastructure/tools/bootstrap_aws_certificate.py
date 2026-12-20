@@ -1,0 +1,828 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+"""Plan or apply one serialized TLS bootstrap through aws-operator.sh.
+
+Use --create-store --first-use once before infrastructure planning. Record the returned
+ARN independently. For cluster bootstrap supply the setup kubeconfig and independently
+verified kube-system UID. Keep issuance and consumers gated until registration. After
+the first publication, plan again with the pinned version, fingerprint, public roots,
+approved Job identity, candidate.json and server-amd64.json from its verified publication.
+An uncertain apply retains the S3 lock. For a populated, unregistered store without
+surviving legacy targets, supply separately approved retained authorization with the
+exact account, environment, region, hostname, ARN, generation, cluster UID, version and
+fingerprint. Generation-annotated targets without a matching independent intent refuse.
+For an interrupted operation, reconcile the lock independently and pin the pending
+--resume-intent with the original authorization on a fresh plan and apply.
+Confirmed intent is registered:<generation>:<cluster UID>:<serving Secret UID>:<empty|ready>.
+First-use readiness retains a pending ready:<proof SHA-256> until verification succeeds.
+Replacement advances replace:<authorization and fence SHA-256> to
+replace:<same SHA-256>:<issued UID>, then replace:<same SHA-256>:<issued UID>:<serving UID>.
+An existing target without its independent UID record requires independent recovery.
+--replace-registration and --replace-registration-sha256 pin a reviewed JSON
+record. It contains authorization="replace-retained-certificate-registration",
+environment, account, region, hostname, arn, version, fingerprint, generation and
+cluster_uid for the new target. Its old_registration object contains the previous
+ActiveGeneration, ClusterUID, ServingSecretUID and ServingBootstrap="ready".
+Replacement is blocked without independent lifecycle verification.
+"""
+
+import argparse
+import base64
+from datetime import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import uuid
+
+from cryptography import x509
+from cryptography.x509.verification import Store
+
+from aws_certificate import (CertificateStore, GENERATION, INTENT, ISSUED, ISSUER, REGISTRATION, Refused, SERVING, UID,
+                             VERSION, confirmed_registration_intent, require, unique_fields)
+
+
+NAME = "tls-certificate"
+LOCK_KEY = "operator-locks/tls-registration.lock"
+PUBLISHER = "trove-certificate-publisher"
+COMMAND = ["./TroveServer", "publish-certificate"]
+SERVER_REPOSITORY = "ghcr.io/schmiedmayerlab/trove-server"
+SHA = r"sha256:[0-9a-f]{64}"
+REPLACEMENT = "trove.schmiedmayerlab.org/tls-replacement"
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def run(command, body=None, *, pass_fds=()):
+    result = subprocess.run(command, input=json.dumps(body).encode() if body else None, pass_fds=pass_fds,
+                            capture_output=True, timeout=45, check=False)
+    require(result.returncode == 0, "Operator command failed. Reconcile state before retrying.")
+    if result.stdout.strip():
+        return json.loads(result.stdout, object_pairs_hook=unique_fields)
+
+
+def tags(values):
+    return json.dumps([{"Key": key, "Value": value} for key, value in values.items()])
+
+
+def approved_json(path, expected_hash):
+    require(path and re.fullmatch("[0-9a-f]{64}", expected_hash or ""), "Pin the reviewed record and its SHA-256.")
+    value = path.read_bytes()
+    require(hashlib.sha256(value).hexdigest() == expected_hash, "Reviewed record changed.")
+    return json.loads(value, object_pairs_hook=unique_fields)
+
+
+def verify_replacement_fence(request):
+    """Read independent lifecycle evidence for this exact request or refuse.
+
+    The old writer, including issued sessions, must be permanently barred from
+    staging and promoting. All promotions must have drained. The new cluster's
+    consumers and issuance must stay closed throughout registration. Neither
+    operator input nor a snapshot of Jobs or version labels proves this.
+
+    Return request_sha256=digest(request), a stable 64-hex fence_id and true
+    old_publisher_fenced, promotions_drained, consumers_closed and issuance_closed.
+    Recheck the same fence on every call, including after an interruption.
+    """
+    raise Refused("Replacement blocked. Independent publisher fencing and drain evidence is unavailable.")
+
+
+def actions(state):
+    if "create_store" in state:
+        return ["Create empty tls-certificate store"]
+    changes = [] if state["namespace"] else ["Create trove namespace"]
+    for name in (ISSUED, SERVING):
+        if state[name] is None:
+            changes.append(f"Create {name}")
+            if state.get("replacement"):
+                changes.append(f"Record {name} receipt UID")
+        elif state[name].get("legacy"):
+            changes.append(f"Migrate {name} annotations")
+    desired = "ready" if state["version"] else "empty"
+    if state.get("replacement") and state["registration"] == state["replacement"]["old_registration"]:
+        changes.append("Replace the fenced registration with the verified target")
+    elif not state["registration"]:
+        changes.append(f"Register verified generation and target as {desired}")
+    elif state["registration"]["ServingBootstrap"] != desired:
+        changes.append("Mark first publication ready")
+    if state.get("intent_pending"):
+        if state["intent"] != state["intent_pending"]:
+            changes.insert(0, "Record independent bootstrap intent")
+        changes.append("Confirm independent bootstrap intent")
+    return changes
+
+
+class Bootstrap:
+    def __init__(self, args):
+        self.args = a = args
+        require(re.fullmatch("[a-z][a-z0-9]{1,15}", a.environment) and a.environment != "tlsrehearsal"
+                and re.fullmatch("[0-9]{12}", a.account) and re.fullmatch("[a-z0-9-]+", a.region)
+                and len(a.hostname) <= 253 and "." in a.hostname and not a.hostname.startswith("tlsrehearsal.")
+                and all(re.fullmatch("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", part) for part in a.hostname.split(".")),
+                "Invalid trusted environment, hostname, region or account.")
+        self.cluster = f"trove-{a.environment}"
+        self.base = {"Environment": a.environment, "Hostname": a.hostname, "managed-by": "external-secrets"}
+        self.bucket = f"{self.cluster}-tofu-state-{a.account}"
+        self.site = dict(environment=a.environment, account=a.account, region=a.region, hostname=a.hostname,
+                         lock_bucket=self.bucket, lock_key=LOCK_KEY)
+        self.replacement = None
+        self.pending = a.resume_intent
+        replacing = a.replace_registration is not None or a.replace_registration_sha256 is not None
+        require(not replacing or not (a.first_use or a.first_use_job or a.retained_authorization or a.retained_authorization_sha256),
+                "Replacement requires a populated store and separate authorization.")
+        require(a.resume_intent is None or (a.resume_intent and not a.create_store),
+                "A pending intent can only resume the original bootstrap.")
+        proof = (a.first_use_job, a.first_use_job_uid, a.server_image, a.candidate, a.candidate_sha256,
+                 a.server_platform_record, a.server_platform_record_sha256, a.server_platform)
+        if any(proof):
+            require(all(proof) and not a.first_use and not a.create_store
+                    and re.fullmatch("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", a.first_use_job)
+                    and re.fullmatch(UID, a.first_use_job_uid)
+                    and re.fullmatch(r"ghcr\.io/schmiedmayerlab/trove-server@sha256:[0-9a-f]{64}", a.server_image),
+                    "Pin the authorized first-use Job name, UID and immutable server image together.")
+            candidate = approved_json(a.candidate, a.candidate_sha256)
+            platform = approved_json(a.server_platform_record, a.server_platform_record_sha256)
+            server = candidate["images"]["server"]
+            revision, run_id, attempt = (candidate["sourceRevision"], candidate["run"], candidate["attempt"])
+            require(type(candidate["schemaVersion"]) is int and candidate["schemaVersion"] == 1
+                    and re.fullmatch("[0-9a-f]{40}", revision)
+                    and re.fullmatch("[1-9][0-9]*", run_id) and re.fullmatch("[1-9][0-9]*", attempt)
+                    and candidate["tag"] == f"sha-{revision}-{run_id}-{attempt}"
+                    and server["repository"] == SERVER_REPOSITORY
+                    and a.server_image == f"{SERVER_REPOSITORY}@{server['digest']}"
+                    and a.server_platform == "linux/amd64"
+                    and re.fullmatch(SHA, server["platforms"]["amd64"])
+                    and platform["digest"] == server["platforms"]["amd64"],
+                    "Publication record does not identify the approved server and selected EKS platform.")
+            descriptors = [entry for entry in platform["manifests"] if entry.get("platform", {}).get("os") == "linux"
+                           and entry["platform"].get("architecture") == "amd64"]
+            require(len(descriptors) == 1 and re.fullmatch(SHA, descriptors[0]["digest"]),
+                    "Publication record has no unique Linux/amd64 runtime manifest.")
+            manifest_digest = descriptors[0]["digest"]
+            self.runtime_digests = {manifest_digest}
+            if a.server_runtime_manifest:
+                raw = a.server_runtime_manifest.read_bytes()
+                require("sha256:" + hashlib.sha256(raw).hexdigest() == manifest_digest,
+                        "Runtime manifest bytes differ from the verified platform descriptor.")
+                manifest = json.loads(raw, object_pairs_hook=unique_fields)
+                require(manifest["schemaVersion"] == 2 and re.fullmatch(SHA, manifest["config"]["digest"]),
+                        "Runtime manifest has no verified image configuration.")
+                self.runtime_digests.add(manifest["config"]["digest"])
+            self.site.update(first_use_job=a.first_use_job, first_use_job_uid=a.first_use_job_uid, server_image=a.server_image)
+            self.site.update(candidate_sha256=a.candidate_sha256, server_platform_record_sha256=a.server_platform_record_sha256,
+                             server_platform=a.server_platform, server_runtime_digests=sorted(self.runtime_digests))
+        else:
+            require(not a.server_runtime_manifest, "Runtime manifest requires first-use publication evidence.")
+        if a.first_use:
+            require(a.fingerprint is None and a.trust_roots is None, "First use requires empty history.")
+        else:
+            require(a.trust_roots and re.fullmatch("[0-9a-f]{64}", a.fingerprint or "")
+                    and re.fullmatch("[a-zA-Z0-9-]{32,64}", a.version), "Pin the version, fingerprint and public roots.")
+        if a.create_store:
+            require(a.first_use and all(v is None for v in (a.arn, a.generation, a.cluster_uid, a.kubeconfig)),
+                    "Store creation is separate from cluster registration and requires explicit first use.")
+            require(not a.retained_authorization and not a.retained_authorization_sha256, "Unexpected retained authorization.")
+            return
+        require(a.kubeconfig and re.fullmatch(UID, a.cluster_uid or "")
+                and re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]{0,63}", a.generation or "")
+                and a.generation.lower() != "disabled", "Pin the kubeconfig, cluster UID and generation.")
+        roots = None
+        if a.trust_roots:
+            pem = a.trust_roots.read_bytes()
+            roots = Store(x509.load_pem_x509_certificates(pem))
+            self.site["roots_sha256"] = hashlib.sha256(pem).hexdigest()
+        self.store = self.check_store(a.arn, roots)
+        self.site.update(arn=a.arn, generation=a.generation, cluster_uid=a.cluster_uid,
+                         version=a.version, fingerprint=a.fingerprint)
+        expected = {k: self.site[k] for k in ("environment", "account", "region", "hostname", "arn", "generation",
+                                             "cluster_uid", "version", "fingerprint")}
+        self.seed = digest(expected)
+        if replacing:
+            approval = approved_json(a.replace_registration, a.replace_registration_sha256)
+            old = approval["old_registration"]
+            require(approval == dict(expected, authorization="replace-retained-certificate-registration", old_registration=old)
+                    and old.keys() == REGISTRATION and old["ServingBootstrap"] == "ready"
+                    and re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]{0,63}", old["ActiveGeneration"])
+                    and old["ActiveGeneration"].lower() != "disabled" and old["ActiveGeneration"] != a.generation
+                    and re.fullmatch(UID, old["ClusterUID"]) and old["ClusterUID"] != a.cluster_uid
+                    and re.fullmatch(UID, old["ServingSecretUID"]), "Pin the exact ready registration and a new cluster and generation.")
+            self.replacement = approval
+            self.site.update(replacement=approval, replacement_sha256=a.replace_registration_sha256)
+        if a.retained_authorization or a.retained_authorization_sha256:
+            require(not a.first_use and not a.first_use_job, "Retained authorization is only for unregistered legacy material.")
+            approval = approved_json(a.retained_authorization, a.retained_authorization_sha256)
+            require(approval == dict(expected, authorization="register-retained-unregistered-certificate"),
+                    "Retained authorization differs from this exact registration.")
+            self.site["retained_authorization_sha256"] = a.retained_authorization_sha256
+
+    def check_fence(self):
+        if not self.replacement:
+            return
+        evidence = verify_replacement_fence(self.replacement)
+        require(evidence["request_sha256"] == digest(self.replacement)
+                and evidence["old_publisher_fenced"] is True and evidence["promotions_drained"] is True
+                and evidence["consumers_closed"] is True and evidence["issuance_closed"] is True
+                and re.fullmatch("[0-9a-f]{64}", evidence["fence_id"]), "Incomplete replacement fence.")
+        require(self.site.setdefault("fence_id", evidence["fence_id"]) == evidence["fence_id"],
+                "Replacement fence changed.")
+        self.replacement_id = digest([self.site["replacement_sha256"], self.site["fence_id"]])
+
+    def check_store(self, arn, roots=None):
+        a = self.args
+        require(arn and arn.startswith(f"arn:aws:secretsmanager:{a.region}:{a.account}:secret:"),
+                "Pin the exact store in the approved region and account.")
+        return CertificateStore(arn, a.hostname, roots, a.environment)
+
+    def aws(self, *args):
+        return run(["aws", "--region", self.args.region, "--output", "json", *args])
+
+    def operator(self):
+        a, env = self.args, os.environ
+        require(env.get("TROVE_ENVIRONMENT") == a.environment and env.get("AWS_REGION") == env.get("AWS_DEFAULT_REGION") == a.region
+                and env.get("AWS_CONFIG_FILE") == env.get("AWS_SHARED_CREDENTIALS_FILE") == os.devnull
+                and env.get("AWS_SESSION_TOKEN") and not any(key.startswith("AWS_ENDPOINT_URL") for key in env),
+                "Run through the isolated provisioning operator.")
+        caller = self.aws("sts", "get-caller-identity")
+        role = f"arn:aws:sts::{a.account}:assumed-role/{self.cluster}-deployer/"
+        require(caller.get("Account") == a.account and re.fullmatch(role + r"[\w+=,.@-]+", caller.get("Arn", "")),
+                "Unexpected provisioning account or role.")
+
+    def bucket_call(self, operation, *args, object_key=True):
+        key_args = ("--key", LOCK_KEY) if object_key else ()
+        return self.aws("s3api", operation, "--bucket", self.bucket, "--expected-bucket-owner", self.args.account,
+                        *key_args, *args)
+
+    def check_bucket(self):
+        require(self.bucket_call("get-bucket-versioning", object_key=False)["Status"] == "Enabled",
+                "The environment state bucket must be versioned.")
+        region = self.bucket_call("get-bucket-location", object_key=False)["LocationConstraint"]
+        require({None: "us-east-1", "EU": "eu-west-1"}.get(region, region) == self.args.region,
+                "The state bucket belongs to a different region.")
+
+    def acquire(self):
+        self.lock_token = str(uuid.uuid4())
+        # The token is nonsecret. AWS CLI requires a seekable file for PutObject.
+        with tempfile.NamedTemporaryFile() as body:
+            body.write(self.lock_token.encode("ascii"))
+            body.flush()
+            receipt = self.bucket_call("put-object", "--if-none-match", "*", "--body", body.name,
+                                       "--metadata", json.dumps({"owner": self.lock_token}))
+        self.lock_etag, self.lock_version = receipt["ETag"], receipt["VersionId"]
+        require(self.lock_etag and self.lock_version not in ("", "null", None), "Unconfirmed lock acquisition.")
+        self.confirm_lock()
+
+    def confirm_lock(self):
+        self.check_fence()
+        current = self.bucket_call("head-object")
+        require(current["ETag"] == self.lock_etag and current["VersionId"] == self.lock_version
+                and current["Metadata"] == {"owner": self.lock_token}, "Registration lock ownership changed.")
+
+    def release(self):
+        self.confirm_lock()
+        receipt = self.bucket_call("delete-object", "--if-match", self.lock_etag)
+        require(receipt.get("DeleteMarker") is True and receipt.get("VersionId") not in ("", "null", None),
+                "Registration lock release was not confirmed.")
+
+    def get_secret_value(self, *, SecretId, VersionId, VersionStage):
+        value = self.aws("secretsmanager", "get-secret-value", "--secret-id", SecretId, "--version-id", VersionId,
+                         "--version-stage", VersionStage)
+        require(value["Name"] == NAME and value["VersionStages"] == [VersionStage] and "SecretBinary" not in value,
+                "Unexpected certificate response.")
+        return value
+
+    def retained(self, arn):
+        a = self.args
+        info = self.aws("secretsmanager", "describe-secret", "--secret-id", arn)
+        require(info["ARN"] == arn and info["Name"] == NAME and "DeletedDate" not in info
+                and info.get("RotationEnabled", False) is False, "Unexpected, rotating or retiring certificate store.")
+        values = unique_fields([(tag["Key"], tag["Value"]) for tag in info["Tags"]])
+        registration = {k: values[k] for k in REGISTRATION if k in values}
+        intent = values.get(INTENT)
+        require(values == self.base | registration | ({INTENT: intent} if intent is not None else {})
+                and (not registration or registration.keys() == REGISTRATION),
+                "Incorrect certificate store tags or incomplete registration.")
+        require(not registration or intent, "Missing registration intent. Independent recovery required.")
+        old = self.replacement and registration == self.replacement["old_registration"]
+        if self.replacement:
+            require(registration and registration["ServingBootstrap"] == "ready", "Expected a ready replacement source.")
+        if intent is not None:
+            require(isinstance(intent, str) and intent, "Invalid bootstrap intent.")
+            if intent.startswith("registered:"):
+                require(registration and intent == confirmed_registration_intent(registration),
+                        "Registration metadata was lost or replaced. Independent recovery required.")
+            else:
+                require(intent == self.pending, "Pin the pending intent for an authorized resume.")
+                if self.replacement:
+                    pending = "replace:" + self.replacement_id
+                    pattern = pending + (f"(?::{UID}){{0,2}}" if old else f":{UID}:{UID}")
+                    require(re.fullmatch(pattern, intent),
+                            "Replacement intent differs from the approved operation.")
+                elif intent.startswith("ready:"):
+                    require(registration and a.first_use_job and re.fullmatch("ready:[0-9a-f]{64}", intent),
+                            "Readiness confirmation requires the original first-use publication proof.")
+                else:
+                    require((a.first_use and intent == "empty:" + self.seed)
+                            or (a.retained_authorization and intent == "retained:" + self.seed)
+                            or (not a.first_use and re.fullmatch("legacy:" + UID + ":" + self.seed, intent)),
+                            "Bootstrap intent differs from the approved environment or seed.")
+        if registration and not old:
+            require(registration["ActiveGeneration"] == a.generation and registration["ClusterUID"] == a.cluster_uid,
+                    "Registration differs. Replacement requires independent authorization and fencing.")
+            require(registration["ServingBootstrap"] in ("empty", "ready")
+                    and (not a.first_use or registration["ServingBootstrap"] == "empty"), "Invalid bootstrap state.")
+        require(not a.first_use_job or registration, "First-use Job requires an existing registration.")
+        listing = self.aws("secretsmanager", "list-secret-version-ids", "--secret-id", arn, "--include-deprecated",
+                           "--no-paginate", "--max-results", "100")
+        require(listing["ARN"] == arn and listing["Name"] == NAME and not listing.get("NextToken")
+                and isinstance(listing["Versions"], list), "Incomplete certificate history.")
+        history = unique_fields([(item["VersionId"], item.get("VersionStages", [])) for item in listing["Versions"]])
+        labels = unique_fields([(stage, version) for version, stages in history.items() for stage in stages])
+        require(all(re.fullmatch("[a-zA-Z0-9-]{32,64}", v) and isinstance(s, list) for v, s in history.items())
+                and {v: s for v, s in history.items() if s} == info.get("VersionIdsToStages", {})
+                and labels.keys() <= {"AWSCURRENT", "AWSPREVIOUS"} and labels.get("AWSCURRENT") == a.version
+                and (not a.first_use or not history),
+                "Unexpected current version, pending candidate or uncertain certificate history.")
+        if "AWSPREVIOUS" in labels:
+            dates = {item["VersionId"]: datetime.fromisoformat(item["CreatedDate"]) for item in listing["Versions"]}
+            previous = labels["AWSPREVIOUS"]
+            require(previous != a.version and dates[previous] <= dates[a.version], "Certificate history moved backwards.")
+        if a.first_use:
+            self.data = {"tls.crt": "", "tls.key": ""}
+        else:
+            require((registration.get("ServingBootstrap") != "empty" and not (intent or "").startswith("ready:"))
+                    or len(history) == 1,
+                    "First publication requires one confirmed version.")
+            pair = self.store.read(self, a.version)
+            require(pair.fingerprint == a.fingerprint, "Unexpected certificate fingerprint.")
+            initial_version = hashlib.sha256("\n".join((a.arn, a.hostname, "first-use", pair.chain)).encode()).hexdigest()
+            publisher_versions = {initial_version}
+            if "AWSPREVIOUS" in labels:
+                publisher_versions.add(hashlib.sha256("\n".join((a.arn, a.hostname, labels["AWSPREVIOUS"], pair.chain)).encode()).hexdigest())
+            require(registration or a.version not in publisher_versions, "Publisher registration was lost. Independent recovery required.")
+            if registration.get("ServingBootstrap") == "empty" or a.first_use_job:
+                require(a.first_use_job and a.version == initial_version, "Expected the deterministic first-use version and Job proof.")
+            self.data = {k: base64.b64encode(v.encode("ascii")).decode() for k, v in
+                         (("tls.crt", pair.chain), ("tls.key", pair.key))}
+        return registration, digest(history), intent
+
+    def connect(self):
+        a, name = self.args, self.cluster
+        eks = self.aws("eks", "describe-cluster", "--name", name)["cluster"]
+        endpoint, ca = eks["endpoint"], eks["certificateAuthority"]["data"]
+        require(eks["arn"] == f"arn:aws:eks:{a.region}:{a.account}:cluster/{name}" and eks["name"] == name
+                and eks["status"] == "ACTIVE" and re.fullmatch(r"https://[A-Za-z0-9.-]+", endpoint)
+                and isinstance(ca, str) and ca,
+                "Unexpected EKS cluster.")
+        config = json.loads(a.kubeconfig.read_bytes(), object_pairs_hook=unique_fields)
+        address = {"server": endpoint, "certificate-authority-data": ca}
+        vpc = eks["resourcesVpcConfig"]
+        require(vpc["endpointPrivateAccess"] is True and type(vpc["endpointPublicAccess"]) is bool,
+                "Unexpected EKS endpoint access mode.")
+        if not vpc["endpointPublicAccess"]:
+            address.update(server="https://127.0.0.1:8443", **{"tls-server-name": endpoint[8:]})
+        role = name + "-deployer"
+        auth = {"apiVersion": "client.authentication.k8s.io/v1beta1", "command": "aws",
+                "args": ["eks", "get-token", "--region", a.region, "--cluster-name", name, "--output", "json"]}
+        require(config == {"apiVersion": "v1", "kind": "Config", "current-context": name,
+                           "clusters": [{"name": name, "cluster": address}],
+                           "contexts": [{"name": name, "context": {"cluster": name, "user": role}}],
+                           "users": [{"name": role, "user": {"exec": auth}}]}, "Kubeconfig differs from EKS or setup.")
+        self.config = json.dumps(config).encode()
+        return digest(config)
+
+    def kube(self, *args, body=None):
+        # Pin the validated credential-free config for the child. Only stdin carries the Secret.
+        read, write = os.pipe()
+        try:
+            with os.fdopen(write, "wb") as pipe:
+                require(len(self.config) <= 4096, "Unexpected kubeconfig size.")
+                pipe.write(self.config)
+            return run(["kubectl", "--kubeconfig", f"/dev/fd/{read}", "--request-timeout=20s", *args, "-o", "json"],
+                       body, pass_fds=(read,))
+        finally:
+            os.close(read)
+
+    def check_writers(self, registered):
+        role = self.cluster + "-secret-reader"
+        policies = self.aws("iam", "list-role-policies", "--role-name", role)
+        attached = self.aws("iam", "list-attached-role-policies", "--role-name", role)
+        policy = self.aws("iam", "get-role-policy", "--role-name", role, "--policy-name", "secret-reader")
+        statements = policy["PolicyDocument"]["Statement"]
+        require(policies["PolicyNames"] == ["secret-reader"] and attached["AttachedPolicies"] == []
+                and not policies.get("IsTruncated") and not attached.get("IsTruncated")
+                and policy["RoleName"] == role and policy["PolicyName"] == "secret-reader" and len(statements) == 1
+                and statements[0]["Effect"] == "Allow" and statements[0]["Action"] == "secretsmanager:GetSecretValue"
+                and "NotAction" not in statements[0],
+                "The legacy secret reader must have only its read policy.")
+        policy = self.aws("secretsmanager", "get-resource-policy", "--secret-id", self.args.arn)
+        require(policy["ARN"] == self.args.arn and policy["Name"] == NAME and not policy.get("ResourcePolicy"),
+                "Unexpected certificate resource policy.")
+        for kind in ("pushsecrets.external-secrets.io", "externalsecrets.external-secrets.io", "certificates.cert-manager.io"):
+            if self.kube("get", "crd", kind, "--ignore-not-found") is None:
+                continue
+            for item in self.kube("get", kind, "-n", "trove")["items"]:
+                name, spec = item["metadata"]["name"], item["spec"]
+                if kind.startswith("pushsecrets"):
+                    raise Refused("Disarm the legacy certificate saver before bootstrap.")
+                if kind.startswith("externalsecrets"):
+                    require(name != "trove-main-tls-restore" and spec.get("target", {}).get("name", name) not in (ISSUED, SERVING),
+                            "Disarm the legacy certificate restore before bootstrap.")
+                elif name == ISSUER["cert-manager.io/certificate-name"] or spec["secretName"] in (ISSUED, SERVING):
+                    require(registered and name == ISSUER["cert-manager.io/certificate-name"] and spec["secretName"] == ISSUED
+                            and spec["dnsNames"] == [self.args.hostname] and spec["issuerRef"] ==
+                            {"name": "letsencrypt-prod", "kind": "ClusterIssuer", "group": "cert-manager.io"},
+                            "Disarm the legacy or unexpected certificate writer before bootstrap.")
+
+    def check_legacy_disarm(self):
+        # Removing a Certificate/PushSecret alone does not stop a controller
+        # already reconciling it. Pause the dedicated controller applications
+        # and verify the deployments and their pods actually stopped.
+        evidence = {}
+        for application in ("root-aws", "infrastructure", "cert-manager", "external-secrets-operator"):
+            app = self.kube("get", "application", application, "-n", "argocd", "--ignore-not-found")
+            if app is not None:
+                automated = app["spec"].get("syncPolicy", {}).get("automated")
+                require((automated is None or automated.get("enabled") is False) and not app.get("operation")
+                        and app.get("status", {}).get("operationState", {}).get("phase") not in ("Running", "Terminating"),
+                        "Pause legacy controller reconciliation before migration.")
+            evidence[application] = app["metadata"]["uid"] if app else None
+        for namespace in ("cert-manager", "external-secrets"):
+            deployments = self.kube("get", "deployments", "-n", namespace)["items"]
+            pods = self.kube("get", "pods", "-n", namespace)["items"]
+            require(all(deploy["spec"].get("replicas", 1) == 0 and not deploy.get("status", {}).get("replicas")
+                        for deploy in deployments)
+                    and all(pod.get("status", {}).get("phase") in ("Succeeded", "Failed") for pod in pods),
+                    "Stop legacy controller deployments and pods before migration.")
+        return evidence
+
+    @staticmethod
+    def publisher_pod(spec):
+        return spec.get("serviceAccountName") == PUBLISHER or any(
+            container.get("name") == "publish-certificate"
+            or "publish-certificate" in container.get("command", []) + container.get("args", [])
+            for container in spec.get("containers", []))
+
+    def check_job_spec(self, spec, *, first_use, running_pod=False):
+        a = self.args
+        require(spec.get("serviceAccountName") == PUBLISHER and spec.get("restartPolicy") == "Never"
+                and not spec.get("initContainers") and len(spec["containers"]) == 1,
+                "Unexpected certificate publisher Pod specification.")
+        container = spec["containers"][0]
+        command = container.get("command", []) + container.get("args", [])
+        expected = COMMAND + (["--first-use"] if first_use else [])
+        require(container["name"] == "publish-certificate" and container["image"] == a.server_image
+                and command == expected and container.get("imagePullPolicy") == "Always" and not container.get("envFrom"),
+                "Unexpected publication command or candidate image.")
+        env = unique_fields([(entry["name"], entry.get("value")) for entry in container["env"]])
+        expected_env = {"TROVE_ENVIRONMENT": a.environment, "TROVE_TLS_HOSTNAME": a.hostname,
+                        "TROVE_TLS_SECRET_ARN": a.arn, "TROVE_TLS_ACTIVE_GENERATION": a.generation, "AWS_REGION": a.region}
+        if running_pod:
+            expected_env.update(AWS_ROLE_ARN=f"arn:aws:iam::{a.account}:role/{self.cluster}-certificate-publisher",
+                                AWS_WEB_IDENTITY_TOKEN_FILE="/var/run/secrets/eks.amazonaws.com/serviceaccount/token")
+            for name, expected in (("AWS_DEFAULT_REGION", a.region), ("AWS_STS_REGIONAL_ENDPOINTS", "regional")):
+                if name in env:
+                    expected_env[name] = expected
+        require(env == expected_env, "Unexpected publisher environment or generation.")
+
+    def check_publication(self):
+        a = self.args
+        crons = self.kube("get", "cronjobs", "-n", "trove")["items"]
+        matching = [cron for cron in crons if cron["metadata"]["name"] == PUBLISHER
+                    or self.publisher_pod(cron["spec"]["jobTemplate"]["spec"]["template"]["spec"])]
+        require(len(matching) <= 1 and (not matching or matching[0]["metadata"]["name"] == PUBLISHER),
+                "Unexpected certificate publisher schedule.")
+        cron = matching[0] if matching else None
+        jobs = self.kube("get", "jobs", "-n", "trove")["items"]
+        pods = self.kube("get", "pods", "-n", "trove")["items"]
+        evidence = {}
+        if cron is not None:
+            require(cron["spec"]["suspend"] is True and not cron.get("status", {}).get("active"),
+                    "Suspend scheduled publication and wait for active Jobs.")
+            meta = cron["metadata"]
+            require(re.fullmatch(UID, meta["uid"]) and re.fullmatch("[0-9]+", meta["resourceVersion"]),
+                    "Unexpected publisher schedule identity.")
+            evidence.update(cron_uid=meta["uid"], cron_resource_version=meta["resourceVersion"])
+        publisher_jobs = [job for job in jobs if self.publisher_pod(job["spec"]["template"]["spec"])
+                          or any(ref.get("kind") == "CronJob" and ref.get("name") == PUBLISHER
+                                 for ref in job["metadata"].get("ownerReferences", []))]
+        job_uids = {job["metadata"]["uid"] for job in publisher_jobs}
+        publisher_pods = [pod for pod in pods if self.publisher_pod(pod["spec"])
+                          or any(ref["uid"] in job_uids for ref in pod["metadata"].get("ownerReferences", []))]
+        if not a.first_use_job:
+            require(not publisher_jobs and not publisher_pods, "Reconcile previous publication attempts before bootstrap.")
+        else:
+            require(cron is not None, "Missing suspended publisher schedule.")
+            self.check_job_spec(cron["spec"]["jobTemplate"]["spec"]["template"]["spec"], first_use=False)
+            require(len(publisher_jobs) == len(publisher_pods) == 1,
+                    "Expected exactly one publisher Job and one publisher Pod.")
+            job = publisher_jobs[0]
+            meta, status = job["metadata"], job["status"]
+            spec = job["spec"]
+            require(meta["name"] == a.first_use_job and meta["uid"] == a.first_use_job_uid
+                    and re.fullmatch("[0-9]+", meta["resourceVersion"])
+                    and not meta.get("deletionTimestamp") and not meta.get("ownerReferences")
+                    and spec.get("parallelism", 1) == spec.get("completions", 1) == 1
+                    and not status.get("active") and not status.get("terminating")
+                    and status.get("succeeded") == 1 and not status.get("failed")
+                    and not any(status.get("uncountedTerminatedPods", {}).values())
+                    and not any(c["type"] in ("Failed", "FailureTarget") and c["status"] == "True" for c in status["conditions"])
+                    and any(c["type"] == "Complete" and c["status"] == "True" for c in status["conditions"]),
+                    "Authorized first-use Job did not complete successfully.")
+            self.check_job_spec(job["spec"]["template"]["spec"], first_use=True)
+            pod = publisher_pods[0]
+            owners = pod["metadata"].get("ownerReferences", [])
+            require(len(owners) == 1 and owners[0]["uid"] == a.first_use_job_uid and owners[0].get("controller") is True
+                    and owners[0].get("kind") == "Job" and owners[0].get("name") == a.first_use_job,
+                    "Unexpected first-use Pod owner.")
+            self.check_job_spec(pod["spec"], first_use=True, running_pod=True)
+            node_name = pod["spec"]["nodeName"]
+            require(re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", node_name), "Unexpected publisher node name.")
+            node = self.kube("get", "node", node_name)
+            require(node["metadata"]["name"] == node_name and re.fullmatch(UID, node["metadata"]["uid"])
+                    and node["metadata"]["labels"]["kubernetes.io/os"] == "linux"
+                    and node["metadata"]["labels"]["kubernetes.io/arch"] == "amd64"
+                    and node["status"]["nodeInfo"]["operatingSystem"] == "linux"
+                    and node["status"]["nodeInfo"]["architecture"] == "amd64", "Publisher ran on an unexpected platform.")
+            status = pod["status"]
+            containers = status["containerStatuses"]
+            image_id = containers[0]["imageID"] if len(containers) == 1 else ""
+            image_digest = image_id.rsplit("@", 1)[-1].removeprefix("containerd://").removeprefix("docker://")
+            require(status["phase"] == "Succeeded" and len(containers) == 1
+                    and containers[0]["name"] == "publish-certificate"
+                    and containers[0].get("restartCount") == 0 and not containers[0].get("lastState")
+                    and image_digest in self.runtime_digests
+                    and ("@" not in image_id or image_id.rsplit("@", 1)[0].removeprefix("docker-pullable://") == SERVER_REPOSITORY)
+                    and containers[0]["state"]["terminated"]["exitCode"] == 0
+                    and re.fullmatch(UID, pod["metadata"]["uid"])
+                    and not pod["metadata"].get("deletionTimestamp")
+                    and re.fullmatch("[0-9]+", pod["metadata"]["resourceVersion"]), "First-use publisher Pod did not succeed.")
+            evidence.update(job_uid=meta["uid"], job_resource_version=meta["resourceVersion"],
+                            pod_uid=pod["metadata"]["uid"], pod_resource_version=pod["metadata"]["resourceVersion"],
+                            pod_image_digest=image_digest, node_uid=node["metadata"]["uid"], node_platform=a.server_platform)
+        return evidence
+
+    @staticmethod
+    def identity(item, kind, name):
+        meta = item["metadata"]
+        require(item["apiVersion"] == "v1" and item["kind"] == kind and meta["name"] == name
+                and meta.get("namespace") == ("trove" if kind == "Secret" else None)
+                and re.fullmatch(UID, meta["uid"]) and re.fullmatch("[0-9]+", meta["resourceVersion"])
+                and "deletionTimestamp" not in meta, "Unexpected Kubernetes identity.")
+        return {"uid": meta["uid"], "resource_version": meta["resourceVersion"]}
+
+    def annotations(self, name):
+        annotations = ISSUER.copy() if name == ISSUED else {GENERATION: self.args.generation}
+        if name == SERVING and not self.args.first_use:
+            annotations[VERSION] = self.args.version
+        if self.replacement:
+            annotations[REPLACEMENT] = self.replacement_id
+        return annotations
+
+    def target(self, item, name, *, allow_legacy=False):
+        result = self.identity(item, "Secret", name)
+        meta = item["metadata"]
+        require(item["type"] == "kubernetes.io/tls" and item.get("immutable", False) is False and not meta.get("ownerReferences")
+                and item["data"] == self.data, "TLS target is managed, immutable or differs from the approved pair.")
+        annotations = meta.get("annotations", {})
+        expected = self.annotations(name)
+        if name == SERVING and allow_legacy and not self.args.first_use and ISSUER.items() <= annotations.items():
+            require(GENERATION not in annotations and VERSION not in annotations, "Conflicting legacy registration.")
+            result["legacy"] = True
+        else:
+            require(expected.items() <= annotations.items() and (VERSION in annotations) == (VERSION in expected)
+                    and (GENERATION in annotations) == (GENERATION in expected)
+                    and (name != SERVING or not ISSUER.keys() & annotations.keys()), "Unexpected TLS annotations.")
+        return result
+
+    def cluster_uid(self):
+        system = self.identity(self.kube("get", "namespace", "kube-system"), "Namespace", "kube-system")
+        require(system["uid"] == self.args.cluster_uid, "The kube-system UID differs from the independent record.")
+
+    def inspect(self):
+        a = self.args
+        self.operator()
+        self.check_bucket()
+        if a.create_store:
+            found = self.aws("secretsmanager", "list-secrets", "--include-planned-deletion", "--filters", "Key=name,Values=" + NAME)
+            require(not found.get("NextToken") and all(item["Name"] != NAME for item in found["SecretList"]),
+                    "Store already exists. Reconcile its exact ARN independently.")
+            return dict(self.site, create_store=NAME)
+        config = self.connect()
+        self.cluster_uid()
+        self.check_fence()
+        registration, history, intent = self.retained(a.arn)
+        self.check_writers(bool(registration) and intent.startswith(("registered:", "ready:")) and not self.replacement)
+        namespace = self.kube("get", "namespace", "trove", "--ignore-not-found")
+        state = dict(self.site, config_sha256=config, history_sha256=history, registration=registration, intent=intent,
+                     namespace=self.identity(namespace, "Namespace", "trove")["uid"] if namespace is not None else None)
+        allow_legacy = not registration and (intent is None or intent.startswith("legacy:"))
+        for name in (ISSUED, SERVING):
+            item = self.kube("get", "secret", name, "-n", "trove", "--ignore-not-found")
+            require(item is None or namespace, "Missing target namespace.")
+            state[name] = self.target(item, name, allow_legacy=allow_legacy) if item is not None else None
+        issued, serving = state[ISSUED], state[SERVING]
+        replacing = self.replacement and registration == self.replacement["old_registration"]
+        if self.replacement:
+            require(not serving or (issued and serving["uid"] != issued["uid"]
+                                    and serving["uid"] != self.replacement["old_registration"]["ServingSecretUID"]),
+                    "Unexpected replacement target identities.")
+            if replacing:
+                if intent.startswith("registered:"):
+                    require(not (issued or serving), "Replacement requires absent targets before recording intent.")
+                    state["intent_pending"] = "replace:" + self.replacement_id
+                else:
+                    require(intent.split(":")[2:] == [target["uid"] for target in (issued, serving) if target],
+                            "Replacement target is unrecorded, missing or changed. Independent recovery required.")
+            elif intent.startswith("replace:"):
+                require(issued and serving and intent.split(":")[2:] == [issued["uid"], serving["uid"]],
+                        "Replacement target changed before confirmation.")
+        if registration and not replacing:
+            require(issued and serving and registration["ServingSecretUID"] == serving["uid"],
+                    "Registered TLS target missing or replaced. Independent recovery required.")
+        if not registration and intent is None:
+            # The presence of a generation-annotated target without its
+            # independent registration is never evidence of a new bootstrap.
+            require(not serving or serving.get("legacy"), "Unregistered serving target requires independent recovery.")
+            require(not state[ISSUED], "Unregistered issuance target requires independent recovery.")
+            if a.first_use:
+                pending = "empty:" + self.seed
+            elif serving:
+                pending = "legacy:" + serving["uid"] + ":" + self.seed
+            else:
+                require(a.retained_authorization, "Populated unregistered store requires separately reviewed retained authorization.")
+                pending = "retained:" + self.seed
+            state["intent_pending"] = pending
+        elif intent and not intent.startswith("registered:"):
+            state["intent_pending"] = intent
+            if intent.startswith("legacy:"):
+                require(serving and serving["uid"] == intent.split(":")[1], "Legacy serving target was replaced.")
+        if self.replacement or state.get("intent_pending") or a.first_use or a.first_use_job:
+            state["publication"] = self.check_publication()
+        if a.first_use_job and (registration["ServingBootstrap"] == "empty" or intent.startswith("ready:")):
+            pending = "ready:" + digest([self.site, history, issued, serving, state["publication"]])
+            require(not intent.startswith("ready:") or intent == pending,
+                    "First-use publication proof or target changed before confirmation.")
+            require(intent.startswith(("registered:", "ready:")), "Expected the original empty registration or pending readiness.")
+            state["intent_pending"] = pending
+        if state.get("intent_pending", "").startswith(("legacy:", "retained:")):
+            state["legacy_disarm"] = self.check_legacy_disarm()
+        self.cluster_uid()
+        require(self.retained(a.arn) == (registration, history, intent), "Store changed during target verification.")
+        self.check_fence()
+        return state
+
+    def apply(self, state):
+        a = self.args
+        if a.create_store:
+            self.confirm_lock()
+            receipt = self.aws("secretsmanager", "create-secret", "--name", NAME, "--tags", tags(self.base))
+            arn = self.check_store(receipt["ARN"]).arn
+            require(receipt["Name"] == NAME and "VersionId" not in receipt, "Unexpected store creation receipt.")
+            self.retained(arn)
+            return dict(self.site, arn=arn)
+        if state.get("intent_pending") and state["intent"] != state["intent_pending"]:
+            self.confirm_lock()
+            self.pending = state["intent_pending"]
+            self.aws("secretsmanager", "tag-resource", "--secret-id", a.arn,
+                     "--tags", tags({INTENT: state["intent_pending"]}))
+            state["intent"] = state["intent_pending"]
+            require(self.inspect() == state, "Bootstrap intent readback failed.")
+        if not state["namespace"]:
+            self.confirm_lock()
+            item = self.kube("create", "-f", "-", body={"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "trove"}})
+            state["namespace"] = self.identity(item, "Namespace", "trove")["uid"]
+        for name in (ISSUED, SERVING):
+            before = state[name]
+            if before and not before.get("legacy"):
+                continue
+            require(self.inspect() == state, "Bootstrap changed before seeding. Plan again.")
+            self.confirm_lock()
+            if before:
+                # Migrate only matching legacy metadata. Never write over existing TLS data.
+                patch = {"metadata": {"uid": before["uid"], "resourceVersion": before["resource_version"],
+                                      "annotations": {**dict.fromkeys(ISSUER), **self.annotations(name)}}}
+                item = self.kube("patch", "secret", name, "-n", "trove", "--type=merge", "--patch-file=/dev/stdin", body=patch)
+            else:
+                item = self.kube("create", "-n", "trove", "-f", "-", body={
+                    "apiVersion": "v1", "kind": "Secret", "type": "kubernetes.io/tls", "data": self.data,
+                    "metadata": {"name": name, "namespace": "trove", "annotations": self.annotations(name)}})
+            state[name] = self.target(item, name)
+            require(not before or state[name]["uid"] == before["uid"], "Legacy target changed.")
+            if self.replacement:
+                # Record receipt UIDs independently of the cluster before another
+                # target can be created or the old registration can be changed.
+                require(self.retained(a.arn) == (state["registration"], state["history_sha256"], state["intent"]),
+                        "Replacement binding or version changed before recording a target.")
+                pending = state["intent"] + ":" + state[name]["uid"]
+                self.confirm_lock()
+                self.aws("secretsmanager", "tag-resource", "--secret-id", a.arn, "--tags", tags({INTENT: pending}))
+                state["intent"] = state["intent_pending"] = self.pending = pending
+                require(self.inspect() == state, "Replacement target receipt changed. Independent recovery required.")
+        legacy_disarm = state.get("legacy_disarm")
+        if legacy_disarm is not None:
+            require(self.check_legacy_disarm() == legacy_disarm, "Legacy controller disarm changed.")
+        require(self.inspect() == state, "Target readback changed. Plan again.")
+        desired = dict(ActiveGeneration=a.generation, ClusterUID=a.cluster_uid, ServingSecretUID=state[SERVING]["uid"],
+                       ServingBootstrap="empty" if a.first_use else "ready")
+        if state["registration"] != desired:
+            changes = {"ServingBootstrap": "ready"} if state["registration"] else desired
+            if self.replacement:
+                require(state["registration"] == self.replacement["old_registration"],
+                        "Replacement source changed before registration.")
+                changes = desired
+            if legacy_disarm is not None:
+                require(self.check_legacy_disarm() == legacy_disarm, "Legacy controller disarm changed.")
+            if "publication" in state:
+                require(self.check_publication() == state["publication"], "Publication evidence changed before registration.")
+            if self.replacement:
+                require(self.retained(a.arn) == (state["registration"], state["history_sha256"], state["intent"]),
+                        "Replacement binding or version changed before registration.")
+            self.confirm_lock()
+            self.aws("secretsmanager", "tag-resource", "--secret-id", a.arn, "--tags", tags(changes))
+            state["registration"] = desired
+            if desired["ServingBootstrap"] == "ready" and not a.first_use_job and not state.get("intent_pending"):
+                state.pop("publication", None)
+            require(self.inspect() == state, "Registration readback failed. Reconcile before enabling consumers.")
+        if state.get("intent_pending"):
+            require(self.inspect() == state, "Pending bootstrap changed before confirmation.")
+            self.confirm_lock()
+            confirmed = confirmed_registration_intent(desired)
+            self.aws("secretsmanager", "tag-resource", "--secret-id", a.arn,
+                     "--tags", tags({INTENT: confirmed}))
+            state["intent"] = confirmed
+            state.pop("intent_pending")
+            state.pop("legacy_disarm", None)
+            if desired["ServingBootstrap"] == "ready" and not a.first_use_job and not self.replacement:
+                state.pop("publication", None)
+            require(self.inspect() == state, "Confirmed bootstrap intent changed. Reconcile before enabling consumers.")
+        return state
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("action", choices=("plan", "apply"))
+    for name in ("environment", "account", "region", "hostname"):
+        parser.add_argument("--" + name, required=True)
+    parser.add_argument("--create-store", action="store_true")
+    parser.add_argument("--arn")
+    parser.add_argument("--generation")
+    parser.add_argument("--cluster-uid")
+    parser.add_argument("--kubeconfig", type=Path)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--first-use", action="store_true")
+    source.add_argument("--version")
+    parser.add_argument("--fingerprint", help="Independently recorded lowercase leaf SHA-256.")
+    parser.add_argument("--trust-roots", type=Path)
+    parser.add_argument("--first-use-job")
+    parser.add_argument("--first-use-job-uid")
+    parser.add_argument("--server-image")
+    parser.add_argument("--candidate", type=Path, help="Verified candidate.json from the publication artifact.")
+    parser.add_argument("--candidate-sha256", help="Independently approved SHA-256 of candidate.json.")
+    parser.add_argument("--server-platform", choices=("linux/amd64",))
+    parser.add_argument("--server-platform-record", type=Path, help="server-amd64.json from the same verified publication artifact.")
+    parser.add_argument("--server-platform-record-sha256", help="Independently approved SHA-256 of the platform record.")
+    parser.add_argument("--server-runtime-manifest", type=Path, help="Exact raw manifest bytes if the runtime reports a config digest.")
+    parser.add_argument("--retained-authorization", type=Path, help="Independently reviewed JSON authorizing this exact retained import.")
+    parser.add_argument("--retained-authorization-sha256", help="Approved SHA-256 of the retained import authorization.")
+    parser.add_argument("--replace-registration", type=Path, help="Reviewed JSON pinning the old registration and replacement.")
+    parser.add_argument("--replace-registration-sha256", help="Approved SHA-256 of the replacement record.")
+    parser.add_argument("--resume-intent", help="Exact pending BootstrapIntent after independent reconciliation.")
+    parser.add_argument("--approve")
+    args = parser.parse_args(argv)
+    try:
+        require((args.action == "plan" and args.approve is None) or
+                (args.action == "apply" and re.fullmatch("[0-9a-f]{64}", args.approve or "")), "Apply requires --approve HASH.")
+        bootstrap = Bootstrap(args)
+        state = bootstrap.inspect()
+        require(args.resume_intent is None or args.resume_intent == state.get("intent_pending") == state.get("intent"),
+                "Resume requires the exact pending intent.")
+        changes = actions(state)
+        approval = digest(dict(state, actions=changes))
+        if args.action == "apply":
+            require(args.approve == approval, "Approved bootstrap changed. Plan again.")
+            try:
+                bootstrap.acquire()
+                require(bootstrap.inspect() == state, "Approved bootstrap changed after acquiring the lock.")
+                state = bootstrap.apply(state)
+                bootstrap.release()
+            except Refused as error:
+                raise Refused(f"{error} Reconcile the registration lock before any retry.") from None
+            except Exception:
+                raise Refused("TLS apply was not confirmed. Reconcile the registration lock and state before retrying.") from None
+        print(json.dumps(dict(state, actions=changes, plan_sha256=approval), sort_keys=True))
+    except Refused as error:
+        sys.exit(str(error))
+    except Exception:
+        sys.exit("TLS bootstrap could not be verified. Reconcile the store and cluster before retrying.")
+
+
+if __name__ == "__main__":
+    main()
