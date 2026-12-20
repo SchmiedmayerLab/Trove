@@ -289,7 +289,7 @@ See [EKS service-account roles](https://docs.aws.amazon.com/eks/latest/userguide
 | `system:serviceaccount:cert-manager:cert-manager` | `route53:ChangeResourceRecordSets` on the hosted zone, limited to the TXT record `_acme-challenge.HOSTNAME`, `route53:ListResourceRecordSets` on the hosted zone and `route53:GetChange`. |
 | `system:serviceaccount:trove:trove-db` and `system:serviceaccount:trove:keycloak-db`, one role each | `s3:ListBucket` on the backup bucket, and `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BACKUP_BUCKET/databases/CLUSTER*` of its own cluster. Barman Cloud checks the bucket with HeadBucket, which needs `s3:ListBucket` without a prefix condition, so each role can list the key names of the whole bucket. |
 | `system:serviceaccount:trove:trove-artifact-cleanup` | `s3:GetBucketVersioning` on `arn:aws:s3:::BUCKET`, `s3:ListBucket` on it limited to the prefixes `study-export-archives/` and `derived/`, and `s3:DeleteObject` on `arn:aws:s3:::BUCKET/artifacts/*`, `arn:aws:s3:::BUCKET/study-export-archives/*` and `arn:aws:s3:::BUCKET/derived/*`. It cannot read or write objects. |
-| `system:serviceaccount:trove:trove-artifact-backup` | `s3:ListBucket` on both buckets, `s3:GetObject` on `arn:aws:s3:::BUCKET/*`, `s3:PutObject` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BACKUP_BUCKET/artifacts/*` and `arn:aws:s3:::BACKUP_BUCKET/keyring-versions/*`, and `secretsmanager:DescribeSecret` on the `source-identity-keyring` secret. |
+| `system:serviceaccount:trove:trove-artifact-backup` | `s3:ListBucket` on the artifact and backup buckets, `s3:GetObject` on `arn:aws:s3:::BUCKET/*`, `s3:PutObject` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BACKUP_BUCKET/artifacts/*` and `arn:aws:s3:::BACKUP_BUCKET/keyring-versions/*`, and `secretsmanager:DescribeSecret` on the `source-identity-keyring` secret. |
 
 Create a dedicated, same-region, general-purpose S3 bucket with a dot-free name, Block Public Access and default encryption.
 SSE-S3 works with the permissions above.
@@ -306,7 +306,7 @@ Its bucket policy denies writing and deleting objects to every principal except 
 The policy uses the exact account-qualified, root-path IAM role names declared by the configuration, independently of the created workload roles.
 The exceptions only limit the deny; the workload policies still grant the individual actions and prefixes.
 The backup bucket is versioned and keeps noncurrent versions for seven days, as described under [Backups](#backups).
-The S3 interface endpoint's policy admits requests only to the two buckets and reads of the ECR image layer bucket `prod-REGION-starport-layer-bucket`, from which nodes pull the EKS add-on images.
+The S3 interface endpoint's policy admits requests only to the artifact, backup and recovery journal buckets and reads of the ECR image layer bucket `prod-REGION-starport-layer-bucket`, from which nodes pull the EKS add-on images.
 With private DNS, requests in the VPC to the regional S3 names of this region pass the endpoint, and a request to another bucket fails with `403 AccessDenied`, for example an agent update on the Session Manager instance.
 Requests to other names, such as another region's, leave through the NAT gateway, so the limit holds for the pods whose NetworkPolicies admit only the endpoint addresses: the server, the artifact cleanup, the database pods and the artifact copy.
 The server and cleanup roles have no access to it, and the database backup roles have none to the artifact bucket.
@@ -545,7 +545,7 @@ The same database recovery window applies to both database clusters, independent
 Dev alone supports `{ mode = "disposable" }`, which omits the database backup schedules, WAL archiving and the artifact backup CronJob.
 Use this setting for isolated development fixtures.
 Changing the mode keeps the backup bucket, its versioning and key resources in place.
-The existing S3 lifecycle continues to expire noncurrent versions after seven days.
+The existing backup bucket lifecycle continues to expire noncurrent versions after seven days.
 Changing the database recovery window can change Barman's retention of existing archives, so review the retained backups before changing it.
 
 The pinned CloudNativePG 1.30.1 (chart 0.29.1) still accepts the built-in `barmanObjectStore` backup, which is deprecated since 1.26 and which the CloudNativePG documentation announces for removal in 1.32.0.
@@ -1363,18 +1363,47 @@ The production API setting adds:
 
 The log volume depends on the API traffic; check the log group's ingestion in the first days.
 
+### Restriction Journal Storage
+
+The independent restriction journal uses one private general-purpose S3 bucket per environment, with a generated `trove-ENVIRONMENT-journal-` name exposed as `recovery_journal_bucket`.
+The AWS root owns six persistent resources: the bucket, public access block, bucket-owner-enforced ownership, AES256 encryption, versioning and bucket policy.
+They share the existing S3 interface endpoint and require no additional cluster, endpoint, IAM role, KMS key or backup copy.
+
+The static usage estimate below assumes 10,000 restrictions per month, two 2 KiB records per restriction, successful conditional creates with exact readback, and one full verification of the first month's history in an initially empty generation.
+The request counts follow [the journal implementation](../TroveServer/Sources/TroveServer/Core/Recovery/RecoveryJournal.swift): each new reservation reads its predecessor except at sequence one, each result reads its reservation, both writes read back, and history verification reads every record, lists twice and probes the next two keys.
+The 2 KiB average is an assumption. The encoded sizes and workload require measurement during qualification.
+
+| Usage | Quantity | Rate in USD | Monthly USD |
+| --- | ---: | ---: | ---: |
+| S3 Standard retained records, billed for a full month | 39.06 MiB | 0.023 per GiB-month | 0.00088 |
+| Conditional PUT | 20,000 | 0.005 per 1,000 | 0.10000 |
+| GET, including the verification and absence probes | 60,001 | 0.0004 per 1,000 | 0.02400 |
+| LIST, two passes of 20 pages | 40 | 0.005 per 1,000 | 0.00020 |
+| Existing interface endpoint, record bodies | 156.25 MiB | 0.01 per GiB | 0.00153 |
+| Total | | | 0.12660 |
+
+This is approximately $0.0042 per day for this scenario using [S3 pricing](https://aws.amazon.com/s3/pricing/) and [PrivateLink pricing](https://aws.amazon.com/privatelink/pricing/).
+There is no fixed bucket charge. Retained generations, retries, collisions, additional verification, request and listing bytes, and retirement inventory add to usage.
+The adapter permits up to 4 MiB per record, so 20,000 such records alone could retain 78.125 GiB ($1.80 per month for storage alone).
+Complete history verification currently limits a generation to 100,000 objects, 2,000 pages and 64 MiB of history. A 2 KiB average fills the byte limit after 32,768 records (16,384 sealed restrictions), even with no retries or additional records. Before reaching a limit, require a verified baseline and a reviewed bounded retirement or streaming replay procedure. Never expire journal history based solely on age.
+
 ## Deployment Removal
 
 ### Persistent Environment Resources
 
 The two existing OpenTofu roots and backend keys own the infrastructure and the cluster configuration.
-The `terraform/aws` root protects the artifact and backup buckets, their public access blocks, encryption and policies, the backup versioning and lifecycle configuration, and the managed Secrets Manager containers with `prevent_destroy`.
-Both buckets also disable forced deletion. The artifact bucket stays unversioned and backup retention is unchanged.
+The `terraform/aws` root protects the artifact, backup and recovery journal buckets and their public access blocks, encryption and policies, the journal ownership controls, both recovery buckets' versioning, the backup lifecycle configuration, and the managed Secrets Manager containers with `prevent_destroy`.
+All three buckets disable forced deletion. The artifact bucket stays unversioned and backup retention is unchanged.
+
+The journal stores independent restriction records under `recovery-journal/ENVIRONMENT_UUID/DATASET_GENERATION_UUID/`, with `reservations/` and `results/` subpaths.
+Workloads have no journal access by default. The provisioning role can inspect retained objects and versions. The bucket policy prohibits object creation when closed, deletion (including versions and delete markers), replication writes, lifecycle expiry, changes to protected bucket settings and unencrypted transport. Every permitted PUT must supply `If-None-Match: *` and `AES256` server-side encryption. Multipart creation and copy cannot bypass those requirements.
+A nullable `recovery_journal_binding` accepts the two canonical lowercase UUIDs for bounded development qualification. Its candidate permissions admit only the server role to list precisely that prefix and read or create records within the two subpaths, and are withheld when runtime access is fenced. The operator requires a separately reviewed setup plan to create the journal. It validates the exact closed policy when the generated bucket identity is known during planning. For a deferred identity and policy, the saved-plan receipt requires a post-creation readback. After creation and before subsequent infrastructure or cluster saved-plan operations, the operator reads the closed policy and verifies that S3 reports no lifecycle or replication configuration for the exact environment bucket. A missing policy, an existing configuration or an unsuccessful read blocks saved-plan operations. Require successful readback before proceeding with any other runtime action, including manual or automated candidate deployment. The operator refuses a non-null binding until independently verified activation is supported. The application configuration has no journal activation wiring.
+The Swift adapter validates canonical record keys, checksums, typed records and writer epochs. S3 policies enforce conditional creation and access permissions. Independently verify missing-object responses with scoped ListBucket permission, denied deletion and overwrite, complete history and stale-writer exclusion before activating the journal. The account boundary denies Object Lock, and a privileged account or provisioning principal can change the bucket policy. Independent authority and writer fencing remain required to resist privileged rollback or stale sessions.
 
 A full destroy or replacement of a protected resource fails during planning while its resource block and lifecycle rule are present.
 Before applying infrastructure changes, review the complete plan for persistent resource address changes, replacements, missing configurations, policy removal or weakened settings. Removing a resource block also removes its lifecycle protection. Out-of-band deletion and in-place policy or retention changes require separate controls.
 `runtime_enabled` controls the replaceable AWS resources and defaults to `true`. Runtime resources keep their original OpenTofu addresses and runtime outputs are absent while it is disabled. The AWS cluster configuration refuses to operate against that state. While access is fenced it also refuses normal Argo CD, site and root Application installation; cluster removal can still use the provisioning role.
-`runtime_access_fenced` defaults to `false`. Setting it to `true` removes the public A record and the deployment function's EKS access entry, and restricts writes and deletions in both S3 buckets to the provisioning role. The bucket policies remain attached and the provisioning role retains cluster administration.
+`runtime_access_fenced` defaults to `false`. Setting it to `true` removes the public A record and the deployment function's EKS access entry, restricts artifact and backup writes and deletions to the provisioning role, and keeps the journal closed to workloads. The bucket policies remain attached and the provisioning role retains cluster administration.
 Do not use targeted plans or state changes to circumvent this protection.
 
 ### Runtime Rebuild
@@ -1382,9 +1411,9 @@ Do not use targeted plans or state changes to circumvent this protection.
 Keep the existing environment, account setup, backend keys, bucket objects, secret values and stored certificate. Use the following sequence for an approved rebuild after recovery and certificate qualification.
 
 1. Verify account, region and environment identity, backend state lineage, persistent resource identities, the running revision and image digests, and costs. Drain uploads, stop application writes, imports, cleanup and automated deployments, and verify a coordinated checkpoint for both databases, their WAL, retained artifacts, required key versions and current restrictions. Verify the stored certificate and key privately, close the public consumers, suspend the publisher and establish independent old-publisher fencing before changing the registration or removing the cluster. Retain required log evidence and recovery copies before removing runtime resources.
-2. With `runtime_enabled = true`, set `runtime_access_fenced = true` and review and apply the infrastructure plan. This transition permits only the two access removals and two bucket policy updates. Verify that both bucket policies restrict writes to provisioning, that public DNS and the deployment function's cluster access are removed, and that the provisioning role still reaches the Kubernetes API. DNS removal does not revoke cached names, direct load balancer access or existing sessions. Keep application traffic, database and credential writes, jobs and imports fenced separately, and invalidate or drain old sessions before reusing workload role names.
+2. With `runtime_enabled = true`, set `runtime_access_fenced = true` and review and apply the infrastructure plan. This transition permits only the two access removals and two bucket policy updates. Verify that the artifact and backup policies restrict writes to provisioning, the journal policy remains closed, public DNS and the deployment function's cluster access are removed, and that the provisioning role still reaches the Kubernetes API. DNS removal does not revoke cached names, direct load balancer access or existing sessions. Keep application traffic, database and credential writes, jobs and imports fenced separately, and invalidate or drain old sessions before reusing workload role names.
 3. Remove the cluster applications and controller-owned load balancers, validation records and other replaceable resources while the cluster API and controllers work. Use `tofu-operator.sh ../../terraform/aws-cluster --cluster-teardown plan -destroy -out=cluster-off.tfplan`, then `tofu-operator.sh ../../terraform/aws-cluster --cluster-teardown apply cluster-off.tfplan` after reviewing and approving the removal. Verify the empty cluster inventory before disabling the runtime. Retained database volumes and snapshots remain recovery sources until restoration is verified and their individual disposal approved.
-4. Set `runtime_enabled = false`, keeping `runtime_access_fenced = true`. Use `tofu-operator.sh ../../terraform/aws plan -out=runtime-off.tfplan` from `TroveInfrastructure/aws/account`. The operator requires the plan-time fence precondition to pass, both existing bucket policy readbacks to be known and equal to their fenced configuration, and the persistent resource inventory to remain unchanged. Apply the reviewed saved plan through the same operator. Both cluster teardown and runtime removal recheck and bind the live bucket policies and the absence of the hostname and deployment access entry immediately before apply. Verify that the buckets, policies, secret containers and both backend keys survive, and record remaining volumes, snapshots and storage charges.
+4. Set `runtime_enabled = false`, keeping `runtime_access_fenced = true`. Use `tofu-operator.sh ../../terraform/aws plan -out=runtime-off.tfplan` from `TroveInfrastructure/aws/account`. The operator requires the plan-time fence precondition to pass, all three existing bucket policy readbacks to be known and equal to their fenced configuration, and the persistent resource inventory to remain unchanged. Apply the reviewed saved plan through the same operator. Both cluster teardown and runtime removal recheck and bind the live bucket policies, the absence of journal lifecycle and replication configurations, and the absence of the hostname and deployment access entry immediately before apply. Verify that the buckets, policies, secret containers and both backend keys survive, and record remaining volumes, snapshots and storage charges.
 5. Set `runtime_enabled = true` with the fence still applied. Review and apply the runtime creation plan through the operator, then refresh the infrastructure outputs for the new private API and endpoint addresses. Verify replacement role paths, trust, permissions and the new cluster issuer. Stop at the fenced runtime. Normal cluster installation and candidate deployment are unavailable in this recovery phase. The ordinary application overlays create database clusters, an internet-facing load balancer and scheduled workloads, and their WAL archival needs write access to the backup bucket. A separately reviewed recovery bootstrap must restore and qualify the retained data privately before application access can open.
 6. Require verified restoration of both databases, current identity and restriction reconciliation, artifact integrity and decryption, retained credential references, valid TLS, the candidate image digests, fresh sign-in and sign-out, and revocation before approving access. The operator blocks reopening until it can verify and consume independent recovery authorization bound to this environment, the restored runtime and the exact access-reopening plan. The normal installation procedure must not be used to bypass recovery.
 
@@ -1401,9 +1430,12 @@ Remove them while the cluster still runs, in this order:
 1. From `terraform/aws-cluster`, plan removal with `../../aws/account/tofu-operator.sh . --cluster-teardown plan -destroy -out=cluster-off.tfplan` and apply the approved plan with `../../aws/account/tofu-operator.sh . --cluster-teardown apply cluster-off.tfplan`. This removes Argo CD so it no longer recreates the applications. Applications whose resources carry the pre-delete finalizer of the Calico chart remain as objects without a controller; they go away with the cluster.
 2. Delete the Certificate, so cert-manager removes the TXT record `_acme-challenge.HOSTNAME` that it created in the hosted zone.
 3. Delete the Traefik Service; the controller deletes the NLB and its security groups within about a minute.
-4. Delete the approved volume claims and retained volumes, and empty the approved artifact and backup buckets.
+4. Delete the approved volume claims and retained volumes, and empty the approved artifact and backup buckets. Retire the recovery journal separately as described below.
 5. After retiring dependent data, delete the approved platform inference credentials, which the server and the database operator created outside the state.
 6. Apply the separately reviewed retirement plan in `terraform/aws`.
+
+Keep journal history through ordinary rebuild, restore and recovery-policy changes. Retire a generation only after verifying that no reachable checkpoint, pending operation, restore hold, retained volume or snapshot depends on it and that required tombstones and the independently anchored baseline survive.
+Under the bounded recovery window, produce a reviewed inventory of exact journal key/version pairs, delete markers, outstanding multipart uploads, retained generations and their costs. Recheck the inventory, fence and absence of lifecycle and replication configurations before retiring an unreachable generation or the environment. Require `NoSuchLifecycleConfiguration` and `ReplicationConfigurationNotFoundError` from the respective read-only S3 APIs for the exact bucket and expected owner. Access denial or any other error blocks retirement. Use a separately approved policy change scoped to the precise retirement identity and versions; permit version-specific deletion only. Verify absence after removal, keep remaining history and restore its protections before reopening, and retire dependent keys last. Whole-bucket deletion also requires an approved change to the resource destroy guards. The ordinary runtime and backup cleanup procedures cannot retire journal history.
 
 Runtime rebuild keeps the [stored certificate](#stored-certificate) outside OpenTofu state.
 It costs 0.40 USD per month while it exists. Delete it only in a separately approved retirement after verifying the exact ARN, the last version, recovery requirements and the absence of consumers and publication attempts.
@@ -1466,5 +1498,5 @@ After retirement, any of the following that remain keep billing:
 - EBS volumes, snapshots and objects that were not deleted with the commands above.
 - The TXT record `_acme-challenge.HOSTNAME` in the hosted zone if the Certificate was not deleted first; delete it in Route 53.
 - The independently stored certificate `tls-certificate` until its separately approved retirement.
-- The artifact and backup buckets while they hold objects, and retained Secrets Manager containers.
+- The artifact, backup and recovery journal buckets while they hold objects, and retained Secrets Manager containers.
 

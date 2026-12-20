@@ -206,7 +206,7 @@ data "aws_iam_policy_document" "s3_endpoint" {
   statement {
     sid       = "DeploymentBuckets"
     actions   = ["s3:*"]
-    resources = flatten([for bucket in [aws_s3_bucket.artifacts, aws_s3_bucket.backups] : [bucket.arn, "${bucket.arn}/*"]])
+    resources = flatten([for bucket in [aws_s3_bucket.artifacts, aws_s3_bucket.backups, aws_s3_bucket.recovery_journal] : [bucket.arn, "${bucket.arn}/*"]])
 
     principals {
       type        = "*"

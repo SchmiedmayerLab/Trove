@@ -79,6 +79,11 @@ override_resource {
   values = { id = "trove-dev-backups-example", arn = "arn:aws:s3:::trove-dev-backups-example" }
 }
 
+override_resource {
+  target = aws_s3_bucket.recovery_journal
+  values = { id = "trove-dev-journal-example", arn = "arn:aws:s3:::trove-dev-journal-example" }
+}
+
 variables {
   certificate_secret_arn = "arn:aws:secretsmanager:us-west-2:111122223333:secret:tls-certificate-AbCdEf"
   dns_zone_name          = "trove.example.org"
@@ -569,6 +574,39 @@ run "development" {
 
   assert {
     condition = (
+      output.recovery_journal_bucket == "trove-dev-journal-example" &&
+      output.recovery_journal_bucket != output.artifact_bucket && output.recovery_journal_bucket != output.backup_bucket &&
+      !aws_s3_bucket.recovery_journal.force_destroy &&
+      aws_s3_bucket_public_access_block.recovery_journal.block_public_acls &&
+      aws_s3_bucket_public_access_block.recovery_journal.block_public_policy &&
+      aws_s3_bucket_public_access_block.recovery_journal.ignore_public_acls &&
+      aws_s3_bucket_public_access_block.recovery_journal.restrict_public_buckets &&
+      one(aws_s3_bucket_ownership_controls.recovery_journal.rule).object_ownership == "BucketOwnerEnforced" &&
+      one(one(aws_s3_bucket_server_side_encryption_configuration.recovery_journal.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256" &&
+      one(aws_s3_bucket_versioning.recovery_journal.versioning_configuration).status == "Enabled" &&
+      aws_s3_bucket_policy.recovery_journal.bucket == output.recovery_journal_bucket &&
+      aws_s3_bucket_policy.recovery_journal.policy == data.aws_iam_policy_document.recovery_journal.json &&
+      alltrue([for policy in aws_iam_role_policy.workload : !strcontains(policy.policy, "trove-dev-journal-example")])
+    )
+    error_message = "The separate versioned and encrypted journal is owner-controlled and all workload access is closed by default."
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.recovery_journal.statement) == 8 &&
+      alltrue([for statement in data.aws_iam_policy_document.recovery_journal.statement : statement.effect == "Deny"]) &&
+      one([for statement in data.aws_iam_policy_document.recovery_journal.statement : one(statement.condition).values if statement.sid == "JournalPrincipalsOnly"]) == tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"]) &&
+      length(one([for statement in data.aws_iam_policy_document.recovery_journal.statement : statement.condition if statement.sid == "JournalWritesByActiveWriterOnly"])) == 0 &&
+      one([for statement in data.aws_iam_policy_document.recovery_journal.statement : statement.actions if statement.sid == "NoHistoryDeletion"]) == toset(["s3:DeleteObject", "s3:DeleteObjectVersion", "s3:ReplicateDelete", "s3:ReplicateObject"]) &&
+      one([for statement in data.aws_iam_policy_document.recovery_journal.statement : one(statement.condition).values if statement.sid == "ConditionalCreateOnly"]) == tolist(["*"]) &&
+      one([for statement in data.aws_iam_policy_document.recovery_journal.statement : one(statement.condition).values if statement.sid == "AES256WritesOnly"]) == tolist(["AES256"]) &&
+      one([for statement in data.aws_iam_policy_document.recovery_journal.statement : one(statement.condition).variable if statement.sid == "NoCopiedObjects"]) == "s3:x-amz-copy-source"
+    )
+    error_message = "Journal history cannot be written, overwritten or deleted before activation, and conditional encrypted PUT is mandatory."
+  }
+
+  assert {
+    condition = (
       !aws_s3_bucket.backups.object_lock_enabled &&
       !aws_s3_bucket.backups.force_destroy &&
       startswith(aws_s3_bucket.backups.bucket_prefix, "trove-dev-backups-") &&
@@ -647,6 +685,7 @@ run "development" {
         toset([
           "arn:aws:s3:::trove-dev-artifacts-example", "arn:aws:s3:::trove-dev-artifacts-example/*",
           "arn:aws:s3:::trove-dev-backups-example", "arn:aws:s3:::trove-dev-backups-example/*",
+          "arn:aws:s3:::trove-dev-journal-example", "arn:aws:s3:::trove-dev-journal-example/*",
         ]),
         toset(["arn:aws:s3:::prod-us-west-2-starport-layer-bucket/*"]),
       ] &&
@@ -711,6 +750,115 @@ run "development" {
     ])
     error_message = "The shared and site outputs are set."
   }
+}
+
+run "bound_journal_candidate_has_exact_namespace" {
+  command = plan
+
+  variables {
+    recovery_journal_binding = {
+      environment_id     = "10000000-0000-0000-0000-000000000001"
+      dataset_generation = "20000000-0000-0000-0000-000000000002"
+    }
+  }
+
+  assert {
+    condition = (
+      local.recovery_journal_prefix == "recovery-journal/10000000-0000-0000-0000-000000000001/20000000-0000-0000-0000-000000000002/" &&
+      [for statement in jsondecode(aws_iam_role_policy.workload["server"].policy).Statement : statement if strcontains(jsonencode(statement), "trove-dev-journal-example")] == [
+        {
+          Effect    = "Allow", Action = "s3:ListBucket", Resource = "arn:aws:s3:::trove-dev-journal-example",
+          Condition = { StringEquals = { "s3:prefix" = local.recovery_journal_prefix } }
+        },
+        {
+          Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject"],
+          Resource = [
+            "arn:aws:s3:::trove-dev-journal-example/${local.recovery_journal_prefix}reservations/*",
+            "arn:aws:s3:::trove-dev-journal-example/${local.recovery_journal_prefix}results/*",
+          ]
+        },
+      ] &&
+      alltrue([for name, policy in aws_iam_role_policy.workload : !strcontains(policy.policy, "trove-dev-journal-example") if name != "server"]) &&
+      !strcontains(aws_iam_role_policy.workload["server"].policy, "trove-dev-backups-example")
+    )
+    error_message = "Only the server can conditionally create or read exact journal record prefixes and list the bound generation."
+  }
+
+  assert {
+    condition = (
+      length(data.aws_iam_policy_document.recovery_journal.statement) == 10 &&
+      toset(one([for statement in data.aws_iam_policy_document.recovery_journal.statement : one(statement.condition).values if statement.sid == "JournalPrincipalsOnly"])) == toset(["arn:aws:iam::111122223333:role/trove-dev-deployer", "arn:aws:iam::111122223333:role/trove-dev-server"]) &&
+      one([for statement in data.aws_iam_policy_document.recovery_journal.statement : statement.not_actions if statement.sid == "WriterOperationsOnly"]) == toset(["s3:GetObject", "s3:PutObject", "s3:ListBucket"])
+    )
+    error_message = "The persistent policy excludes other identities and prohibits the writer from changing journal history or settings."
+  }
+}
+
+run "bound_journal_is_closed_when_runtime_fenced" {
+  command = plan
+
+  variables {
+    runtime_access_fenced = true
+    recovery_journal_binding = {
+      environment_id     = "10000000-0000-0000-0000-000000000001"
+      dataset_generation = "20000000-0000-0000-0000-000000000002"
+    }
+  }
+
+  assert {
+    condition = (
+      !local.recovery_journal_open &&
+      length(data.aws_iam_policy_document.recovery_journal.statement) == 8 &&
+      alltrue([for policy in aws_iam_role_policy.workload : !strcontains(policy.policy, "trove-dev-journal-example")])
+    )
+    error_message = "A runtime fence removes all journal workload access even with an existing binding."
+  }
+}
+
+run "invalid_journal_prefix_is_refused" {
+  command = plan
+
+  variables {
+    recovery_journal_binding = {
+      environment_id     = "*"
+      dataset_generation = "20000000-0000-0000-0000-000000000002"
+    }
+  }
+
+  expect_failures = [var.recovery_journal_binding]
+}
+
+run "disposable_journal_binding_is_refused" {
+  command = plan
+
+  variables {
+    recovery_policy = { mode = "disposable" }
+    recovery_journal_binding = {
+      environment_id     = "10000000-0000-0000-0000-000000000001"
+      dataset_generation = "20000000-0000-0000-0000-000000000002"
+    }
+  }
+
+  expect_failures = [var.recovery_journal_binding]
+}
+
+run "production_journal_binding_is_refused" {
+  command = plan
+
+  variables {
+    environment = "prod"
+    recovery_journal_binding = {
+      environment_id     = "10000000-0000-0000-0000-000000000001"
+      dataset_generation = "20000000-0000-0000-0000-000000000002"
+    }
+  }
+
+  override_data {
+    target = data.aws_secretsmanager_secret.certificate[0]
+    values = { tags = { Environment = "prod", Hostname = "prod.trove.example.org", managed-by = "external-secrets" } }
+  }
+
+  expect_failures = [var.recovery_journal_binding]
 }
 
 run "plan_shows_a_blocked_deploy_function" {
@@ -1088,6 +1236,7 @@ run "runtime_fenced" {
   assert {
     condition = (
       output.artifact_bucket == "trove-dev-artifacts-example" && output.backup_bucket == "trove-dev-backups-example" &&
+      output.recovery_journal_bucket == "trove-dev-journal-example" &&
       aws_s3_bucket_policy.artifacts.bucket == output.artifact_bucket && aws_s3_bucket_policy.backups.bucket == output.backup_bucket &&
       aws_s3_bucket_policy.artifacts.policy == data.aws_iam_policy_document.artifacts.json &&
       aws_s3_bucket_policy.backups.policy == data.aws_iam_policy_document.backups.json &&
@@ -1173,6 +1322,47 @@ run "runtime_off_rejects_unfenced_backups" {
   override_data {
     target = data.aws_s3_bucket_policy.runtime_fence["backups"]
     values = { policy = "{\"Id\":\"backups-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  expect_failures = [output.runtime_enabled]
+}
+
+run "runtime_off_rejects_unverified_journal_policy" {
+  command = plan
+
+  variables {
+    runtime_enabled       = false
+    runtime_access_fenced = true
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.artifacts
+    values = { json = "{\"Id\":\"artifacts-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.backups
+    values = { json = "{\"Id\":\"backups-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_s3_bucket_policy.runtime_fence["artifacts"]
+    values = { policy = "{\"Id\":\"artifacts-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_s3_bucket_policy.runtime_fence["backups"]
+    values = { policy = "{\"Id\":\"backups-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_iam_policy_document.recovery_journal
+    values = { json = "{\"Id\":\"journal-fenced-mock\",\"Statement\":[],\"Version\":\"2012-10-17\"}" }
+  }
+
+  override_data {
+    target = data.aws_s3_bucket_policy.runtime_fence["recovery_journal"]
+    values = { policy = "{\"Statement\":[]}" }
   }
 
   expect_failures = [output.runtime_enabled]
@@ -1292,6 +1482,19 @@ run "runtime_off_retains_environment" {
     )
     error_message = "The original bucket safeguards, provisioning-only write fences and all eleven secret containers remain managed during runtime removal."
   }
+
+  assert {
+    condition = (
+      !aws_s3_bucket.recovery_journal.force_destroy &&
+      one(aws_s3_bucket_versioning.recovery_journal.versioning_configuration).status == "Enabled" &&
+      one(aws_s3_bucket_ownership_controls.recovery_journal.rule).object_ownership == "BucketOwnerEnforced" &&
+      aws_s3_bucket_public_access_block.recovery_journal.block_public_policy &&
+      one(one(aws_s3_bucket_server_side_encryption_configuration.recovery_journal.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256" &&
+      aws_s3_bucket_policy.recovery_journal.bucket == output.recovery_journal_bucket &&
+      jsondecode(data.aws_s3_bucket_policy.runtime_fence["recovery_journal"].policy) == jsondecode(data.aws_iam_policy_document.recovery_journal.json)
+    )
+    error_message = "The closed journal and its controls survive runtime teardown."
+  }
 }
 
 run "runtime_recreated_while_fenced" {
@@ -1319,6 +1522,7 @@ run "runtime_recreated_while_fenced" {
       aws_route53_record.hostname == null && aws_eks_access_entry.deploy_function == null &&
       output.artifact_bucket == "trove-dev-artifacts-example" &&
       output.backup_bucket == "trove-dev-backups-example" &&
+      output.recovery_journal_bucket == "trove-dev-journal-example" &&
       output.source_identity_keyring_secret == "source-identity-keyring" &&
       one(data.aws_iam_policy_document.backups.statement[0].condition).values == tolist(["arn:aws:iam::111122223333:role/trove-dev-deployer"])
     )

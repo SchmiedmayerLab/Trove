@@ -33,7 +33,8 @@ POLICY = {"mode": "bounded", "window_days": 14}
 PROVISIONING = f"arn:aws:iam::{ACCOUNT}:role/trove-dev-deployer"
 DESIRED_POLICY = {"mode": "disposable", "window_days": None}
 RUNTIME_OUTPUTS = {"hostname": "dev.trove.example.org", "hosted_zone_id": "Z0123456789EXAMPLE", "cluster_name": "trove-dev"}
-BUCKET_OUTPUTS = {"artifact_bucket": "trove-dev-artifacts-example", "backup_bucket": "trove-dev-backups-example"}
+BUCKET_OUTPUTS = {"artifact_bucket": "trove-dev-artifacts-example", "backup_bucket": "trove-dev-backups-example",
+                  "recovery_journal_bucket": "trove-dev-journal-example"}
 
 
 def fenced_policy(name, bucket):
@@ -41,13 +42,25 @@ def fenced_policy(name, bucket):
     objects = f"{arn}/*"
     statements = []
     def deny(sid, actions, resources, condition):
-        statements.append({"Sid": sid, "Effect": "Deny", "Principal": "*", "Action": actions,
-                           "Resource": resources, "Condition": condition})
+        statement = {"Sid": sid, "Effect": "Deny", "Principal": "*", "Action": actions, "Resource": resources}
+        if condition is not None:
+            statement["Condition"] = condition
+        statements.append(statement)
     provisioning = {"ArnNotEquals": {"aws:PrincipalArn": PROVISIONING}}
     if name == "artifacts":
         deny("VersioningByProvisioningRoleOnly", "s3:PutBucketVersioning", arn, provisioning)
         deny("WritesByProvisioningRoleOnlyWhileFenced",
              ["s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:DeleteObjectVersion"], objects, provisioning)
+    elif name == "recovery_journal":
+        deny("JournalPrincipalsOnly", "s3:*", [arn, objects], provisioning)
+        deny("JournalWritesByActiveWriterOnly", "s3:PutObject", objects, None)
+        deny("ConditionalCreateOnly", "s3:PutObject", objects, {"StringNotEquals": {"s3:if-none-match": "*"}})
+        deny("AES256WritesOnly", "s3:PutObject", objects, {"StringNotEquals": {"s3:x-amz-server-side-encryption": "AES256"}})
+        deny("NoCopiedObjects", "s3:PutObject", objects, {"Null": {"s3:x-amz-copy-source": "false"}})
+        deny("NoHistoryDeletion", ["s3:DeleteObject", "s3:DeleteObjectVersion", "s3:ReplicateDelete", "s3:ReplicateObject"], objects, None)
+        deny("ProtectJournalBucketSettings", ["s3:PutLifecycleConfiguration", "s3:PutBucketVersioning",
+             "s3:PutReplicationConfiguration", "s3:PutEncryptionConfiguration", "s3:PutBucketPublicAccessBlock",
+             "s3:PutBucketOwnershipControls", "s3:DeleteBucket"], arn, None)
     else:
         deny("WritesByBackupRolesOnly", ["s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"], objects, provisioning)
         deny("VersionDeletionByProvisioningRoleOnly", "s3:DeleteObjectVersion", objects, provisioning)
@@ -88,8 +101,9 @@ def removal_plan():
         "resource_changes": changes,
         "checks": [{"address": {"to_display": "output.runtime_enabled"}, "status": "pass", "instances": [{"status": "pass"}]}],
     }
-    for name in ("artifacts", "backups"):
-        bucket = f"trove-dev-{name}-example"
+    for name, output in validator.PERSISTENT_BUCKETS.items():
+        bucket = BUCKET_OUTPUTS[output]
+        plan["planned_values"]["outputs"][output] = {"value": bucket}
         policy = json.dumps(fenced_policy(name, bucket))
         resource_values(plan, f"aws_s3_bucket.{name}").update(id=bucket, arn=f"arn:aws:s3:::{bucket}")
         resource_values(plan, f"aws_s3_bucket_policy.{name}").update(bucket=bucket, policy=policy)
@@ -98,6 +112,18 @@ def removal_plan():
              "values": {"bucket": bucket, "policy": policy}},
             {"address": f"data.aws_iam_policy_document.{name}", "mode": "data", "values": {"json": policy}},
         ])
+    journal = BUCKET_OUTPUTS["recovery_journal_bucket"]
+    resource_values(plan, "aws_s3_bucket.recovery_journal").update(
+        bucket_prefix="trove-dev-journal-", force_destroy=False, object_lock_enabled=False)
+    resource_values(plan, "aws_s3_bucket_public_access_block.recovery_journal").update(
+        bucket=journal, block_public_acls=True, block_public_policy=True,
+        ignore_public_acls=True, restrict_public_buckets=True)
+    resource_values(plan, "aws_s3_bucket_ownership_controls.recovery_journal").update(
+        bucket=journal, rule=[{"object_ownership": "BucketOwnerEnforced"}])
+    resource_values(plan, "aws_s3_bucket_server_side_encryption_configuration.recovery_journal").update(
+        bucket=journal, rule=[{"apply_server_side_encryption_by_default": [{"sse_algorithm": "AES256"}]}])
+    resource_values(plan, "aws_s3_bucket_versioning.recovery_journal").update(
+        bucket=journal, versioning_configuration=[{"status": "Enabled"}])
     resources.append({"address": "data.aws_caller_identity.current", "mode": "data", "values": {"account_id": ACCOUNT, "arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/trove-dev-deployer/planning"}})
     runtime = {"address": "aws_eks_cluster.this", "mode": "managed", "values": {"id": "fixture"}}
     changes.append({"address": runtime["address"], "mode": "managed", "change": {"actions": ["delete"], "before": runtime["values"], "after": None}})
@@ -122,6 +148,28 @@ def setup_plan():
     values = {"filename": "./.terraform/deploy-function.zip", "source_code_hash": ARCHIVE_HASH}
     plan["planned_values"]["root_module"]["resources"].append({"address": "aws_lambda_function.deploy", "mode": "managed", "values": values})
     plan["resource_changes"].append({"address": "aws_lambda_function.deploy", "mode": "managed", "change": {"actions": ["create"], "before": None, "after": values}})
+    return plan
+
+
+def unknown_journal_setup_plan():
+    plan = setup_plan()
+    bucket = "aws_s3_bucket.recovery_journal"
+    policy = "aws_s3_bucket_policy.recovery_journal"
+    intended = "data.aws_iam_policy_document.recovery_journal"
+    for address in validator.JOURNAL_INSTANCES:
+        values = resource_values(plan, address)
+        keys = ("id", "arn", "bucket") if address == bucket else ("bucket", "policy") if address == policy else ("bucket",)
+        for key in keys:
+            values.pop(key, None)
+        change = next(resource["change"] for resource in plan["resource_changes"] if resource["address"] == address)
+        change["after_unknown"] = dict.fromkeys(keys, True)
+    resources = plan["planned_values"]["root_module"]["resources"]
+    resources[:] = [resource for resource in resources if resource["address"] != intended]
+    plan["resource_changes"].append({"address": intended, "mode": "data", "change": {
+        "actions": ["read"], "before": None, "after": {}, "after_unknown": {"json": True},
+    }})
+    plan["planned_values"]["outputs"].pop("recovery_journal_bucket")
+    plan["output_changes"]["recovery_journal_bucket"] = {"after": None, "before": None, "after_unknown": True}
     return plan
 
 
@@ -243,8 +291,149 @@ class RuntimePlanTests(unittest.TestCase):
     def test_complete_fenced_removal_passes(self):
         validator.verify_runtime_plan(removal_plan())
 
+    def test_journal_activation_is_refused_by_the_operator(self):
+        plan = existing_setup_plan()
+        plan["variables"]["recovery_journal_binding"] = {"value": {
+            "environment_id": "10000000-0000-0000-0000-000000000001",
+            "dataset_generation": "20000000-0000-0000-0000-000000000002",
+        }}
+        with self.assertRaisesRegex(ValueError, "independently verified activation"):
+            validator.verify_runtime_plan(plan, setup=True)
+
+    def test_open_runtime_cannot_weaken_journal_protection(self):
+        for address, attribute, value in (
+                ("aws_s3_bucket.recovery_journal", "force_destroy", True),
+                ("aws_s3_bucket_public_access_block.recovery_journal", "block_public_policy", False),
+                ("aws_s3_bucket_ownership_controls.recovery_journal", "rule", [{"object_ownership": "ObjectWriter"}]),
+                ("aws_s3_bucket_versioning.recovery_journal", "versioning_configuration", [{"status": "Suspended"}]),
+                ("aws_s3_bucket_server_side_encryption_configuration.recovery_journal", "rule", []),
+                ("aws_s3_bucket_policy.recovery_journal", "policy", "{}")):
+            plan = existing_setup_plan()
+            resource_values(plan, address)[attribute] = value
+            with self.subTest(address=address), self.assertRaises(ValueError):
+                validator.verify_runtime_plan(plan, setup=True)
+            plan["prior_state"]["values"] = copy.deepcopy(plan["planned_values"])
+            for change in plan["resource_changes"]:
+                change["change"]["before"] = copy.deepcopy(change["change"]["after"])
+            with self.subTest(address=address, matching_state=True), self.assertRaises(ValueError):
+                validator.verify_runtime_plan(plan, setup=True)
+
+    def test_journal_output_cannot_alias_another_bucket(self):
+        plan = removal_plan()
+        plan["planned_values"]["outputs"]["recovery_journal_bucket"]["value"] = BUCKET_OUTPUTS["backup_bucket"]
+        with self.assertRaisesRegex(ValueError, "must identify its own persistent bucket"):
+            validator.verify_runtime_plan(plan)
+
+    def test_journal_creation_requires_setup(self):
+        plan = setup_plan()
+        with self.assertRaisesRegex(ValueError, "separately reviewed setup plan"):
+            validator.verify_runtime_plan(plan)
+        validator.verify_runtime_plan(plan, setup=True)
+
+    def test_initial_known_journal_policy_must_be_exact_and_present(self):
+        policy = "aws_s3_bucket_policy.recovery_journal"
+        intended = "data.aws_iam_policy_document.recovery_journal"
+        for defect in ("missing", "empty", "weakened", "different", "deferred"):
+            plan = setup_plan()
+            managed = resource_values(plan, policy)
+            data = resource_values(plan, intended)
+            if defect == "missing":
+                managed.pop("policy")
+            elif defect == "empty":
+                managed["policy"] = data["json"] = "{}"
+            elif defect == "weakened":
+                document = json.loads(managed["policy"])
+                document["Statement"] = [statement for statement in document["Statement"]
+                                         if statement["Sid"] != "NoHistoryDeletion"]
+                managed["policy"] = data["json"] = json.dumps(document)
+            elif defect == "different":
+                data["json"] = "{}"
+            else:
+                next(resource["change"] for resource in plan["resource_changes"]
+                     if resource["address"] == policy)["after_unknown"] = {"policy": True}
+            with self.subTest(defect=defect), self.assertRaises(ValueError):
+                validator.verify_runtime_plan(plan, setup=True)
+
+    def test_initial_unknown_journal_requires_explicit_deferred_evidence_and_readback(self):
+        self.assertTrue(validator.verify_runtime_plan(unknown_journal_setup_plan(), setup=True))
+        for address, key in (("aws_s3_bucket.recovery_journal", "id"),
+                             ("aws_s3_bucket.recovery_journal", "arn"),
+                             ("aws_s3_bucket_policy.recovery_journal", "policy"),
+                             ("data.aws_iam_policy_document.recovery_journal", "json")):
+            plan = unknown_journal_setup_plan()
+            change = next(resource["change"] for resource in plan["resource_changes"] if resource["address"] == address)
+            change["after_unknown"].pop(key)
+            with self.subTest(address=address, key=key), self.assertRaises(ValueError):
+                validator.verify_runtime_plan(plan, setup=True)
+        plan = unknown_journal_setup_plan()
+        resource_values(plan, "aws_s3_bucket_policy.recovery_journal")["policy"] = "{}"
+        with self.assertRaises(ValueError):
+            validator.verify_runtime_plan(plan, setup=True)
+        plan = unknown_journal_setup_plan()
+        plan["output_changes"]["recovery_journal_bucket"]["after_unknown"] = False
+        with self.assertRaises(ValueError):
+            validator.verify_runtime_plan(plan, setup=True)
+
+    def test_journal_absence_accepts_only_the_exact_service_errors(self):
+        aws = ["aws", "--region", REGION, "--output", "json"]
+        bucket = BUCKET_OUTPUTS["recovery_journal_bucket"]
+        lifecycle = "An error occurred (NoSuchLifecycleConfiguration) when calling the GetBucketLifecycleConfiguration operation: synthetic"
+        replication = "An error occurred (ReplicationConfigurationNotFoundError) when calling the GetBucketReplication operation: synthetic"
+        for defect in (subprocess.CompletedProcess([], 0, "{}", ""),
+                       subprocess.CompletedProcess([], 254, "", "AccessDenied"),
+                       subprocess.CompletedProcess([], 254, "", replication),
+                       subprocess.CompletedProcess([], 1, "", lifecycle),
+                       subprocess.CompletedProcess([], 254, "{}", lifecycle),
+                       subprocess.CompletedProcess([], 254, "", lifecycle + "\nAccessDenied")):
+            with self.subTest(defect=defect.returncode), patch.object(validator.subprocess, "run", return_value=defect):
+                with self.assertRaises(ValueError):
+                    validator.journal_configuration_absence(aws, bucket, ACCOUNT)
+        responses = [subprocess.CompletedProcess([], 254, "", message) for message in (lifecycle, replication)]
+        with patch.object(validator.subprocess, "run", side_effect=responses) as run:
+            self.assertEqual(validator.journal_configuration_absence(aws, bucket, ACCOUNT), {
+                "get-bucket-lifecycle-configuration": "NoSuchLifecycleConfiguration",
+                "get-bucket-replication": "ReplicationConfigurationNotFoundError",
+            })
+            for call, operation in zip(run.call_args_list, ("get-bucket-lifecycle-configuration", "get-bucket-replication")):
+                self.assertEqual(call.args[0], aws + ["s3api", operation, "--bucket", bucket, "--expected-bucket-owner", ACCOUNT])
+
+    def test_journal_plan_refuses_lifecycle_or_replication_configuration(self):
+        for kind in ("lifecycle_configuration", "replication_configuration"):
+            plan = setup_plan()
+            plan["planned_values"]["root_module"]["resources"].append({
+                "address": f"aws_s3_bucket_{kind}.unexpected", "mode": "managed", "values": {}})
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "no lifecycle or replication"):
+                validator.verify_runtime_plan(plan, setup=True)
+        for field in ("lifecycle_rule", "replication_configuration"):
+            plan = setup_plan()
+            resource_values(plan, "aws_s3_bucket.recovery_journal")[field] = [{"status": "Enabled"}]
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                validator.verify_runtime_plan(plan, setup=True)
+
+    def test_existing_journal_guard_refuses_even_in_place_updates(self):
+        for address in validator.JOURNAL_INSTANCES:
+            plan = existing_setup_plan()
+            change = next(resource["change"] for resource in plan["resource_changes"] if resource["address"] == address)
+            change["actions"] = ["update"]
+            with self.subTest(address=address), self.assertRaisesRegex(ValueError, "cannot change the protected recovery journal"):
+                validator.verify_runtime_plan(plan, setup=True)
+
+    def test_journal_policy_refuses_weakened_history_guards(self):
+        bucket = BUCKET_OUTPUTS["recovery_journal_bucket"]
+        for opening in (True, False):
+            document = fenced_policy("recovery_journal", bucket)
+            validator.verify_fenced_document(document, "recovery_journal", f"arn:aws:s3:::{bucket}",
+                                             PROVISIONING, fenced=not opening)
+            for sid in ("JournalWritesByActiveWriterOnly", "ConditionalCreateOnly", "AES256WritesOnly",
+                        "NoCopiedObjects", "NoHistoryDeletion", "ProtectJournalBucketSettings"):
+                weakened = copy.deepcopy(document)
+                weakened["Statement"] = [statement for statement in weakened["Statement"] if statement["Sid"] != sid]
+                with self.subTest(sid=sid, opening=opening), self.assertRaises(ValueError):
+                    validator.verify_fenced_document(weakened, "recovery_journal", f"arn:aws:s3:::{bucket}",
+                                                     PROVISIONING, fenced=not opening)
+
     def test_removal_requires_known_successful_precondition_and_live_readbacks(self):
-        for name in ("artifacts", "backups"):
+        for name in validator.PERSISTENT_BUCKETS:
             address = f'data.aws_s3_bucket_policy.runtime_fence["{name}"]'
             for change in ({"actions": ["read"]}, {"actions": ["no-op"], "after_unknown": {"policy": True}}):
                 with self.subTest(bucket=name, change=change), self.assertRaisesRegex(ValueError, "deferred"):
@@ -266,7 +455,7 @@ class RuntimePlanTests(unittest.TestCase):
             validator.verify_runtime_plan(plan)
 
     def test_removal_rejects_missing_or_recreated_buckets(self):
-        for name in ("artifacts", "backups"):
+        for name in validator.PERSISTENT_BUCKETS:
             address = f"aws_s3_bucket.{name}"
             with self.subTest(bucket=name):
                 plan = removal_plan()
@@ -300,7 +489,8 @@ class RuntimePlanTests(unittest.TestCase):
         for actions in (["no-op"], ["update"]):
             plan = existing_setup_plan()
             for resource in plan["resource_changes"]:
-                resource["change"]["actions"] = actions
+                if resource["address"] not in validator.JOURNAL_INSTANCES:
+                    resource["change"]["actions"] = actions
             validator.verify_runtime_plan(plan, setup=True)
         for change in ({"actions": ["delete"]}, {"actions": ["delete", "create"]},
                        {"actions": ["no-op"], "importing": {"id": "fixture"}}):
@@ -354,8 +544,8 @@ class RuntimePlanTests(unittest.TestCase):
                     validator.verify_runtime_plan(plan)
 
     def test_matching_documents_must_contain_exact_denies(self):
-        for name in ("artifacts", "backups"):
-            for defect in ("empty", "allow", "extra_principal", "wrong_resource", "missing_tls", "wrong_account", "extra_action"):
+        for name in validator.PERSISTENT_BUCKETS:
+            for defect in ("empty", "allow", "extra_principal", "wrong_resource", "missing_tls", "wrong_account", "wrong_action"):
                 plan = removal_plan()
                 bucket = resource_values(plan, f"aws_s3_bucket.{name}")["id"]
                 document = fenced_policy(name, bucket)
@@ -373,7 +563,7 @@ class RuntimePlanTests(unittest.TestCase):
                 elif defect == "wrong_account":
                     statements[0]["Condition"]["ArnNotEquals"]["aws:PrincipalArn"] = PROVISIONING.replace(ACCOUNT, "222233334444")
                 else:
-                    statements[0]["Action"] = ["s3:*"]
+                    statements[0]["Action"] = ["s3:GetObject"]
                 policy = json.dumps(document)
                 resource_values(plan, f"aws_s3_bucket_policy.{name}")["policy"] = policy
                 resource_values(plan, f"data.aws_iam_policy_document.{name}")["json"] = policy
@@ -588,7 +778,11 @@ class RuntimePlanTests(unittest.TestCase):
         backend = {"bucket": "fixture-state", "key": "aws/terraform.tfstate", "workspace": "default", "region": REGION}
         binding = {"identity": {"account": ACCOUNT, "region": REGION, "role": PROVISIONING},
                    "backend": backend | {"key": "aws-cluster/terraform.tfstate"}}
-        state = {"lineage": "fixture", "serial": 1, "outputs": {name: {"value": value} for name, value in outputs.items()}}
+        journal = outputs["recovery_journal_bucket"]
+        state = {"lineage": "fixture", "serial": 1, "outputs": {name: {"value": value} for name, value in outputs.items()},
+                 "resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "recovery_journal", "instances": [
+                     {"attributes": {"id": journal, "arn": f"arn:aws:s3:::{journal}"}},
+                 ]}]}
         remote = {"address": "data.terraform_remote_state.infrastructure", "mode": "data", "values": {
             "backend": "s3", "config": {"bucket": backend["bucket"], "key": backend["key"], "region": REGION}, "outputs": outputs}}
         managed = [{"address": address, "mode": "managed", "values": {"id": address}} for address in sorted(validator.CLUSTER_ROOT_INSTANCES)]
@@ -607,7 +801,8 @@ class RuntimePlanTests(unittest.TestCase):
 
             with patch.object(validator, "backend_binding", return_value=backend), \
                     patch.object(validator, "command_json", side_effect=read), \
-                    patch.object(validator, "live_fence_evidence", return_value={"verified": "fixture"}):
+                    patch.object(validator, "live_fence_evidence", return_value={"verified": "fixture"}), \
+                    patch.object(validator, "live_journal_evidence", return_value={"verified": "fixture"}):
                 return validator.verify_cluster_plan(candidate, Path("/fixture/aws-cluster"), binding, "dev", teardown=teardown)
 
         verify(plan)
@@ -801,6 +996,28 @@ elif 'get-bucket-policy' in args:
     result = {'Policy': json.dumps(policies[bucket])}
     if os.environ.get('BAD_BUCKET') == bucket:
         result = {'Policy': '{}'}
+elif 'get-bucket-lifecycle-configuration' in args or 'get-bucket-replication' in args:
+    op = 'lifecycle' if 'get-bucket-lifecycle-configuration' in args else 'replication'
+    api = 'GetBucketLifecycleConfiguration' if op == 'lifecycle' else 'GetBucketReplication'
+    code = 'NoSuchLifecycleConfiguration' if op == 'lifecycle' else 'ReplicationConfigurationNotFoundError'
+    assert args[args.index('--bucket') + 1] == 'trove-dev-journal-example'
+    assert args[args.index('--expected-bucket-owner') + 1] == '111122223333'
+    defect = os.environ.get('JOURNAL_' + op.upper())
+    late = os.environ.get('LATE_JOURNAL_' + op.upper())
+    if late:
+        marker = Path(late)
+        if marker.exists():
+            defect = 'present'
+        marker.touch()
+    if defect == 'present':
+        print(json.dumps({'Rules': [{'Status': 'Enabled'}]}))
+        sys.exit(0)
+    if defect == 'denied':
+        code = 'AccessDenied'
+    if defect == 'other':
+        code = 'NoSuchBucket'
+    print(f'An error occurred ({code}) when calling the {api} operation: synthetic', file=sys.stderr)
+    sys.exit(254)
 elif 'list-resource-record-sets' in args:
     late = os.environ.get('LATE_DNS_READ')
     changed = bool(late and Path(late).exists())
@@ -864,14 +1081,19 @@ fi
             state_file = Path(directory) / "infra-state.json"
             applied_outputs = {"account_id": ACCOUNT, "region": REGION, "runtime_enabled": True,
                                "runtime_access_fenced": True} | RUNTIME_OUTPUTS | BUCKET_OUTPUTS
-            state_file.write_text(json.dumps({"lineage": "fixture-lineage", "serial": 1,
-                                              "outputs": {name: {"value": value} for name, value in applied_outputs.items()}}))
+            journal_bucket = BUCKET_OUTPUTS["recovery_journal_bucket"]
+            applied_state = {"lineage": "fixture-lineage", "serial": 1,
+                             "outputs": {name: {"value": value} for name, value in applied_outputs.items()},
+                             "resources": [{"mode": "managed", "type": "aws_s3_bucket", "name": "recovery_journal",
+                                            "instances": [{"attributes": {"id": journal_bucket,
+                                                                         "arn": f"arn:aws:s3:::{journal_bucket}"}}]}]}
+            state_file.write_text(json.dumps(applied_state))
             cluster_state_file = Path(directory) / "cluster-state.json"
             empty_cluster = {"version": 4, "lineage": "fixture-cluster-lineage", "serial": 7, "resources": []}
             cluster_state_file.write_text(json.dumps(empty_cluster))
             policies = Path(directory) / "policies.json"
-            policies.write_text(json.dumps({bucket: fenced_policy(name, bucket) for name, bucket in
-                                            zip(("artifacts", "backups"), BUCKET_OUTPUTS.values())}))
+            policies.write_text(json.dumps({BUCKET_OUTPUTS[output]: fenced_policy(name, BUCKET_OUTPUTS[output])
+                                            for name, output in validator.PERSISTENT_BUCKETS.items()}))
             env = {"PATH": f"{directory}:{os.environ['PATH']}", "CALLS": str(calls), "PLAN_JSON": str(plan_file),
                    "AWS_REGION": REGION, "AWS_DEFAULT_REGION": REGION, "INFRA_STATE": str(state_file),
                    "FENCE_POLICIES": str(policies), "CLUSTER_STATE": str(cluster_state_file)}
@@ -935,7 +1157,12 @@ fi
             self.assertEqual(calls.read_text().splitlines(), ["plan", "show"])
             generate(removal_plan())
             self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
-            cluster_evidence = json.loads(receipt.read_text())["removal_fence"]["cluster"]
+            removal = json.loads(receipt.read_text())["removal_fence"]
+            self.assertEqual(removal["fence"]["recovery_journal"]["configuration_absence"], {
+                "get-bucket-lifecycle-configuration": "NoSuchLifecycleConfiguration",
+                "get-bucket-replication": "ReplicationConfigurationNotFoundError",
+            })
+            cluster_evidence = removal["cluster"]
             self.assertEqual(cluster_evidence["backend"]["key"], cluster_backend_config["key"])
             self.assertEqual(cluster_evidence["state_lineage"], empty_cluster["lineage"])
             self.assertEqual(cluster_evidence["state_serial"], empty_cluster["serial"])
@@ -996,6 +1223,12 @@ fi
                 calls.write_text("")
                 run(["apply", "fixture.tfplan"], expected=1, environment=env | altered)
                 self.assertNotIn("apply", calls.read_text().splitlines())
+            for kind in ("LIFECYCLE", "REPLICATION"):
+                for defect in ("present", "denied", "other"):
+                    calls.write_text("")
+                    with self.subTest(kind=kind, defect=defect):
+                        run(["apply", "fixture.tfplan"], expected=1, environment=env | {f"JOURNAL_{kind}": defect})
+                        self.assertNotIn("apply", calls.read_text().splitlines())
             calls.write_text("plan\nshow\n")
             run(["apply", "fixture.tfplan"])
             self.assertFalse(receipt.exists())
@@ -1018,6 +1251,15 @@ fi
             generate(removal_plan(), expected=1)
             self.assertFalse(receipt.exists())
             cluster_state_file.write_text(json.dumps(empty_cluster))
+            # Recheck the exact absence proof after receipt consumption, too.
+            for kind in ("LIFECYCLE", "REPLICATION"):
+                generate(removal_plan())
+                late_journal = Path(directory) / f"late-{kind.lower()}"
+                calls.write_text("")
+                run(["apply", "fixture.tfplan"], expected=1, environment=env | {f"LATE_JOURNAL_{kind}": str(late_journal)})
+                self.assertTrue(late_journal.exists())
+                self.assertFalse(receipt.exists())
+                self.assertNotIn("apply", calls.read_text().splitlines())
             # A copied receipt is unusable even after an actual apply failure.
             generate(removal_plan())
             late_dns = Path(directory) / "late-dns-read"
@@ -1063,6 +1305,31 @@ fi
             self.assertEqual(calls.read_text(), "")
             receipt.write_bytes(replacement)
             run(["apply", "fixture.tfplan"])
+            for kind in ("LIFECYCLE", "REPLICATION"):
+                for defect in ("present", "denied", "other"):
+                    with self.subTest(kind=kind, defect=defect):
+                        generate(removal_plan(), expected=1, environment=env | {f"JOURNAL_{kind}": defect})
+                        self.assertFalse(receipt.exists())
+                        self.assertNotIn("apply", calls.read_text().splitlines())
+            # A generated identity cannot bypass post-creation and subsequent live checks.
+            generate(unknown_journal_setup_plan(), setup=True)
+            self.assertEqual(json.loads(receipt.read_text())["journal"], {"post_creation_readback_required": True})
+            bad_journal = env | {"BAD_BUCKET": BUCKET_OUTPUTS["recovery_journal_bucket"]}
+            run(["--setup", "apply", "fixture.tfplan"], expected=1, environment=bad_journal)
+            self.assertIn("apply", calls.read_text().splitlines())
+            self.assertFalse(receipt.exists())
+            generate(existing_setup_plan(), setup=True, expected=1, environment=bad_journal)
+            self.assertFalse(receipt.exists())
+            generate(unknown_journal_setup_plan(), setup=True)
+            mismatched_state = copy.deepcopy(applied_state)
+            mismatched_state["resources"][0]["instances"][0]["attributes"]["id"] = "trove-dev-journal-other"
+            state_file.write_text(json.dumps(mismatched_state))
+            run(["--setup", "apply", "fixture.tfplan"], expected=1)
+            self.assertFalse(receipt.exists())
+            state_file.write_text(json.dumps(applied_state))
+            generate(unknown_journal_setup_plan(), setup=True)
+            result = run(["--setup", "apply", "fixture.tfplan"])
+            self.assertIn("New recovery journal closed policy and configuration absence verified", result.stdout)
             # Setup validates detailed-exitcode and refresh plans in the same way.
             implicit = config / "terraform.tfvars"
             implicit.write_text("synthetic")
@@ -1153,9 +1420,10 @@ fi
             command = ["bash", str(account / "tofu-operator.sh"), str(cluster)]
             outputs = applied_outputs | {"runtime_access_fenced": False, "cluster_endpoint": "https://fixture.example.org"}
 
-            def state(serial, values):
+            def state(serial, values, resources=None):
                 state_file.write_text(json.dumps({"lineage": "fixture-lineage", "serial": serial,
-                                                  "outputs": {name: {"value": value} for name, value in values.items()}}))
+                                                  "outputs": {name: {"value": value} for name, value in values.items()},
+                                                  "resources": applied_state["resources"] if resources is None else resources}))
 
             def cluster_plan(values, *, teardown=False):
                 remote = {"address": "data.terraform_remote_state.infrastructure", "mode": "data", "values": {
@@ -1171,9 +1439,21 @@ fi
                                                    "before": managed["values"] if teardown else None,
                                                    "after": None if teardown else managed["values"]}}]}
 
+            wrong_journal = copy.deepcopy(applied_state["resources"])
+            wrong_journal[0]["instances"][0]["attributes"]["id"] = "trove-dev-journal-other"
+            for resources in ([], wrong_journal):
+                state(1, outputs, resources)
+                generate(cluster_plan(outputs), expected=1, environment=cluster_env)
+                self.assertFalse(receipt.exists())
             state(1, outputs)
+            generate(cluster_plan(outputs), expected=1, environment=cluster_env | {
+                "BAD_BUCKET": BUCKET_OUTPUTS["recovery_journal_bucket"]})
+            self.assertFalse(receipt.exists())
             generate(cluster_plan(outputs), environment=cluster_env)
             calls.write_text("")
+            run(["apply", "fixture.tfplan"], expected=1, environment=cluster_env | {
+                "JOURNAL_REPLICATION": "denied"})
+            self.assertNotIn("apply", calls.read_text().splitlines())
             manifest = root / "argocd-apps/aws/root-app.yaml"
             manifest.write_text("changed")
             run(["apply", "fixture.tfplan"], expected=1, environment=cluster_env)
@@ -1206,13 +1486,17 @@ fi
             self.assertIn("apply", calls.read_text().splitlines())
 
             fenced = outputs | {"runtime_access_fenced": True}
-            state(5, fenced)
             teardown = cluster_plan(fenced, teardown=True)
             nested = {"address": validator.INFERENCE_TEAMS, "mode": "managed", "values": {"id": "teams"}}
             teardown["variables"]["inference_provider"]["value"] = {"model": "fixture"}
             # Interrupted bootstrap has only the targeted Helm release in the actual cluster state.
             cluster_state_file.write_text(json.dumps(nonempty))
             plan_file.write_text(json.dumps(teardown))
+            for resources in ([], wrong_journal):
+                state(5, fenced, resources)
+                run(["--cluster-teardown", "plan", "-destroy", "-out=fixture.tfplan"], expected=1, environment=cluster_env)
+                self.assertFalse(receipt.exists())
+            state(5, fenced)
             run(["--cluster-teardown", "plan", "-destroy", "-out=fixture.tfplan"], environment=cluster_env)
             late_cluster.write_text(json.dumps(nonempty | {"serial": 8}))
             cluster_reads.unlink(missing_ok=True)

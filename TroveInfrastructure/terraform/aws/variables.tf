@@ -30,7 +30,7 @@ variable "runtime_enabled" {
 }
 
 variable "runtime_access_fenced" {
-  description = "Withhold the public DNS record and deployment-function cluster access, and restrict artifact and backup bucket writes to the provisioning role."
+  description = "Withhold the public DNS record and deployment-function cluster access, restrict artifact and backup bucket writes to the provisioning role, and close recovery journal workload access."
   type        = bool
   default     = false
   nullable    = false
@@ -54,6 +54,28 @@ variable "recovery_policy" {
       ), false
     )
     error_message = "Bounded recovery requires a positive whole number of days. Disposable recovery is available only in dev and has no recovery window."
+  }
+}
+
+# This candidate binding is for isolated qualification only. The operator
+# refuses a bound journal until independently verified activation is supported.
+variable "recovery_journal_binding" {
+  description = "Exact journal namespace for bounded development qualification. Null keeps every workload excluded."
+  type = object({
+    environment_id     = string
+    dataset_generation = string
+  })
+  default = null
+
+  validation {
+    condition = var.recovery_journal_binding == null ? true : (
+      var.environment == "dev" && var.recovery_policy.mode == "bounded" &&
+      alltrue([
+        for value in [var.recovery_journal_binding.environment_id, var.recovery_journal_binding.dataset_generation] :
+        can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", value))
+      ])
+    )
+    error_message = "A journal binding requires two canonical lowercase UUIDs and bounded development recovery."
   }
 }
 

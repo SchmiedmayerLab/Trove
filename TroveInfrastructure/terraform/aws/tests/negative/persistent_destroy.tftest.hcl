@@ -31,10 +31,11 @@ run "create_fenced_runtime" {
     condition = (
       output.runtime_enabled && output.runtime_access_fenced && aws_eks_cluster.this != null &&
       aws_s3_bucket.artifacts.id != aws_s3_bucket.backups.id &&
+      aws_s3_bucket.recovery_journal.id == "trove-dev-journal-example" &&
       length(aws_secretsmanager_secret.deployment) == 10 &&
       aws_secretsmanager_secret.inference_provider_key.name == "inference-provider-key"
     )
-    error_message = "The fixture must create a fenced runtime, both buckets and all eleven secret containers."
+    error_message = "The fixture must create a fenced runtime, all three buckets and all eleven secret containers."
   }
 }
 
@@ -72,6 +73,7 @@ run "destroy_protected_environment" {
       aws_eks_cluster.this == null && aws_vpc.this == null && aws_lambda_function.deploy == null &&
       length(aws_iam_role.workload) == 0 &&
       aws_s3_bucket.artifacts.id != aws_s3_bucket.backups.id &&
+      aws_s3_bucket.recovery_journal.id == "trove-dev-journal-example" &&
       length(aws_secretsmanager_secret.deployment) == 10 &&
       aws_secretsmanager_secret.inference_provider_key.name == "inference-provider-key"
     )
