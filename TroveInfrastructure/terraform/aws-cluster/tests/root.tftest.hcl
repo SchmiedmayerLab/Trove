@@ -265,6 +265,61 @@ run "later_applies_change_only_the_site_values" {
   }
 }
 
+run "archive_generation_requires_independently_applied_matching_state" {
+  command = plan
+  variables {
+    state_bucket       = "trove-dev-tofu-state-111122223333"
+    archive_generation = "20000000-0000-0000-0000-000000000002"
+  }
+
+  override_data {
+    target = data.terraform_remote_state.infrastructure
+    values = {
+      outputs = {
+        cluster_name                      = "trove-dev"
+        cluster_endpoint                  = "https://EXAMPLE.gr7.eu-central-1.eks.amazonaws.com"
+        region                            = "eu-central-1"
+        hostname                          = "dev.trove.example.net"
+        vpc_id                            = "vpc-0a1b2c3d4e5f60718"
+        hosted_zone_id                    = "Z0123456789EXAMPLE"
+        server_role_arn                   = "arn:aws:iam::111122223333:role/trove-dev-server"
+        secret_reader_identity            = "arn:aws:iam::111122223333:role/trove-dev-secret-reader"
+        certificate_secret_arn            = "arn:aws:secretsmanager:eu-central-1:111122223333:secret:tls-certificate-AbCdEf"
+        certificate_publisher_role_arn    = "arn:aws:iam::111122223333:role/trove-dev-certpub-c21429afce25c451bf09e5f697c5398e"
+        certificate_publisher_role_id     = "AROA11111111111111111"
+        certificate_publisher_generation  = "generation-1"
+        cert_manager_role_arn             = "arn:aws:iam::111122223333:role/trove-dev-cert-manager"
+        load_balancer_controller_role_arn = "arn:aws:iam::111122223333:role/trove-dev-load-balancer-controller"
+        artifact_bucket                   = "trove-dev-artifacts-20260101"
+        backup_bucket                     = "trove-dev-backups-20260101"
+        trove_db_backup_role_arn          = "arn:aws:iam::111122223333:role/trove-dev-trove-db-backup"
+        keycloak_db_backup_role_arn       = "arn:aws:iam::111122223333:role/trove-dev-keycloak-db-backup"
+        artifact_backup_role_arn          = "arn:aws:iam::111122223333:role/trove-dev-artifact-backup"
+        artifact_cleanup_role_arn         = "arn:aws:iam::111122223333:role/trove-dev-artifact-cleanup"
+        load_balancer_subnet_ids          = ["subnet-0aaaaaaaaaaaaaaaa", "subnet-0bbbbbbbbbbbbbbbb"]
+        deployment_group                  = "trove-deployment"
+        load_balancer_allocation_ids      = ["eipalloc-0aaaaaaaaaaaaaaaa", "eipalloc-0bbbbbbbbbbbbbbbb"]
+        load_balancer_addresses           = ["16.0.0.10", "16.0.0.11"]
+        kubernetes_service_ip             = "172.20.0.1"
+        kubernetes_api_private_ips        = ["10.20.32.10", "10.20.64.10"]
+        storage_endpoint_ips              = ["10.20.32.20", "10.20.32.21", "10.20.64.20", "10.20.64.21"]
+        sts_endpoint_ips                  = ["10.20.32.21", "10.20.64.21"]
+        secrets_manager_endpoint_ips      = ["10.20.32.30", "10.20.64.30"]
+        source_identity_keyring_secret    = "source-identity-keyring"
+        account_id                        = "111122223333"
+        database_operator_role_arn        = "arn:aws:iam::111122223333:role/trove-dev-database-operator"
+        inference_provider_key_secret     = "inference-provider-key"
+        inference_platform_namespace      = "trove-dev-inference-platform"
+        tags                              = { Project = "Trove", Environment = "dev" }
+        recovery_policy                   = { mode = "bounded", window_days = 14 }
+        archive_generation                = "30000000-0000-0000-0000-000000000003"
+      }
+    }
+  }
+
+  expect_failures = [terraform_data.site_values]
+}
+
 run "initial_revision_is_a_commit_hash" {
   command = plan
 
