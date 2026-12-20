@@ -66,8 +66,9 @@ extension RecoveryGateTests {
     func providerScopeAdmissionRequiresNativeRegistrationAndSourceOwnership() async throws {
         try await TestApp.withApp { app, _ in
             let prepared = try await ProviderIngestionFixture.prepare(on: app, authorization: ProviderFixture.Authorization())
-            let fixture = Fixture()
-            let gates = try await fixture.install(on: app)
+            let gates = try Fixture().repository(for: app)
+            try await gates.transition(.bootstrap)
+            try await gates.transition(.activate)
             let other = try ProviderFixture.registration()
             try await ProviderRegistrationStore(database: app.db).configure(
                 other, approved: true, audit: ClinicalEventStoreTests.researcher.auditContext
@@ -121,7 +122,9 @@ extension RecoveryGateTests {
             let wrongProvider = try await Self.fixtureConnectionScope(
                 registration: otherProvider.id, participant: participant, source: prepared.connection.sourceID, on: sql
             )
-            let gates = try await Fixture().install(on: app)
+            let gates = try Fixture().repository(for: app)
+            try await gates.transition(.bootstrap)
+            try await gates.transition(.activate)
             try await gates.effect(RecoveryGateScopes(read: [shared])) { _ in }
             for scope in [wrongKind, wrongProvider] {
                 await #expect(throws: RecoveryGateError.invalid) {
