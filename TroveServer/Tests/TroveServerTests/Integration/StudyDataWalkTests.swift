@@ -19,6 +19,37 @@ import Vapor
 /// Both must select exactly what a complete query over the study's eligible outputs selects.
 struct StudyDataWalkTests {
     @Test
+    func observationFiltersApplyToPagingAndItsDisclosureFence() async throws {
+        try await TestApp.withApp { app, _ in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app)
+            let event = try await StudyDataFixture.accept(fixture, on: app, sequence: 100, recordID: "filtered-one")
+            try await StudyDataFixture.accept(fixture, on: app, sequence: 101, recordID: "filtered-two")
+            let output = try #require(event.outputs.first)
+            let coding = StudyDataQuery.ObservationFilter.Coding(system: output.codeSystem, code: output.code)
+            let filter = StudyDataQuery.ObservationFilter(repository: fixture.source.repositoryKind, coding: coding)
+            let otherSource = StudyDataQuery.ObservationFilter(repository: .withings, coding: coding)
+            let otherSystem = StudyDataQuery.ObservationFilter(coding: .init(system: "urn:example:codes", code: output.code))
+            let study = fixture.studyIDs[0]
+            try await app.db.transaction { database in
+                let query = StudyDataQuery(database: database)
+                let first = try await query.page(studyID: study, limit: 1, filter: filter)
+                let cursor = try #require(first.nextBefore)
+                let second = try await query.page(studyID: study, before: cursor, limit: 1, filter: filter)
+                #expect(first.outputs.count == 1 && second.outputs.count == 1 && second.nextBefore == nil)
+                #expect(first.outputs.first?.nodeID != second.outputs.first?.nodeID)
+                #expect(try await query.fence(first, studyID: study).page.outputs == first.outputs)
+                #expect(try await query.page(studyID: study, filter: otherSource).outputs.isEmpty)
+                #expect(try await query.page(studyID: study, filter: otherSystem).outputs.isEmpty)
+                await #expect {
+                    try await query.page(studyID: study, before: cursor, filter: otherSystem)
+                } throws: { ($0 as? ServerError)?.status.code == 400 }
+                let wrongFilter = StudyDataQuery.Page(outputs: first.outputs, nextBefore: cursor, filter: otherSource)
+                await #expect { try await query.fence(wrongFilter, studyID: study) } throws: { ($0 as? ServerError)?.status.code == 409 }
+            }
+        }
+    }
+
+    @Test
     func pagesMatchTheCompleteSelectionAtEveryBoundary() async throws {
         try await TestApp.withApp { app, _ in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)

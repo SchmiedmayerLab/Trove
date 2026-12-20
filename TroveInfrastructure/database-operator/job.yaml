@@ -44,6 +44,9 @@ spec:
               cpu: "1"
               memory: 512Mi
           env:
+            - name: TASK_OBSERVATION_FINALIZATION_ENABLED
+              valueFrom:
+                configMapKeyRef: {name: trove-server-config, key: TASK_OBSERVATION_FINALIZATION_ENABLED, optional: true}
             - name: APP_ENVIRONMENT
               valueFrom:
                 configMapKeyRef: {name: trove-server-config, key: APP_ENVIRONMENT}
@@ -78,6 +81,9 @@ spec:
               cpu: "1"
               memory: 256Mi
           env:
+            - name: TASK_OBSERVATION_FINALIZATION_ENABLED
+              valueFrom:
+                configMapKeyRef: {name: trove-server-config, key: TASK_OBSERVATION_FINALIZATION_ENABLED, optional: true}
             - name: PGHOST
               valueFrom:
                 configMapKeyRef: {name: trove-server-config, key: DATABASE_HOST}

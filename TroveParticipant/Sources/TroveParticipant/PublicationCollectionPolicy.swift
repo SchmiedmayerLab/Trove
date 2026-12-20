@@ -163,8 +163,7 @@ struct PublicationCollectionPolicy: Decodable {
         }
         let bytes = try Data(contentsOf: url)
         guard let policy = try? decoder.decode(Self.self, from: bytes),
-              // TroveServer's FHIRValidationClient pins this edition and source revision together.
-              policy.contractVersion == "0.9.0", policy.contractRevision == "805da4180ac1c42e8d5383a0e74d0f1e91a62a83",
+              CollectionContract.supportsPolicy(version: policy.contractVersion, revision: policy.contractRevision),
               policy.valueShape == "profiled-observation", policy.collectionWindow == "retained-measurement-window",
               validTimeZone(policy.enrollmentPeriod.timeZone),
               policy.enrollmentPeriod.duration.map(validDuration) ?? true,

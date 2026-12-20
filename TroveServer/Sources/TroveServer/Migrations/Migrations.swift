@@ -11,6 +11,6 @@ import Vapor
 
 
 /// Registers one migration history on the authoritative default database.
-public func configureMigrations(for app: Application) {
-    configurePostgresMigrations(for: app)
+public func configureMigrations(for app: Application, taskObservationFinalization: Bool = false) {
+    configurePostgresMigrations(for: app, taskObservationFinalization: taskObservationFinalization)
 }

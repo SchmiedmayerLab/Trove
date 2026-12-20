@@ -72,17 +72,44 @@ extension FHIRPointSupportBoundary {
     /// HealthKit ECG boundary admits for unreadable symptoms. Other nested extensions and
     /// modifier extensions remain outside this receiver capability. Entry identity and supported
     /// resource-level extension meanings are checked by the IG and typed boundary.
-    static func validateExtensionLocations(in bytes: Data) throws {
+    static func validateExtensionLocations(
+        in bytes: Data, receiptBacked: Bool = false
+    ) throws {
         guard !bytes.isEmpty, bytes.count <= ValidatedQuantityLexemes.maximumBytes else { throw FHIRValidationClient.invalid }
         do {
             guard let document = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
                 throw FHIRValidationClient.invalid
             }
-            try inspectExtensionLocations(document, at: .bundle, depth: 0)
+            let locations: [String: Any]
+            if receiptBacked {
+                locations = try receiptExtensionLocations(document)
+            } else {
+                locations = document
+            }
+            try inspectExtensionLocations(locations, at: .bundle, depth: 0)
         } catch {
             // Foundation errors may include input fragments. Never propagate their descriptions.
             throw FHIRValidationClient.invalid
         }
+    }
+
+    /// Exclude just the verified root writer extension from the generic location walk.
+    /// All projection and custody still use the original record bytes.
+    private static func receiptExtensionLocations(_ document: [String: Any]) throws -> [String: Any] {
+        guard var entries = document["entry"] as? [[String: Any]] else { throw FHIRValidationClient.invalid }
+        let responses = entries.indices.filter { (entries[$0]["resource"] as? [String: Any])?["resourceType"] as? String == "QuestionnaireResponse" }
+        guard responses.count == 1, let index = responses.first, var response = entries[index]["resource"] as? [String: Any],
+              var extensions = response["extension"] as? [[String: Any]] else { throw FHIRValidationClient.invalid }
+        let writers = extensions.indices.filter { extensions[$0]["url"] as? String == TaskResponseAttribution.writerContextURL }
+        guard writers.count == 1, let writer = writers.first, TaskResponseAttribution.validWriterContext(extensions[writer]) else {
+            throw FHIRValidationClient.invalid
+        }
+        extensions.remove(at: writer)
+        response["extension"] = extensions
+        entries[index]["resource"] = response
+        var locations = document
+        locations["entry"] = entries
+        return locations
     }
 
     private static func isRetainedMetadata(_ object: [String: Any], at location: PointExtensionLocation) -> Bool {

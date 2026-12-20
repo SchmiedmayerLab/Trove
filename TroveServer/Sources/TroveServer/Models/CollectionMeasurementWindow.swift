@@ -8,6 +8,7 @@
 
 import Foundation
 import TroveAPIServer
+import TroveAPITypes
 
 
 typealias CollectionMeasurementWindow = Components.Schemas.CollectionMeasurementWindow
@@ -58,8 +59,13 @@ extension CollectionMeasurementWindow {
             calendar.timeZone = zone
             let values = relative.components
             let offset = DateComponents(year: -(values.year ?? 0), month: -(values.month ?? 0), day: -(values.day ?? 0))
-            guard let date = calendar.date(byAdding: offset, to: acceptedAt), Self.valid(date), date < acceptedAt else { throw Self.invalid }
-            lower = date
+            guard let date = calendar.date(byAdding: offset, to: acceptedAt), Self.valid(date),
+                  date < acceptedAt, end.map({ $0 > date }) ?? true else { throw Self.invalid }
+            let codec = TroveDateTranscoder()
+            // Calendar arithmetic may leave a fraction smaller than the stored scan precision.
+            guard let normalized = try? codec.decode(codec.encode(date)),
+                  Self.valid(normalized), normalized < acceptedAt else { throw Self.invalid }
+            lower = normalized
         }
         guard end.map({ $0 > (lower ?? acceptedAt) }) ?? true else { throw Self.invalid }
         return .init(start: lower, end: end)

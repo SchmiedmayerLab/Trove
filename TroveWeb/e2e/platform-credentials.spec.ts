@@ -193,11 +193,17 @@ const checkCancelledCredentialWrite = async (
     await expect(
       page.getByText("Updating platform credentials…"),
     ).toBeVisible();
+    expect(writes).toEqual([]);
     if (departure === "router") {
       await page.goBack();
       await page.waitForURL((url) => url.href !== platformURL);
-      // The URL can change before the page handles the navigation. Ending the
-      // visit removes the dialog, so release the refresh only after that.
+      // The next route can wait on the same refresh, so wait for the old write controls to leave.
+      await expect(
+        page.getByRole("button", {
+          name: `Revoke credential ${credential.label}`,
+          includeHidden: true,
+        }),
+      ).toHaveCount(0);
       await expect(page.getByRole("dialog")).toHaveCount(0);
     } else {
       // Dispatch the lifecycle events without unmounting the route.
@@ -217,6 +223,7 @@ const checkCancelledCredentialWrite = async (
         );
       });
     }
+    expect(writes).toEqual([]);
   } finally {
     releaseRefresh();
   }
@@ -232,18 +239,16 @@ const checkCancelledCredentialWrite = async (
   await expect(revoke).toBeEnabled();
   expect(writes).toEqual([]);
 
-  if (departure === "pagehide") {
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-    await revoke.click();
-    await page
-      .getByRole("dialog")
-      .getByRole("button", { name: "Revoke credential" })
-      .click();
-    await expect(
-      page.getByText("Only platform administrators can view inference routes."),
-    ).toBeVisible();
-    expect(writes).toEqual(["PUT"]);
-  }
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await revoke.click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Revoke credential" })
+    .click();
+  await expect(
+    page.getByText("Only platform administrators can view inference routes."),
+  ).toBeVisible();
+  expect(writes).toEqual(["PUT"]);
 };
 
 test("leaving platform inference cancels a credential write waiting for token refresh", async ({

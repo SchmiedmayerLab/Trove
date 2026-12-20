@@ -5,10 +5,29 @@ import Fluent
 import Foundation
 import OpenAPIRuntime
 import SQLKit
+import Synchronization
 import TroveAPIServer
 
 
+private final class ArchiveRetractionCheckpoint: Sendable {
+    let count: Mutex<Int64>
+
+    init(_ count: Int64) {
+        self.count = Mutex(count)
+    }
+}
+
+
 extension StudyService {
+    private static func tombstoneCount(on sql: any SQLDatabase) async throws -> Int64 {
+        // Retractions are append-only. Count all of them so a reversal and a new tombstone
+        // cannot cancel out in the change detector. The exact check accounts for reversals.
+        guard let row = try await sql.raw("SELECT COUNT(*) AS count FROM clinical_record_retractions").first() else {
+            throw ServerError.unexpectedError
+        }
+        return try row.decode(column: "count", as: Int64.self)
+    }
+
     func studyExportManifest(studyID: UUID, id: UUID) async throws -> Components.Schemas.FrozenExport {
         try await exportTransaction(studyID: studyID, checkLiveBeforeRead: true) { actor, database, sql, _ in
             let store = StudyExportCaptureStore(sql: sql)
@@ -44,10 +63,13 @@ extension StudyService {
         studyID: UUID,
         id: UUID,
         part: String?,
+        readCommitted: Bool = false,
         commit: (@Sendable (AuthorizedExport) async throws -> Void)? = nil,
         read: @escaping @Sendable (AuthorizedExport) async throws -> Value
     ) async throws -> Value {
-        try await exportTransaction(studyID: studyID, checkLiveBeforeRead: true, readCommitted: commit != nil) { actor, database, sql, _ in
+        try await exportTransaction(
+            studyID: studyID, checkLiveBeforeRead: true, readCommitted: readCommitted || commit != nil
+        ) { actor, database, sql, _ in
             let job = try await self.loadExport(studyID: studyID, id: id, actor: actor, on: database, sql: sql)
             let value = try await read(job)
             let live = try await self.liveExportActor(job.study, actor: actor, on: database)
@@ -60,30 +82,59 @@ extension StudyService {
     }
 
     func downloadStudyExport(studyID: UUID, id: UUID) async throws -> HTTPBody {
+        try await openArchiveDownload(studyID: studyID, id: id).body
+    }
+
+    func openArchiveDownload(
+        studyID: UUID, id: UUID, expectedDescriptor: StudyExportArchiveStorage.Descriptor? = nil
+    ) async throws -> (body: HTTPBody, authorizeSegment: @Sendable () async throws -> Void) {
         let actor = try AuthContext.checkIsResearcher()
-        return try await withStudyExport(studyID: studyID, id: id, part: "download") { job in
+        // Early authorization reads precede the owner locks. Recheck the committed state after taking those locks.
+        return try await withStudyExport(studyID: studyID, id: id, part: "download", readCommitted: true) { job in
             let descriptor = try await job.archiveDescriptor()
-            return try self.authorizedArchiveDownload(descriptor, job: job, actor: actor)
+            guard expectedDescriptor.map({ $0 == descriptor }) ?? true else { throw ServerError.forbidden }
+            return try await self.authorizedArchiveDownload(descriptor, job: job, actor: actor)
         }
     }
 
-    func authorizedArchiveDownload(
+    private func authorizedArchiveDownload(
         _ descriptor: StudyExportArchiveStorage.Descriptor, job: AuthorizedExport, actor: AuthContext
-    ) throws -> HTTPBody {
+    ) async throws -> (body: HTTPBody, authorizeSegment: @Sendable () async throws -> Void) {
         let studyID = job.snapshot.studyID
         let id = job.snapshot.id
-        return try descriptor.download(from: exportStorage) {
-            try await self.authorizeArchiveSegment(studyID: studyID, id: id, actor: actor)
+        // Full archive authorization already verified the sealed records and still holds their owner locks.
+        let checkpoint = ArchiveRetractionCheckpoint(try await Self.tombstoneCount(on: job.sql))
+        let authorizeSegment: @Sendable () async throws -> Void = {
+            let previous = checkpoint.count.withLock { $0 }
+            let checked = try await self.authorizeArchiveSegment(studyID: studyID, id: id, actor: actor, after: previous)
+            checkpoint.count.withLock { $0 = checked }
         }
+        return (try descriptor.download(from: exportStorage, beforeYield: authorizeSegment), authorizeSegment)
     }
 
-    func authorizeArchiveSegment(studyID: UUID, id: UUID, actor: AuthContext) async throws {
+    @discardableResult
+    func authorizeArchiveSegment(studyID: UUID, id: UUID, actor: AuthContext, after previous: Int64? = nil) async throws -> Int64 {
         // This transaction belongs to body iteration. The HTTP request's disclosure transaction has already committed.
         try await repository.database.transaction { database in
             guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
-            let receipt = try await StudyExportCaptureStore(sql: sql).receipt(studyID: studyID, id: id)
+            if sql.dialect.name == "postgresql" {
+                // The receipt read precedes the owner locks. If a writer wins that race,
+                // check its committed state after waiting for the lock.
+                try await sql.raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").run()
+            }
+            let store = StudyExportCaptureStore(sql: sql)
+            let receipt = try await store.receipt(studyID: studyID, id: id)
             let study = try await self.lockExportOwners(receipt.header, on: database)
             _ = try await self.liveExportActor(study, actor: actor, on: database)
+            guard receipt.hasClinicalEvents else {
+                return previous ?? 0
+            }
+            let count = try await Self.tombstoneCount(on: sql)
+            guard count >= (previous ?? 0) else { throw ServerError.unexpectedError }
+            if count > (previous ?? 0) {
+                try await store.requireNoClinicalRetractions(receipt)
+            }
+            return count
         }
     }
 }

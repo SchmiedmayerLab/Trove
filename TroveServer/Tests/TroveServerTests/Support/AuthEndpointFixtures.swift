@@ -255,6 +255,13 @@ extension AuthIntegrationTests {
                 body: jsonData(Components.Schemas.QuestionnaireScenarioInput(scenarios: [.init(name: "Unanswered", item: [])])),
                 successStatus: .ok
             ),
+            researcher(
+                .POST,
+                "\(base)/studies/\(studyId)/components/\(questionnaireId)/observation-preview",
+                body: jsonData(Components.Schemas.QuestionnaireObservationPreviewInput(item: [])),
+                draftRevision: ids.draftRevision,
+                successStatus: .ok
+            ),
             researcher(.GET, "\(base)/studies/\(studyId)/components/\(questionnaireId)/schedules", successStatus: .ok),
             researcher(.POST, "\(base)/studies/\(studyId)/components/\(questionnaireId)/schedules", body: scheduleBody, draftRevision: ids.draftRevision, successStatus: .created),
             researcher(.GET, "\(base)/studies/\(studyId)/components/\(questionnaireId)/schedules/\(scheduleId)", successStatus: .ok),

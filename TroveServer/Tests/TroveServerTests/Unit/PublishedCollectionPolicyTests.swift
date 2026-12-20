@@ -23,10 +23,23 @@ struct PublishedCollectionPolicyTests {
         for _ in 0..<5 { root.deleteLastPathComponent() }
         let bytes = try Data(contentsOf: root.appendingPathComponent("TroveInfrastructure/validator/manifest.json"))
         let manifest = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
-        let release = try #require(manifest["guideRelease"] as? [String: Any])
+        let snapshot = manifest["guideSnapshot"] as? [String: String]
+        let release = manifest["guideRelease"] as? [String: Any]
+        let version = try #require(snapshot?["packageVersion"] ?? (release?["tag"] as? String))
         let policy = try PublishedCollectionPolicy.compile(studyID: Self.studyID, revision: 2, requirements: [Self.requirement])
-        #expect(policy.contractVersion == release["tag"] as? String)
+        #expect(policy.contractVersion == version)
+        #expect(CollectionContract.supportsPolicy(version: policy.contractVersion, revision: policy.contractRevision))
         #expect(policy.contractRevision == manifest["contractRevision"] as? String)
+    }
+
+    @Test(arguments: [
+        "805da4180ac1c42e8d5383a0e74d0f1e91a62a83",
+        "aa185b756bc707fdaf3d202fa69f8061df9c2d6d",
+        "8d5aada9d0c443f0feb0a373639d0ef98ad90897"
+    ])
+    func publishedContractIdentitiesRemainReadable(revision: String) {
+        #expect(CollectionContract.supportsPolicy(version: "0.9.0", revision: revision))
+        #expect(!CollectionContract.supportsPolicy(version: "0.10.0", revision: revision))
     }
 
     @Test(arguments: [-1.0, 0, 1])

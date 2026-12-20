@@ -25,6 +25,7 @@ patches:
       data:
         KEYCLOAK_URL: https://trove.example.org/auth
         KEYCLOAK_ISSUER: https://trove.example.org/auth/realms/trove
+        TROVE_STUDY_CANONICAL_BASE: https://trove.example.org/fhir
         S3_AUTH_MODE: aws-web-identity
         S3_REGION: us-west-2
         S3_BUCKET: trove-artifacts-replace-me

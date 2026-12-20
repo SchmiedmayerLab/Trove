@@ -14,37 +14,18 @@ import Testing
 @testable import TroveCLI
 
 
-private final class Signal: Sendable {
-    private let signalled = Mutex(false)
+/// One consumer per signal. Sending before the waiter starts leaves a buffered notification.
+private struct Signal: Sendable {
+    private let signal = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
 
     func send() {
-        signalled.withLock { $0 = true }
+        signal.continuation.yield(())
+        signal.continuation.finish()
     }
 
     func wait() async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while !signalled.withLock({ $0 }) {
-            guard ContinuousClock.now < deadline else { throw CLIError.identityProviderFailed }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-    }
-}
-
-
-final class MemoryCredentialStore: CredentialStore, @unchecked Sendable {
-    private let sessions = Mutex<[SessionKey: StoredSession]>([:])
-
-    func load(_ key: SessionKey) throws -> StoredSession? {
-        sessions.withLock { $0[key] }
-    }
-
-    func save(_ session: StoredSession, for key: SessionKey) throws {
-        sessions.withLock { $0[key] = session }
-    }
-
-    @discardableResult
-    func delete(_ key: SessionKey) throws -> Bool {
-        sessions.withLock { $0.removeValue(forKey: key) != nil }
+        var iterator = signal.stream.makeAsyncIterator()
+        guard await iterator.next() != nil else { throw CancellationError() }
     }
 }
 
@@ -71,25 +52,39 @@ struct ObservedStore: CredentialStore {
 }
 
 
+final class MemoryCredentialStore: CredentialStore, @unchecked Sendable {
+    private let sessions: Mutex<[SessionKey: Result<StoredSession, MalformedCredential>]>
+
+    init(malformedKey: SessionKey? = nil) {
+        sessions = Mutex(malformedKey.map { [$0: .failure(MalformedCredential())] } ?? [:])
+    }
+
+    func load(_ key: SessionKey) throws -> StoredSession? {
+        try sessions.withLock { try $0[key]?.get() }
+    }
+
+    func save(_ session: StoredSession, for key: SessionKey) throws {
+        sessions.withLock { $0[key] = .success(session) }
+    }
+
+    @discardableResult
+    func delete(_ key: SessionKey) throws -> Bool {
+        sessions.withLock { $0.removeValue(forKey: key) != nil }
+    }
+}
+
+
 extension LoginTests {
     private func uniqueKey() -> SessionKey {
         SessionKey(server: Self.server.appendingPathComponent(UUID().uuidString), client: .interactive)
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(2)))
     func concurrentRefreshPostsOnce() async throws {
         try await checkSingleRefresh(writer: MemoryCredentialStore(), reopened: nil)
     }
 
-    #if os(macOS)
-    @Test
-    func concurrentRefreshAcrossReopenedKeychain() async throws {
-        let service = "Trove CLI Tests " + UUID().uuidString
-        try await checkSingleRefresh(writer: KeychainCredentialStore(service: service), reopened: KeychainCredentialStore(service: service))
-    }
-    #endif
-
-    private func checkSingleRefresh(writer: any CredentialStore, reopened: (any CredentialStore)?) async throws {
+    fileprivate func checkSingleRefresh(writer: any CredentialStore, reopened: (any CredentialStore)?) async throws {
         let reader = reopened ?? writer
         let key = uniqueKey()
         let entered = Signal()
@@ -118,7 +113,7 @@ extension LoginTests {
         #expect(postedOnce)
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(2)))
     func anotherAccountRefreshesWhileFirstIsWaiting() async throws {
         let store = MemoryCredentialStore()
         let firstKey = uniqueKey()
@@ -141,7 +136,7 @@ extension LoginTests {
         #expect(refreshedBoth)
     }
 
-    @Test(arguments: [true, false])
+    @Test(.timeLimit(.minutes(2)), arguments: [true, false])
     func queuedCommandUsesTheSignInStoredBeforeIt(logout: Bool) async throws {
         let store = MemoryCredentialStore()
         let key = uniqueKey()
@@ -176,7 +171,7 @@ extension LoginTests {
         try await install
     }
 
-    @Test(arguments: [true, false])
+    @Test(.timeLimit(.minutes(2)), arguments: [true, false])
     func logoutAndReplacementRevokeRotatedCredential(logout: Bool) async throws {
         let store = MemoryCredentialStore()
         let key = uniqueKey()
@@ -241,3 +236,15 @@ extension LoginTests {
         }
     }
 }
+
+#if os(macOS)
+extension CredentialKeychainTests {
+    @Test(.timeLimit(.minutes(2)))
+    func concurrentRefreshAcrossReopenedKeychain() async throws {
+        let fixture = try CredentialTestKeychain()
+        defer { fixture.remove() }
+        let reopened = try CredentialTestKeychain.reopen(fixture.path)
+        try await LoginTests().checkSingleRefresh(writer: fixture.store, reopened: reopened)
+    }
+}
+#endif

@@ -75,9 +75,15 @@ class VerificationInputTests(unittest.TestCase):
         self.assertEqual(re.findall(image_pattern, workflow), build_images * 2)
 
     def test_runtime_updates_installed_base_packages_before_adding_libraries(self):
-        dockerfile = (ROOT / "TroveServer/Dockerfile").read_text()
-        runtime = dockerfile.split("# Run image", 1)[1]
-        self.assertLess(runtime.index("apk upgrade --no-cache"), runtime.index("apk add --no-cache"))
+        for path, stage in (("TroveServer/Dockerfile", "# Run image"), ("TroveWeb/Dockerfile", "# ---- Serve stage ----")):
+            with self.subTest(path=path):
+                runtime = (ROOT / path).read_text().split(stage, 1)[1]
+                self.assertLess(runtime.index("apk upgrade --no-cache"), runtime.index("apk add --no-cache"))
+
+    def test_web_runtime_stops_nginx_gracefully(self):
+        # nginx finishes open requests on SIGQUIT; the default SIGTERM drops them.
+        runtime = (ROOT / "TroveWeb/Dockerfile").read_text().split("# ---- Serve stage ----", 1)[1]
+        self.assertEqual(re.findall(r"^STOPSIGNAL (\S+)$", runtime, re.MULTILINE), ["SIGQUIT"])
 
     def test_database_probes_require_final_tcp_server_not_initialization_socket(self):
         for relative_path, expected_count in (
@@ -155,8 +161,8 @@ class VerificationInputTests(unittest.TestCase):
         runtime = (ROOT / "TroveInfrastructure/validator/runtime/Dockerfile").read_text()
         manifest = json.loads((ROOT / "TroveInfrastructure/validator/manifest.json").read_text())["runtimeImages"]
         self.assertEqual(re.findall(r"^FROM (\S+)", runtime, re.MULTILINE), [manifest["base"]])
-        # The server and authoring worker runtimes use the same Wolfi base.
-        for path in ("TroveServer/Dockerfile", "TroveInfrastructure/authoring/Dockerfile"):
+        # The server, web and authoring worker runtimes use the same Wolfi base.
+        for path in ("TroveServer/Dockerfile", "TroveWeb/Dockerfile", "TroveInfrastructure/authoring/Dockerfile"):
             bases = re.findall(r"^FROM (cgr\.dev/chainguard/wolfi-base\S*)", (ROOT / path).read_text(), re.MULTILINE)
             self.assertEqual(bases, [manifest["base"]], path)
         self.assertRegex(manifest["base"], r"^cgr\.dev/chainguard/wolfi-base:latest@sha256:[0-9a-f]{64}$")
@@ -288,16 +294,22 @@ class VerificationInputTests(unittest.TestCase):
 
     def test_every_action_is_pinned_to_a_commit_with_its_release(self):
         files = sorted((ROOT / ".github").rglob("*.yml"))
+        pending_standards_release = (
+            ".github/workflows/repository-standards.yml",
+            "SchmiedmayerLab/.github/.github/workflows/repository-standards.yml@1c9259dce4be6de1e7a81252e78b5f4917afab30",
+        )
         references = []
         for path in files:
             for line in path.read_text().splitlines():
                 match = re.match(r"\s*(?:-\s+)?uses:\s+(\S+)(.*)$", line)
                 if match and not match.group(1).startswith("./"):
-                    references.append((path.name, match.group(1), match.group(2)))
+                    references.append((path.relative_to(ROOT).as_posix(), match.group(1), match.group(2)))
         self.assertGreater(len(references), 50)
         for name, reference, comment in references:
             with self.subTest(file=name, reference=reference):
                 self.assertRegex(reference, r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
+                if (name, reference) == pending_standards_release and comment == " # Pending release from SchmiedmayerLab/.github#55":
+                    continue
                 self.assertRegex(comment, r"^ # v\d+\.\d+\.\d+$")
 
     def test_infrastructure_tools_are_pinned_and_checksum_verified(self):

@@ -28,6 +28,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/check validator-pin
+      - name: Verify the generated guide contract
+        run: bash scripts/check validator-contract
       - name: Check verification scripts and coverage fixtures
         run: |
           shellcheck scripts/check scripts/check-xcode.sh TroveiOS/scripts/start-ui-test-stack.sh TroveiOS/scripts/seed-ui-test.sh TroveiOS/scripts/verify-ui-test-consent.sh
@@ -44,6 +46,6 @@ jobs:
 
   standards:
     name: Standards
-    uses: SchmiedmayerLab/.github/.github/workflows/repository-standards.yml@fb9dd6c658af3d5b6073b986655cb093ea5821c3 # v0.5.23
+    uses: SchmiedmayerLab/.github/.github/workflows/repository-standards.yml@e3794bcec4db85775d97d16712391ce9e5f2da11 # v0.5.27
     with:
       runs_on_labels: '["ubuntu-24.04"]'

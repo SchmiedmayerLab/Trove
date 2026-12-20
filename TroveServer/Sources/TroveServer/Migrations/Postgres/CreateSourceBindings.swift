@@ -52,10 +52,13 @@ struct CreateSourceBindings: AsyncMigration {
                 .unique(on: "event_identifier_system")
                 .unique(on: "identifier_root")
                 .unique(on: "id", "participant_id", name: "source_participant_identity")
+                .unique(on: "id", "participant_id", "kind", name: "source_participant_kind")
                 .constraint(.custom(SQLConstraint(algorithm: SQLTableConstraintAlgorithm.check(SQLRaw("""
                     ((kind = 'participant-app' AND repository_kind IN ('healthkit', 'sensorkit') AND provider_registration_id IS NULL)
                         OR (kind = 'server-worker' AND repository_kind IN ('withings', 'oura', 'google-health-api')
-                            AND provider_registration_id IS NOT NULL)) AND key_epoch = '1'
+                            AND provider_registration_id IS NOT NULL)
+                        OR (kind = 'task-response-worker' AND repository_kind = 'questionnaire-response'
+                            AND provider_registration_id IS NULL)) AND key_epoch = '1'
                     AND length(event_identifier_system) > 0 AND length(identifier_root) BETWEEN 1 AND 256
                     AND length(participant_identifier_system) > 0 AND length(participant_identifier_value) > 0
                     AND (revoked_at IS NULL OR revoked_at >= created_at)

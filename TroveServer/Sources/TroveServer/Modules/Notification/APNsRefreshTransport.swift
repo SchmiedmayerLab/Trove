@@ -83,7 +83,7 @@ struct APNsRefreshTransport: RefreshNotificationTransport {
         self.token = ProviderToken { issuedAt in
             let keys = JWTKeyCollection()
             let kid = JWKIdentifier(string: configuration.keyID)
-            await keys.add(ecdsa: configuration.privateKey, kid: kid)
+            await keys.add(ecdsa: configuration.signingIdentity, kid: kid)
             return try await keys.sign(ProviderTokenPayload(iss: .init(value: configuration.teamID), iat: .init(value: issuedAt)), kid: kid)
         }
     }

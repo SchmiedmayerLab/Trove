@@ -68,13 +68,13 @@ RUN if [ -d /build/TroveServer/Resources ]; then mv /build/TroveServer/Resources
 # ================================
 # Run image
 # ================================
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:2e22ccbdda930c47e6b315a6a41a7480c595fc0a0ddfadda0fad58b1edb86e54
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:a3d83c66a74e1b56efd55040a69a92e1f7b6d23176636e404379be291b7902f2
 
 # Keep the Swift toolchain in the build stage. The serving image needs only the
 # binary's dynamic libraries, certificate roots and time-zone data.
 # Refresh the base digest for security fixes: apk upgrade preserves its exact world pins.
 RUN apk upgrade --no-cache \
-    && apk add --no-cache glibc libstdc++ libgcc jemalloc zlib ca-certificates tzdata \
+    && apk add --no-cache glibc libstdc++ libgcc jemalloc zlib ca-certificates tzdata "so:libcurl.so.4" \
     && addgroup -S -g 999 vapor \
     && adduser -S -D -H -u 999 -G vapor -h /app vapor \
     && mkdir -p /var/lib/trove/source-identity \

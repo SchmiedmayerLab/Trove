@@ -18,7 +18,7 @@ struct StudyExportArchiveWriter: ~Copyable {
         case ndjson(type: String, part: UInt64)
         /// The selector is the caller's stable identifier for a measurement partition.
         case measurementNDJSON(selector: String, part: UInt64)
-        /// A single filename for the original, immutable bytes of the published definition.
+        /// A single filename for study definitions or an original published instrument.
         case definition(filename: String)
         case clinicalMembership
         case omissionCounts

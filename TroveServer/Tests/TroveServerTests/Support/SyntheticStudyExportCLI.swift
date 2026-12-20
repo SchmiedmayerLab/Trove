@@ -8,8 +8,33 @@ import TroveServer
 import Vapor
 
 
-/// Runs the actual executable against the same study and disposable stores as the full-validator test.
+/// Runs the actual executable against an isolated test application.
 struct SyntheticStudyExportCLI {
+    struct AcceptedCompletion: Encodable {
+        let taskId: String
+        let receiptId: String
+        let version: Int64
+        let subjectSystem: String
+        let subjectId: String
+        let homeVitals: Bool
+
+        var reference: String { "QuestionnaireResponse/\(receiptId)/_history/\(version)" }
+
+        init(receipt: Components.Schemas.TaskCompletionReceipt, version: Int64, homeVitals: Bool = false) {
+            taskId = receipt.taskId
+            receiptId = receipt.id.lowercased()
+            self.version = version
+            subjectSystem = receipt.subjectIdentifier.system
+            subjectId = receipt.subjectIdentifier.value
+            self.homeVitals = homeVitals
+        }
+    }
+
+    struct SourceVersions: Encodable {
+        let healthkit: [String]
+        let withings: [String]
+    }
+
     private let executable: URL
     private let port: Int
 
@@ -46,10 +71,13 @@ struct SyntheticStudyExportCLI {
         return try await operation(directory)
     }
 
-    private static func process(_ executable: URL, _ args: [String], bearer: String?, output: URL?) async throws {
+    private static func process(
+        _ executable: URL, _ args: [String], bearer: String?, output: URL?, directory: URL? = nil
+    ) async throws {
         let child = Process()
         child.executableURL = executable
         child.arguments = args
+        child.currentDirectoryURL = directory
         child.standardError = bearer == nil ? FileHandle.standardError : FileHandle.nullDevice
         let input = bearer.map { _ in Pipe() }
         child.standardInput = input as Any? ?? FileHandle.nullDevice
@@ -75,6 +103,15 @@ struct SyntheticStudyExportCLI {
         try #require(status == 0, "Synthetic study CLI or archive verifier exited with status \(status)")
     }
 
+    static func drainReceipts(output: URL) async throws -> String {
+        let path = try #require(Environment.get("TROVE_TEST_DRAIN_SERVER_PATH"))
+        try #require(path.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: path))
+        try await process(
+            URL(fileURLWithPath: path), ["drain-task-observations", "--limit", "1", "--seconds", "300"], bearer: nil, output: output
+        )
+        return try String(contentsOf: output, encoding: .utf8)
+    }
+
     func publish(_ study: UUID, revision: UUID, candidate: UUID, bearer: String) async throws {
         try await Self.withOutputDirectory { directory in
             let output = directory.appending(path: "publication.json")
@@ -96,7 +133,16 @@ struct SyntheticStudyExportCLI {
         }
     }
 
-    func verify(_ study: UUID, request: UUID, exportID: String, bearer: String) async throws {
+    func verify(
+        _ study: UUID,
+        request: UUID,
+        exportID: String,
+        bearer: String,
+        homeVitals: Data? = nil,
+        homeVitalsReceiptOnly: Bool = false,
+        completions: [AcceptedCompletion]? = nil, // swiftlint:disable:this discouraged_optional_collection
+        sourceVersions: SourceVersions? = nil
+    ) async throws {
         try await Self.withOutputDirectory { directory in
             let output = directory.appending(path: "ready.json")
             let archive = directory.appending(path: "study.tar")
@@ -111,9 +157,26 @@ struct SyntheticStudyExportCLI {
 
             let repo = (0..<5).reduce(URL(fileURLWithPath: #filePath)) { location, _ in location.deletingLastPathComponent() }
             let verifier = repo.appending(path: "TroveiOS/scripts/verify-synthetic-study-export.py")
+            var arguments = ["python3", verifier.path, output.path, archive.path, replay.path, questionnaire.path]
+            if let homeVitals {
+                let instrument = directory.appending(path: "home-vitals.json")
+                try homeVitals.write(to: instrument)
+                arguments += ["--home-vitals", instrument.path]
+            }
+            if homeVitalsReceiptOnly { arguments.append("--home-vitals-receipt-only") }
+            if let completions {
+                let expected = directory.appending(path: "accepted-completions.json")
+                try JSONEncoder().encode(completions).write(to: expected)
+                arguments += ["--accepted-completions", expected.path]
+            }
+            if let sourceVersions {
+                let expected = directory.appending(path: "source-versions.json")
+                try JSONEncoder().encode(sourceVersions).write(to: expected)
+                arguments += ["--source-versions", expected.path]
+            }
             try await Self.process(
                 URL(fileURLWithPath: "/usr/bin/env"),
-                ["python3", verifier.path, output.path, archive.path, replay.path, questionnaire.path],
+                arguments,
                 bearer: nil,
                 output: nil
             )
@@ -139,5 +202,26 @@ struct SyntheticStudyExportCLI {
             "--allow-insecure-loopback", "--token-stdin"
         ]
         try await Self.process(executable, args + connection, bearer: bearer, output: output)
+    }
+
+    func verifyDocumentAuthoring(
+        in repository: URL, fingerprint: String, bearer: String, target: (study: UUID, component: UUID)? = nil
+    ) async throws {
+        try await Self.withOutputDirectory { directory in
+            let output = directory.appending(path: "authoring.txt")
+            let existing = target.map { ["--existing-study", $0.study.uuidString, $0.component.uuidString] } ?? []
+            try await Self.process(
+                URL(filePath: "/usr/bin/env"),
+                [
+                    "SERVER_URL=http://127.0.0.1:\(port)/\(apiBasePath)", "AUTHORING_EXTRACTOR_SHA256=\(fingerprint)",
+                    "/bin/bash", "TroveInfrastructure/authoring/verify-stack.sh", executable.path, "--token-stdin"
+                ] + existing,
+                bearer: bearer,
+                output: output,
+                directory: repository
+            )
+            let transcript = try String(contentsOf: output, encoding: .utf8)
+            try #require(transcript.contains("a stale apply returned 412"))
+        }
     }
 }

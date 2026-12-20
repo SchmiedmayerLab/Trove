@@ -38,6 +38,14 @@ Its records contain Base64-encoded derived FHIR Bundles to preserve clinical num
 tokens through JSON clients. Decode with a decimal-preserving FHIR reader; source
 profile names are lineage, not conformance claims for the derived representation.
 The endpoint requires explicit clinical-data access and committed disclosure audit.
+Use `observationsOnly=true` to read just Observations.
+Use `sourceRepository` to select the registered source, or supply both `codeSystem` and `code` to match the primary Observation coding.
+Each coding filter value is limited to 512 UTF-8 bytes after query decoding.
+Percent-encode non-ASCII characters in the absolute `codeSystem` URI.
+In Observation mode, each record includes its registered `sourceRepository`, including in an all-source query.
+The unfiltered view also identifies questionnaire-derived records by their registered source.
+Select a blood-pressure panel by its panel code to receive its systolic and diastolic components together.
+Start from the first page when changing filters.
 See [study data access](../TroveServer/README.md#study-data-access) for the full
 contract, limits and live-page semantics.
 

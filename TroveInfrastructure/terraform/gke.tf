@@ -16,10 +16,6 @@ resource "google_container_cluster" "primary" {
   network    = google_compute_network.vpc.id
   subnetwork = google_compute_subnetwork.gke.id
 
-  # Remove default node pool, use a separately managed pool below.
-  remove_default_node_pool = true
-  initial_node_count       = 1
-
   ip_allocation_policy {
     cluster_secondary_range_name  = "pods"
     services_secondary_range_name = "services"

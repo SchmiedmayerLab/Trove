@@ -70,6 +70,43 @@ struct DeviceUnitDisclosureTests {
         }
     }
 
+    /// The record identity does not change with its unit facts, it keeps one receipt whether a study receives them or not, and its retraction,
+    /// which names only the source record identity, removes it from the study that receives them and the one that does not.
+    @Test
+    func retractionAndIdentityDoNotDependOnWithheldUnitFacts() async throws {
+        try await TestApp.withApp(token: StudyDataFixture.reader) { app, bearer in
+            let fixture = try await ClinicalEventStoreTests.prepare(on: app, deviceUnitStudies: [0])
+            let bytes = try Self.record(source: fixture.source)
+            let unitFacts = try Self.unitFacts(bytes)
+            let event = try FHIRPointProjection.project(validatedBytes: bytes, validatorIdentity: "test-only")
+            let identity = try #require(event.outputs.first?.sourceRecordIdentifier)
+            #expect(event.outputs.allSatisfy { $0.sourceRecordIdentifier == identity })
+            #expect(unitFacts.contains("SERIAL-0042") && unitFacts.contains("SERIAL-METADATA"))
+            let otherUnit = Data(String(decoding: bytes, as: UTF8.self)
+                .replacingOccurrences(of: "SERIAL-0042", with: "SERIAL-7781")
+                .replacingOccurrences(of: "SERIAL-METADATA", with: "SERIAL-OTHER-UNIT").utf8)
+            #expect(otherUnit != bytes)
+            let otherEvent = try FHIRPointProjection.project(validatedBytes: otherUnit, validatorIdentity: "test-only")
+            #expect(otherEvent.outputs.map(\.sourceRecordIdentifier) == event.outputs.map(\.sourceRecordIdentifier))
+            #expect(otherEvent.outputs.map(\.sourceOutputIdentifier) == event.outputs.map(\.sourceOutputIdentifier))
+            let retraction = try ClinicalRetractionTests.retraction(source: fixture.source, record: identity)
+            try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                let store = ClinicalEventStore(database: app.db)
+                let targets = fixture.targets(for: event)
+                let receipt = try await store.accept(event, sourceID: fixture.source.id, targets: targets, installation: fixture.installation)
+                for study in fixture.studyIDs { #expect(try await store.effectiveGrantCount(studyID: study) == 1) }
+                let retracted = try await store.accept(retraction, sourceID: fixture.source.id, targets: [], installation: fixture.installation)
+                #expect(try await store.accept(retraction, sourceID: fixture.source.id, targets: [], installation: fixture.installation) == retracted)
+                #expect(try await store.accept(event, sourceID: fixture.source.id, targets: targets, installation: fixture.installation) == receipt)
+                for study in fixture.studyIDs {
+                    #expect(try await store.effectiveGrantCount(studyID: study) == 0)
+                    #expect(try await store.effectiveGrantCount(studyID: study, currentOnly: false) == 0)
+                }
+            }
+            try await Self.verifyRetractedStudyData(studyIDs: fixture.studyIDs, app: app, bearer: bearer)
+        }
+    }
+
     @Test
     func deviceAssignedSourceFactsReachOnlyTheReceivingStudyUnchanged() async throws {
         try await TestApp.withApp(token: StudyDataFixture.reader) { app, bearer in
@@ -175,6 +212,19 @@ extension DeviceUnitDisclosureTests {
         let text: String
         let resources: [String: [String: Any]]
         let policies: [String]
+    }
+
+    private static func verifyRetractedStudyData(studyIDs: [UUID], app: Application, bearer: String?) async throws {
+        let sql = try #require(app.db as? any SQLDatabase)
+        for table in ["clinical_events", "clinical_record_retractions"] {
+            let row = try #require(try await sql.raw("SELECT COUNT(*) AS count FROM \(ident: table)").first())
+            #expect(try row.decode(column: "count", as: Int.self) == (table == "clinical_events" ? 2 : 1), "\(table)")
+        }
+        for study in studyIDs {
+            let response = try await app.testing().sendRequest(.GET, "\(apiBasePath)/studies/\(study)/data", beforeRequest: { $0.bearerAuth(bearer) })
+            #expect(response.status == .ok)
+            #expect(try response.content.decode(Components.Schemas.StudyDataPage.self).records.isEmpty)
+        }
     }
 
     /// Grove's sync identifier golden with a serial number and device metadata, rekeyed to the registered source.

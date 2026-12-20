@@ -24,6 +24,35 @@ class FetchTests(unittest.TestCase):
         )
         self.assertEqual(len(urls), 1 + len(manifest["bootstrap"]) + len(manifest["guides"]))
 
+    def test_snapshot_archives_match_all_manifest_pins(self):
+        manifest = json.loads((fetch.HERE / "manifest.json").read_bytes())
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            guides = [(name, checksum, source) for name, checksum, source in fetch.artifacts(manifest)
+                      if isinstance(source, Path)]
+            self.assertEqual(len(guides), len(manifest["guides"]))
+            with patch.object(fetch, "artifacts", return_value=guides), patch.object(fetch.subprocess, "run") as download:
+                fetch.fetch(manifest, output)
+                download.assert_not_called()
+            for name, checksum, source in guides:
+                self.assertEqual(source.parent.name, manifest["contractRevision"])
+                self.assertEqual(hashlib.sha256((output / name).read_bytes()).hexdigest(), checksum)
+
+    def test_fetch_rejects_missing_and_ambiguous_sources_before_any_transfer(self):
+        for manifest in ({}, {"guideSnapshot": {}, "guideRelease": {}}):
+            with self.subTest(manifest=manifest), tempfile.TemporaryDirectory() as directory, patch.object(fetch.subprocess, "run") as download:
+                with self.assertRaisesRegex(ValueError, "exactly one"):
+                    fetch.fetch(manifest, Path(directory))
+                download.assert_not_called()
+                self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_release_guides_use_the_tagged_package_asset(self):
+        manifest = {"validatorSHA256": "a", "validatorVersion": "1", "bootstrap": [],
+                    "guideRelease": {"repository": "example/guides", "tag": "0.9.0"},
+                    "guides": [{"file": "guide.tgz", "packageId": "org.example.guide", "sha256": "b"}]}
+        self.assertEqual(list(fetch.artifacts(manifest))[-1],
+                         ("packages/guide.tgz", "b", "https://github.com/example/guides/releases/download/0.9.0/org.example.guide-0.9.0.tgz"))
+
     def test_only_verified_cached_bytes_are_reused(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)

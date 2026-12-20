@@ -18,6 +18,14 @@ import Foundation
 enum QuestionnaireTranslationCoverage {
     /// FHIRPaths of the strings without a translation into `language`, in document order.
     static func untranslated(in bytes: Data, language: String) -> [String] {
+        paths(in: bytes, missing: language)
+    }
+
+    static func displayedPaths(in bytes: Data) -> Set<String> {
+        Set(paths(in: bytes, missing: nil))
+    }
+
+    private static func paths(in bytes: Data, missing language: String?) -> [String] {
         guard let resource = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
             return ["Questionnaire"]
         }
@@ -44,7 +52,7 @@ enum QuestionnaireTranslationCoverage {
         return missing
     }
 
-    private static func items(_ items: [[String: Any]], path: String, language: String, depth: Int, into missing: inout [String]) {
+    private static func items(_ items: [[String: Any]], path: String, language: String?, depth: Int, into missing: inout [String]) {
         guard depth < 64 else {
             return
         }
@@ -65,8 +73,12 @@ enum QuestionnaireTranslationCoverage {
     }
 
     /// Records `element.name` when it holds a string without a translation into `language`.
-    private static func check(_ element: [String: Any], _ name: String, path: String, language: String, into missing: inout [String]) {
+    private static func check(_ element: [String: Any], _ name: String, path: String, language: String?, into missing: inout [String]) {
         guard element[name] is String else {
+            return
+        }
+        guard let language else {
+            missing.append("\(path).\(name)")
             return
         }
         let translated = array(object(element["_\(name)"])["extension"]).contains { translation in

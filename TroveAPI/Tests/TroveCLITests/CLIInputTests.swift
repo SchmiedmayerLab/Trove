@@ -10,6 +10,8 @@ import ArgumentParser
 import Foundation
 import Synchronization
 import Testing
+import TroveAPIClient
+import TroveAPITypes
 
 
 #if canImport(FoundationNetworking)
@@ -100,6 +102,49 @@ struct CLIInputTests {
         #expect(throws: (any Error).self) {
             try TroveCommand.parseAsRoot(complete + ["--delegation", UUID().uuidString])
         }
+    }
+
+    /// A request file with a member its schema does not declare is refused before any request, also inside hand-written
+    /// content types; the same file without it decodes, and a response with that member still decodes.
+    @Test
+    func requestFilesRejectUnknownMembersWhileResponsesTolerateThem() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("trove-cli-input-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func file(_ text: String) throws -> String {
+            let url = directory.appendingPathComponent("\(UUID()).json")
+            try Data(text.utf8).write(to: url)
+            return url.path
+        }
+        let create = #"{"title":"Example Study","sourceLanguage":"en","icon":"heart"}"#
+        let edit = #"""
+        {"details":{"sourceLanguage":"en","content":{"en":{"title":"Example Study"}}},"consent":{"en-US":{"title":"Consent","content":"Text"}}}
+        """#
+        #expect(try CLIInput.decode(Components.Schemas.StudyCreateInput.self, file: file(create)).title == "Example Study")
+        #expect(try CLIInput.decode(Components.Schemas.StudyPatchInput.self, file: file(edit)).details?.source.title == "Example Study")
+        let refused: [(any Decodable.Type, String)] = [
+            (Components.Schemas.StudyCreateInput.self, create.replacingOccurrences(of: #""icon""#, with: #""extra":1,"icon""#)),
+            (
+                Components.Schemas.StudyPatchInput.self,
+                edit.replacingOccurrences(
+                    of: #"{"title":"Example Study"}"#,
+                    with: #"{"title":"Example Study","extra":1}"#
+                )
+            ),
+            (Components.Schemas.StudyPatchInput.self, edit.replacingOccurrences(of: #""content":"Text"}"#, with: #""content":"Text","extra":1}"#))
+        ]
+        for (type, text) in refused {
+            #expect(text.contains("extra"))
+            #expect(throws: CLIError.invalidInput) { try CLIInput.decode(type, file: file(text)) }
+        }
+        let response = Data(#"{"title":"Consent","content":"Text","extra":1}"#.utf8)
+        #expect(try JSONDecoder().decode(ConsentContent.self, from: response).title == "Consent")
+        let details = Data(#"{"sourceLanguage":"en","content":{"en":{"title":"Example Study","extra":1}},"extra":1}"#.utf8)
+        #expect(try JSONDecoder().decode(StudyDetailData.self, from: details).source.title == "Example Study")
+        let healthData = Data(#"{"sampleTypes":[],"historicalDataCollection":{"enabled":false,"extra":1},"extra":1}"#.utf8)
+        #expect(try JSONDecoder().decode(Components.Schemas.HealthDataComponentData.self, from: healthData).sampleTypes.isEmpty)
+        let instrument = Data(#"{"name":"Survey","data":{"questionnaire":"{}","extra":1},"extra":1}"#.utf8)
+        #expect(try JSONDecoder().decode(Components.Schemas.QuestionnaireComponentInput.self, from: instrument).name == "Survey")
     }
 
     @Test

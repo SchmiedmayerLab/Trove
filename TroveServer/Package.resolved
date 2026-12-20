@@ -1,5 +1,5 @@
 {
-  "originHash" : "bf824e990a7b2b7c12725a9a04b2d8b1f0d5312f1ebaf47031833bf43bd7c519",
+  "originHash" : "6b869d0371bf6ad6847824c25443965b44465528af33a04e82d5ca1b72da7a6d",
   "pins" : [
     {
       "identity" : "abseil-cpp-binary",
@@ -150,7 +150,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/SchmiedmayerLab/Grove.git",
       "state" : {
-        "revision" : "d0f5068f7b77b365b5298a2ec7345302284fee31"
+        "revision" : "b828e06601503cde68734dc10de50bf3d19ffb25"
       }
     },
     {
@@ -714,10 +714,10 @@
     {
       "identity" : "zstd",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/SchmiedmayerLab/zstd.git",
+      "location" : "https://github.com/meta/zstd.git",
       "state" : {
-        "revision" : "ae9f20ca2716f2605822ca375995b7d876389b64",
-        "version" : "1.5.8-beta.1"
+        "revision" : "916e8e70b33317d469a41ee837e47317807815c8",
+        "version" : "1.6.0"
       }
     }
   ],

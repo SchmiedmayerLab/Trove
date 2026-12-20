@@ -44,6 +44,7 @@ const apiOrigin = new URL(apiBase).origin;
 const closeSessionURL = new URL(
   `${apiBase}/exports/browser-downloads/close-session`,
 ).href;
+const callerSignals = new WeakMap<Request, AbortSignal>();
 
 const createSession = (
   provider: AccessTokenProvider | undefined,
@@ -58,11 +59,21 @@ const createSession = (
     if (new URL(original.url).origin !== apiOrigin) {
       throw new Error("API requests must use the configured origin");
     }
+    // Keep the caller's signal through token renewal. A Request's dependent
+    // signal travels through several native copies before reaching this point.
+    const callerSignal =
+      init?.signal ??
+      (input instanceof Request ? callerSignals.get(input) : undefined);
+    const signal = AbortSignal.any([
+      original.signal,
+      controller.signal,
+      ...(callerSignal ? [callerSignal] : []),
+    ]);
     const request = new Request(original, {
       redirect: "error",
-      signal: AbortSignal.any([original.signal, controller.signal]),
+      signal,
     });
-    request.signal.throwIfAborted();
+    signal.throwIfAborted();
     request.headers.delete("Authorization");
     if (request.method === "POST" && request.url === closeSessionURL) {
       // Sign-out must reach the fence even when proactive refresh is unavailable.
@@ -91,14 +102,14 @@ const createSession = (
       const token = await new Promise<string | undefined>((resolve, reject) => {
         const cancelled = () =>
           reject(new DOMException("The request was cancelled.", "AbortError"));
-        request.signal.addEventListener("abort", cancelled, { once: true });
+        signal.addEventListener("abort", cancelled, { once: true });
         void pending.then(
           (value) => {
-            request.signal.removeEventListener("abort", cancelled);
+            signal.removeEventListener("abort", cancelled);
             resolve(value);
           },
           (error: unknown) => {
-            request.signal.removeEventListener("abort", cancelled);
+            signal.removeEventListener("abort", cancelled);
             reject(
               error instanceof Error ? error : (
                 new Error("Token refresh failed")
@@ -113,7 +124,7 @@ const createSession = (
       }
       request.headers.set("Authorization", `Bearer ${token}`);
     }
-    request.signal.throwIfAborted();
+    signal.throwIfAborted();
     const response = await globalThis.fetch(request);
     check();
     return response;
@@ -163,9 +174,11 @@ client.interceptors.request.use((request, options) => {
     };
   options.responseValidator = guardResponse(options.responseValidator);
   options.responseTransformer = guardResponse(options.responseTransformer);
-  return new Request(request, {
+  const guardedRequest = new Request(request, {
     signal: AbortSignal.any([request.signal, current.controller.signal]),
   });
+  if (options.signal) callerSignals.set(guardedRequest, options.signal);
+  return guardedRequest;
 });
 
 client.interceptors.response.use((response, request, options) =>

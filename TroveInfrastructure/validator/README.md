@@ -5,17 +5,22 @@ SPDX-License-Identifier: MIT
 
 # Offline FHIR Validation
 
-This worker validates one exchange Bundle against the pinned Grove FHIR 0.9.0 contract. It runs the IG's own profile, graph and identity checks, then the official FHIR Validator against the complete local package closure. Trove separately authorizes the participant, source, supported output shape, consent and study attribution. A valid FHIR graph is not permission to store or disclose it.
+This worker validates one exchange Bundle against the pinned Grove FHIR contract.
+It runs the IG's own profile, graph and identity checks, then the official FHIR Validator against the complete local package closure.
+Trove separately authorizes the participant, source, supported output shape, consent and study attribution.
 
-`manifest.json` records the exact companion source revision, worker implementation, runtime images, Java validator and package archive checksums. The worker verifies its own implementation hash before startup. The guide archives are the checksum-verified assets of the published Grove FHIR 0.9.0 release identified by `guideRelease`; rebuilding an archive with different bytes requires an explicit manifest review, not an automatic checksum update.
+[`manifest.json`](manifest.json) records the exact companion source revision, worker implementation, runtime images, Java validator and package archive checksums.
+The worker verifies its own implementation hash before startup.
+For a snapshot, `snapshot/<contractRevision>/PROVENANCE.md` records the build inputs, package version, checksums and [upstream attribution](snapshot/NOTICE.md).
+Local and CI builds use the same compressed archive bytes.
+Each ImplementationGuide resource includes the upstream notices for its contents.
 
-The runtime companion and published packages use the same release source revision
-`805da4180ac1c42e8d5383a0e74d0f1e91a62a83`. Package hashes are checked against both the release
-asset digests and the release's `SHA256SUMS`. The release is an offline structural preview;
-it does not cover canonical publication or online terminology verification.
-The published QA reports contain errors in the mobile, HealthKit and Withings guide builds;
-these reports are not evidence that every adapter passes validation. Trove must execute
-its supported producer and receiver fixtures against this exact package set.
+The manifest is the source for the active guide version and revision embedded in Trove's Swift clients and new study publications.
+Use `bash scripts/check validator-contract --write` after changing the guide pin.
+Run `bash scripts/check validator-contract` to check the generated source.
+Previously published policies retain their original contract identity.
+Retain supported historical version and revision pairs in `CollectionContract.supportsPolicy` when changing the active pin.
+Validate regenerated draft bundles with the pinned worker and publish reissued content as a new study revision.
 
 Run `bash scripts/check validator-pin` to compare the locked Java tool with its
 official GitHub release asset. This online check is separate from offline context
@@ -34,7 +39,7 @@ not leave a partial cache entry. Docker CI revalidates the manifest-keyed cache
 before building application images and waits for the isolated validator's health
 check before browser tests.
 
-Prepare from a local Grove FHIR checkout containing the pinned commit, `.build/fhir-tools/`, and each guide's `output/package.tgz`. Preparation checks all archives and extracts the pinned source with `git archive`, ignoring working-tree modifications. It makes no network requests and requires a new output directory.
+Prepare from a local Grove FHIR checkout containing the pinned commit. Without `--artifacts`, preparation reads the validator and bootstrap packages from that checkout's `.build/fhir-tools/` and the snapshot guides from Trove. Preparation checks all archives and extracts the pinned source with `git archive`, ignoring working-tree modifications. It makes no network requests and requires a new output directory.
 
 ```sh
 python3 TroveInfrastructure/validator/prepare.py \
@@ -57,14 +62,11 @@ the checkout's cache or change package pins. Download an updated tool separately
 and check `validator-pin` before preparing it. Never repin to make changed bytes
 pass.
 
-To reconstruct the locked inventory, download the named release assets
-`<packageId>-0.9.0.tgz` from the repository and release ID in `guideRelease`.
-Verify their SHA-256 against both the GitHub asset digest and each manifest entry,
-then place them under `packages/<file>` in the artifact directory. Keep the
-checksum-pinned validator JAR and bootstrap packages beside them. Preparation
-rechecks every byte; a matching version label alone is insufficient. Retain this
-inventory durably with its manifest, outside the source repository and temporary
-CI artifact retention. Do not rely on regenerating byte-identical archives.
+For a published guide set, a manifest with `guideRelease` uses the release tag
+for package identity and fetches the named GitHub release assets. For a snapshot,
+`guideSnapshot.packageVersion` identifies the FHIR packages and `contractRevision`
+selects the companion source and vendored guide directory. Both paths verify every
+archive against the manifest and check the complete offline dependency closure.
 
 ## Receiver Lifecycle Test Corpus
 
@@ -75,7 +77,7 @@ extracts it into `corpus/Conformance/corpora/receiver-lifecycle`, and retains it
 identity in `corpus/identity.json`. No working-tree fixture or moving branch is used.
 
 This corpus supplies 43 expected revision transition sequences; it does not replace
-the separately pinned validator source or published guide packages. CI runs each
+the separately pinned validator source or guide packages. CI runs each
 sequence through the actual validator and receiver. The test adapter verifies
 fixture checksums and reproduces the original expectations with the pinned IG
 generator before binding fixtures to a synthetic enrollment. It preserves recorded
@@ -85,11 +87,49 @@ lexemes and uses that same generator for the identifier tie-break after rebindin
 
 Use `compose.yaml` as an overlay for `../docker/docker-compose.yml`. Set `FHIR_VALIDATOR_IMAGE` to the built image's immutable digest and `FHIR_VALIDATOR_IDENTITY` to `sha256:` followed by the manifest's SHA-256. The server must compare the expected identity, contract revision and digest of the exact submitted bytes; it must never learn its expected identity from a response.
 
+At rollout, generate the identity from the manifest in the Trove checkout used
+to build the worker. Set it on the server alongside the matching validator image.
+
+```sh
+export FHIR_VALIDATOR_IDENTITY="sha256:$(shasum -a 256 TroveInfrastructure/validator/manifest.json | cut -d ' ' -f 1)"
+```
+
+Keep study publication paused during cutover. Deploy the matching validator,
+server and compatible participant policy readers as one release before enabling
+publication of the new revision. Older participant clients that only recognize
+the released revision cannot open a snapshot policy. For a fresh installation,
+install the matching versions before the first publication. For an existing
+installation, complete the reader rollout before issuing new publications.
+Readers recognize the recorded version and source revision of historical
+policies. New admissions require the active revision and validator identity.
+
 Only the server joins both the normal application network and the internal validation network. The worker has no published port, external network, database credentials, storage credentials or Docker socket. Keep those restrictions when deploying outside Compose. The image runs as an unprivileged user with a read-only filesystem, dropped capabilities, bounded CPU, memory, processes and temporary storage. A writable private copy of the verified package cache prevents cache changes from surviving a container restart.
 
 The worker processes one request at a time, with a two-connection backlog and one reusable official validator engine; the questionnaire-response route replaces the engine with one short-lived validator process for that request. It loads the pinned packages before accepting requests. The engine listens only on loopback inside the container; the worker forwards only raw FHIR bytes to its fixed validation route, without query parameters. Engine administration, package loading and transformation routes are not exposed. No validation results are cached: every event, including a retry, passes both validation layers.
 
 A timeout, dead process or malformed engine response is never an admission result. An interrupted validation returns unavailable and discards its engine; a later request can start a replacement within the same deadline. The worker does not add a process pool, durable queue or general execution API. Measure throughput before increasing concurrency.
+
+### Private terminology inputs
+
+The private terminology draft refuses activation before opening the mount or starting Java. Its activation check requires evidence that the pinned Java server and pair subprocess can reach only the fixed local terminology endpoint and cannot fetch packages or resources externally.
+
+The fixed Java settings set `ignoreDefaultPackageServers` and declare only the loopback TX server. Java loads guides from checksum-verified archives and uses the prepared local package closure. Java 7.0.6 looks up unversioned terminology and extension packages before it loads the explicit guide archives. The package-server setting omits the default registries. Deployment isolation must deny the separate `build.fhir.org` lookup and any other external connection. Validate the exact startup and pair paths, including a missing-package control, before enabling the private worker.
+
+The input contract uses `VALIDATOR_PRIVATE_TERMINOLOGY=1` and a read-only `/run/trove-terminology` mount with `manifest.json`, `Loinc_2.83.db`, `ucum-essence.xml` and the files listed in `serviceInputs`. The deployment manifest has exactly these fields.
+
+- `schemaVersion` is the integer `1`.
+- `baseManifestSHA256` is the SHA-256 of the immutable validator asset manifest.
+- `loinc` and `ucum` each contain `version` and `sha256`. The editions are `2.83` and `2.2`. The UCUM digest must match the pinned root XML.
+- `serviceImage` is the approved terminology image's `sha256:` digest.
+- `serviceInputs` maps exactly `service-config.json`, `service-library.yml`, `service-packages.json`, `default-edition-policy.json` and `startup-recipe.json` to the SHA-256 of each file. Use the actual sidecar configuration and library files, package inventory and startup recipe from the deployment. The default-edition policy is `{"unversioned":{"http://loinc.org":"2.83","http://unitsofmeasure.org":"2.2"}}`.
+
+The validator identity in private mode is the SHA-256 of these exact deployment manifest bytes. Provision that identity independently on the Trove server. The worker verifies the mounted data and service input digests, and verifies exact code, system and version on unversioned readiness probes to `http://127.0.0.1:3000/tx/r4`. The deployment must attest the actual sidecar image, package inventory, config mounts and startup recipe, including any isolated working copy derived from the verified input, and enforce the network boundary. The worker supplies fixed Java settings with SSRF protection enabled. Keep private terminology files out of image layers, build contexts and release artifacts. Private-mode official authoring findings carry fixed messages and bounded structural paths. They omit validator prose and terminology displays.
+
+### Receipt exchange validation
+
+`POST /validate/task-observation-exchange` is reserved for the trusted receipt worker. Its caller verifies the published Questionnaire bytes against the receipt and supplies that Questionnaire first and the active Grove exchange Bundle second, using the same exact two-resource collection framing as pair validation. The validator checks that the exchange carries one QuestionnaireResponse naming the supplied canonical and version. The same scoped Java invocation validates both original documents and verifies both file-bound outcomes. A required check left unevaluated prevents admission.
+
+The compact acknowledgement includes `purpose: "task-observation-exchange"`, `valid`, `sha256`, `contractRevision` and `validatorIdentity`. The digest covers the complete framed request. Custody retains its separate digest of the emitted exchange bytes. The route requires private mode.
 
 ## Questionnaire Authoring
 
@@ -98,6 +138,9 @@ package closure. It requires the Grove Questionnaire profile claim, runs the IG'
 `validate_questionnaire` companion rules, then the official validator. It accepts
 no caller-selected packages, profiles, terminology servers or executable code.
 The existing `/validate` route remains restricted to exchange/retraction Bundles.
+Worker validation uses Java's normal URL policy. Use a study-specific synthetic
+identifier namespace for worker smoke tests. The guide's `-allow-example-urls true`
+option applies only to the separate published-fixture replay.
 
 `POST /validate/questionnaire-response` validates one QuestionnaireResponse against
 its exact Questionnaire with the official validator. The body is a collection Bundle
@@ -107,22 +150,17 @@ with the Grove Questionnaire and the Grove QuestionnaireResponse embedded byte f
 byte. The engine's single-resource route cannot resolve a study's Questionnaire, so
 the worker writes both documents to a private temporary directory and runs one offline
 validator process over them, which resolves the response's canonical against that
-Questionnaire only. Before it starts, the reusable engine is stopped so that the two
-Java processes never share the memory limit. The result is sent first; the engine is
-then started again, also after the process failed or timed out, before the worker
-takes the next request. With the 0.8.2 image on a 2-CPU, 4 GB container, a
-bilingual pair replied after 13 to 17 seconds and the engine restart took another 13
-to 19 seconds (a cold first start took 28 seconds). Validations are serialized: while
-a pair runs, the worker answers no other request, including `/health`; afterwards it
-is ready unless the engine fails to start. The Compose healthcheck (5-second interval,
-3-second timeout, 12 retries) tolerates that measured interval of about 30 seconds,
-but a pair that runs into the 120-second process timeout followed by a slow engine
-start can mark the container unhealthy until the engine is back. Do
-not send participant responses to this pair route on the worker that gates event
-admission; task admission uses the structure route below. The
-official validator stops without a result on some responses whose answer type
-contradicts a condition; the route then reports `unavailable` for that input on every
-attempt, so callers bound their retries. The server runs Grove's pair rules itself.
+Questionnaire only.
+The worker stops the reusable engine before starting the pair so the two Java processes never share the memory limit.
+After the pair returns attributable outcomes, the reusable engine remains idle and the worker can handle the next pair immediately.
+The next single-resource validation starts the reusable engine within its request budget.
+After a failed pair or engine startup, the next request that needs the reusable engine attempts recovery within its own validation budget.
+The worker handles one request at a time, including health checks.
+A pair that runs into its 120-second process timeout can exceed the Compose healthcheck window.
+Task admission uses the structure route described below.
+The official validator stops without a result on some responses whose answer type contradicts a condition.
+The pair route reports `unavailable` for those inputs and callers bound their retries.
+The server runs Grove's pair rules itself.
 
 `POST /validate/questionnaire-response-structure` validates one Grove
 QuestionnaireResponse without its Questionnaire, with the reusable engine. The server
@@ -184,12 +222,14 @@ The exchange route's response is smaller than 2 KiB:
 {
   "valid": true,
   "sha256": "<digest of the exact request bytes>",
-  "contractRevision": "805da4180ac1c42e8d5383a0e74d0f1e91a62a83",
+  "contractRevision": "<companion source revision from manifest.json>",
   "validatorIdentity": "sha256:<manifest digest>"
 }
 ```
 
-HTTP 200 means both validation layers passed and the official outcome belongs to this input. HTTP 422 returns `valid: false` and a coarse `invalid_json` or `invalid_fhir` code. Missing, malformed, oversized or unsuccessful engine results return HTTP 503 (`validator_unavailable`). Framing errors return 400, 413 or 415. A connection failure, timeout, unexpected response or mismatched digest is never an admission result. `GET /health` reports whether the initialized engine process is alive; it does not replace a real valid/invalid fixture smoke test.
+HTTP 200 means both validation layers passed and the official outcome belongs to this input. HTTP 422 returns `valid: false` and a coarse `invalid_json` or `invalid_fhir` code. Missing, malformed, oversized or unsuccessful engine results return HTTP 503 (`validator_unavailable`). Framing errors return 400, 413 or 415. A connection failure, timeout, unexpected response or mismatched digest is never an admission result.
+`GET /health` reports readiness when the initialized engine is alive or is intentionally idle after a completed pair.
+The real valid and invalid fixture smoke tests exercise the validation routes.
 
 `--stdin` runs the identical operation without HTTP, suitable for a `docker run --network none` verification. Exit codes are 0 for valid, 1 for invalid and 2 for unavailable. Run only synthetic fixtures in diagnostic tooling. `rekey_fixture.py` is a test-only producer: it calls the pinned IG identity helpers to bind a synthetic fixture to a real test source registration. It does not attest validation or bypass the worker.
 

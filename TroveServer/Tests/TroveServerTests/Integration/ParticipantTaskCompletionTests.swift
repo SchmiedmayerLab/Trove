@@ -98,12 +98,12 @@ struct ParticipantTaskCompletionTests {
     }
 
     /// Exact replay returns the original receipt; an altered replay and a new command for the same occurrence conflict.
-    @Test
-    func exactReplayReturnsTheReceiptAndAlteredReplayConflicts() async throws {
+    @Test(arguments: [false, true])
+    func exactReplayReturnsTheReceiptAndAlteredReplayConflicts(withWriterContext: Bool) async throws {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
             let assignment = try await Fixture.assign(app: app, researcher: researcher)
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                try await Self.checkReplay(assignment, on: app)
+                try await Self.checkReplay(assignment, withWriterContext: withWriterContext, on: app)
             }
         }
     }
@@ -201,11 +201,25 @@ struct ParticipantTaskCompletionTests {
 
 
 extension ParticipantTaskCompletionTests {
-    private static func checkReplay(_ assignment: Fixture.Assignment, on app: Application) async throws {
+    private static func replayBody(for session: Components.Schemas.TaskSession, withWriterContext: Bool) throws -> Data {
+        let bytes = try Fixture.response(for: session)
+        guard withWriterContext else {
+            return bytes
+        }
+        var response = try #require(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        var extensions = try #require(response["extension"] as? [[String: Any]])
+        extensions.append(try TaskResponseAttributionTests.guideWriterContext())
+        response["extension"] = extensions
+        response["author"] = response["subject"]
+        response["source"] = response["subject"]
+        return try JSONSerialization.data(withJSONObject: response, options: [.sortedKeys])
+    }
+
+    private static func checkReplay(_ assignment: Fixture.Assignment, withWriterContext: Bool, on app: Application) async throws {
         let task = assignment.task
         let session = try await Fixture.start(task, on: app)
         #expect(UUID(uuidString: session.consentId) == assignment.consent)
-        let bytes = try Fixture.response(for: session)
+        let bytes = try replayBody(for: session, withWriterContext: withWriterContext)
         let command = UUID()
         let early = try Fixture.response(for: session, authored: "2000-01-01T00:00:00Z")
         #expect(await Fixture.refuses(.unprocessableContent) {
