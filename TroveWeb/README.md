@@ -138,9 +138,11 @@ The local Compose files explicitly select `APP_ENVIRONMENT=development` for HTTP
 Other values are rejected. This does not change Vite's local development server.
 Both modes use the same SPA, asset-cache and runtime-configuration rules.
 
-The container uses one unprivileged Nginx worker and a read-only root filesystem
-in Kubernetes and Compose. Its only writable volume is a 16 MiB in-memory cache
-at `/var/cache/nginx`, holding the PID, runtime settings and temporary files.
+The image runs the mainline Nginx package on the same digest-pinned Wolfi base as
+the server image. The container uses one Nginx worker as the unprivileged UID/GID
+101 and a read-only root filesystem in Kubernetes and Compose. Its only writable
+volume is a 16 MiB in-memory cache at `/var/cache/nginx`, holding the PID,
+runtime settings and temporary files.
 The application assets and Nginx configuration remain read-only.
 
 Frontend request logs are disabled because URLs may contain authentication codes
