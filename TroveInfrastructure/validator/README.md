@@ -419,3 +419,43 @@ backup retention or production RPO/RTO. A real restore must remain isolated from
 participants and outbound workers until restrictions newer than the snapshot are
 reconciled. If their authoritative history is unavailable, do not resume serving.
 An old database alone cannot establish that its permissions are still valid.
+
+### Offline paired physical restore
+
+`verify_paired_physical_restore.py` exercises native PostgreSQL base backup and
+archived WAL recovery using two independently initialized synthetic clusters.
+The application database has participant/study grants and a TimescaleDB
+measurement hypertable. The realm-like database has account/team memberships.
+Both include synthetic PostgreSQL role identities and grants.
+
+Run from the repository root with the pinned PostgreSQL 18.7 / TimescaleDB
+2.32.3 Apache image already cached locally. The runner requires a local Unix
+Docker socket and uses an empty temporary Docker client configuration. Its
+900-second execution timeout is followed by bounded cleanup attempts against
+the exact container identity. The container has no network or image pull, a
+read-only root filesystem and a 768 MiB temporary filesystem. It uses private
+Unix sockets, has no host mounts
+or external service dependencies and creates no application login.
+
+```sh
+python3 -B -m unittest discover -s TroveInfrastructure/validator -p test_paired_physical_restore.py -v
+python3 -B TroveInfrastructure/validator/verify_paired_physical_restore.py
+```
+
+Retain the command's stdout, stderr, and exit status in the local evidence
+record. The physical check validates each `pg_basebackup` manifest with
+`pg_verifybackup`, commits changes after the base backups, and records a named
+restore point and a later restriction in separate archived WAL segments for
+each cluster. Both sources are stopped and removed before either clone starts.
+Native recovery must read the target WAL from the archive, pause on timeline 1
+at the exact recorded replay LSN, and retain each original system identifier.
+The identifiers must differ across the pair. The fixture compares target and
+clone rows, database and role identifiers, memberships, ACLs and effective
+privileges, including the synthetic measurements and later restriction audit.
+The existing current-state gate must refuse unknown and stale authority for
+the complete pair and for either stale member. Neither clone is promoted.
+
+A successful run establishes paired named-target recovery and refusal of stale
+synthetic authority in this local fixture. Production archive capture and
+retention, real Keycloak recovery, object restoration, restriction
+reconciliation, and operational recovery objectives require separate evidence.
