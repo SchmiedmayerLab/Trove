@@ -19,6 +19,7 @@ struct CertificateRegistrationFenceTests {
         case cluster = "ClusterUID"
         case serving = "ServingSecretUID"
         case bootstrap = "ServingBootstrap"
+        case intent = "BootstrapIntent"
     }
 
     enum Mutation: CaseIterable, Sendable {
@@ -76,7 +77,8 @@ struct CertificateRegistrationFenceTests {
                 var tags = [
                     "Environment": binding.site.environment, "Hostname": binding.site.hostname, "managed-by": "external-secrets",
                     "ActiveGeneration": binding.generation, "ClusterUID": binding.clusterUID,
-                    "ServingSecretUID": binding.servingSecretUID, "ServingBootstrap": initialBootstrap.rawValue
+                    "ServingSecretUID": binding.servingSecretUID, "ServingBootstrap": initialBootstrap.rawValue,
+                    "BootstrapIntent": "registered:\(binding.generation):\(binding.clusterUID):\(binding.servingSecretUID):\(initialBootstrap.rawValue)"
                 ]
                 if changeEnabled && descriptions == changeAt {
                     let opposite: CertificateServingRegistration.Bootstrap = initialBootstrap == .empty ? .ready : .empty

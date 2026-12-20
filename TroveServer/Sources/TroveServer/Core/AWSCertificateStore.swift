@@ -63,7 +63,7 @@ struct AWSCertificateStore: CertificatePublicationStore {
 
         func registration(_ description: SecretsManager.DescribeSecretResponse, generation: String) throws -> CertificateServingRegistration {
             try checkMetadata(description)
-            guard CertificateServingRegistration.validIdentifier(generation), let tags = description.tags else {
+            guard CertificateServingRegistration.validIdentifier(generation), let tags = description.tags, tags.count == 8 else {
                 throw Failure.invalidConfiguration
             }
             func uniqueTag(_ name: String) throws -> String {
@@ -85,6 +85,9 @@ struct AWSCertificateStore: CertificatePublicationStore {
                 namespace: "trove",
                 secretName: "trove-main-tls-secret"
             )
+            let intent = "registered:\(binding.generation):\(binding.clusterUID):\(binding.servingSecretUID):\(bootstrap.rawValue)"
+            let intents = tags.filter { $0.key == "BootstrapIntent" }
+            guard intents.count == 1, intents.first?.value == intent else { throw Failure.uncertainHistory }
             return .init(binding: binding, bootstrap: bootstrap)
         }
     }
@@ -142,7 +145,7 @@ struct AWSCertificateStore: CertificatePublicationStore {
             return registered
         } catch {
             fence.revoke()
-            throw error
+            throw Failure.conflict
         }
     }
 
