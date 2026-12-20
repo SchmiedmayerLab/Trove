@@ -12,16 +12,16 @@ struct StudyExportBrowserBody: AsyncSequence, Sendable {
     typealias Element = HTTPBody.ByteChunk
 
     struct AsyncIterator: AsyncIteratorProtocol {
-        enum PendingWrite {
-            case prefix(Int)
-            case tail
+        struct PendingWrite {
+            let delivery: UUID
+            let count: Int
+            let tail: Bool
         }
 
         var source: HTTPBody.AsyncIterator
-        let descriptor: StudyExportArchiveStorage.Descriptor
         let downloads: StudyExportBrowserDownloads
-        let id: UUID
-        let authorizeTail: @Sendable () async throws -> Void
+        let transfer: StudyExportBrowserDownloads.Redemption
+        let authorizeSegment: @Sendable () async throws -> Void
         var digest = SHA256()
         var remaining: UInt64
         var tail: Element?
@@ -32,11 +32,10 @@ struct StudyExportBrowserBody: AsyncSequence, Sendable {
                 // OpenAPI Vapor awaits each body writer future before pulling again.
                 if let pendingWrite {
                     self.pendingWrite = nil
-                    switch pendingWrite {
-                    case .prefix(let count):
-                        try await downloads.sent(count, id: id)
-                    case .tail:
-                        try await downloads.finishSending(descriptor.byteCount, id: id)
+                    try await downloads.acknowledged(
+                        pendingWrite.delivery, transfer: transfer, count: pendingWrite.count, tail: pendingWrite.tail
+                    )
+                    if pendingWrite.tail {
                         return nil
                     }
                 }
@@ -47,18 +46,16 @@ struct StudyExportBrowserBody: AsyncSequence, Sendable {
                 guard remaining > 0 else {
                     return nil
                 }
-                try await downloads.checkStreaming(id)
+                try await downloads.checkStreaming(transfer)
                 guard let chunk = try await source.next(), !chunk.isEmpty, chunk.count <= remaining else {
                     throw StudyExportArchiveStorage.Failure.integrityMismatch
                 }
-                try await downloads.checkStreaming(id)
                 digest.update(data: chunk)
                 remaining -= UInt64(chunk.count)
                 if remaining > 0 {
-                    pendingWrite = .prefix(chunk.count)
-                    return chunk
+                    return try await deliver(chunk, tail: false)
                 }
-                guard digest.finalize().map({ String(format: "%02x", $0) }).joined() == descriptor.contentSHA256,
+                guard digest.finalize().map({ String(format: "%02x", $0) }).joined() == transfer.descriptor.contentSHA256,
                       try await source.next() == nil else {
                     throw StudyExportArchiveStorage.Failure.integrityMismatch
                 }
@@ -69,39 +66,41 @@ struct StudyExportBrowserBody: AsyncSequence, Sendable {
                     return try await releaseTail(chunk)
                 }
                 tail = chunk.suffix(keep)
-                pendingWrite = .prefix(prefix.count)
-                return prefix
+                return try await deliver(prefix, tail: false)
             } catch {
-                await downloads.fail(id)
+                await downloads.fail(transfer)
                 throw error
             }
         }
 
         private mutating func releaseTail(_ chunk: Element) async throws -> Element {
-            try await downloads.waitForRelease(id: id)
-            try await authorizeTail()
-            try Task.checkCancellation()
-            pendingWrite = .tail
+            try await downloads.waitForRelease(transfer)
+            return try await deliver(chunk, tail: true)
+        }
+
+        private mutating func deliver(_ chunk: Element, tail: Bool) async throws -> Element {
+            let delivery = try await downloads.beginDelivery(
+                transfer, phase: tail ? .released : .streaming, count: chunk.count, authorizeSegment: authorizeSegment
+            )
+            pendingWrite = PendingWrite(delivery: delivery, count: chunk.count, tail: tail)
             return chunk
         }
     }
 
     let source: HTTPBody
-    let descriptor: StudyExportArchiveStorage.Descriptor
     let downloads: StudyExportBrowserDownloads
-    let id: UUID
-    let authorizeTail: @Sendable () async throws -> Void
+    let transfer: StudyExportBrowserDownloads.Redemption
+    let authorizeSegment: @Sendable () async throws -> Void
 
     var body: HTTPBody { HTTPBody(self, length: source.length, iterationBehavior: .single) }
 
     func makeAsyncIterator() -> AsyncIterator {
         AsyncIterator(
             source: source.makeAsyncIterator(),
-            descriptor: descriptor,
             downloads: downloads,
-            id: id,
-            authorizeTail: authorizeTail,
-            remaining: descriptor.byteCount
+            transfer: transfer,
+            authorizeSegment: authorizeSegment,
+            remaining: transfer.descriptor.byteCount
         )
     }
 }

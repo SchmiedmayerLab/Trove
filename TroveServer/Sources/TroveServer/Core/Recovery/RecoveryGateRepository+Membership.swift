@@ -24,6 +24,11 @@ extension RecoveryGateRepository {
         try await pending(kind: 8, scope: id)
     }
 
+    func pendingBrowserClose(_ session: RecoveryBrowserSession) async throws -> RecoveryGateRecord? {
+        let key = RecoveryScopeID.browserSession(session).lockIdentity
+        return try await pending(kind: key.kind, scope: key.id, namespace: key.namespace)
+    }
+
     func pendingArtifact(_ id: UUID) async throws -> RecoveryGateRecord? {
         try await pending(kind: 6, scope: id)
     }

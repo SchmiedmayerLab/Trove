@@ -26,7 +26,7 @@ struct StudyExportBrowserDownloads: Sendable {
             self.sha256 = sha256
         }
 
-        fileprivate static func isHexDigest(_ value: String) -> Bool {
+        static func isHexDigest(_ value: String) -> Bool {
             value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
         }
     }
@@ -39,9 +39,11 @@ struct StudyExportBrowserDownloads: Sendable {
 
         var actor: AuditActor { .init(issuer: issuer, subject: subject) }
 
-        var key: String {
+        var key: String { binding.key }
+
+        var binding: RecoveryBrowserSession {
             let identity = [issuer, subject, client, id].map { "\($0.utf8.count):\($0)" }.joined()
-            return StudyExportBrowserDownloads.digest(identity)
+            return RecoveryBrowserSession(identity: identity)
         }
 
         init(_ actor: AuthContext) throws {
@@ -55,7 +57,7 @@ struct StudyExportBrowserDownloads: Sendable {
             self.id = id
         }
 
-        fileprivate init(row: any SQLRow) throws {
+        init(row: any SQLRow) throws {
             issuer = try row.decode(column: "issuer", as: String.self)
             subject = try row.decode(column: "subject", as: String.self)
             client = try row.decode(column: "client_id", as: String.self)
@@ -64,12 +66,13 @@ struct StudyExportBrowserDownloads: Sendable {
     }
 
     struct Configuration: Sendable {
+        var recovery: RecoveryMembershipMode = .inactive
         var idleSeconds: Double = 90
         var identity: StudyExportWorkerLoop.Identity?
         var authorizeSession: @Sendable (Session) async throws -> Void = { _ in throw ServerError.forbidden }
     }
 
-    enum State: String, Sendable {
+    enum State: String, Codable, Sendable {
         case awaiting, streaming, ready, released, failed, cancelled
     }
 
@@ -78,9 +81,12 @@ struct StudyExportBrowserDownloads: Sendable {
         let capability: String
     }
 
-    struct Redemption: Sendable {
+    struct Redemption: Equatable, Sendable {
         let id: UUID
         let session: Session
+        let target: Target
+        let writer: RecoveryJournalBinding?
+        let scopes: RecoveryGateScopes?
         let tokenExpiry: Date
         let descriptor: StudyExportArchiveStorage.Descriptor
     }
@@ -113,7 +119,7 @@ struct StudyExportBrowserDownloads: Sendable {
 
     /// One write locks the session on either database. PostgreSQL releases this row
     /// lock at commit. SQLite serializes the write with the fixture's other transactions.
-    private static func lock(_ session: Session, close: Bool, on sql: any SQLDatabase) async throws -> Bool {
+    static func lock(_ session: RecoveryBrowserSession, close: Bool, on sql: any SQLDatabase) async throws -> Bool {
         let now = now(on: sql)
         let row = try await sql.raw("""
             INSERT INTO browser_export_session_fences (session_key, closed, expires_at)
@@ -130,7 +136,16 @@ struct StudyExportBrowserDownloads: Sendable {
         return try row.decode(column: "closed", as: Bool.self)
     }
 
-    private static func transactionSQL(_ database: any Database) async throws -> any SQLDatabase {
+    /// Redemption and release require the original fence. Only mint and close may create one.
+    static func lockOpen(_ session: Session, on sql: any SQLDatabase) async throws -> Bool {
+        try await sql.raw("""
+            UPDATE browser_export_session_fences SET closed = closed
+            WHERE session_key = \(bind: RedactedSQLBind(value: session.key)) AND NOT closed RETURNING closed
+            """)
+            .all().count == 1
+    }
+
+    static func transactionSQL(_ database: any Database) async throws -> any SQLDatabase {
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
         if sql.dialect.name == "postgresql" {
             try await sql.raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").run()
@@ -138,8 +153,17 @@ struct StudyExportBrowserDownloads: Sendable {
         return sql
     }
 
-    private static func digest(_ value: String) -> String {
+    static func digest(_ value: String) -> String {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func cancelSession(_ session: RecoveryBrowserSession, on sql: any SQLDatabase) async throws {
+        _ = try await lock(session, close: true, on: sql)
+        try await sql.raw("""
+            UPDATE browser_export_transfers SET state = 'cancelled'
+            WHERE session_key = \(bind: RedactedSQLBind(value: session.key)) AND state IN ('awaiting', 'streaming', 'ready')
+            """)
+            .run()
     }
 
     func verifySession(_ session: Session) async throws {
@@ -156,8 +180,15 @@ struct StudyExportBrowserDownloads: Sendable {
         let id = UUID()
         return try await database.transaction { database in
             let sql = try await Self.transactionSQL(database)
-            guard try await !Self.lock(session, close: false, on: sql) else { throw ServerError.forbidden }
+            let gate = admission(session, target: target)
+            let scopes = try await gate.begin(on: sql)
+            guard try await !Self.lock(session.binding, close: false, on: sql) else { throw ServerError.forbidden }
             try await insertGrant(id, target: target, session: session, tokenExpiry: tokenExpiry, capability: capability, data: data, on: sql)
+            let transfer = Redemption(
+                id: id, session: session, target: target, writer: writer, scopes: scopes, tokenExpiry: tokenExpiry, descriptor: descriptor
+            )
+            try await protect(transfer, scopes: scopes, on: sql)
+            try await gate.finish(scopes, on: sql)
             return Grant(id: id, capability: capability)
         }
     }
@@ -191,102 +222,81 @@ struct StudyExportBrowserDownloads: Sendable {
         guard saved != nil else { throw ServerError.forbidden }
     }
 
-    func redeem(target: Target, capability: String) async throws -> Redemption {
-        guard Archive.isHexDigest(capability) else { throw ServerError.forbidden }
-        let sql = try sql
-        let now = Self.now(on: sql)
-        let row = try await sql.raw("""
-            UPDATE browser_export_transfers SET state = 'streaming', expires_at = \(now) + \(bind: configuration.idleSeconds)
-            WHERE capability_hash = \(bind: RedactedSQLBind(value: Self.digest(capability))) AND study_id = \(bind: target.study)
-                AND export_id = \(bind: target.export) AND state = 'awaiting' AND expires_at > \(now) AND token_expires_at > \(now)
-            RETURNING id, issuer, subject, client_id, session_id, token_expires_at, descriptor
-            """)
-                .first()
-        guard let row else { throw ServerError.forbidden }
-        return try Redemption(
-            id: row.decode(column: "id", as: UUID.self),
-            session: .init(row: row),
-            tokenExpiry: Date(timeIntervalSince1970: row.decode(column: "token_expires_at", as: Double.self)),
-            descriptor: descriptor(row)
-        )
-    }
-
-    func cancel(target: Target, capability: String) async throws {
-        guard Archive.isHexDigest(capability) else { throw ServerError.forbidden }
-        let sql = try sql
-        let now = Self.now(on: sql)
-        let row = try await sql.raw("""
-            SELECT id FROM browser_export_transfers
-            WHERE capability_hash = \(bind: RedactedSQLBind(value: Self.digest(capability))) AND study_id = \(bind: target.study)
-                AND export_id = \(bind: target.export) AND expires_at > \(now)
-            """)
-                .first()
-        guard let row else { throw ServerError.forbidden }
-        try await end(row.decode(column: "id", as: UUID.self), state: .cancelled)
-    }
-
     func closeSession(_ actor: AuthContext) async throws {
         let session = try Session(actor)
+        if case .active(let runtime) = configuration.recovery {
+            try await RecoveryBrowserClose.close(actor, runtime: runtime)
+            return
+        }
         try await database.transaction { database in
             let sql = try await Self.transactionSQL(database)
-            _ = try await Self.lock(session, close: true, on: sql)
-            try await sql.raw("""
-                UPDATE browser_export_transfers SET state = 'cancelled'
-                WHERE session_key = \(bind: RedactedSQLBind(value: session.key)) AND state IN ('awaiting', 'streaming', 'ready')
-                """)
-                    .run()
+            guard try await RecoveryWithdrawal.inactive(on: sql) else { throw RecoveryGateError.inactive }
+            try await Self.cancelSession(session.binding, on: sql)
         }
     }
+}
 
+
+extension StudyExportBrowserDownloads {
     func progress(target: Target, id: UUID, actor: AuthContext) async throws -> Progress {
-        let sql = try sql
-        let now = Self.now(on: sql)
-        let key = try Session(actor).key
-        try await sql.raw("""
-            UPDATE browser_export_transfers SET expires_at = \(now) + \(bind: configuration.idleSeconds)
-            WHERE id = \(bind: id) AND session_key = \(bind: RedactedSQLBind(value: key)) AND study_id = \(bind: target.study)
-                AND export_id = \(bind: target.export) AND state = 'streaming' AND expires_at > \(now)
-            """)
-                .run()
-        let row = try await owned(target, id: id, sessionKey: key)
-        return try Progress(state: state(row), bytesSent: row.decode(column: "bytes_sent", as: Int64.self))
-    }
-
-    func pendingRelease(target: Target, id: UUID, actor: AuthContext) async throws -> StudyExportArchiveStorage.Descriptor {
-        let row = try await owned(target, id: id, sessionKey: Session(actor).key)
-        guard try state(row) == .ready else { throw ServerError.conflict("Browser archive is not ready for release") }
-        return try descriptor(row)
-    }
-
-    /// Called inside the export authorization and disclosure audit transaction.
-    func acceptRelease(target: Target, id: UUID, actor: AuthContext, on sql: any SQLDatabase) async throws {
         let session = try Session(actor)
-        guard try await !Self.lock(session, close: false, on: sql) else {
-            throw ServerError.conflict("Browser download session is closed")
+        return try await database.transaction { database in
+            let sql = try await Self.transactionSQL(database)
+            let gate = admission(session, target: target)
+            let scopes = try await gate.begin(on: sql)
+            if writer != nil, try await !Self.lockOpen(session, on: sql) { throw ServerError.forbidden }
+            let (transfer, progress) = try await load(target, id: id, session: session, scopes: scopes, on: sql)
+            try await authorize(transfer, scopes: scopes, state: progress.state, on: sql)
+            if progress.state == .streaming {
+                let now = Self.now(on: sql)
+                try await sql.raw("""
+                    UPDATE browser_export_transfers SET expires_at = \(now) + \(bind: configuration.idleSeconds)
+                    WHERE id = \(bind: id) AND expires_at > \(now) AND token_expires_at > \(now)
+                    """)
+                    .run()
+            }
+            try await gate.finish(scopes, on: sql)
+            return progress
         }
-        guard let expiry = actor.tokenExpiresAt?.timeIntervalSince1970 else { throw ServerError.forbidden }
+    }
+
+    func pendingRelease(target: Target, id: UUID, actor: AuthContext) async throws -> Redemption {
+        let session = try Session(actor)
+        return try await database.transaction { database in
+            let sql = try await Self.transactionSQL(database)
+            let gate = admission(session, target: target)
+            let scopes = try await gate.begin(on: sql)
+            let open = try await Self.lockOpen(session, on: sql)
+            let (transfer, progress) = try await load(target, id: id, session: session, scopes: scopes, on: sql)
+            guard open, progress.state == .ready else { throw ServerError.conflict("Browser archive is not ready for release") }
+            try await authorize(transfer, scopes: scopes, state: .ready, on: sql)
+            try await gate.finish(scopes, on: sql)
+            return transfer
+        }
+    }
+
+    /// The caller already acquired the full recovery scope set before any native owner lock.
+    func acceptRelease(_ expected: Redemption, actor: AuthContext, on sql: any SQLDatabase) async throws {
+        guard (sql as? any Database)?.inTransaction == true else { throw AuditError.transactionRequired }
+        let session = try Session(actor)
+        guard session.binding == expected.session.binding else { throw ServerError.forbidden }
+        try await verifySession(session)
+        let gate = admission(session, target: expected.target)
+        let scopes = expected.scopes
+        try await gate.finish(scopes, on: sql)
+        guard try await Self.lockOpen(session, on: sql) else { throw ServerError.conflict("Browser download session is closed") }
+        let (transfer, progress) = try await load(expected.target, id: expected.id, session: session, scopes: scopes, on: sql)
+        guard transfer == expected, progress.state == .ready, let expiry = actor.tokenExpiresAt else { throw ServerError.forbidden }
+        try await authorize(transfer, scopes: scopes, state: .released, on: sql, correlation: actor.auditContext.correlationID)
         let now = Self.now(on: sql)
         try Task.checkCancellation()
-        let row = try await sql.raw("""
+        guard try await sql.raw("""
             UPDATE browser_export_transfers SET state = 'released', expires_at = \(now) + \(bind: configuration.idleSeconds)
-            WHERE id = \(bind: id) AND session_key = \(bind: RedactedSQLBind(value: session.key)) AND study_id = \(bind: target.study)
-                AND export_id = \(bind: target.export) AND state = 'ready' AND expires_at > \(now) AND \(bind: expiry) > \(now)
-            RETURNING id
+            WHERE id = \(bind: expected.id) AND state = 'ready' AND expires_at > \(now) AND token_expires_at > \(now)
+                AND \(bind: expiry.timeIntervalSince1970) > \(now) RETURNING id
             """)
-                .first()
-        guard row != nil else { throw ServerError.conflict("Browser archive is not ready for release") }
-    }
-
-    private func owned(_ target: Target, id: UUID, sessionKey: String) async throws -> any SQLRow {
-        let sql = try sql
-        let row = try await sql.raw("""
-            SELECT state, bytes_sent, descriptor FROM browser_export_transfers
-            WHERE id = \(bind: id) AND session_key = \(bind: RedactedSQLBind(value: sessionKey)) AND study_id = \(bind: target.study)
-                AND export_id = \(bind: target.export) AND expires_at > \(Self.now(on: sql))
-            """)
-                .first()
-        guard let row else { throw ServerError.forbidden }
-        return row
+            .all().count == 1 else { throw ServerError.conflict("Browser archive is not ready for release") }
+        try await gate.finish(scopes, on: sql)
     }
 
     func state(_ row: any SQLRow) throws -> State {
@@ -294,7 +304,7 @@ struct StudyExportBrowserDownloads: Sendable {
         return value
     }
 
-    private func descriptor(_ row: any SQLRow) throws -> StudyExportArchiveStorage.Descriptor {
+    func descriptor(_ row: any SQLRow) throws -> StudyExportArchiveStorage.Descriptor {
         try JSONDecoder().decode(StudyExportArchiveStorage.Descriptor.self, from: row.decode(column: "descriptor", as: Data.self))
     }
 }

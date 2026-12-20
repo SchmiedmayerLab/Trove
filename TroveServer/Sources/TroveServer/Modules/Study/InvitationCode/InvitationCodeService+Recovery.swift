@@ -64,7 +64,7 @@ extension InvitationCodeService {
             let principal = try await runtime.principal(command.context.actor, transaction)
             return try await self.prepareCode(command, principal: principal, enrollmentID: nil, on: transaction)
         }
-        switch try await gates.effect(scopes, perform: plan) {
+        switch try await gates.planRestriction(scopes, perform: plan) {
         case .retired(let enrollment): return .completed(enrollment)
         case .retire(let request):
             let operation = try RecoveryGateOperation(id: UUID(), request: .invitationCode(request), scopes: scopes)

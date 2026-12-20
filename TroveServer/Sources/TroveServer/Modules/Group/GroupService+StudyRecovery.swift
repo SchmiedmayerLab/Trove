@@ -183,25 +183,25 @@ extension GroupService {
             return .registered(pending)
         }
         let scopes = try RecoveryGateScopes(write: [.study(team: access.groupID, study: access.studyID)])
-        let initial = try await gates.effect(scopes) { transaction -> (StudyRestrictionPlan, StudyRestrictionResponse?) in
-            let plan = try await self.planStudyRestriction(intent, access: access, runtime: runtime, on: transaction)
-            switch plan {
-            case .existing(let grant):
-                return (plan, .init(grant: grant, created: false))
-            case .insert(let member):
+        let plan = try await gates.planRestriction(scopes) { transaction in
+            try await self.planStudyRestriction(intent, access: access, runtime: runtime, on: transaction)
+        }
+        guard case .restrict(let request) = plan else {
+            if case .existing(let grant) = plan {
+                return .completed(.init(grant: grant, created: false))
+            }
+            // Creating a first PI is an ordinary grant. Recheck the roster under the mutation gate.
+            return try await gates.effect(scopes) { transaction in
+                guard case .insert(let member) = try await self.planStudyRestriction(
+                    intent, access: access, runtime: runtime, on: transaction
+                ) else { throw RecoveryGateError.mismatch }
                 let grant = try await StudyAccessRepository.insert(
                     intent.kind, study: access.studyID, for: member, by: access.actor.actor, on: transaction
                 )
                 try await Self.recordStudyAccess(.studyAccessGranted, grant, actor: access.actor, on: transaction)
-                return (plan, .init(grant: grant, created: true))
-            case .restrict:
-                return (plan, nil)
+                return .completed(.init(grant: grant, created: true))
             }
         }
-        if let response = initial.1 {
-            return .completed(response)
-        }
-        guard case .restrict(let request) = initial.0 else { throw RecoveryGateError.mismatch }
         let operation = try RecoveryGateOperation(id: UUID(), request: .studyGrant(request), scopes: scopes)
         let record = try await gates.register(operation) { transaction in
             guard case .restrict(let current) = try await self.planStudyRestriction(intent, access: access, runtime: runtime, on: transaction),

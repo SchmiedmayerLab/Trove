@@ -10,12 +10,12 @@ extension DatabaseRuntimePrivileges {
                 SELECT c.oid, c.relowner FROM pg_catalog.pg_class c
                 WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
                     AND c.relname IN ('recovery_environment', 'recovery_scopes', 'recovery_operations',
-                        'recovery_pending', 'recovery_writer_attempts', 'recovery_study_identities', 'recovery_reservation_winners')
+                        'recovery_pending', 'recovery_writer_attempts', 'recovery_study_identities', 'recovery_reservation_winners', 'recovery_browser_transfers')
             ), functions AS (
                 SELECT p.* FROM pg_catalog.pg_proc p WHERE p.pronamespace = 'public'::regnamespace
                     AND p.proname IN ('trove_recovery_inactive', 'trove_recovery_environment', 'trove_recovery_gate',
                         'trove_recovery_candidate', 'trove_recovery_study_ownership', 'trove_recovery_study_identity_history',
-                        'trove_recovery_artifact_retirement', 'trove_recovery_source_retirement_commit')
+                        'trove_recovery_artifact_retirement', 'trove_recovery_source_retirement_commit', 'trove_recovery_browser_commit')
             ), expected_functions(signature) AS (
                 VALUES
                     ('public.trove_recovery_inactive()'),
@@ -25,10 +25,18 @@ extension DatabaseRuntimePrivileges {
                     ('public.trove_recovery_study_ownership()'),
                     ('public.trove_recovery_study_identity_history()'),
                     ('public.trove_recovery_artifact_retirement()'),
-                    ('public.trove_recovery_source_retirement_commit()')
+                    ('public.trove_recovery_source_retirement_commit()'),
+                    ('public.trove_recovery_browser_commit()')
             )
-            SELECT (SELECT count(*) FROM tables) = 7
-                AND (SELECT count(*) FROM functions) = 8
+            SELECT (SELECT count(*) FROM tables) = 8
+                AND (SELECT count(*) FROM functions) = 9
+                AND (SELECT count(*) FROM pg_catalog.pg_trigger t
+                    WHERE (t.tgrelid, t.tgname) IN (
+                        ('public.browser_export_transfers'::regclass, 'browser_transfer_commit'),
+                        ('public.browser_export_session_fences'::regclass, 'browser_session_commit'))
+                        AND t.tgfoid = pg_catalog.to_regprocedure('public.trove_recovery_browser_commit()')
+                        AND t.tgenabled = 'A' AND t.tgtype = 29 AND NOT t.tgisinternal
+                        AND t.tgdeferrable AND t.tginitdeferred AND t.tgqual IS NULL AND t.tgattr::text = '' AND t.tgnargs = 0) = 2
                 AND NOT EXISTS (
                     SELECT FROM expected_functions e WHERE NOT EXISTS (
                         SELECT FROM functions f WHERE f.oid = pg_catalog.to_regprocedure(e.signature)

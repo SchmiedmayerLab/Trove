@@ -118,7 +118,7 @@ extension ParticipantEnrollmentService {
             let principal = try await runtime.principal(context.actor, transaction)
             return try await RecoveryWithdrawal.capture(enrollment, principalID: principal, at: Date(), on: transaction)
         }
-        let request = try await gates.effect(scopes, perform: plan)
+        let request = try await gates.planRestriction(scopes, perform: plan)
         let operation = try RecoveryGateOperation(id: UUID(), request: .withdrawal(request), scopes: scopes)
         return try await gates.register(operation) { transaction in
             guard try await plan(transaction) == request else { throw RecoveryGateError.mismatch }

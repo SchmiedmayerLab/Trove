@@ -88,8 +88,11 @@ extension DelegationService {
         let prepare: @Sendable (any Database) async throws -> RevocationPreparation = { transaction in
             try await self.prepareRevocation(study, id: id, access: access, runtime: runtime, on: transaction)
         }
-        switch try await gates.effect(scopes, perform: prepare) {
-        case .complete(let grant): return .complete(grant)
+        switch try await gates.planRestriction(scopes, perform: prepare) {
+        case .complete:
+            // The disclosure audit must commit under the ordinary gate.
+            guard case .complete(let grant) = try await gates.effect(scopes, perform: prepare) else { throw RecoveryGateError.mismatch }
+            return .complete(grant)
         case .restrict(let request):
             let operation = try RecoveryGateOperation(id: UUID(), request: .delegation(request), scopes: scopes)
             let record = try await gates.register(operation) { transaction in

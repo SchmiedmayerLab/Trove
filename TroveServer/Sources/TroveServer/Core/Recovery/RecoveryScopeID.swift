@@ -23,8 +23,9 @@ enum RecoveryScopeID: Codable, Hashable, Comparable, Sendable {
     case providerConnection(registration: UUID, participant: UUID, source: UUID, connection: UUID)
     case inferenceRoute(UUID)
     case inferenceConnection(team: UUID, route: UUID, connection: UUID)
+    case browserSession(RecoveryBrowserSession)
 
-    /// Registration UUIDs are only unique within a participant. Other scope IDs are globally unique within their kind.
+    /// Installations use their participant namespace. Browser sessions use both halves of the native digest.
     struct LockIdentity: Hashable, Comparable, Sendable {
         let kind: Int
         let id: UUID
@@ -37,6 +38,7 @@ enum RecoveryScopeID: Codable, Hashable, Comparable, Sendable {
 
     var lockIdentity: LockIdentity {
         switch self {
+        case .browserSession(let session): .init(kind: 11, id: session.id, namespace: session.namespace)
         case .team(let id): .init(kind: 0, id: id, namespace: id)
         case .study(_, let id): .init(kind: 1, id: id, namespace: id)
         case .enrollment(_, _, _, let id): .init(kind: 2, id: id, namespace: id)
@@ -53,7 +55,7 @@ enum RecoveryScopeID: Codable, Hashable, Comparable, Sendable {
 
     var ancestors: Set<Self> {
         switch self {
-        case .team, .participant, .providerRegistration, .inferenceRoute: []
+        case .team, .participant, .providerRegistration, .inferenceRoute, .browserSession: []
         case .study(let team, _): [.team(team)]
         case let .enrollment(team, study, _, _), let .studyArtifact(team, study, _):
             [.team(team), .study(team: team, study: study)]

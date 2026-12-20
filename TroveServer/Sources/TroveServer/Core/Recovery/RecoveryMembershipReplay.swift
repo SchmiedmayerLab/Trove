@@ -38,6 +38,9 @@ struct RecoveryMembershipReplay: Sendable {
     /// Independently verified current authorizations by connection. Never derive these from the restored rows.
     var verifiedProviderLinks: [UUID: RecoveryProviderLink.VerifiedAuthorization] = [:]
 
+    /// Independently verified principal bindings for sessions without any native transfer at the checkpoint.
+    var verifiedBrowserSessions: [RecoveryBrowserSession: StudyExportBrowserDownloads.Session] = [:]
+
     private static func verifySuccessor(
         _ replacement: RecoveryStudyGrantEffect.Replacement?, revoked: Set<UUID>, audits: inout Set<UUID>, successors: inout Set<UUID>
     ) throws {
@@ -157,12 +160,12 @@ struct RecoveryMembershipReplay: Sendable {
             try await request.replay(effect, apply: state.apply, on: transaction)
         case let (.sourceRetirement(request), .sourceRetired(effect)):
             try await request.replay(effect, apply: state.apply, principal: principal, on: transaction)
+        case let (.browserClose(request), .browserClosed):
+            try await request.replay(result, apply: state.apply, recovery: self, on: transaction)
         case let (.providerDisconnect(link), .providerDisconnected(effect)):
             try await replayDisconnect(link, effect, apply: state.apply, on: transaction)
-        case (_, .rejected), (_, .unchanged):
-            break
         default:
-            throw RecoveryGateError.invalid
+            try result.requireEmptyOutcome()
         }
         return nil
     }
@@ -176,11 +179,12 @@ struct RecoveryMembershipReplay: Sendable {
         var withdrawn = Set<UUID>()
         var revokedGrants = Set<UUID>()
         var successors = Set<UUID>()
-        var invitations = InvitationHistory()
+        var codes = InvitationHistory()
         var revokedDelegations = Set<UUID>()
         var retiredArtifacts = Set<UUID>()
         var retiredSources = RecoverySourceRetirement.History()
         var disconnects = RecoveryProviderLink.History()
+        var browser = RecoveryBrowserClose.History()
         for (entry, digest) in zip(history.entries, resultDigests) {
             guard let result = entry.result, try RecoveryJournalEncoding.digest(RecoveryJournalEncoding.encode(result)) == digest else {
                 throw RecoveryJournalError.conflictingBytes
@@ -188,6 +192,7 @@ struct RecoveryMembershipReplay: Sendable {
             try entry.reservation.operation.requireResultCapacity()
             try RecoveryArtifactDiscard.verifyResult(result, operation: entry.reservation.operation, retired: &retiredArtifacts, audits: &audits)
             try retiredSources.verify(result, operation: entry.reservation.operation, audits: &audits)
+            try browser.verify(result, operation: entry.reservation.operation, audits: &audits)
             try disconnects.verify(result, operation: entry.reservation.operation, audits: &audits)
             if case .withdrawn(let effect) = result.outcome {
                 guard case .withdrawal(let request) = entry.reservation.operation,
@@ -202,9 +207,7 @@ struct RecoveryMembershipReplay: Sendable {
                 }
                 try Self.verifySuccessor(effect.replacement, revoked: revokedGrants, audits: &audits, successors: &successors)
             }
-            try Self.verifyRetiredCode(
-                entry.reservation.operation, outcome: result.outcome, history: &invitations, withdrawn: withdrawn, audits: &audits
-            )
+            try Self.verifyRetiredCode(entry.reservation.operation, outcome: result.outcome, history: &codes, withdrawn: withdrawn, audits: &audits)
             try Self.verifyDelegation(entry.reservation.operation, outcome: result.outcome, revoked: &revokedDelegations, audits: &audits)
             if case .restricted(let effect) = result.outcome {
                 let team = try entry.reservation.operation.membership.teamID
@@ -230,6 +233,7 @@ struct RecoveryMembershipReplay: Sendable {
                   .all().count == 1 else { throw RecoveryGateError.inactive }
         let pending = try await sql.raw("SELECT 1 FROM public.recovery_pending LIMIT 1").first()
         guard pending == nil,
+              try await sql.raw("SELECT 1 FROM public.recovery_browser_transfers WHERE delivery_id IS NOT NULL LIMIT 1").all().isEmpty,
               let count = try await sql.raw("""
                   SELECT count(*) AS total FROM public.recovery_operations
                   HAVING count(*) = (SELECT count(*) FROM public.recovery_reservation_winners)
@@ -299,15 +303,17 @@ extension RecoveryMembershipReplay {
                 lastReceipted[id] = result.sequence
             }
             try await receipt(entry.reservation, result, insert: false, on: sql)
-            if result.sequence <= sealedCut, case .delegationRevoked(let effect) = result.outcome {
+            guard result.sequence <= sealedCut else { continue }
+            try await verifyBrowserReceipt(entry.reservation.operation, result: result, on: transaction)
+            if case .delegationRevoked(let effect) = result.outcome {
                 guard case .delegation(let request) = entry.reservation.operation else { throw RecoveryGateError.invalid }
                 try await replayDelegation(request, effect, apply: false, on: transaction, checkpoint: true)
             }
-            if result.sequence <= sealedCut, case .artifactDiscarded(let effect) = result.outcome {
+            if case .artifactDiscarded(let effect) = result.outcome {
                 guard case .artifactDiscard(let request) = entry.reservation.operation else { throw RecoveryGateError.invalid }
                 try await request.replay(effect, apply: false, on: transaction)
             }
-            if result.sequence <= sealedCut, case .sourceRetired(let effect) = result.outcome {
+            if case .sourceRetired(let effect) = result.outcome {
                 guard case .sourceRetirement(let request) = entry.reservation.operation else { throw RecoveryGateError.invalid }
                 try await request.replay(effect, apply: false, principal: principal, on: transaction, checkpoint: true)
             }

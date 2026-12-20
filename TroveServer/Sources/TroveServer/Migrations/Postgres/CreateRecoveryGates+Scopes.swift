@@ -8,6 +8,11 @@ extension CreateRecoveryGates {
     /// The original JSON fields keep their meaning. New rows use the same typed key and ancestry on every SQL path.
     private static let scopeRows: SQLQueryString = """
         SELECT s.*, CASE
+            WHEN browser_session IS NOT NULL THEN
+                CASE WHEN num_nonnulls(team, study, participant, enrollment, source, registration, artifact,
+                    provider_registration, provider_connection, inference_route, inference_connection) = 0
+                    AND browser_session = jsonb_build_object('id', browser_session->>'id', 'namespace', browser_session->>'namespace')
+                    THEN 11 END
             WHEN inference_route IS NOT NULL AND provider_registration IS NULL AND provider_connection IS NULL
                 AND study IS NULL AND participant IS NULL AND enrollment IS NULL AND source IS NULL
                 AND registration IS NULL AND artifact IS NULL THEN
@@ -31,14 +36,16 @@ extension CreateRecoveryGates {
                      WHEN source IS NOT NULL AND registration IS NOT NULL AND artifact IS NULL THEN 5
                      WHEN source IS NOT NULL AND registration IS NULL AND artifact IS NOT NULL THEN 6 END
             END AS kind,
-            coalesce(inference_connection, inference_route, provider_connection, provider_registration, artifact,
+            coalesce((browser_session->>'id')::uuid, inference_connection, inference_route, provider_connection,
+                provider_registration, artifact,
                 registration, enrollment, source, study, team, participant) AS id,
-            CASE WHEN registration IS NOT NULL THEN participant
+            CASE WHEN browser_session IS NOT NULL THEN (browser_session->>'namespace')::uuid
+                WHEN registration IS NOT NULL THEN participant
                 ELSE coalesce(inference_connection, inference_route, provider_connection, provider_registration, artifact,
                     enrollment, source, study, team, participant) END AS namespace
         FROM jsonb_to_recordset(keys) AS s(team uuid, study uuid, participant uuid, enrollment uuid,
             source uuid, registration uuid, artifact uuid, provider_registration uuid, provider_connection uuid,
-            inference_route uuid, inference_connection uuid, writing boolean)
+            inference_route uuid, inference_connection uuid, browser_session jsonb, writing boolean)
         """
 
     /// Every branch takes the same locks. A second statement after each wait sees committed pending rows.
@@ -57,7 +64,7 @@ extension CreateRecoveryGates {
             actual_inference_route uuid;
             actual_artifact record;
             extended boolean;
-            finalizing boolean := action IN ('finish_effect', 'finish_register', 'decide', 'decide_missing', 'decide_deleted');
+            finalizing boolean := action IN ('finish_effect', 'finish_plan', 'finish_register', 'decide', 'decide_missing', 'decide_deleted');
             missing boolean := false;
         BEGIN
             IF current_setting('transaction_isolation') <> 'read committed' THEN RETURN 'invalid'; END IF;
@@ -69,7 +76,7 @@ extension CreateRecoveryGates {
                 SELECT FROM jsonb_array_elements(keys) AS entry(value)
                 WHERE jsonb_typeof(value) IS DISTINCT FROM 'object'
                     OR (value - ARRAY['team', 'study', 'participant', 'enrollment', 'source', 'registration', 'artifact',
-                        'provider_registration', 'provider_connection', 'inference_route', 'inference_connection', 'writing'])
+                        'provider_registration', 'provider_connection', 'inference_route', 'inference_connection', 'browser_session', 'writing'])
                         <> '{}'::jsonb
             ) THEN RETURN 'invalid'; END IF;
 
@@ -112,7 +119,7 @@ extension CreateRecoveryGates {
                 IF NOT FOUND THEN RETURN 'invalid'; END IF;
             END LOOP;
 
-            IF action NOT IN ('effect', 'finish_effect') THEN
+            IF action NOT IN ('effect', 'finish_effect', 'plan', 'finish_plan') THEN
                 IF op IS NULL OR payload IS NULL OR NOT EXISTS (
                     SELECT FROM jsonb_to_recordset(keys) AS s(writing boolean) WHERE writing
                 ) THEN RETURN 'invalid'; END IF;
@@ -150,11 +157,29 @@ extension CreateRecoveryGates {
                 WHERE (p.writing OR s.writing) AND p.operation_id IS DISTINCT FROM op
             ) THEN RETURN 'pending'; END IF;
 
+            -- Registration closes admission. A claimed restriction must drain every intersecting
+            -- response write, including a final segment already handed to the transport.
+            IF action IN ('claim', 'claim_missing', 'decide', 'decide_missing', 'decide_deleted', 'effect', 'finish_effect') AND EXISTS (
+                SELECT FROM public.recovery_browser_transfers b
+                JOIN (\(CreateRecoveryGates.scopeRows)) s ON s.writing AND (
+                    (s.kind = 11
+                        AND b.session_key = replace((s.id::text || s.namespace::text), '-', ''))
+                    OR (s.kind = 0 AND b.team_id = s.id) OR (s.kind = 1 AND b.study_id = s.id)
+                    OR (s.kind = 2 AND b.study_id = s.study AND EXISTS (
+                        SELECT FROM jsonb_to_recordset(b.scopes) d(enrollment uuid, participant uuid)
+                        WHERE d.enrollment = s.id OR d.participant = s.participant
+                    ))
+                ) WHERE b.delivery_id IS NOT NULL
+            ) THEN RETURN 'pending'; END IF;
+
             -- Recheck domain ownership under the same scope locks. Acquire domain row locks at finalization,
             -- after the business callback has taken its own domain locks in order.
             FOR k IN SELECT * FROM (\(CreateRecoveryGates.scopeRows)) s ORDER BY kind, id, namespace
             LOOP
-                IF k.kind = 2 THEN
+                IF k.kind = 11 THEN
+                    -- A session may close before its first grant. The native transaction checks the full binding.
+                    CONTINUE;
+                ELSIF k.kind = 2 THEN
                     IF finalizing THEN
                         PERFORM 1 FROM public.enrollments WHERE id = k.enrollment AND study_id = k.study
                             AND participant_id = k.participant FOR SHARE NOWAIT;
@@ -295,7 +320,8 @@ extension CreateRecoveryGates {
                     SELECT op, kind, id, namespace, writing FROM (\(CreateRecoveryGates.scopeRows)) s;
             ELSIF action IN ('decide', 'decide_missing', 'decide_deleted') AND result_bytes IS NOT NULL THEN
                 UPDATE public.recovery_operations SET outbox = result_bytes WHERE operation_id = op;
-            ELSIF action NOT IN ('effect', 'finish_effect', 'finish_register', 'claim', 'claim_missing') THEN RETURN 'invalid';
+            ELSIF action NOT IN ('effect', 'finish_effect', 'plan', 'finish_plan', 'finish_register', 'claim', 'claim_missing') THEN
+                RETURN 'invalid';
             END IF;
             RETURN 'ok';
         END;

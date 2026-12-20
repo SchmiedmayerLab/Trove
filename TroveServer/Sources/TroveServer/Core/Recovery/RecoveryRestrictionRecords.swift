@@ -45,6 +45,12 @@ struct RecoveryWithdrawal: Codable, Equatable, Sendable {
             write: [.enrollment(team: teamID, study: studyID, participant: participantID, enrollment: enrollmentID)]
         )
     }
+
+    func validate() throws {
+        guard predecessorVersion > 0, predecessorVersion < Int64.max, validHistory, createdAtMicroseconds > 0 else {
+            throw RecoveryJournalError.invalidRecord
+        }
+    }
 }
 
 
@@ -128,6 +134,7 @@ enum RecoveryRestriction: Codable, Equatable, Sendable {
     case artifactDiscard(RecoveryArtifactDiscard)
     case sourceRetirement(RecoverySourceRetirement)
     case providerDisconnect(RecoveryProviderLink)
+    case browserClose(RecoveryBrowserClose)
 
     var membership: RecoveryMembershipOperation {
         get throws {
@@ -152,6 +159,8 @@ enum RecoveryRestriction: Codable, Equatable, Sendable {
             self = .artifactDiscard(request)
         } else if let request = try? container.decode(RecoveryProviderLink.self) {
             self = .providerDisconnect(request)
+        } else if let request = try? container.decode(RecoveryBrowserClose.self) {
+            self = .browserClose(request)
         } else {
             self = .sourceRetirement(try container.decode(RecoverySourceRetirement.self))
         }
@@ -167,6 +176,7 @@ enum RecoveryRestriction: Codable, Equatable, Sendable {
         case .artifactDiscard(let request): try request.encode(to: encoder)
         case .sourceRetirement(let request): try request.encode(to: encoder)
         case .providerDisconnect(let request): try request.encode(to: encoder)
+        case .browserClose(let request): try request.encode(to: encoder)
         }
     }
 
@@ -196,14 +206,14 @@ enum RecoveryRestriction: Codable, Equatable, Sendable {
         case .sourceRetirement(let request):
             try request.validate()
             expected = request.scopes
+        case .browserClose(let request):
+            try request.validate()
+            expected = request.scopes
         case .providerDisconnect(let request):
             try request.validate()
             expected = request.scopes
         case .withdrawal(let request):
-            guard request.predecessorVersion > 0, request.predecessorVersion < Int64.max,
-                  request.validHistory, request.createdAtMicroseconds > 0 else {
-                throw RecoveryJournalError.invalidRecord
-            }
+            try request.validate()
             expected = request.scopes
         }
         guard scopes == expected else { throw RecoveryJournalError.invalidRecord }

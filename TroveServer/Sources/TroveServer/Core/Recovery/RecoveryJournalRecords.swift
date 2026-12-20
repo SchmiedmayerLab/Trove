@@ -159,6 +159,11 @@ struct RecoveryJournalReservation: Codable, Equatable, Sendable {
             throw RecoveryJournalError.invalidRecord
         }
         try operation.validate(scopes)
+        if case .browserClose(let request) = operation {
+            guard request.transfers.allSatisfy({ UInt64($0.mintEpoch) <= binding.writerEpoch }) else {
+                throw RecoveryJournalError.invalidRecord
+            }
+        }
     }
 }
 
@@ -176,6 +181,7 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
         case artifactDiscarded(RecoveryArtifactDiscardEffect)
         case sourceRetired(RecoverySourceRetirementEffect)
         case providerDisconnected(RecoveryProviderDisconnectEffect)
+        case browserClosed(RecoveryBrowserCloseEffect)
     }
 
     let schemaVersion: UInt64
@@ -211,17 +217,24 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
             }) else { throw RecoveryJournalError.invalidRecord }
         }
         try validateStudyRestriction(reservation.operation)
+        try validateAuthorityRestriction(reservation.operation)
+    }
+
+    private func validateAuthorityRestriction(_ operation: RecoveryRestriction) throws {
+        if case .browserClosed = outcome {
+            guard case .browserClose = operation else { throw RecoveryJournalError.invalidRecord }
+        }
         if case .providerDisconnected(let effect) = outcome {
-            guard case .providerDisconnect(let link) = reservation.operation,
+            guard case .providerDisconnect(let link) = operation,
                   effect.resultingGeneration == link.generation + 1, effect.auditID != link.linkAuditID else {
                 throw RecoveryJournalError.invalidRecord
             }
         }
         if case .artifactDiscarded = outcome {
-            guard case .artifactDiscard = reservation.operation else { throw RecoveryJournalError.invalidRecord }
+            guard case .artifactDiscard = operation else { throw RecoveryJournalError.invalidRecord }
         }
         if case .withdrawn(let effect) = outcome {
-            guard case .withdrawal(let request) = reservation.operation,
+            guard case .withdrawal(let request) = operation,
                   effect.resultingVersion == request.predecessorVersion + 1,
                   effect.effectiveAtMicroseconds >= (request.adoptions.last?.acceptedAt ?? request.createdAtMicroseconds) else {
                 throw RecoveryJournalError.invalidRecord
@@ -248,6 +261,10 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
         }
     }
 
+    func requireEmptyOutcome() throws {
+        guard outcome == .rejected || outcome == .unchanged else { throw RecoveryGateError.invalid }
+    }
+
     func retiredArtifactID(in operation: RecoveryRestriction) -> UUID? {
         guard case .artifactDiscarded = outcome, case .artifactDiscard(let request) = operation else {
             return nil
@@ -263,6 +280,7 @@ struct RecoveryJournalResult: Codable, Equatable, Sendable {
         if case .artifactDiscarded(let effect) = outcome { try effect.validate() }
         if case .sourceRetired(let effect) = outcome { try effect.validate() }
         if case .providerDisconnected(let effect) = outcome { try effect.validate() }
+        if case .browserClosed(let effect) = outcome { try effect.validate() }
         if case .studyGrantRevoked(let effect) = outcome { try effect.validate() }
         if case .invitationCodeRetired(let effect) = outcome { try effect.validate() }
         if case .delegationRevoked(let effect) = outcome { try effect.validate() }

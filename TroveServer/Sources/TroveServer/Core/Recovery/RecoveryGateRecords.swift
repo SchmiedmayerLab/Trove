@@ -67,6 +67,7 @@ struct RecoveryGateScopes: Equatable, Sendable {
             case providerRegistration = "provider_registration"
             case providerConnection = "provider_connection"
             case inferenceRoute = "inference_route"
+            case browserSession = "browser_session"
             case inferenceConnection = "inference_connection"
         }
 
@@ -81,10 +82,15 @@ struct RecoveryGateScopes: Equatable, Sendable {
         var providerConnection: UUID?
         var inferenceRoute: UUID?
         var inferenceConnection: UUID?
+        var browserSession: RecoveryBrowserSession?
         let writing: Bool
 
         var key: Key {
             get throws {
+                if let browserSession {
+                    guard self == Row(.browserSession(browserSession), writing: writing) else { throw RecoveryGateError.invalid }
+                    return .browserSession(browserSession)
+                }
                 if let inferenceRoute {
                     guard study == nil, participant == nil, enrollment == nil, source == nil, registration == nil,
                           artifact == nil, providerRegistration == nil, providerConnection == nil else {
@@ -135,6 +141,7 @@ struct RecoveryGateScopes: Equatable, Sendable {
         init(_ key: Key, writing: Bool) {
             self.writing = writing
             switch key {
+            case .browserSession(let session): self.browserSession = session
             case .team(let team): self.team = team
             case let .study(team, study): (self.team, self.study) = (team, study)
             case let .enrollment(team, study, participant, enrollment):

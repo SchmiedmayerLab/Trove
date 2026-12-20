@@ -202,6 +202,10 @@ struct RecoveryGateRepository: Sendable {
         try await Self.transaction(on: database, body)
     }
 
+    func browserEffect(_ scopes: RecoveryGateScopes, finalizing: Bool, on sql: any SQLDatabase) async throws {
+        try await gate(finalizing ? "finish_effect" : "effect", scopes: scopes, on: sql)
+    }
+
     @discardableResult
     private func gate(
         _ action: String,
@@ -296,5 +300,48 @@ extension RecoveryGateRepository {
             throw RecoveryGateError.mismatch
         }
         return record
+    }
+}
+
+
+extension RecoveryGateRepository {
+    func sealedBrowserClose(_ session: RecoveryBrowserSession, on sql: any SQLDatabase) async throws -> RecoveryGateRecord? {
+        let rows = try await sql.raw("""
+            SELECT operation_id, epoch, request, scopes::text AS keys, candidate, reservation, winner, outbox, sealed, attempt_id, attempt_quiesced
+            FROM public.recovery_operations WHERE environment_id = \(bind: writer.environmentID) AND generation = \(bind: writer.datasetGeneration)
+                AND \(try session.decisionFilter()) LIMIT 2
+            """)
+            .all()
+        guard let row = rows.first else {
+            return nil
+        }
+        guard rows.count == 1, let epoch = UInt64(exactly: try row.decode(column: "epoch", as: Int64.self)),
+              epoch > 0, epoch <= writer.writerEpoch else { throw RecoveryGateError.mismatch }
+        let binding = RecoveryJournalBinding(environmentID: writer.environmentID, datasetGeneration: writer.datasetGeneration, writerEpoch: epoch)
+        let record = try decodeRecord(row.decode(column: "operation_id", as: UUID.self), row: row, binding: binding)
+        guard record.sealed, record.attemptID == nil, let outbox = record.outbox, record.winnerDigest == outbox.reservationDigest,
+              case .browserClosed = outbox.outcome else { throw RecoveryGateError.mismatch }
+        return record
+    }
+}
+
+
+extension RecoveryGateRepository {
+    /// Keep the ordered write locks and pending checks during discovery. Discard callback writes.
+    /// Registration repeats the plan under its full closure. Only a drained claim can mutate it.
+    func planRestriction<Value: Sendable>(
+        _ scopes: RecoveryGateScopes,
+        perform: @escaping @Sendable (any Database) async throws -> Value
+    ) async throws -> Value {
+        guard !scopes.write.isEmpty else { throw RecoveryGateError.invalid }
+        return try await transaction { connection, sql in
+            try await gate("plan", scopes: scopes, on: sql)
+            try await sql.raw("SAVEPOINT restriction_plan").run()
+            let value = try await perform(connection)
+            try await gate("finish_plan", scopes: scopes, on: sql)
+            try await sql.raw("ROLLBACK TO SAVEPOINT restriction_plan").run()
+            try await sql.raw("RELEASE SAVEPOINT restriction_plan").run()
+            return value
+        }
     }
 }

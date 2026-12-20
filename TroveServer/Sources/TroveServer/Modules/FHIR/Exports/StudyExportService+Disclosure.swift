@@ -63,11 +63,12 @@ extension StudyService {
         studyID: UUID,
         id: UUID,
         part: String?,
+        browser: StudyExportBrowserDownloads.Admission? = nil,
         commit: (@Sendable (AuthorizedExport) async throws -> Void)? = nil,
         read: @escaping @Sendable (AuthorizedExport) async throws -> Value
     ) async throws -> Value {
         try await exportTransaction(
-            studyID: studyID, checkLiveBeforeRead: true
+            studyID: studyID, checkLiveBeforeRead: true, browser: browser
         ) { actor, database, sql, _ in
             let job = try await self.loadExport(studyID: studyID, id: id, actor: actor, on: database, sql: sql)
             let value = try await read(job)
@@ -85,19 +86,25 @@ extension StudyService {
     }
 
     func openArchiveDownload(
-        studyID: UUID, id: UUID, expectedDescriptor: StudyExportArchiveStorage.Descriptor? = nil
+        studyID: UUID,
+        id: UUID,
+        expectedDescriptor: StudyExportArchiveStorage.Descriptor? = nil,
+        browser: StudyExportBrowserDownloads.Admission? = nil
     ) async throws -> (body: HTTPBody, authorizeSegment: @Sendable () async throws -> Void) {
         let actor = try AuthContext.checkIsResearcher()
         // Early authorization reads precede the owner locks. Recheck the committed state after taking those locks.
-        return try await withStudyExport(studyID: studyID, id: id, part: "download") { job in
+        return try await withStudyExport(studyID: studyID, id: id, part: "download", browser: browser) { job in
             let descriptor = try await job.archiveDescriptor()
             guard expectedDescriptor.map({ $0 == descriptor }) ?? true else { throw ServerError.forbidden }
-            return try await self.authorizedArchiveDownload(descriptor, job: job, actor: actor)
+            return try await self.authorizedArchiveDownload(descriptor, job: job, actor: actor, browser: browser)
         }
     }
 
     private func authorizedArchiveDownload(
-        _ descriptor: StudyExportArchiveStorage.Descriptor, job: AuthorizedExport, actor: AuthContext
+        _ descriptor: StudyExportArchiveStorage.Descriptor,
+        job: AuthorizedExport,
+        actor: AuthContext,
+        browser: StudyExportBrowserDownloads.Admission?
     ) async throws -> (body: HTTPBody, authorizeSegment: @Sendable () async throws -> Void) {
         let studyID = job.snapshot.studyID
         let id = job.snapshot.id
@@ -105,14 +112,16 @@ extension StudyService {
         let checkpoint = ArchiveRetractionCheckpoint(try await Self.tombstoneCount(on: job.sql))
         let authorizeSegment: @Sendable () async throws -> Void = {
             let previous = checkpoint.count.withLock { $0 }
-            let checked = try await self.authorizeArchiveSegment(studyID: studyID, id: id, actor: actor, after: previous)
+            let checked = try await self.authorizeArchiveSegment(studyID: studyID, id: id, actor: actor, after: previous, browser: browser)
             checkpoint.count.withLock { $0 = checked }
         }
         return (try descriptor.download(from: exportStorage, beforeYield: authorizeSegment), authorizeSegment)
     }
 
     @discardableResult
-    func authorizeArchiveSegment(studyID: UUID, id: UUID, actor: AuthContext, after previous: Int64? = nil) async throws -> Int64 {
+    func authorizeArchiveSegment(
+        studyID: UUID, id: UUID, actor: AuthContext, after previous: Int64? = nil, browser: StudyExportBrowserDownloads.Admission? = nil
+    ) async throws -> Int64 {
         // This transaction belongs to body iteration. The HTTP request's disclosure transaction has already committed.
         try await repository.database.transaction { database in
             guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
@@ -121,10 +130,12 @@ extension StudyService {
                 // check its committed state after waiting for the lock.
                 try await sql.raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").run()
             }
+            let scopes = try await browser?.begin(on: sql)
             let store = StudyExportCaptureStore(sql: sql)
             let receipt = try await store.receipt(studyID: studyID, id: id)
             let study = try await self.lockExportOwners(receipt.header, on: database)
             _ = try await self.liveExportActor(study, actor: actor, on: database)
+            try await browser?.finish(scopes, on: sql)
             guard receipt.hasClinicalEvents else {
                 return previous ?? 0
             }

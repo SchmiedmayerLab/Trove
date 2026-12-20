@@ -87,6 +87,7 @@ extension StudyService {
         studyID: UUID,
         checkLiveBeforeRead: Bool = false,
         relaysCancellation: Bool = false,
+        browser: StudyExportBrowserDownloads.Admission? = nil,
         prefetch: (@Sendable (StudyArtifactScope) async throws -> TaskExportObjects)? = nil,
         operation: @escaping @Sendable (AuthContext, any Database, any SQLDatabase, TaskExportObjects) async throws -> Value
     ) async throws -> Value {
@@ -108,11 +109,13 @@ extension StudyService {
         let run: @Sendable (any Database) async throws -> Value = { database in
             guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
             try await TeamRows.useReadCommitted(on: database)
+            let scopes = try await browser?.begin(on: sql)
             if checkLiveBeforeRead {
                 _ = try await self.liveExportActor(study, actor: actor, on: database)
             }
             let result = try await operation(actor, database, sql, objects)
             try await Self.exportAuthority(study, actor: actor, on: database)
+            try await browser?.finish(scopes, on: sql)
             return result
         }
         if prefetch != nil || relaysCancellation {

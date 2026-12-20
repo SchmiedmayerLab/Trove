@@ -57,8 +57,11 @@ extension Controller {
         let actor = try AuthContext.checkIsResearcher()
         let target = try StudyExportBrowserDownloads.Target(study: input.path.studyId.requireId(), export: input.path.exportId.requireId())
         let archive = try StudyExportBrowserDownloads.Archive(bytes: body.byteCount, sha256: body.sha256)
-        try await browserDownloads.verifySession(.init(actor))
-        let descriptor = try await studyService.withStudyExport(studyID: target.study, id: target.export, part: nil) { job in
+        let session = try StudyExportBrowserDownloads.Session(actor)
+        try await browserDownloads.verifySession(session)
+        let descriptor = try await studyService.withStudyExport(
+            studyID: target.study, id: target.export, part: nil, browser: browserDownloads.admission(session, target: target)
+        ) { job in
             let descriptor = try await job.archiveDescriptor()
             guard descriptor.byteCount == UInt64(archive.bytes), descriptor.contentSHA256 == archive.sha256 else {
                 throw ServerError.conflict("The archive does not match the requested capture")
@@ -79,22 +82,26 @@ extension Controller {
             let actor = try await browserActor(redemption)
             let descriptor = redemption.descriptor
             let download = try await AuthContext.$current.withValue(actor) {
-                try await studyService.openArchiveDownload(studyID: target.study, id: target.export, expectedDescriptor: descriptor)
+                try await studyService.openArchiveDownload(
+                    studyID: target.study,
+                    id: target.export,
+                    expectedDescriptor: descriptor,
+                    browser: browserDownloads.admission(redemption.session, target: target)
+                )
             }
-            try await browserDownloads.checkStreaming(redemption.id)
+            try await browserDownloads.checkStreaming(redemption)
             let archive = StudyExportBrowserBody(
                 source: download.body,
-                descriptor: descriptor,
                 downloads: browserDownloads,
-                id: redemption.id,
-                authorizeTail: download.authorizeSegment
+                transfer: redemption,
+                authorizeSegment: download.authorizeSegment
             )
             return .ok(.init(headers: .init(
                 cacheControl: .noStore,
                 contentDisposition: "attachment; filename=\"study-export-\(target.export.uuidString.lowercased()).tar\""
             ), body: .binary(archive.body)))
         } catch {
-            await browserDownloads.fail(redemption.id)
+            await browserDownloads.fail(redemption)
             throw error
         }
     }
@@ -124,16 +131,16 @@ extension Controller {
                 studyID: target.study,
                 id: target.export,
                 part: "browser-download-release",
+                browser: browserDownloads.admission(expected.session, target: target),
                 commit: { job in
-                    try await browserDownloads.verifySession(.init(actor))
-                    try await browserDownloads.acceptRelease(target: target, id: id, actor: actor, on: job.sql)
+                    try await browserDownloads.acceptRelease(expected, actor: actor, on: job.sql)
                 }
             ) { job in
-                guard try await job.archiveDescriptor() == expected else { throw ServerError.forbidden }
+                guard try await job.archiveDescriptor() == expected.descriptor else { throw ServerError.forbidden }
             }
             return .noContent(.init())
         } catch {
-            await browserDownloads.fail(id)
+            await browserDownloads.fail(expected)
             throw error
         }
     }

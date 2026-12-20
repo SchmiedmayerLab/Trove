@@ -45,10 +45,12 @@ actor StudyExportWorkerLoop {
 
     private let studies: StudyService
     private let identity: Identity
+    private let recovery: RecoveryMembershipMode
     private var task: Task<Void, Never>?
     private var nextBrowserCleanup = ContinuousClock.now
 
-    init(studies: StudyService, identity: Identity) {
+    init(studies: StudyService, identity: Identity, recovery: RecoveryMembershipMode = .inactive) {
+        self.recovery = recovery
         self.studies = studies
         self.identity = identity
     }
@@ -63,7 +65,7 @@ actor StudyExportWorkerLoop {
                     if ContinuousClock.now >= nextBrowserCleanup {
                         nextBrowserCleanup = ContinuousClock.now.advanced(by: .seconds(60))
                         guard let sql = studies.repository.database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
-                        try await StudyExportBrowserDownloads.reap(on: sql)
+                        try await StudyExportBrowserDownloads.reap(on: sql, recovery: recovery)
                     }
                     try await tick()
                 } catch is CancellationError {

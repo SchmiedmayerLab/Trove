@@ -156,10 +156,10 @@ extension GroupService {
             return .registered(pending)
         }
 
-        let plan = try await gates.effect(RecoveryGateScopes(write: [.team(access.groupID)])) { transaction in
+        let plan = try await gates.planRestriction(RecoveryGateScopes(write: [.team(access.groupID)])) { transaction in
             try await self.restrictionPlan(request, access: access, runtime: runtime, on: transaction)
         }
-        // An already completed request returns only through the ordinary SQL gate above.
+        // An already completed request needs no mutation.
         guard let operation = plan.operation else {
             return .unchanged(plan.member)
         }

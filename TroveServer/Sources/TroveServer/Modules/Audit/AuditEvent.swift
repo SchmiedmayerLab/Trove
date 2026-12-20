@@ -76,6 +76,7 @@ struct AuditEvent: Sendable {
         case delegationDisclosure = "delegation.disclosure"
         case studyBundleDisclosure = "study.bundle.disclosure"
         case artifactDiscardScheduled = "artifact.discard.scheduled"
+        case browserExportSessionClosed = "export.browser.session.closed"
         case artifactCleanupDispatchReconciled = "artifact.cleanup.dispatch.reconciled"
         case recordingTransferDeclared = "recording.transfer.declared"
         case recordingTransferStored = "recording.transfer.stored"
@@ -159,7 +160,8 @@ struct AuditEvent: Sendable {
                  .teamDirectorySearched: .group
             case .inferencePlatformDefaultChanged, .inferenceDefaultEligibilityChanged,
                  .platformIntegrationCredentialCreated, .platformIntegrationCredentialRevoked, .platformIntegrationCredentialActivated,
-                 .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked, .artifactCleanupDispatchReconciled: .platform
+                 .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked, .artifactCleanupDispatchReconciled,
+                 .browserExportSessionClosed: .platform
             case .providerRegistrationChanged: .providerRegistration
             case .providerRegistrationDisclosure, .providerLinkStarted, .providerLinkDispatched, .providerLinkCompleted,
                  .providerConnectionDisconnected, .providerRefreshDispatched, .providerCredentialRotated,
@@ -188,6 +190,7 @@ struct AuditEvent: Sendable {
 
         var isDisclosure: Bool {
             switch self {
+            case .browserExportSessionClosed: false
             case .authoringJobDisclosure: true
             case .authoringJobCreated, .authoringJobExtraction, .authoringJobCompleted,
                  .authoringJobCandidate, .authoringJobApplied, .authoringJobCancelled: false

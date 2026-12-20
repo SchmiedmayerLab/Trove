@@ -16,21 +16,23 @@ struct CreateRecoveryGates: AsyncMigration {
             guard sql.dialect.name == "postgresql" else { throw AuditError.unsupportedDatabase }
             let functions = [
                 Self.inactive, Self.environment, Self.gate, Self.candidate, Self.studyOwnership, Self.studyIdentityHistory,
-                Self.artifactRetirement, Self.sourceRetirementCommit
+                Self.artifactRetirement, Self.sourceRetirementCommit, Self.browserCommit
             ]
-            for statement in Self.tables + functions + Self.studyIdentityGuards + Self.artifactRetirementGuards + Self.sourceRetirementGuards {
+            let guards = Self.studyIdentityGuards + Self.artifactRetirementGuards + Self.sourceRetirementGuards + Self.browserGuards
+            for statement in Self.tables + Self.browserTables + functions + guards {
                 try await sql.raw(statement).run()
             }
             try await sql.raw("""
                 REVOKE ALL ON public.recovery_environment, public.recovery_scopes,
                     public.recovery_operations, public.recovery_pending, public.recovery_writer_attempts,
-                    public.recovery_study_identities, public.recovery_reservation_winners FROM PUBLIC
+                    public.recovery_study_identities, public.recovery_reservation_winners, public.recovery_browser_transfers FROM PUBLIC
                 """)
                 .run()
             try await sql.raw("""
                 REVOKE ALL ON FUNCTION public.trove_recovery_inactive, public.trove_recovery_environment, public.trove_recovery_gate,
                     public.trove_recovery_candidate, public.trove_recovery_study_ownership, public.trove_recovery_study_identity_history,
-                    public.trove_recovery_artifact_retirement, public.trove_recovery_source_retirement_commit FROM PUBLIC
+                    public.trove_recovery_artifact_retirement, public.trove_recovery_source_retirement_commit,
+                    public.trove_recovery_browser_commit FROM PUBLIC
                 """)
                 .run()
         }
@@ -55,6 +57,8 @@ struct CreateRecoveryGates: AsyncMigration {
             guard authority == nil, retiredStudy == nil else {
                 throw ServerError.conflict("Recovery history requires explicit retirement")
             }
+            try await connection.raw("DROP TRIGGER browser_session_commit ON public.browser_export_session_fences").run()
+            try await connection.raw("DROP TRIGGER browser_transfer_commit ON public.browser_export_transfers").run()
             try await connection.raw("DROP TRIGGER source_bindings_retirement_commit ON public.source_bindings").run()
             try await connection.raw("DROP TRIGGER source_installations_retirement_commit ON public.source_installations").run()
             try await connection.raw("DROP TRIGGER recovery_artifact_retirement ON public.stored_artifacts").run()
@@ -65,11 +69,12 @@ struct CreateRecoveryGates: AsyncMigration {
                 DROP FUNCTION public.trove_recovery_inactive, public.trove_recovery_candidate,
                     public.trove_recovery_gate, public.trove_recovery_environment,
                     public.trove_recovery_study_ownership, public.trove_recovery_study_identity_history,
-                    public.trove_recovery_artifact_retirement, public.trove_recovery_source_retirement_commit
+                    public.trove_recovery_artifact_retirement, public.trove_recovery_source_retirement_commit,
+                    public.trove_recovery_browser_commit
                 """)
                 .run()
             try await connection.raw("""
-                DROP TABLE public.recovery_pending, public.recovery_operations, public.recovery_scopes,
+                DROP TABLE public.recovery_browser_transfers, public.recovery_pending, public.recovery_operations, public.recovery_scopes,
                     public.recovery_writer_attempts, public.recovery_reservation_winners,
                     public.recovery_environment, public.recovery_study_identities
                 """)
@@ -123,12 +128,13 @@ extension CreateRecoveryGates {
         CREATE TABLE public.recovery_scopes (
             scope_kind smallint NOT NULL, scope_id uuid NOT NULL, scope_namespace uuid NOT NULL,
             team_id uuid, study_id uuid, participant_id uuid, source_id uuid, provider_registration_id uuid, inference_route_id uuid,
-            PRIMARY KEY (scope_kind, scope_id, scope_namespace), CHECK (scope_kind BETWEEN 0 AND 10),
-            CHECK (scope_namespace = CASE WHEN scope_kind = 5 THEN participant_id ELSE scope_id END),
+            PRIMARY KEY (scope_kind, scope_id, scope_namespace), CHECK (scope_kind BETWEEN 0 AND 11),
+            CHECK (scope_kind = 11 OR scope_namespace = CASE WHEN scope_kind = 5 THEN participant_id ELSE scope_id END),
             CHECK ((scope_kind IN (7, 8)) = (provider_registration_id IS NOT NULL)),
             CHECK ((scope_kind IN (9, 10)) = (inference_route_id IS NOT NULL)),
             CHECK (
-                (scope_kind = 0 AND team_id IS NOT NULL AND team_id = scope_id
+                (scope_kind = 11 AND team_id IS NULL AND study_id IS NULL AND participant_id IS NULL AND source_id IS NULL)
+                OR (scope_kind = 0 AND team_id IS NOT NULL AND team_id = scope_id
                     AND study_id IS NULL AND participant_id IS NULL AND source_id IS NULL)
                 OR (scope_kind = 1 AND team_id IS NOT NULL AND study_id IS NULL AND participant_id IS NULL AND source_id IS NULL)
                 OR (scope_kind = 2 AND team_id IS NOT NULL AND study_id IS NOT NULL AND participant_id IS NOT NULL AND source_id IS NULL)
@@ -201,6 +207,7 @@ extension CreateRecoveryGates {
             FOREIGN KEY (scope_kind, scope_id, scope_namespace) REFERENCES public.recovery_scopes
         )
         """,
+        "CREATE INDEX recovery_browser_decisions ON public.recovery_operations (scopes) WHERE scopes -> 0 ? 'browser_session' AND outbox IS NOT NULL",
         "CREATE INDEX recovery_pending_scope ON public.recovery_pending (scope_kind, scope_id, scope_namespace, writing)"
     ]
 
@@ -212,6 +219,7 @@ extension CreateRecoveryGates {
                 AND NOT EXISTS (SELECT FROM public.recovery_operations)
                 AND NOT EXISTS (SELECT FROM public.recovery_reservation_winners)
                 AND NOT EXISTS (SELECT FROM public.recovery_writer_attempts)
+                AND NOT EXISTS (SELECT FROM public.recovery_browser_transfers)
         $$
         """
 
@@ -238,7 +246,7 @@ extension CreateRecoveryGates {
             END;
             PERFORM 1 FROM public.recovery_environment
                 WHERE environment_id = env AND generation = dataset AND epoch = writer FOR UPDATE;
-            IF NOT FOUND OR EXISTS (
+            IF NOT FOUND OR EXISTS (SELECT FROM public.recovery_browser_transfers WHERE delivery_id IS NOT NULL) OR EXISTS (
                 SELECT FROM public.recovery_operations WHERE NOT sealed OR attempt_id IS NOT NULL OR cleanup_dispatch_id IS NOT NULL
             ) THEN RETURN false; END IF;
             UPDATE public.recovery_environment
