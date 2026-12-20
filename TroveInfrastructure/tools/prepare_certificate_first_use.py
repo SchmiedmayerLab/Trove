@@ -35,7 +35,8 @@ def require_no_publisher_attempts(jobs: dict, pods: dict) -> None:
 
 
 def first_use_job(cronjob: dict, server_digest: str, generation: str, name: str, *,
-                  environment: str, hostname: str, arn: str, region: str, jobs: dict, pods: dict) -> dict:
+                  environment: str, hostname: str, arn: str, region: str, jobs: dict, pods: dict,
+                  service_account: dict, publisher_role_arn: str) -> dict:
     """Return a new manifest for operator review, leaving the scheduled template intact."""
     if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name):
         raise ValueError("Expected a DNS-label Job name of at most 63 characters.")
@@ -48,6 +49,19 @@ def first_use_job(cronjob: dict, server_digest: str, generation: str, name: str,
             cronjob.get("spec", {}).get("suspend") is not True or cronjob.get("status", {}).get("active")):
         raise ValueError("Expected the suspended trove certificate publisher CronJob.")
     require_no_publisher_attempts(jobs, pods)
+    if (not re.fullmatch(r"[a-z][a-z0-9]{1,15}", environment) or environment == "tlsrehearsal"
+            or not re.fullmatch(r"[a-z0-9-]+", region) or not re.fullmatch(
+                rf"arn:aws:secretsmanager:{re.escape(region)}:[0-9]{{12}}:secret:tls-certificate-[A-Za-z0-9]{{6}}", arn)):
+        raise ValueError("Expected the exact trusted environment and certificate store ARN.")
+    account = arn.split(":")[4]
+    service_metadata = service_account.get("metadata", {})
+    if (not re.fullmatch(
+            rf"arn:aws:iam::{re.escape(account)}:role/trove-{re.escape(environment)}-certpub-[0-9a-f]{{32}}", publisher_role_arn)
+            or service_account.get("apiVersion") != "v1" or service_account.get("kind") != "ServiceAccount"
+            or service_metadata.get("namespace") != "trove" or service_metadata.get("name") != "trove-certificate-publisher"
+            or service_metadata.get("deletionTimestamp")
+            or service_metadata.get("annotations", {}).get("eks.amazonaws.com/role-arn") != publisher_role_arn):
+        raise ValueError("The live service account must match the independently verified generation-specific publisher role.")
     spec = copy.deepcopy(cronjob["spec"]["jobTemplate"]["spec"])
     limits = (spec.get("parallelism", 1), spec.get("completions", 1), spec.get("backoffLimit"))
     if (any(type(value) is not int for value in limits) or limits != (1, 1, 0) or
@@ -79,6 +93,8 @@ def main() -> None:
     parser.add_argument("--cronjob", type=Path, required=True, help="Verified live CronJob snapshot as JSON.")
     parser.add_argument("--jobs", type=Path, required=True, help="Complete live JobList in the trove namespace.")
     parser.add_argument("--pods", type=Path, required=True, help="Complete live PodList in the trove namespace.")
+    parser.add_argument("--service-account", type=Path, required=True, help="Verified live publisher ServiceAccount snapshot as JSON.")
+    parser.add_argument("--publisher-role-arn", required=True, help="Independently verified generation-specific role ARN.")
     parser.add_argument("--candidate", type=Path, required=True, help="Verified publication candidate.json.")
     parser.add_argument("--generation", required=True)
     parser.add_argument("--environment", required=True)
@@ -93,8 +109,9 @@ def main() -> None:
             raise ValueError("Expected a nonzero immutable revision.")
         job = first_use_job(json.loads(args.cronjob.read_text()), digests["server"], args.generation, args.name,
                             environment=args.environment, hostname=args.hostname, arn=args.arn, region=args.region,
-                            jobs=json.loads(args.jobs.read_text()), pods=json.loads(args.pods.read_text()))
-    except (argparse.ArgumentTypeError, KeyError, OSError, TypeError, ValueError):
+                            jobs=json.loads(args.jobs.read_text()), pods=json.loads(args.pods.read_text()),
+                            service_account=json.loads(args.service_account.read_text()), publisher_role_arn=args.publisher_role_arn)
+    except (argparse.ArgumentTypeError, IndexError, KeyError, OSError, TypeError, ValueError):
         sys.exit("Could not prepare first-use Job from the verified suspended publisher and candidate.")
     print(json.dumps(job, indent=2, sort_keys=True))
 

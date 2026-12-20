@@ -12,18 +12,19 @@ approved Job identity, candidate.json and server-amd64.json from its verified pu
 An uncertain apply retains the S3 lock. For a populated, unregistered store without
 surviving legacy targets, supply separately approved retained authorization with the
 exact account, environment, region, hostname, ARN, generation, cluster UID, version and
-fingerprint. Generation-annotated targets without a matching independent intent refuse.
+fingerprint and immutable publisher role ID. Generation-annotated targets without a matching independent intent refuse.
 For an interrupted operation, reconcile the lock independently and pin the pending
 --resume-intent with the original authorization on a fresh plan and apply.
 Confirmed intent is registered:<generation>:<cluster UID>:<serving Secret UID>:<empty|ready>.
 First-use readiness retains a pending ready:<proof SHA-256> until verification succeeds.
-Replacement advances replace:<authorization and fence SHA-256> to
+Replacement advances replace:<authorization, fence and reconciled history SHA-256> to
 replace:<same SHA-256>:<issued UID>, then replace:<same SHA-256>:<issued UID>:<serving UID>.
 An existing target without its independent UID record requires independent recovery.
 --replace-registration and --replace-registration-sha256 pin a reviewed JSON
 record. It contains authorization="replace-retained-certificate-registration",
 environment, account, region, hostname, arn, version, fingerprint, generation and
-cluster_uid for the new target. Its old_registration object contains the previous
+cluster_uid and publisher_role_id for the new target. It also pins old_publisher_role_id.
+Its old_registration object contains the previous
 ActiveGeneration, ClusterUID, ServingSecretUID and ServingBootstrap="ready".
 Replacement is blocked without independent lifecycle verification.
 """
@@ -46,6 +47,7 @@ from cryptography.x509.verification import Store
 
 from aws_certificate import (CertificateStore, GENERATION, INTENT, ISSUED, ISSUER, REGISTRATION, Refused, SERVING, UID,
                              VERSION, confirmed_registration_intent, require, unique_fields)
+from certificate_publisher_identity import (ROLE_ID_PATTERN, issuer_name, verify_identity, verify_retained_policy)
 
 
 NAME = "tls-certificate"
@@ -84,11 +86,13 @@ def verify_replacement_fence(request):
     """Read independent lifecycle evidence for this exact request or refuse.
 
     The old writer, including issued sessions, must be permanently barred from
-    staging and promoting. All promotions must have drained. The new cluster's
+    staging and promoting. All promotions must have drained, and the receipt
+    must bind the complete reconciled history after the fence took effect. The new cluster's
     consumers and issuance must stay closed throughout registration. Neither
     operator input nor a snapshot of Jobs or version labels proves this.
 
-    Return request_sha256=digest(request), a stable 64-hex fence_id and true
+    Return request_sha256=digest(request), both pinned role IDs, history_sha256,
+    a stable 64-hex fence_id and true
     old_publisher_fenced, promotions_drained, consumers_closed and issuance_closed.
     Recheck the same fence on every call, including after an interruption.
     """
@@ -187,13 +191,14 @@ class Bootstrap:
             require(a.trust_roots and re.fullmatch("[0-9a-f]{64}", a.fingerprint or "")
                     and re.fullmatch("[a-zA-Z0-9-]{32,64}", a.version), "Pin the version, fingerprint and public roots.")
         if a.create_store:
-            require(a.first_use and all(v is None for v in (a.arn, a.generation, a.cluster_uid, a.kubeconfig)),
+            require(a.first_use and all(v is None for v in (a.arn, a.generation, a.cluster_uid, a.kubeconfig, a.publisher_role_id)),
                     "Store creation is separate from cluster registration and requires explicit first use.")
             require(not a.retained_authorization and not a.retained_authorization_sha256, "Unexpected retained authorization.")
             return
         require(a.kubeconfig and re.fullmatch(UID, a.cluster_uid or "")
                 and re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]{0,63}", a.generation or "")
-                and a.generation.lower() != "disabled", "Pin the kubeconfig, cluster UID and generation.")
+                and a.generation.lower() != "disabled" and re.fullmatch(ROLE_ID_PATTERN, a.publisher_role_id or ""),
+                "Pin the kubeconfig, cluster UID, generation and immutable publisher role ID.")
         roots = None
         if a.trust_roots:
             pem = a.trust_roots.read_bytes()
@@ -201,14 +206,17 @@ class Bootstrap:
             self.site["roots_sha256"] = hashlib.sha256(pem).hexdigest()
         self.store = self.check_store(a.arn, roots)
         self.site.update(arn=a.arn, generation=a.generation, cluster_uid=a.cluster_uid,
-                         version=a.version, fingerprint=a.fingerprint)
+                         version=a.version, fingerprint=a.fingerprint, publisher_role_id=a.publisher_role_id)
         expected = {k: self.site[k] for k in ("environment", "account", "region", "hostname", "arn", "generation",
-                                             "cluster_uid", "version", "fingerprint")}
+                                             "cluster_uid", "version", "fingerprint", "publisher_role_id")}
         self.seed = digest(expected)
         if replacing:
             approval = approved_json(a.replace_registration, a.replace_registration_sha256)
             old = approval["old_registration"]
-            require(approval == dict(expected, authorization="replace-retained-certificate-registration", old_registration=old)
+            old_role_id = approval["old_publisher_role_id"]
+            require(approval == dict(expected, authorization="replace-retained-certificate-registration", old_registration=old,
+                                     old_publisher_role_id=old_role_id)
+                    and re.fullmatch(ROLE_ID_PATTERN, old_role_id) and old_role_id != a.publisher_role_id
                     and old.keys() == REGISTRATION and old["ServingBootstrap"] == "ready"
                     and re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]{0,63}", old["ActiveGeneration"])
                     and old["ActiveGeneration"].lower() != "disabled" and old["ActiveGeneration"] != a.generation
@@ -228,12 +236,17 @@ class Bootstrap:
             return
         evidence = verify_replacement_fence(self.replacement)
         require(evidence["request_sha256"] == digest(self.replacement)
+                and evidence["old_publisher_role_id"] == self.replacement["old_publisher_role_id"]
+                and evidence["publisher_role_id"] == self.args.publisher_role_id
                 and evidence["old_publisher_fenced"] is True and evidence["promotions_drained"] is True
                 and evidence["consumers_closed"] is True and evidence["issuance_closed"] is True
-                and re.fullmatch("[0-9a-f]{64}", evidence["fence_id"]), "Incomplete replacement fence.")
+                and re.fullmatch("[0-9a-f]{64}", evidence["fence_id"])
+                and re.fullmatch("[0-9a-f]{64}", evidence["history_sha256"]), "Incomplete replacement fence.")
         require(self.site.setdefault("fence_id", evidence["fence_id"]) == evidence["fence_id"],
                 "Replacement fence changed.")
-        self.replacement_id = digest([self.site["replacement_sha256"], self.site["fence_id"]])
+        require(self.site.setdefault("fenced_history_sha256", evidence["history_sha256"]) == evidence["history_sha256"],
+                "The reconciled replacement history changed.")
+        self.replacement_id = digest([self.site["replacement_sha256"], self.site["fence_id"], self.site["fenced_history_sha256"]])
 
     def check_store(self, arn, roots=None):
         a = self.args
@@ -350,6 +363,9 @@ class Bootstrap:
                 and labels.keys() <= {"AWSCURRENT", "AWSPREVIOUS"} and labels.get("AWSCURRENT") == a.version
                 and (not a.first_use or not history),
                 "Unexpected current version, pending candidate or uncertain certificate history.")
+        history_sha256 = digest(history)
+        if self.replacement:
+            require(history_sha256 == self.site["fenced_history_sha256"], "Certificate history differs from the reconciled fence.")
         if "AWSPREVIOUS" in labels:
             dates = {item["VersionId"]: datetime.fromisoformat(item["CreatedDate"]) for item in listing["Versions"]}
             previous = labels["AWSPREVIOUS"]
@@ -371,7 +387,7 @@ class Bootstrap:
                 require(a.first_use_job and a.version == initial_version, "Expected the deterministic first-use version and Job proof.")
             self.data = {k: base64.b64encode(v.encode("ascii")).decode() for k, v in
                          (("tls.crt", pair.chain), ("tls.key", pair.key))}
-        return registration, digest(history), intent
+        return registration, history_sha256, intent
 
     def connect(self):
         a, name = self.args, self.cluster
@@ -395,6 +411,7 @@ class Bootstrap:
                            "clusters": [{"name": name, "cluster": address}],
                            "contexts": [{"name": name, "context": {"cluster": name, "user": role}}],
                            "users": [{"name": role, "user": {"exec": auth}}]}, "Kubeconfig differs from EKS or setup.")
+        self.issuer = issuer_name(a.region, eks["identity"]["oidc"]["issuer"])
         self.config = json.dumps(config).encode()
         return digest(config)
 
@@ -410,6 +427,16 @@ class Bootstrap:
         finally:
             os.close(read)
 
+    def check_publisher_identity(self):
+        a = self.args
+        try:
+            arn = verify_identity(self.aws, arn=a.arn, environment=a.environment, hostname=a.hostname,
+                                  generation=a.generation, issuer=self.issuer, role_id=a.publisher_role_id)
+            verify_retained_policy(self.aws, arn=a.arn, environment=a.environment, role_id=a.publisher_role_id)
+        except (ValueError, KeyError, TypeError):
+            raise Refused("The generation-specific publisher identity or retained store fence differs.") from None
+        require(self.site.setdefault("publisher_role_arn", arn) == arn, "The publisher role changed.")
+
     def check_writers(self, registered):
         role = self.cluster + "-secret-reader"
         policies = self.aws("iam", "list-role-policies", "--role-name", role)
@@ -422,9 +449,6 @@ class Bootstrap:
                 and statements[0]["Effect"] == "Allow" and statements[0]["Action"] == "secretsmanager:GetSecretValue"
                 and "NotAction" not in statements[0],
                 "The legacy secret reader must have only its read policy.")
-        policy = self.aws("secretsmanager", "get-resource-policy", "--secret-id", self.args.arn)
-        require(policy["ARN"] == self.args.arn and policy["Name"] == NAME and not policy.get("ResourcePolicy"),
-                "Unexpected certificate resource policy.")
         for kind in ("pushsecrets.external-secrets.io", "externalsecrets.external-secrets.io", "certificates.cert-manager.io"):
             if self.kube("get", "crd", kind, "--ignore-not-found") is None:
                 continue
@@ -485,7 +509,7 @@ class Bootstrap:
         expected_env = {"TROVE_ENVIRONMENT": a.environment, "TROVE_TLS_HOSTNAME": a.hostname,
                         "TROVE_TLS_SECRET_ARN": a.arn, "TROVE_TLS_ACTIVE_GENERATION": a.generation, "AWS_REGION": a.region}
         if running_pod:
-            expected_env.update(AWS_ROLE_ARN=f"arn:aws:iam::{a.account}:role/{self.cluster}-certificate-publisher",
+            expected_env.update(AWS_ROLE_ARN=self.site["publisher_role_arn"],
                                 AWS_WEB_IDENTITY_TOKEN_FILE="/var/run/secrets/eks.amazonaws.com/serviceaccount/token")
             for name, expected in (("AWS_DEFAULT_REGION", a.region), ("AWS_STS_REGIONAL_ENDPOINTS", "regional")):
                 if name in env:
@@ -617,6 +641,7 @@ class Bootstrap:
             return dict(self.site, create_store=NAME)
         config = self.connect()
         self.cluster_uid()
+        self.check_publisher_identity()
         self.check_fence()
         registration, history, intent = self.retained(a.arn)
         self.check_writers(bool(registration) and intent.startswith(("registered:", "ready:")) and not self.replacement)
@@ -675,6 +700,7 @@ class Bootstrap:
         if state.get("intent_pending", "").startswith(("legacy:", "retained:")):
             state["legacy_disarm"] = self.check_legacy_disarm()
         self.cluster_uid()
+        self.check_publisher_identity()
         require(self.retained(a.arn) == (registration, history, intent), "Store changed during target verification.")
         self.check_fence()
         return state
@@ -774,6 +800,7 @@ def main(argv=None):
     parser.add_argument("--create-store", action="store_true")
     parser.add_argument("--arn")
     parser.add_argument("--generation")
+    parser.add_argument("--publisher-role-id", help="Independently pinned immutable role ID from infrastructure outputs.")
     parser.add_argument("--cluster-uid")
     parser.add_argument("--kubeconfig", type=Path)
     source = parser.add_mutually_exclusive_group(required=True)

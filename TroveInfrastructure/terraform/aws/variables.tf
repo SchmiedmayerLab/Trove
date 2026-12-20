@@ -150,3 +150,17 @@ variable "certificate_secret_arn" {
     error_message = "Trusted environments require an exact certificate store ARN in the configured region; tlsrehearsal must omit it."
   }
 }
+
+variable "certificate_publisher_generation" {
+  description = "Independently allocated certificate generation for this EKS runtime. Allocate a fresh generation for each replacement. Omit only in tlsrehearsal."
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.environment == "tlsrehearsal" ? var.certificate_publisher_generation == null : try(
+      can(regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", var.certificate_publisher_generation)) &&
+      lower(var.certificate_publisher_generation) != "disabled", false
+    )
+    error_message = "Trusted infrastructure requires a fresh, independently allocated certificate publisher generation; tlsrehearsal must omit it."
+  }
+}

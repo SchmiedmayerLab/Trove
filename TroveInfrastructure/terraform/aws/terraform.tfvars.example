@@ -27,5 +27,6 @@ api_allowed_cidrs = ["198.51.100.0/24"]
 # recovery (mode = "disposable", with window_days omitted).
 recovery_policy = { mode = "bounded", window_days = 14 }
 
-# Exact ARN from the independently provisioned environment store. Omit only in tlsrehearsal.
-certificate_secret_arn = "arn:aws:secretsmanager:us-west-2:000000000000:secret:tls-certificate-ABC123"
+# Fresh independently allocated generation and exact retained store ARN. Omit both in tlsrehearsal.
+certificate_publisher_generation = "replace-with-approved-generation"
+certificate_secret_arn           = "arn:aws:secretsmanager:us-west-2:000000000000:secret:tls-certificate-ABC123"

@@ -18,6 +18,14 @@ ENVIRONMENT = "test"
 HOSTNAME = "test.trove.example.net"
 REGION = "eu-central-1"
 ARN = f"arn:aws:secretsmanager:{REGION}:111122223333:secret:tls-certificate-AbCdEf"
+PUBLISHER_ROLE_ARN = "arn:aws:iam::111122223333:role/trove-test-certpub-c21429afce25c451bf09e5f697c5398e"
+
+
+def service_account():
+    return {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": {
+        "name": "trove-certificate-publisher", "namespace": "trove",
+        "annotations": {"eks.amazonaws.com/role-arn": PUBLISHER_ROLE_ARN},
+    }}
 
 
 def publication():
@@ -44,19 +52,23 @@ def publisher():
 
 
 class PrepareCertificateFirstUseTests(unittest.TestCase):
-    def prepare(self, cronjob, evidence=None, generation=GENERATION, *, jobs=None, pods=None):
+    def prepare(self, cronjob, evidence=None, generation=GENERATION, *, jobs=None, pods=None,
+                service=None, role_arn=PUBLISHER_ROLE_ARN):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             cronjob_path = root / "cronjob.json"
             candidate_path = root / "candidate.json"
             jobs_path = root / "jobs.json"
             pods_path = root / "pods.json"
+            service_path = root / "service-account.json"
+            service_path.write_text(json.dumps(service_account() if service is None else service))
             cronjob_path.write_text(json.dumps(cronjob))
             candidate_path.write_text(json.dumps(publication() if evidence is None else evidence))
             jobs_path.write_text(json.dumps({"apiVersion": "batch/v1", "kind": "JobList", "items": []} if jobs is None else jobs))
             pods_path.write_text(json.dumps({"apiVersion": "v1", "kind": "PodList", "items": []} if pods is None else pods))
             result = subprocess.run([sys.executable, str(SCRIPT), "--cronjob", str(cronjob_path),
                                      "--jobs", str(jobs_path), "--pods", str(pods_path),
+                                     "--service-account", str(service_path), "--publisher-role-arn", role_arn,
                                      "--candidate", str(candidate_path), "--generation", generation,
                                      "--environment", ENVIRONMENT, "--hostname", HOSTNAME, "--arn", ARN, "--region", REGION,
                                      "--name", "trove-certificate-first-use"], capture_output=True, text=True, check=False)
@@ -74,6 +86,14 @@ class PrepareCertificateFirstUseTests(unittest.TestCase):
             "name": "trove-certificate-first-use", "namespace": "trove"}, "spec": expected_spec})
         self.assertNotIn("args", cronjob["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0])
         self.assertEqual(self.prepare(cronjob).stdout, result.stdout)
+
+    def test_refuses_service_account_bound_to_another_publisher(self):
+        stale = service_account()
+        stale["metadata"]["annotations"]["eks.amazonaws.com/role-arn"] = "arn:aws:iam::111122223333:role/trove-test-certificate-publisher"
+        for arguments in ({"service": stale}, {"service": {}}, {"role_arn": stale["metadata"]["annotations"]["eks.amazonaws.com/role-arn"]}):
+            result = self.prepare(publisher(), **arguments)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
 
     def test_refuses_unsuspended_or_changed_template(self):
         for case in ("unsuspended", "wrong-generation", "wrong-digest", "already-first-use", "extra-argument"):

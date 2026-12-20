@@ -261,6 +261,20 @@ locals {
           "secretsmanager:UpdateSecretVersionStage",
         ]
         Resource = data.aws_secretsmanager_secret.certificate[0].arn
+        Condition = {
+          StringEquals = {
+            "aws:ResourceTag/Environment"      = var.environment
+            "aws:ResourceTag/Hostname"         = local.hostname
+            "aws:ResourceTag/managed-by"       = "external-secrets"
+            "aws:ResourceTag/ActiveGeneration" = var.certificate_publisher_generation
+          }
+          StringLike = {
+            "aws:ResourceTag/BootstrapIntent" = [
+              "registered:${var.certificate_publisher_generation}:*:empty",
+              "registered:${var.certificate_publisher_generation}:*:ready",
+            ]
+          }
+        }
       }]
     })
   }) : {}
@@ -408,7 +422,11 @@ data "aws_iam_policy_document" "workload_trust" {
 resource "aws_iam_role" "workload" {
   for_each = local.runtime_workloads
 
-  name                 = local.workload_role_names[each.key]
+  # Only the certificate identity changes across generations. The name binds
+  # the allocated generation to the cluster's independent OIDC issuer.
+  name = each.key == "certificate-publisher" ? (
+    "${local.name}-certpub-${substr(sha256("${var.certificate_publisher_generation}:${local.oidc_issuer}"), 0, 32)}"
+  ) : local.workload_role_names[each.key]
   path                 = "/"
   assume_role_policy   = data.aws_iam_policy_document.workload_trust[each.key].json
   permissions_boundary = local.permissions_boundary

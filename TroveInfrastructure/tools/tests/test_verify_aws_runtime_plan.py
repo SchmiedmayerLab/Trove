@@ -143,6 +143,27 @@ def restoration_plan(api_access="development"):
     return plan
 
 
+def add_certificate_publisher_creation(plan):
+    arn = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:tls-certificate-AbCd12"
+    generation = "fixture-generation"
+    plan["variables"]["certificate_secret_arn"] = {"value": arn}
+    plan["variables"]["certificate_publisher_generation"] = {"value": generation}
+    plan["planned_values"]["outputs"]["certificate_publisher_generation"] = {"value": generation}
+    plan["planned_values"]["outputs"]["hostname"] = {"value": RUNTIME_OUTPUTS["hostname"]}
+    plan["planned_values"]["root_module"]["resources"].append({
+        "address": "data.aws_secretsmanager_secret.certificate[0]", "mode": "data",
+        "values": {"arn": arn, "policy": json.dumps(validator.retained_policy(arn, "dev")),
+                   "tags": {"Environment": "dev", "Hostname": RUNTIME_OUTPUTS["hostname"],
+                            "managed-by": "external-secrets"}}})
+    for address in validator.CERTIFICATE_RUNTIME:
+        values = {"id": address}
+        if "aws_iam_role_policy." in address:
+            values["policy"] = json.dumps(validator.publisher_policy(arn, "dev", RUNTIME_OUTPUTS["hostname"], generation))
+        plan["planned_values"]["root_module"]["resources"].append({"address": address, "mode": "managed", "values": values})
+        plan["resource_changes"].append({"address": address, "mode": "managed", "change": {"actions": ["create"], "before": None, "after": values}})
+    return plan
+
+
 def existing_setup_plan():
     plan = setup_plan()
     plan["prior_state"] = {"values": copy.deepcopy(plan["planned_values"])}
@@ -556,20 +577,38 @@ class RuntimePlanTests(unittest.TestCase):
             validator.verify_runtime_plan(plan, policy_change=True, desired_policy=DESIRED_POLICY)
 
     def test_certificate_publisher_inventory_matches_persistent_store_setup(self):
-        plan = restoration_plan()
-        arn = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:tls-certificate-AbCd12"
-        plan["variables"]["certificate_secret_arn"] = {"value": arn}
+        plan = add_certificate_publisher_creation(restoration_plan())
+        arn = plan["variables"]["certificate_secret_arn"]["value"]
+        generation = plan["variables"]["certificate_publisher_generation"]["value"]
+        without_publisher = copy.deepcopy(plan)
+        without_publisher["planned_values"]["root_module"]["resources"] = [
+            resource for resource in without_publisher["planned_values"]["root_module"]["resources"]
+            if resource["address"] not in validator.CERTIFICATE_RUNTIME]
         with self.assertRaisesRegex(ValueError, "complete expected runtime"):
-            validator.verify_runtime_plan(plan)
-        for address in validator.CERTIFICATE_RUNTIME:
-            values = {"id": address}
-            plan["planned_values"]["root_module"]["resources"].append({"address": address, "mode": "managed", "values": values})
-            plan["resource_changes"].append({"address": address, "mode": "managed", "change": {"actions": ["create"], "before": None, "after": values}})
+            validator.verify_runtime_plan(without_publisher)
         validator.verify_runtime_plan(plan)
+        # Even a recreation on a different cluster cannot reuse the active generation.
+        store = resource_values(plan, "data.aws_secretsmanager_secret.certificate[0]")
+        closed_policy = store["policy"]
+        store["policy"] = "{}"
+        with self.assertRaisesRegex(ValueError, "provisioning-only certificate fence"):
+            validator.verify_runtime_plan(plan)
+        store["policy"] = closed_policy
+        store["tags"]["ActiveGeneration"] = generation
+        with self.assertRaisesRegex(ValueError, "cannot reuse"):
+            validator.verify_runtime_plan(plan)
+        del store["tags"]["ActiveGeneration"]
+        policy = resource_values(plan, 'aws_iam_role_policy.workload["certificate-publisher"]')
+        valid_policy = policy["policy"]
+        policy["policy"] = "{}"
+        with self.assertRaisesRegex(ValueError, "exact generation and store"):
+            validator.verify_runtime_plan(plan)
+        policy["policy"] = valid_policy
         plan["variables"]["certificate_secret_arn"]["value"] = None
         with self.assertRaisesRegex(ValueError, "exact environment certificate store ARN"):
             validator.verify_runtime_plan(plan)
         plan["variables"].pop("certificate_secret_arn")
+        plan["variables"].pop("certificate_publisher_generation")
         with self.assertRaisesRegex(ValueError, "must be absent"):
             validator.verify_runtime_plan(plan)
         rehearsal = json.loads(json.dumps(restoration_plan()).replace("trove-dev-", "trove-tlsrehearsal-"))
@@ -581,6 +620,178 @@ class RuntimePlanTests(unittest.TestCase):
         plan["variables"]["certificate_secret_arn"] = {"value": arn}
         with self.assertRaisesRegex(ValueError, "must be absent"):
             validator.verify_runtime_plan(plan)
+
+    def test_existing_publisher_plan_keeps_exact_role_identity_and_trust(self):
+        generation = "fixture-generation"
+        hostname = RUNTIME_OUTPUTS["hostname"]
+        arn = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:tls-certificate-AbCd12"
+        issuer = f"oidc.eks.{REGION}.amazonaws.com/id/EXAMPLE"
+        role = validator.publisher_role_name("dev", generation, issuer)
+        role_id = "AROA" + "1" * 17
+        role_arn = f"arn:aws:iam::{ACCOUNT}:role/{role}"
+        role_address = 'aws_iam_role.workload["certificate-publisher"]'
+        policy_address = 'aws_iam_role_policy.workload["certificate-publisher"]'
+        data_address = "data.aws_secretsmanager_secret.certificate[0]"
+        planned = {
+            role_address: {"mode": "managed", "values": {
+                "name": role, "arn": role_arn, "unique_id": role_id,
+                "assume_role_policy": json.dumps(validator.publisher_trust(ACCOUNT, issuer)),
+                "permissions_boundary": f"arn:aws:iam::{ACCOUNT}:policy/trove-dev-boundary",
+            }},
+            policy_address: {"mode": "managed", "values": {
+                "name": "certificate-publisher", "role": role,
+                "policy": json.dumps(validator.publisher_policy(arn, "dev", hostname, generation)),
+            }},
+            data_address: {"mode": "data", "values": {
+                "arn": arn, "tags": {"ActiveGeneration": generation},
+                "policy": json.dumps(validator.retained_policy(arn, "dev", role_id)),
+            }},
+            "aws_eks_cluster.this": {"mode": "managed", "values": {
+                "identity": [{"oidc": [{"issuer": "https://" + issuer}]}],
+            }},
+        }
+        plan = {
+            "variables": {name: {"value": value} for name, value in {
+                "environment": "dev", "region": REGION, "certificate_publisher_generation": generation,
+                "certificate_secret_arn": arn,
+            }.items()},
+            "planned_values": {"outputs": {name: {"value": value} for name, value in {
+                "hostname": hostname, "certificate_publisher_generation": generation,
+                "certificate_publisher_role_id": role_id, "certificate_publisher_role_arn": role_arn,
+            }.items()}},
+        }
+        plan["output_changes"] = {"certificate_publisher_role_id": {"before": role_id, "after": role_id, "after_unknown": False}}
+        prior = copy.deepcopy(planned)
+        changes = {role_address: {"actions": ["no-op"]}}
+        validator.verify_certificate_publisher_plan(plan, planned, prior, changes, enabled=True)
+        with patch.dict(changes[role_address], {"actions": ["delete", "create"]}):
+            with self.assertRaisesRegex(ValueError, "separate fenced reconciliation"):
+                validator.verify_certificate_publisher_plan(plan, planned, prior, changes, enabled=True)
+        with patch.dict(planned[data_address]["values"], {"policy": json.dumps(
+                validator.retained_policy(arn, "dev", "AROA" + "2" * 17))}):
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                validator.verify_certificate_publisher_plan(plan, planned, prior, changes, enabled=True)
+        with patch.dict(planned[policy_address]["values"], {"role": "wrong-role"}):
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                validator.verify_certificate_publisher_plan(plan, planned, prior, changes, enabled=True)
+
+        # A refresh can discover a same-name recreated role and put its new ID
+        # into both plan snapshots and the planned output, including with a closed store.
+        new_role_id = "AROA" + "2" * 17
+        planned[role_address]["values"]["unique_id"] = new_role_id
+        prior[role_address]["values"]["unique_id"] = new_role_id
+        plan["planned_values"]["outputs"]["certificate_publisher_role_id"]["value"] = new_role_id
+        plan["output_changes"]["certificate_publisher_role_id"]["after"] = new_role_id
+        planned[data_address]["values"]["policy"] = json.dumps(validator.retained_policy(arn, "dev"))
+        for resource_changes in (changes, {}):
+            with self.subTest(refresh_only=not resource_changes), self.assertRaisesRegex(ValueError, "separate fenced reconciliation"):
+                validator.verify_certificate_publisher_plan(plan, planned, prior, resource_changes, enabled=True)
+        for applied in (None, "", new_role_id):
+            with self.subTest(applied=applied):
+                plan["output_changes"]["certificate_publisher_role_id"]["before"] = applied
+                if applied == new_role_id:
+                    validator.verify_certificate_publisher_plan(plan, planned, prior, changes, enabled=True)
+                else:
+                    with self.assertRaisesRegex(ValueError, "separate fenced reconciliation"):
+                        validator.verify_certificate_publisher_plan(plan, planned, prior, changes, enabled=True)
+
+    def test_new_publisher_cannot_replace_a_previously_applied_identity_missing_from_refresh(self):
+        plan = add_certificate_publisher_creation(restoration_plan())
+        plan["output_changes"]["certificate_publisher_role_id"] = {"before": "AROA" + "1" * 17}
+        with self.assertRaisesRegex(ValueError, "separate fenced reconciliation"):
+            validator.verify_runtime_plan(plan)
+
+    def test_publisher_removal_requires_exact_previously_applied_role_identity(self):
+        plan = add_certificate_publisher_creation(restoration_plan())
+        arn = plan["variables"]["certificate_secret_arn"]["value"]
+        role_address = 'aws_iam_role.workload["certificate-publisher"]'
+        store_address = "data.aws_secretsmanager_secret.certificate[0]"
+        role_id = "AROA" + "1" * 17
+        identity = {"unique_id": role_id}
+        planned = {store_address: {"mode": "data", "values": {
+            "arn": arn, "tags": {}, "policy": json.dumps(validator.retained_policy(arn, "dev")),
+        }}}
+        prior = {role_address: {"mode": "managed", "values": dict(identity)}}
+        changes = {role_address: {"actions": ["delete"], "before": dict(identity)}}
+        plan["output_changes"]["certificate_publisher_role_id"] = {"before": role_id, "after": None}
+        validator.verify_certificate_publisher_plan(plan, planned, prior, changes, enabled=False)
+        for changed_id in (None, "", "AROA" + "2" * 17):
+            with self.subTest(changed_id=changed_id):
+                plan["output_changes"]["certificate_publisher_role_id"]["before"] = changed_id
+                with self.assertRaisesRegex(ValueError, "separate fenced reconciliation"):
+                    validator.verify_certificate_publisher_plan(plan, planned, prior, changes, enabled=False)
+        plan["output_changes"]["certificate_publisher_role_id"]["before"] = role_id
+        with self.assertRaisesRegex(ValueError, "separate fenced reconciliation"):
+            validator.verify_certificate_publisher_plan(plan, planned, {}, {}, enabled=False)
+        plan["output_changes"]["certificate_publisher_role_id"]["before"] = None
+        validator.verify_certificate_publisher_plan(plan, planned, {}, {}, enabled=False)
+
+    def test_publisher_removal_rechecks_live_identity(self):
+        name = "fixture-publisher"
+        role_id = "AROA" + "1" * 17
+        arn = f"arn:aws:iam::{ACCOUNT}:role/{name}"
+        address = 'aws_iam_role.workload["certificate-publisher"]'
+        plan = {"prior_state": {"values": {"root_module": {"resources": [{
+            "address": address, "mode": "managed", "values": {"name": name, "unique_id": role_id, "arn": arn},
+        }]}}}}
+        outputs = {"certificate_publisher_role_arn": arn, "certificate_publisher_role_id": role_id}
+        identity = {"account": ACCOUNT, "region": REGION}
+        live = {"RoleName": name, "RoleId": role_id, "Arn": arn}
+        with patch.object(validator, "command_json", return_value={"Role": live}) as read:
+            self.assertEqual(validator.publisher_removal_identity(plan, outputs, identity), {"arn": arn, "role_id": role_id})
+            self.assertEqual(read.call_count, 1)
+        with patch.object(validator, "command_json", return_value={"Role": live | {"RoleId": "AROA" + "2" * 17}}):
+            with self.assertRaisesRegex(ValueError, "live certificate publisher differs"):
+                validator.publisher_removal_identity(plan, outputs, identity)
+        with patch.object(validator, "command_json") as read:
+            with self.assertRaisesRegex(ValueError, "applied certificate publisher differs"):
+                validator.publisher_removal_identity(plan, outputs | {"certificate_publisher_role_id": None}, identity)
+            read.assert_not_called()
+
+    def test_publisher_creation_accepts_a_closed_store_with_a_pinned_previous_generation(self):
+        plan = add_certificate_publisher_creation(restoration_plan())
+        store = resource_values(plan, "data.aws_secretsmanager_secret.certificate[0]")
+        store["tags"]["ActiveGeneration"] = "previous-generation"
+        arn = store["arn"]
+        binding = {"identity": {"region": REGION}}
+        metadata = {"ARN": arn, "Name": "tls-certificate",
+                    "Tags": [{"Key": "ActiveGeneration", "Value": "previous-generation"}]}
+        policy = {"ARN": arn, "Name": "tls-certificate", "ResourcePolicy": store["policy"]}
+        with patch.object(validator, "command_json", side_effect=[metadata, policy]) as read:
+            evidence = validator.publisher_creation_evidence(plan, binding, "dev")
+            self.assertEqual(evidence["active_generation"], "previous-generation")
+            self.assertEqual(evidence["policy_sha256"], validator.digest_json(validator.retained_policy(arn, "dev")))
+            self.assertEqual(read.call_count, 2)
+        for tags in ([], metadata["Tags"] * 2):
+            with self.subTest(tags=tags), patch.object(validator, "command_json", return_value=metadata | {"Tags": tags}):
+                with self.assertRaisesRegex(ValueError, "live certificate store generation differs"):
+                    validator.publisher_creation_evidence(plan, binding, "dev")
+
+    def test_runtime_fence_requires_the_closed_certificate_policy(self):
+        arn = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:tls-certificate-AbCd12"
+        outputs = {"account_id": ACCOUNT, "region": REGION, "runtime_enabled": False,
+                   "runtime_access_fenced": True, "certificate_secret_arn": arn} | BUCKET_OUTPUTS
+        identity = {"account": ACCOUNT, "region": REGION, "role": PROVISIONING}
+        closed = validator.retained_policy(arn, "dev")
+        active = validator.retained_policy(arn, "dev", "AROA" + "1" * 17)
+
+        def read(command):
+            if "get-resource-policy" in command:
+                return {"ARN": arn, "Name": "tls-certificate", "ResourcePolicy": json.dumps(closed)}
+            bucket = command[command.index("--bucket") + 1]
+            name = "artifacts" if bucket == BUCKET_OUTPUTS["artifact_bucket"] else "backups"
+            return {"Policy": json.dumps(fenced_policy(name, bucket))}
+
+        with patch.object(validator, "command_json", side_effect=read) as mock:
+            evidence = validator.live_fence_evidence(outputs, identity, "dev")
+            self.assertEqual(evidence["certificate"]["policy_sha256"], validator.digest_json(closed))
+            self.assertEqual(mock.call_count, 3)
+        with patch.object(validator, "command_json", return_value={
+            "ARN": arn, "Name": "tls-certificate", "ResourcePolicy": json.dumps(active),
+        }) as mock:
+            with self.assertRaisesRegex(ValueError, "store fence differs"):
+                validator.live_fence_evidence(outputs, identity, "dev")
+            self.assertEqual(mock.call_count, 1)
 
     def test_cluster_nested_inventory_and_teardown_authority(self):
         outputs = {"account_id": ACCOUNT, "region": REGION, "runtime_enabled": True,
@@ -672,13 +883,21 @@ class RuntimePlanTests(unittest.TestCase):
                                             "data.aws_secretsmanager_secret.certificate_at_activation[0]",
                                             'data.kubernetes_resource.certificate_candidate["root"]',
                                             'data.kubernetes_resource.certificate_candidate["infrastructure"]',
-                                            'data.kubernetes_resource.certificate_candidate["publisher"]')]
+                                            'data.kubernetes_resource.certificate_candidate["publisher"]',
+                                            'data.kubernetes_resource.certificate_candidate["service_account"]',
+                                            "data.aws_iam_role.certificate_at_activation[0]")]
         certificate["prior_state"]["values"]["root_module"]["resources"].extend(certificate_resources + certificate_data)
         certificate["resource_changes"].extend(
             resource | {"change": {"actions": ["delete"], "before": resource["values"], "after": None}}
             for resource in certificate_resources
         )
+        with self.assertRaisesRegex(ValueError, "independently retained certificate store"):
+            verify(certificate)
+        arn = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:tls-certificate-AbCd12"
+        certificate["prior_state"]["values"]["root_module"]["resources"][0]["values"]["outputs"]["certificate_secret_arn"] = arn
+        state["outputs"]["certificate_secret_arn"] = {"value": arn}
         verify(certificate)
+        state["outputs"].pop("certificate_secret_arn")
 
         outputs["runtime_access_fenced"] = False
         state["outputs"]["runtime_access_fenced"]["value"] = False
@@ -772,6 +991,7 @@ class RuntimePlanTests(unittest.TestCase):
             tools.mkdir()
             shutil.copyfile(ROOT / "aws/account/tofu-operator.sh", account / "tofu-operator.sh")
             shutil.copyfile(ROOT / "tools/verify_aws_runtime_plan.py", tools / "verify_aws_runtime_plan.py")
+            shutil.copyfile(ROOT / "tools/certificate_publisher_identity.py", tools / "certificate_publisher_identity.py")
             operator = account / "aws-operator.sh"
             operator.write_text('#!/usr/bin/env bash\nexec "$@"\n')
             operator.chmod(0o700)
@@ -793,6 +1013,24 @@ args = sys.argv[1:]
 if args[0] == 'sts':
     result = {"Account": os.environ.get("MOCK_ACCOUNT", "111122223333"),
               "Arn": os.environ.get("MOCK_ROLE", "arn:aws:sts::111122223333:assumed-role/trove-dev-deployer/test")}
+elif 'describe-secret' in args:
+    arn = args[args.index('--secret-id') + 1]
+    late = os.environ.get('LATE_CERTIFICATE_GENERATION')
+    changed = bool(late and Path(late).exists())
+    if late:
+        Path(late).touch()
+    active = 'fixture-generation' if changed else os.environ.get('ACTIVE_CERTIFICATE_GENERATION')
+    result = {'ARN': arn, 'Name': 'tls-certificate', 'Tags': [{'Key': 'ActiveGeneration', 'Value': active}] if active else []}
+elif 'get-resource-policy' in args:
+    arn = args[args.index('--secret-id') + 1]
+    late = os.environ.get('LATE_CERTIFICATE_POLICY')
+    changed = bool(late and Path(late).exists())
+    if late:
+        Path(late).touch()
+    policy = json.loads(os.environ['CLOSED_CERTIFICATE_POLICY'])
+    if changed or os.environ.get('OPEN_CERTIFICATE_POLICY'):
+        policy['Statement'][0]['Condition']['StringNotLike'] = {'aws:userid': 'AROA11111111111111111:*'}
+    result = {'ARN': arn, 'Name': 'tls-certificate', 'ResourcePolicy': json.dumps(policy)}
 elif 'get-bucket-policy' in args:
     bucket = args[args.index('--bucket') + 1]
     policies = json.loads(Path(os.environ['FENCE_POLICIES']).read_text())
@@ -1138,6 +1376,35 @@ fi
             self.assertEqual(json.loads(receipt.read_text())["desired_policy"], omitted_policy)
             run(wrong + ["apply", "fixture.tfplan"], expected=1)
             run(desired + ["apply", "fixture.tfplan"])
+
+            # Certificate publisher creation must read the fence at issuance,
+            # on apply validation, and again immediately before invoking apply.
+            for create_plan, mode in ((setup_plan, ["--setup"]), (restoration_plan, [])):
+                plan = add_certificate_publisher_creation(create_plan())
+                arn = plan["variables"]["certificate_secret_arn"]["value"]
+                cert_env = env | {"CLOSED_CERTIFICATE_POLICY": json.dumps(validator.retained_policy(arn, "dev"))}
+                for alteration in ({"OPEN_CERTIFICATE_POLICY": "yes"},
+                                   {"ACTIVE_CERTIFICATE_GENERATION": "fixture-generation"},
+                                   {"ACTIVE_CERTIFICATE_GENERATION": "different-generation"}):
+                    with self.subTest(mode=mode, alteration=alteration):
+                        generate(plan, setup=bool(mode), expected=1, environment=cert_env | alteration)
+                        self.assertFalse(receipt.exists())
+                        generate(plan, setup=bool(mode), environment=cert_env)
+                        run(mode + ["apply", "fixture.tfplan"], expected=1, environment=cert_env | alteration)
+                        self.assertNotIn("apply", calls.read_text().splitlines())
+                for change in ("LATE_CERTIFICATE_POLICY", "LATE_CERTIFICATE_GENERATION"):
+                    with self.subTest(mode=mode, change=change):
+                        generate(plan, setup=bool(mode), environment=cert_env)
+                        marker = Path(directory) / f"{create_plan.__name__}-{change}"
+                        result = run(mode + ["apply", "fixture.tfplan"], expected=1, environment=cert_env | {change: str(marker)})
+                        self.assertTrue(marker.exists())
+                        self.assertIn("certificate store", result.stderr)
+                        self.assertFalse(receipt.exists())
+                        self.assertNotIn("apply", calls.read_text().splitlines())
+                generate(plan, setup=bool(mode), environment=cert_env)
+                self.assertEqual(json.loads(receipt.read_text())["publisher_creation_fence"]["arn"], arn)
+                run(mode + ["apply", "fixture.tfplan"], environment=cert_env)
+                self.assertEqual(calls.read_text().splitlines(), ["plan", "show", "show", "apply"])
 
             # Cluster saved plans bind the current infrastructure state revision,
             # and use a distinct explicit teardown mode while the runtime is fenced.

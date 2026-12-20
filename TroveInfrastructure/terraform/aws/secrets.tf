@@ -58,7 +58,8 @@ resource "aws_secretsmanager_secret" "inference_provider_key" {
   }
 }
 
-# Metadata only; the store and its values belong to the environment operator.
+# Metadata only; the store, retained access policy and values belong to the
+# environment operator.
 data "aws_secretsmanager_secret" "certificate" {
   count = var.environment == "tlsrehearsal" ? 0 : 1
   arn   = var.certificate_secret_arn

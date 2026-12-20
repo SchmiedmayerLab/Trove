@@ -22,10 +22,15 @@ from cryptography.hazmat.primitives import hashes, serialization
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_aws_certificate import ARN, HOST, V1, issue
 import bootstrap_aws_certificate as tool
+import certificate_publisher_identity as identity
 
 
 ACCOUNT, REGION = "111122223333", "us-west-2"
 CLUSTER, ROLE = "trove-dev", "trove-dev-deployer"
+PUBLISHER_ID, OLD_PUBLISHER_ID = "AROA" + "1" * 17, "AROA" + "2" * 17
+OIDC = f"oidc.eks.{REGION}.amazonaws.com/id/EXAMPLE"
+PUBLISHER_ROLE = identity.publisher_role_name("dev", "dev-1", OIDC)
+PUBLISHER_ARN = f"arn:aws:iam::{ACCOUNT}:role/{PUBLISHER_ROLE}"
 SYSTEM, NAMESPACE, ISSUANCE, TARGET, OTHER = [f"{n:08d}-1234-1234-1234-123456789012" for n in range(1, 6)]
 JOB_NAME = "first-use-dev-1"
 JOB_UID = "00000006-1234-1234-1234-123456789012"
@@ -37,7 +42,7 @@ RUNTIME_MANIFEST = json.dumps({"schemaVersion": 2, "config": {"digest": CONFIG_D
 RUNTIME_DIGEST = "sha256:" + hashlib.sha256(RUNTIME_MANIFEST).hexdigest()
 NODE = "ip-10-0-0-1.example.org"
 BASE = ["--environment", "dev", "--hostname", HOST, "--account", ACCOUNT, "--region", REGION]
-ARGS = BASE + ["--arn", ARN, "--generation", "dev-1", "--cluster-uid", SYSTEM, "--kubeconfig", "config"]
+ARGS = BASE + ["--arn", ARN, "--generation", "dev-1", "--cluster-uid", SYSTEM, "--kubeconfig", "config", "--publisher-role-id", PUBLISHER_ID]
 EMPTY = ARGS + ["--first-use"]
 CREATE = BASE + ["--create-store", "--first-use"]
 ENV = dict(AWS_REGION=REGION, AWS_DEFAULT_REGION=REGION, TROVE_ENVIRONMENT="dev", AWS_SESSION_TOKEN="test",
@@ -58,7 +63,7 @@ class BootstrapTests(unittest.TestCase):
         fingerprint = leaf.fingerprint(hashes.SHA256()).hex()
         self.pin_base = ARGS + ["--version", V1, "--fingerprint", fingerprint, "--trust-roots", "roots"]
         authorization = dict(environment="dev", account=ACCOUNT, region=REGION, hostname=HOST, arn=ARN, generation="dev-1",
-                             cluster_uid=SYSTEM, version=V1, fingerprint=fingerprint,
+                             cluster_uid=SYSTEM, version=V1, fingerprint=fingerprint, publisher_role_id=PUBLISHER_ID,
                              authorization="register-retained-unregistered-certificate")
         self.records = {"authorization": json.dumps(authorization).encode(),
                         "candidate": json.dumps({"schemaVersion": 1, "sourceRevision": "1" * 40, "run": "1", "attempt": "1",
@@ -74,6 +79,7 @@ class BootstrapTests(unittest.TestCase):
         self.caller = {"Account": ACCOUNT, "Arn": f"arn:aws:sts::{ACCOUNT}:assumed-role/{ROLE}/test"}
         self.eks = {"arn": f"arn:aws:eks:{REGION}:{ACCOUNT}:cluster/{CLUSTER}", "name": CLUSTER,
                     "status": "ACTIVE", "endpoint": "https://eks.example.org", "certificateAuthority": {"data": "public"},
+                    "identity": {"oidc": {"issuer": "https://" + OIDC}},
                     "resourcesVpcConfig": {"endpointPublicAccess": True, "endpointPrivateAccess": True}}
         auth = {"apiVersion": "client.authentication.k8s.io/v1beta1", "command": "aws",
                 "args": ["eks", "get-token", "--region", REGION, "--cluster-name", CLUSTER, "--output", "json"]}
@@ -96,6 +102,13 @@ class BootstrapTests(unittest.TestCase):
         self.lock = None
         self.lock_events = []
         self.reader_action = "secretsmanager:GetSecretValue"
+        self.publisher_role = {
+            "RoleName": PUBLISHER_ROLE, "Arn": PUBLISHER_ARN, "RoleId": PUBLISHER_ID, "Path": "/",
+            "AssumeRolePolicyDocument": identity.publisher_trust(ACCOUNT, OIDC),
+            "PermissionsBoundary": {"PermissionsBoundaryArn": f"arn:aws:iam::{ACCOUNT}:policy/trove-dev-boundary"},
+        }
+        self.publisher_policy = identity.publisher_policy(ARN, "dev", HOST, "dev-1")
+        self.store_policy = identity.retained_policy(ARN, "dev", PUBLISHER_ID)
         self.events, self.changes, self.intent_changes = [], [], []
         self.interrupt = lambda event: None
         self.enterContext(patch.dict(os.environ, ENV, clear=True))
@@ -140,6 +153,14 @@ class BootstrapTests(unittest.TestCase):
             version = args[-3]
             self.assertEqual(args[-4:], ("--version-id", version, "--version-stage", "AWSCURRENT"))
             return dict(self.info, VersionId=version, VersionStages=self.versions[version], SecretString=json.dumps(self.pair))
+        if "--role-name" in args and args[args.index("--role-name") + 1] == PUBLISHER_ROLE:
+            return {
+                "get-role": {"Role": self.publisher_role},
+                "list-role-policies": {"PolicyNames": ["certificate-publisher"], "IsTruncated": False},
+                "list-attached-role-policies": {"AttachedPolicies": [], "IsTruncated": False},
+                "get-role-policy": {"RoleName": PUBLISHER_ROLE, "PolicyName": "certificate-publisher",
+                                    "PolicyDocument": self.publisher_policy},
+            }[operation]
         return {
             "get-caller-identity": self.caller, "describe-cluster": {"cluster": self.eks},
             "describe-secret": dict(self.info, Tags=json.loads(tool.tags(self.tags)), VersionIdsToStages=self.versions),
@@ -148,7 +169,7 @@ class BootstrapTests(unittest.TestCase):
             "list-attached-role-policies": {"AttachedPolicies": []}, "list-role-policies": {"PolicyNames": ["secret-reader"]},
             "get-role-policy": {"RoleName": "trove-dev-secret-reader", "PolicyName": "secret-reader",
                                 "PolicyDocument": {"Statement": [{"Action": self.reader_action, "Effect": "Allow"}]}},
-            "get-resource-policy": self.info,
+            "get-resource-policy": dict(self.info, ResourcePolicy=json.dumps(self.store_policy)),
         }[operation]
 
     def s3(self, operation, *args):
@@ -300,7 +321,7 @@ class BootstrapTests(unittest.TestCase):
         self.jobs = [{"metadata": {"name": JOB_NAME, "uid": JOB_UID, "resourceVersion": "1"},
                       "spec": {"template": {"spec": copy.deepcopy(template)}},
                       "status": {"succeeded": 1, "conditions": [{"type": "Complete", "status": "True"}]}}]
-        env.extend([{"name": "AWS_ROLE_ARN", "value": f"arn:aws:iam::{ACCOUNT}:role/{CLUSTER}-certificate-publisher"},
+        env.extend([{"name": "AWS_ROLE_ARN", "value": PUBLISHER_ARN},
                     {"name": "AWS_WEB_IDENTITY_TOKEN_FILE", "value": "/var/run/secrets/eks.amazonaws.com/serviceaccount/token"}])
         template["nodeName"] = NODE
         self.pods = [{"metadata": {"uid": POD_UID, "resourceVersion": "1", "ownerReferences": [
@@ -735,13 +756,53 @@ class BootstrapTests(unittest.TestCase):
         self.tags.update(old)
         self.tags[tool.INTENT] = tool.confirmed_registration_intent(old)
         request = dict(json.loads(self.records["authorization"]), old_registration=old,
-                       authorization="replace-retained-certificate-registration")
+                       authorization="replace-retained-certificate-registration", old_publisher_role_id=OLD_PUBLISHER_ID)
         self.records["replace"] = json.dumps(request).encode()
         args = self.pin_base + ["--replace-registration", "replace", "--replace-registration-sha256",
                                 hashlib.sha256(self.records["replace"]).hexdigest()]
         evidence = dict(request_sha256=tool.digest(request), fence_id="a" * 64, old_publisher_fenced=True,
+                        publisher_role_id=PUBLISHER_ID, old_publisher_role_id=OLD_PUBLISHER_ID, history_sha256=tool.digest(self.versions),
                         promotions_drained=True, consumers_closed=True, issuance_closed=True)
         return args, request, evidence
+
+    def test_role_names_bind_both_generation_and_cluster_and_policy_pins_role_id(self):
+        self.assertNotEqual(PUBLISHER_ROLE, identity.publisher_role_name("dev", "dev-0", OIDC))
+        self.assertNotEqual(PUBLISHER_ROLE, identity.publisher_role_name("dev", "dev-1", OIDC + "OLD"))
+        condition = self.store_policy["Statement"][0]["Condition"]
+        self.assertEqual(condition["StringNotLike"], {"aws:userid": PUBLISHER_ID + ":*"})
+        self.assertNotIn(OLD_PUBLISHER_ID, json.dumps(self.store_policy))
+        closed = identity.retained_policy(ARN, "dev")
+        self.assertNotIn("StringNotLike", closed["Statement"][0]["Condition"])
+        with self.assertRaises(ValueError):
+            identity.retained_policy(ARN, "tlsrehearsal", PUBLISHER_ID)
+
+    def test_generation_identity_and_retained_policy_are_required_before_material(self):
+        for wrong in (None, identity.retained_policy(ARN, "dev"),
+                      identity.retained_policy(ARN, "dev", OLD_PUBLISHER_ID),
+                      identity.retained_policy(ARN, "dev", PUBLISHER_ID) | {"Statement": []}):
+            with self.subTest(policy=wrong), patch.object(self, "store_policy", wrong):
+                self.call(self.pin, refused=True)
+        for wrong in ({"RoleId": OLD_PUBLISHER_ID},
+                      {"Arn": f"arn:aws:iam::{ACCOUNT}:role/{CLUSTER}-certificate-publisher"},
+                      {"AssumeRolePolicyDocument": identity.publisher_trust(ACCOUNT, OIDC + "OLD")}):
+            with self.subTest(role=wrong), patch.dict(self.publisher_role, wrong):
+                self.call(self.pin, refused=True)
+        with patch.object(self, "publisher_policy", identity.publisher_policy(ARN, "dev", HOST, "dev-0")):
+            self.call(self.pin, refused=True)
+        self.assertNotIn("get-secret-value", self.events)
+        self.assertFalse(self.lock_events or self.changes or self.intent_changes)
+        self.assertEqual(self.call(self.pin)["publisher_role_id"], PUBLISHER_ID)
+
+    def test_replacement_refuses_unreconciled_history_even_with_current_version(self):
+        args, _, evidence = self.replacement()
+        # A late, unlabeled write is not reconciled simply because AWSCURRENT
+        # and the list of staging labels are unchanged.
+        self.versions["b" * 32] = []
+        self.dates["b" * 32] = self.dates[V1]
+        with patch.object(tool, "verify_replacement_fence", return_value=evidence):
+            self.call(args, refused=True)
+        self.assertNotIn("get-secret-value", self.events)
+        self.assertFalse(self.lock_events or self.changes or self.intent_changes)
 
     def test_replacement_requires_an_independent_fence_before_reading_material(self):
         args, request, evidence = self.replacement()
@@ -770,7 +831,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(self.call(self.pin_base)["actions"], [])
         self.assertEqual(self.versions, {V1: ["AWSCURRENT"]})
         self.assertEqual(self.changes, ["trove", tool.ISSUED, tool.SERVING, "tag-resource"])
-        pending = "replace:" + tool.digest([hashlib.sha256(self.records["replace"]).hexdigest(), evidence["fence_id"]])
+        pending = "replace:" + tool.digest([hashlib.sha256(self.records["replace"]).hexdigest(), evidence["fence_id"], evidence["history_sha256"]])
         self.assertEqual(self.intent_changes, [pending, f"{pending}:{ISSUANCE}", f"{pending}:{ISSUANCE}:{TARGET}",
                                                f"registered:dev-1:{SYSTEM}:{TARGET}:ready"])
         self.assertEqual(self.events.count("tag-resource"), 5)
