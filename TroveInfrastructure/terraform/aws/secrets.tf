@@ -36,7 +36,7 @@ locals {
   # Secrets Manager appends six random characters to the name in the ARN.
   tls_certificate_secret = "arn:aws:secretsmanager:${var.region}:${local.account_id}:secret:tls-certificate-??????"
 
-  # 0 deletes secrets at once, so the dev environment can be rebuilt the same day.
+  # Dev retains the existing zero-day deletion window for approved retirement.
   secret_recovery_window_days = coalesce(var.secret_recovery_window_days, var.environment == "dev" ? 0 : 7)
 }
 
@@ -47,6 +47,10 @@ resource "aws_secretsmanager_secret" "deployment" {
 
   name                    = each.key
   recovery_window_in_days = local.secret_recovery_window_days
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 # The inference provider's key, which an operator writes as AWS.md describes
@@ -55,4 +59,8 @@ resource "aws_secretsmanager_secret" "deployment" {
 resource "aws_secretsmanager_secret" "inference_provider_key" {
   name                    = "inference-provider-key"
   recovery_window_in_days = local.secret_recovery_window_days
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }

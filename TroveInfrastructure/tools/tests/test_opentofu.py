@@ -6,7 +6,13 @@
 
 from pathlib import Path
 import re
+import sys
+import tempfile
 import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import test_aws_guardrails  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -108,11 +114,118 @@ class OpenTofuContractTests(unittest.TestCase):
         self.assertEqual(len(roles), 5)
         for role in roles:
             self.assertIn("permissions_boundary = local.permissions_boundary", role)
-            self.assertRegex(role, r'name\s+= "\$\{local\.name\}-')
+            if "local.workload_role_names" in role:
+                self.assertRegex(role, r'name\s+= local\.workload_role_names\[each\.key\]')
+                self.assertRegex(role, r'path\s+= "/"')
+            else:
+                self.assertRegex(role, r'name\s+= "\$\{local\.name\}-')
+        self.assertIn('workload_role_names = { for name in keys(local.workloads) : name => "${local.name}-${name}" }', source)
+
+    def test_aws_persistent_resources_have_destroy_protection(self):
+        test_aws_guardrails.verify_guards(TERRAFORM / "aws")
+
+    def test_aws_storage_policy_does_not_depend_on_runtime_resources(self):
+        # The persistent bucket policies must stay attached without the workload roles.
+        storage = (TERRAFORM / "aws/storage.tf").read_text()
+        self.assertNotIn("aws_iam_role.", storage)
+        self.assertIn('"arn:aws:iam::${local.account_id}:role/${local.workload_role_names[name]}"', storage)
 
     def test_aws_guardrail_tests_exist(self):
         self.assertTrue(list((TERRAFORM / "aws" / "tests").glob("*.tftest.hcl")))
         self.assertTrue(list((TERRAFORM / "aws-cluster" / "tests").glob("*.tftest.hcl")))
+
+    def test_aws_guardrail_tests_use_isolated_harness(self):
+        workflow = (ROOT.parent / ".github/workflows/infrastructure.yml").read_text()
+        self.assertRegex(workflow, r"if: matrix.configuration == 'aws'\n\s+run: python3 -B ../../tools/test_aws_guardrails.py")
+        self.assertRegex(workflow, r"if: matrix.configuration != 'aws'\n(?:\s+#.*\n)?\s+run: tofu test")
+
+    def test_aws_guardrail_fixture_overrides_only_the_disposable_copy(self):
+        # The new negative fixture may be awaiting staging during local review.
+        indexed = test_aws_guardrails.indexed_files() | {test_aws_guardrails.NEGATIVE_FIXTURE}
+        with tempfile.TemporaryDirectory() as directory, patch.object(test_aws_guardrails, "indexed_files", return_value=indexed):
+            root = Path(directory)
+            positive = test_aws_guardrails.prepare_fixture(root / "positive", negative=False)
+            negative = test_aws_guardrails.prepare_fixture(root / "negative", negative=True)
+            override = (positive / "mock_cleanup_override.tf").read_text()
+            self.assertEqual(set(re.findall(r'^resource "([a-z0-9_]+)" "([a-z_]+)"', override, re.MULTILINE)),
+                             {tuple(address.split(".")) for address in test_aws_guardrails.PERSISTENT_RESOURCES})
+            self.assertEqual(override.count("prevent_destroy = false"), len(test_aws_guardrails.PERSISTENT_RESOURCES))
+            test_aws_guardrails.verify_guards(negative)
+            test_aws_guardrails.verify_guards(TERRAFORM / "aws")
+            self.assertFalse((negative / "mock_cleanup_override.tf").exists())
+            guardrails = (positive / "tests/guardrails.tftest.hcl").read_text()
+            prefix = guardrails[:re.search(r'^run "', guardrails, re.MULTILINE).start()]
+            negative_test = (negative / test_aws_guardrails.NEGATIVE_TEST_FILE).read_text()
+            self.assertEqual(negative_test, prefix + (ROOT / test_aws_guardrails.NEGATIVE_FIXTURE).read_text())
+            self.assertEqual(len(re.findall(r'^run "', negative_test, re.MULTILINE)), 1)
+            for fixture in (positive, negative):
+                self.assertFalse(list(fixture.glob("*.tfvars*")))
+                self.assertFalse((fixture / "backend.hcl").exists())
+                self.assertFalse(list(fixture.rglob("*.tfstate*")))
+
+    def test_aws_guardrail_fixture_requires_each_indexed_input(self):
+        indexed = test_aws_guardrails.indexed_files() | {test_aws_guardrails.NEGATIVE_FIXTURE}
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / "fixture"
+            for missing in sorted(test_aws_guardrails.REQUIRED_INPUTS):
+                with self.subTest(missing=missing), patch.object(test_aws_guardrails, "indexed_files", return_value=indexed - {missing}):
+                    with self.assertRaisesRegex(RuntimeError, "missing from the Git index"):
+                        test_aws_guardrails.prepare_fixture(destination, negative=False)
+                    self.assertFalse(destination.exists())
+
+    def test_aws_guardrail_harness_rejects_cleanup_errors_despite_success_summary(self):
+        summary = {"type": "test_summary", "test_summary": {"status": "pass", "passed": 1,
+                                                              "failed": 0, "errored": 0, "skipped": 0}}
+        cleanup = {"type": "test_cleanup", "test_cleanup": {"failed_resources": [{"instance": "aws_s3_bucket.artifacts"}]}}
+        error = {"type": "diagnostic", "diagnostic": {"severity": "error", "summary": "Resource instance cannot be destroyed",
+                                                    "detail": "Resource instance aws_s3_bucket.artifacts has prevent_destroy set, but the plan calls for it to be destroyed."}}
+        unexpected = {"@level": "error", "@message": "Unexpected error"}
+        test_aws_guardrails.verify_test_result([summary], 0, 1, negative=False, errored_state=False, stderr_present=False)
+        for events, state, stderr in (([summary, cleanup], False, False), ([summary, error], False, False),
+                                      ([summary, unexpected], False, False), ([summary], True, False), ([summary], False, True)):
+            with self.subTest(events=events, state=state, stderr=stderr), self.assertRaises(RuntimeError):
+                test_aws_guardrails.verify_test_result(events, 0, 1, negative=False, errored_state=state, stderr_present=stderr)
+
+    def test_aws_guardrail_harness_requires_protected_destroy_refusal_and_retained_inventory(self):
+        summary = {"type": "test_summary", "test_summary": {"status": "pass", "passed": 1,
+                                                              "failed": 0, "errored": 0, "skipped": 0}}
+        instances = sorted(test_aws_guardrails.PERSISTENT_INSTANCES)
+        context = {"@level": "error", "@testfile": test_aws_guardrails.NEGATIVE_TEST_FILE,
+                   "@testrun": test_aws_guardrails.NEGATIVE_TEST_RUN}
+        cleanup = {**context, "type": "test_cleanup", "@message": test_aws_guardrails.NEGATIVE_CLEANUP_MESSAGE,
+                   "test_cleanup": {"failed_resources": [{"instance": name} for name in instances]}}
+        errors = [{**context, "type": "diagnostic", "diagnostic": {
+            "severity": "error", "summary": "Resource instance cannot be destroyed",
+            "detail": f"Resource instance {name} has prevent_destroy set, but the plan calls for it to be destroyed.\n\n"
+                      "To proceed, either disable prevent_destroy for this resource or exclude instances of this resource from this round using:\n"
+                      f'    -exclude="{name.split("[", 1)[0]}"',
+        }} for name in instances]
+        warnings = [{**context, "@level": "warn", "type": "diagnostic", "diagnostic": {
+            "severity": "warning", "summary": warning,
+        }} for warning in ("Resource targeting is in effect", "Applied changes may be incomplete")]
+        expected = [summary, cleanup, *errors, *warnings]
+        test_aws_guardrails.verify_test_result(expected, 0, 1, negative=True, errored_state=True, stderr_present=False)
+        # OpenTofu may stop walking protected dependencies following a refusal.
+        test_aws_guardrails.verify_test_result([summary, cleanup, errors[0], *warnings], 0, 1,
+                                               negative=True, errored_state=True, stderr_present=False)
+        with self.assertRaises(RuntimeError):
+            test_aws_guardrails.verify_test_result(expected, 0, 1, negative=True, errored_state=False, stderr_present=False)
+        unexpected = [
+            {"@level": "error", "@message": "Unexpected untyped error"},
+            {"level": "error", "message": "Unexpected error level"},
+            {**context, "type": "other", "@message": "Unexpected structured error"},
+            {**context, "type": "diagnostic", "diagnostic": {"severity": "error", "summary": "Invalid ARN", "detail": "Invalid ARN"}},
+            {**context, "@level": "warn", "type": "diagnostic",
+             "diagnostic": {"severity": "warning", "summary": "Unexpected", "detail": "Unexpected"}},
+        ]
+        incomplete_cleanup = {**cleanup, "test_cleanup": {"failed_resources": [{"instance": name} for name in instances[:-1]]}}
+        rejected = [([summary, cleanup, *warnings], False), (expected + [errors[0]], False), (expected, True),
+                    ([summary, incomplete_cleanup, *errors], False),
+                    ([summary, {**cleanup, "@message": "Unexpected cleanup error"}, *errors], False)]
+        rejected.extend((expected + [event], False) for event in unexpected)
+        for events, stderr in rejected:
+            with self.subTest(case=len(events), stderr=stderr), self.assertRaises(RuntimeError):
+                test_aws_guardrails.verify_test_result(events, 0, 1, negative=True, errored_state=True, stderr_present=stderr)
 
     def test_aws_cluster_reads_only_outputs_that_aws_defines(self):
         source = "\n".join(path.read_text() for path in sorted((TERRAFORM / "aws-cluster").glob("*.tf")))

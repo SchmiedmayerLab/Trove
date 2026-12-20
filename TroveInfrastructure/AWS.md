@@ -130,11 +130,11 @@ The operator scripts use the environment `dev` unless `TROVE_ENVIRONMENT` names 
 - The stop binds the provisioning role. Roles it created carry the boundary and are not stopped.
 - The provisioning role can start Session Manager port forwarding to instances in the region. Such a session can reach instance metadata and the credentials of instance roles.
 - A cluster autoscaler that still runs can scale a node group up again within its maximum.
-- After a stage, controllers in the cluster no longer run. Finalizers of load balancer Services and volume claims cannot complete, so `tofu destroy` may need the node groups scaled up first, which needs `--resume`.
+- After a stage, controllers in the cluster no longer run. Finalizers of load balancer Services and volume claims cannot complete, so an approved environment retirement may need the node groups scaled up first, which needs `--resume`.
 
 ### Account Removal
 
-1. Remove the deployment as described under [Deployment Removal](#deployment-removal), including the stored certificate `tls-certificate` after its step 6. Resources and roles it created are not part of the stack.
+1. Retire the environment as described under [Deployment Removal](#deployment-removal), including the stored certificate `tls-certificate`. Resources and roles it created are not part of the stack.
 2. The administrator detaches the stop policy if the spend limit acted, deletes the operator's access keys and deletes the stack:
 
    ```sh
@@ -184,8 +184,9 @@ The source identity keyring and the inference keyring are never replaced, becaus
 
 The node group runs two on-demand `t3.large` amd64 nodes.
 IAM cannot restrict the instance types of a managed node group, so `eks.tf` fixes the instance type, capacity type and size, and the apply fails when EKS reports other values.
-The dev environment deletes its secrets at once on destroy, so it can be rebuilt the same day; other environments keep deleted secrets recoverable for seven days.
+During approved environment retirement, Secrets Manager deletes dev secrets immediately and keeps deleted secrets recoverable for seven days in other environments.
 `secret_recovery_window_days` overrides either default.
+The secret containers have destroy protection in OpenTofu in every environment.
 
 ### Kubernetes API Access
 
@@ -296,7 +297,9 @@ Use IAM to restrict `s3:PutBucketVersioning` to designated bucket administrators
 The bucket policy from OpenTofu denies it to every principal except the provisioning role and denies requests without TLS.
 
 A second bucket of the same kind holds the backups described under [Backups](#backups).
-Its bucket policy denies writing and deleting objects to every principal except the three backup roles above and the provisioning role, and denies requests without TLS.
+Its bucket policy denies writing and deleting objects to every principal except the three backup roles above and the provisioning role, denies version deletion except by the provisioning role, and denies requests without TLS.
+The policy uses the exact account-qualified, root-path IAM role names declared by the configuration, independently of the created workload roles.
+The exceptions only limit the deny; the workload policies still grant the individual actions and prefixes.
 The backup bucket is versioned and keeps noncurrent versions for seven days, as described under [Backups](#backups).
 The S3 interface endpoint's policy admits requests only to the two buckets and reads of the ECR image layer bucket `prod-REGION-starport-layer-bucket`, from which nodes pull the EKS add-on images.
 With private DNS, requests in the VPC to the regional S3 names of this region pass the endpoint, and a request to another bucket fails with `403 AccessDenied`, for example an agent update on the Session Manager instance.
@@ -347,10 +350,11 @@ External Secrets keeps the issued certificate and its key in the Secrets Manager
 - cert-manager requests a new certificate when the restored one is expired, due for renewal or for another hostname. The save then stores the new one.
 - Without a stored certificate, on the first deployment of an environment, the restore creates the Secret with empty values, and cert-manager issues into it.
 
-OpenTofu does not manage the secret, so it holds no value in the OpenTofu state, and [Deployment Removal](#deployment-removal) keeps it for the next deployment of the environment.
+OpenTofu does not manage the secret or its value. The certificate remains available for a subsequent deployment of the environment.
 The restore runs only when the ExternalSecret is created; on a running deployment it replaces the Secret with the stored value, and without a stored value it empties the Secret, so cert-manager issues a new certificate.
 External Secrets and Argo CD report only names and conditions, never the certificate or key.
-A stored value that is not JSON stops the restore with an error, and the `infrastructure` Application then does not progress past it; delete the secret as under [Deployment Removal](#deployment-removal) to issue a new certificate.
+A stored value that is not JSON stops the restore with an error, and the `infrastructure` Application then does not progress past it.
+Investigate the stored value privately before approving a certificate replacement.
 
 Check the stored certificate's dates and names without printing the key:
 
@@ -523,8 +527,9 @@ For a restore to a point in time, use the version marked `AWSCURRENT` in the fir
 Secrets Manager can remove a version without a staging label; after replacing the keyring, keep the earlier version's `AWSPREVIOUS` label, or add a label with `aws secretsmanager update-secret-version-stage`, for as long as backups need it.
 
 The keyring is not copied to the backup bucket.
-In the dev environment, `tofu destroy` deletes the secret at once without a recovery window, while a backup bucket that holds objects remains, so those backups cannot be decrypted afterwards.
-Other environments keep deleted secrets recoverable for seven days; production also needs an escrow copy of the keyring outside this deployment, which `tofu destroy` does not reach.
+OpenTofu protects its secret container from destruction. Retained data also depends on preserving the required secret versions.
+Approved retirement must account for every dependent backup before deleting keys. The dev deletion window is zero days.
+Production also needs an escrow copy of the keyring outside this deployment.
 
 ### Restore Check
 
@@ -551,7 +556,7 @@ kubectl wait -n trove --for=condition=Ready cluster/trove-db-restore cluster/key
 To recover to an earlier time, add `recoveryTarget: {targetTime: "2026-12-01T10:00:00Z"}` to `bootstrap.recovery`.
 The server and Keycloak keep using `trove-db` and `keycloak-db`; the NetworkPolicies do not admit them to the restored clusters.
 The restored clusters' volumes are kept like all `trove-ebs` volumes.
-Remove the clusters after the check, then their volumes as under [Deployment Removal](#deployment-removal):
+After the check, remove the two restore clusters and delete the volumes individually identified as belonging to those test clusters:
 
 ```bash
 kubectl delete cluster -n trove trove-db-restore keycloak-db-restore
@@ -601,7 +606,7 @@ Replace a lost cluster from its backups instead, through the infrastructure over
    kubectl wait -n trove --for=condition=Ready cluster/trove-db --timeout=30m
    ```
 
-4. Check the server name it archives under and its `ContinuousArchiving` condition, and delete the retained volume of the lost cluster as under [Deployment Removal](#deployment-removal):
+4. Check the server name it archives under and its `ContinuousArchiving` condition. Preserve the lost cluster’s retained volume until recovery has been verified and its disposal approved:
 
    ```bash
    kubectl get cluster -n trove trove-db -o jsonpath='{.spec.plugins[0].parameters.serverName}{"\n"}'
@@ -826,7 +831,7 @@ The server sends requests to the provider's endpoint and reaches the platform cr
 A NetworkPolicy selects addresses, not host names, so by default the server may connect to every public address on the port of `base_url`, 443 unless the URL names another.
 When the provider's addresses are known, `egress_cidrs`, such as `["192.0.2.0/24"]`, admits only those ranges on that port, also private ones; the server connects only to the endpoint of a registered route either way.
 The operator Job reaches the STS and Secrets Manager endpoints; its NetworkPolicy admits the addresses of the S3 and STS endpoints, which the site values list together, and those of the Secrets Manager endpoint.
-Platform credentials are secrets that the server and the operator create outside the OpenTofu state, one per credential; the removal script under [Deployment Removal](#deployment-removal) deletes them.
+Platform credentials are secrets that the server and the operator create outside the OpenTofu state, one per credential; the retirement procedure under [Deployment Removal](#deployment-removal) accounts for them separately.
 
 ## Directory Lookup
 
@@ -1277,28 +1282,43 @@ The log volume depends on the API traffic; check the log group's ingestion in th
 
 ## Deployment Removal
 
-`tofu destroy` removes every resource in the OpenTofu state and leaves the account setup, the hosted zone and the state bucket.
+### Persistent Environment Resources
+
+The two existing OpenTofu roots and backend keys own the infrastructure and the cluster configuration.
+The `terraform/aws` root protects the artifact and backup buckets, their public access blocks, encryption and policies, the backup versioning and lifecycle configuration, and the managed Secrets Manager containers with `prevent_destroy`.
+Both buckets also disable forced deletion. The artifact bucket stays unversioned and backup retention is unchanged.
+
+A full destroy or replacement of a protected resource fails during planning while its resource block and lifecycle rule are present.
+Before applying infrastructure changes, review the complete plan for persistent resource address changes, replacements, missing configurations, policy removal or weakened settings. Removing a resource block also removes its lifecycle protection. Out-of-band deletion and in-place policy or retention changes require separate controls.
+A runtime-only teardown requires a separately reviewed configuration. Do not use targeted plans or state changes to circumvent this protection.
+Before reusing a workload role name, fence existing sessions and confirm the replacement's trust and permissions. During runtime removal keep the backup policy attached and restrict writes to provisioning through an in-place change before removing the roles.
+
+### Approved Environment Retirement
+
+Reserve the following procedure for permanent removal of an environment. It deletes data and credentials. Inventory the retained data, secret versions, objects, volumes and snapshots, verify any required recovery copies, then obtain explicit approval of the deletion scope, protection changes and retirement plan before executing any step.
+Fence writers before removing data and keep keys while retained data still requires them. An approved retirement configuration must explicitly account for each protected resource and its safeguards before OpenTofu can remove them.
+
 Kubernetes controllers create the load balancer, its security groups, the database volumes and the DNS-01 validation record outside the state.
 Remove them while the cluster still runs, in this order:
 
 1. Run `tofu destroy` in `terraform/aws-cluster`, which removes Argo CD so it no longer recreates them. Applications whose resources carry the pre-delete finalizer of the Calico chart remain as objects without a controller; they go away with the cluster.
 2. Delete the Certificate, so cert-manager removes the TXT record `_acme-challenge.HOSTNAME` that it created in the hosted zone.
 3. Delete the Traefik Service; the controller deletes the NLB and its security groups within about a minute.
-4. Delete the volume claims and then the retained volumes.
-5. Delete the platform inference credentials, which the server and the database operator created outside the state.
-6. Run `tofu destroy` in `terraform/aws`.
+4. Delete the approved volume claims and retained volumes, and empty the approved artifact and backup buckets.
+5. After retiring dependent data, delete the approved platform inference credentials, which the server and the database operator created outside the state.
+6. Apply the separately reviewed retirement plan in `terraform/aws`.
 
-The destroy keeps the [stored certificate](#stored-certificate) `tls-certificate`, which the secret script created outside the state, so a rebuild of the environment with the same hostname reuses the certificate and requests none from Let's Encrypt.
+The [stored certificate](#stored-certificate) `tls-certificate` is outside the two states and remains available for rebuilding the same hostname.
 It costs 0.40 USD per month while it exists.
-For a complete removal, or to have the next deployment request a new certificate, delete it after step 6, when no External Secrets controller can save it again:
+Include its deletion only in the scope of a complete, approved retirement, after step 6, when no External Secrets controller can save it again:
 
 ```bash
 aws secretsmanager delete-secret --region REGION --secret-id tls-certificate --force-delete-without-recovery
 ```
 
-Delete it without recovery in every environment: Let's Encrypt can issue the certificate again, and while the secret is scheduled for deletion, the secret script stops and a deployment cannot restore the certificate.
+The command deletes the certificate and private key immediately. Keep the stored certificate for any planned rebuild.
 
-From `terraform/aws`, steps 2 to 5 are:
+From `terraform/aws`, the first steps for the approved data removal are:
 
 ```bash
 kubectl delete certificate -n trove trove-main-tls-cert   # cert-manager removes the TXT record
@@ -1307,16 +1327,9 @@ kubectl delete pvc -n trove --all         # trove-ebs retains the volumes
 aws ec2 describe-volumes --region "$(tofu output -raw region)" \
   --filters Name=tag:ebs.csi.aws.com/cluster,Values=true "Name=tag:Environment,Values=$ENVIRONMENT" \
   --query 'Volumes[].VolumeId' --output text
-aws ec2 delete-volume --region "$(tofu output -raw region)" --volume-id VOLUME_ID   # for each listed volume
+aws ec2 delete-volume --region "$(tofu output -raw region)" --volume-id VOLUME_ID   # for each approved volume ID
 aws s3 rm "s3://$(tofu output -raw artifact_bucket)" --recursive
-python3 ../../tools/remove_aws_platform_credentials.py --region "$(tofu output -raw region)" \
-  --namespace "$(tofu output -raw inference_platform_namespace)" \
-  --recovery-window-days "$(tofu output -raw secret_recovery_window_days)"
 ```
-
-[The removal script](tools/remove_aws_platform_credentials.py) deletes only the secrets named `trove-ENVIRONMENT-inference-platform-` followed by a credential UUID, with the recovery window of the deployment's other secrets: at once in the dev environment, where it also deletes those already scheduled for deletion, and after `secret_recovery_window_days`, seven days by default, in the others.
-A rebuild with the same environment name within that window needs these secrets deleted without recovery first, because the first credential of a route has the same name again.
-It then lists every secret with that prefix that remains, in the dev environment also those scheduled for deletion, and exits with 1 when one remains.
 
 The backup bucket is versioned, so `aws s3 rm` leaves its versions.
 Only the provisioning role may delete versions.
@@ -1338,17 +1351,29 @@ done
 rm -f versions.json result.json
 ```
 
-Deleting the volumes and emptying the buckets remove study data, artifacts and their backups; copy what must be kept, and the source identity keyring, first.
-A bucket is not deleted while it holds objects.
-Outside the dev environment, Secrets Manager keeps deleted secrets recoverable for seven days, and a new apply within that time needs them restored with `aws secretsmanager restore-secret` and imported.
-If a spend limit stage has stopped the cluster's controllers, scale the node group up after the account setup's resume step before removing these resources.
-AWS removes the deployment function's network interfaces some minutes after the function, so the destroy in `terraform/aws` can wait on its security group.
+Verify the deletion inventory against the approved scope. After retiring dependent data, remove the platform inference credentials if the entire credential namespace is approved for deletion:
 
-After the destroy, these keep billing:
+```bash
+python3 ../../tools/remove_aws_platform_credentials.py --region "$(tofu output -raw region)" \
+  --namespace "$(tofu output -raw inference_platform_namespace)" \
+  --recovery-window-days "$(tofu output -raw secret_recovery_window_days)"
+```
+
+[The removal script](tools/remove_aws_platform_credentials.py) deletes secrets named `trove-ENVIRONMENT-inference-platform-` followed by a credential UUID, with the configured recovery window.
+It deletes them immediately in dev, including those already scheduled for deletion, and uses seven days by default elsewhere.
+It lists remaining secrets under that prefix, including those scheduled for deletion in dev, and exits with 1 when one remains.
+
+Deleting the volumes and emptying the buckets removes study data, artifacts and their backups. Verify required recovery copies, including dependent key versions, before deleting any of them.
+A bucket is not deleted while it holds objects.
+Outside the dev environment, Secrets Manager keeps deleted secrets recoverable for the configured recovery window, seven days by default.
+If a spend limit stage has stopped the cluster's controllers, scale the node group up after the account setup's resume step before removing these resources.
+AWS removes the deployment function's network interfaces some minutes after the function, so the retirement in `terraform/aws` can wait on its security group.
+
+After retirement, any of the following that remain keep billing:
 
 - The hosted zone and the state bucket, which belong to the account setup.
 - EBS volumes, snapshots and objects that were not deleted with the commands above.
 - The TXT record `_acme-challenge.HOSTNAME` in the hosted zone if the Certificate was not deleted first; delete it in Route 53.
 - The stored certificate `tls-certificate` until it is deleted as described above.
-- The artifact and backup buckets while they hold objects; the destroy then stops with an error and leaves them.
+- The artifact and backup buckets while they hold objects, and retained Secrets Manager containers.
 

@@ -7,12 +7,16 @@
 #
 
 # Artifact bucket. It stays unversioned from creation: the server refuses to
-# start with enabled or suspended versioning. Deleting the deployment requires
-# an empty bucket, so retained artifacts are never removed implicitly.
+# start with enabled or suspended versioning. Keep the bucket and its
+# safeguards across runtime changes; emptying it requires separate retirement.
 resource "aws_s3_bucket" "artifacts" {
   bucket_prefix       = "${local.name}-artifacts-"
   object_lock_enabled = false
   force_destroy       = false
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_s3_bucket_public_access_block" "artifacts" {
@@ -22,6 +26,10 @@ resource "aws_s3_bucket_public_access_block" "artifacts" {
   block_public_policy     = true
   ignore_public_acls      = true
   restrict_public_buckets = true
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_s3_bucket_server_side_encryption_configuration" "artifacts" {
@@ -31,6 +39,10 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "artifacts" {
     apply_server_side_encryption_by_default {
       sse_algorithm = "AES256"
     }
+  }
+
+  lifecycle {
+    prevent_destroy = true
   }
 }
 
@@ -78,6 +90,10 @@ resource "aws_s3_bucket_policy" "artifacts" {
   policy = data.aws_iam_policy_document.artifacts.json
 
   depends_on = [aws_s3_bucket_public_access_block.artifacts]
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 # Backup bucket for the database base backups and WAL archives, the copies of
@@ -88,6 +104,10 @@ resource "aws_s3_bucket" "backups" {
   bucket_prefix       = "${local.name}-backups-"
   object_lock_enabled = false
   force_destroy       = false
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_s3_bucket_public_access_block" "backups" {
@@ -97,6 +117,10 @@ resource "aws_s3_bucket_public_access_block" "backups" {
   block_public_policy     = true
   ignore_public_acls      = true
   restrict_public_buckets = true
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_s3_bucket_server_side_encryption_configuration" "backups" {
@@ -106,6 +130,10 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "backups" {
     apply_server_side_encryption_by_default {
       sse_algorithm = "AES256"
     }
+  }
+
+  lifecycle {
+    prevent_destroy = true
   }
 }
 
@@ -117,6 +145,10 @@ resource "aws_s3_bucket_versioning" "backups" {
 
   versioning_configuration {
     status = "Enabled"
+  }
+
+  lifecycle {
+    prevent_destroy = true
   }
 }
 
@@ -151,6 +183,10 @@ resource "aws_s3_bucket_lifecycle_configuration" "backups" {
   }
 
   depends_on = [aws_s3_bucket_versioning.backups]
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 data "aws_iam_policy_document" "backups" {
@@ -168,7 +204,7 @@ data "aws_iam_policy_document" "backups" {
     condition {
       test     = "ArnNotEquals"
       variable = "aws:PrincipalArn"
-      values   = concat([local.provisioning_role_arn], [for name in local.backup_workloads : aws_iam_role.workload[name].arn])
+      values   = concat([local.provisioning_role_arn], [for name in local.backup_workloads : "arn:aws:iam::${local.account_id}:role/${local.workload_role_names[name]}"])
     }
   }
 
@@ -217,4 +253,8 @@ resource "aws_s3_bucket_policy" "backups" {
   policy = data.aws_iam_policy_document.backups.json
 
   depends_on = [aws_s3_bucket_public_access_block.backups]
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }

@@ -97,7 +97,7 @@ variable "hostname" {
 }
 
 variable "secret_recovery_window_days" {
-  description = "Days Secrets Manager keeps a deleted secret recoverable. Defaults to 0 for the dev environment, so it can be destroyed and rebuilt at once, and 7 otherwise."
+  description = "Days Secrets Manager keeps a deleted secret recoverable. Defaults to 0 for the dev environment and 7 otherwise. Managed secret containers are protected from accidental destroy."
   type        = number
   default     = null
 

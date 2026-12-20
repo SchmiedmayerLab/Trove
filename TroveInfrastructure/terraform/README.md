@@ -39,3 +39,9 @@ Scripts that read the earlier GKE output names use these names instead:
 | `get_credentials_command` | `credentials_command` |
 
 The [deployment tests](../tools/tests/test_opentofu.py) fail when a configuration lacks one of them.
+
+## AWS Guardrail Tests
+
+From `TroveInfrastructure/terraform/aws`, initialize the locked providers with `tofu init -backend=false -lockfile=readonly`, then run `python3 -B ../../tools/test_aws_guardrails.py`.
+The script initializes two temporary copies from the local provider mirror. It runs the mocked guardrail assertions with a cleanup override confined to one copy and verifies that the original lifecycle rules refuse destruction in the other.
+No backend state or site values enter either copy.

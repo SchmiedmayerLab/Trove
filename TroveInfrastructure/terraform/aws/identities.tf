@@ -70,6 +70,9 @@ locals {
   artifact_cleanup_list_prefixes   = ["study-export-archives/*", "derived/*"]
   artifact_cleanup_delete_prefixes = ["artifacts/", "study-export-archives/", "derived/"]
 
+  # The backup bucket policy uses these names without depending on created roles.
+  workload_role_names = { for name in keys(local.workloads) : name => "${local.name}-${name}" }
+
   # The roles that may write the backup bucket.
   backup_workloads = ["trove-db-backup", "keycloak-db-backup", "artifact-backup"]
 
@@ -397,7 +400,8 @@ data "aws_iam_policy_document" "workload_trust" {
 resource "aws_iam_role" "workload" {
   for_each = local.workloads
 
-  name                 = "${local.name}-${each.key}"
+  name                 = local.workload_role_names[each.key]
+  path                 = "/"
   assume_role_policy   = data.aws_iam_policy_document.workload_trust[each.key].json
   permissions_boundary = local.permissions_boundary
 }
