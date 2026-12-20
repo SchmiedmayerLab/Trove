@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 import Fluent
+import FluentPostgresDriver
 import Foundation
 import SQLKit
 import Testing
@@ -22,18 +23,36 @@ extension DatabaseRuntimePrivilegesTests {
             try await gates.transition(.bootstrap)
             try await gates.transition(.activate)
             if fenced { try await gates.transition(.fence) }
-            let sql = try #require(fixture.database as? any SQLDatabase)
             let update: SQLQueryString = sourceWide
-                ? "UPDATE source_bindings SET revoked_at = CURRENT_TIMESTAMP WHERE id = \(bind: registration.source.id)"
+                ? """
+                    UPDATE source_bindings SET revoked_at = CURRENT_TIMESTAMP WHERE id = \(bind: registration.source.id)
+                    RETURNING revoked_at IS NOT NULL AS retired
+                    """
                 : """
                     UPDATE source_installations SET revoked_at = CURRENT_TIMESTAMP
                     WHERE participant_id = \(bind: registration.source.participantID) AND registration_id = \(bind: registration.installation.registrationID)
+                    RETURNING revoked_at IS NOT NULL AS retired
                     """
-            await #expect { try await sql.raw(update).run() } throws: { ($0 as? any DatabaseError)?.isConstraintFailure == true }
-            let retained = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
-                try await fixture.operatorApp.grove[SourceInstallationService.self].find(registrationID: registration.installation.registrationID)
+            let constraint = sourceWide ? "source_bindings_retirement_commit" : "source_installations_retirement_commit"
+            for immediate in [false, true] {
+                await #expect {
+                    try await RecoveryGateRepository.transaction(on: fixture.database) { _, sql in
+                        let rows = try await sql.raw(update).all()
+                        try #require(rows.count == 1)
+                        try #require(try rows[0].decode(column: "retired", as: Bool.self))
+                        if immediate {
+                            try await sql.raw("SET CONSTRAINTS \(ident: constraint) IMMEDIATE").run()
+                        }
+                    }
+                } throws: { error in
+                    let info = (error as? PSQLError)?.serverInfo
+                    return info?[.sqlState] == "23514" && info?[.message] == "Source retirement requires its recovery decision"
+                }
+                let retained = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
+                    try await fixture.operatorApp.grove[SourceInstallationService.self].find(registrationID: registration.installation.registrationID)
+                }
+                #expect(retained == registration)
             }
-            #expect(retained == registration)
         }
     }
 
