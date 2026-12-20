@@ -25,6 +25,37 @@ CHUNK = catalog.STREAM_CHUNK_BYTES
 _require = checkpoint._require
 
 
+@contextmanager
+def exact_version_stream(client, owner: str, row: VersionObservation):
+    _require(row.delete_marker is False and type(row.size) is int and 0 < row.size <= MAX_OBJECT_BYTES,
+             "Object version cannot be read")
+    body = None
+    try:
+        result = client.get_object(Bucket=row.ref.bucket, Key=row.ref.key,
+                                   VersionId=row.ref.version_id, ExpectedBucketOwner=owner)
+        body = result["Body"]
+        _require(result["VersionId"] == row.ref.version_id and type(result["ContentLength"]) is int
+                 and result["ContentLength"] == row.size and result["LastModified"] == row.last_modified
+                 and result.get("DeleteMarker", False) is False,
+                 "Object version identity or length differs from inventory")
+        metadata = result.get("Metadata", {})
+        missing_meta = result.get("MissingMeta", 0)
+        _require(type(missing_meta) is int and missing_meta == 0, "Incomplete object metadata")
+        _require(type(metadata) is dict and all(type(k) is str and type(v) is str for k, v in metadata.items()),
+                 "Invalid object metadata")
+        content_type = result.get("ContentType")
+        _require(type(content_type) is str and bool(content_type), "Missing object content type")
+        yield body, content_type, tuple(checkpoint.Metadata(k, v) for k, v in sorted(metadata.items()))
+    except Exception:
+        raise checkpoint.Refusal("Could not verify exact object version") from None
+    finally:
+        if body is not None:
+            try:
+                body.close()
+            except Exception:
+                raise checkpoint.Refusal("Could not close exact object version") from None
+
+
 class ArchiveVersionReader:
     def __init__(self, inventory: BackupInventory, binding: catalog.ArchiveBinding, client):
         _require(inventory.bucket == binding.bucket and re.fullmatch(r"[0-9]{12}", inventory.account) is not None
@@ -58,35 +89,6 @@ class ArchiveVersionReader:
     def versions(self):
         return self._versions
 
-    @contextmanager
-    def _stream(self, row: VersionObservation):
-        _require(row.delete_marker is False and type(row.size) is int and 0 < row.size <= MAX_OBJECT_BYTES,
-                 "Archive version cannot be read")
-        body = None
-        try:
-            result = self.client.get_object(Bucket=row.ref.bucket, Key=row.ref.key,
-                                            VersionId=row.ref.version_id, ExpectedBucketOwner=self.owner)
-            body = result["Body"]
-            _require(result["VersionId"] == row.ref.version_id and result["ContentLength"] == row.size
-                     and result["LastModified"] == row.last_modified and not result.get("DeleteMarker", False),
-                     "Archive version identity or length differs from inventory")
-            metadata = result.get("Metadata", {})
-            missing_meta = result.get("MissingMeta", 0)
-            _require(type(missing_meta) is int and missing_meta == 0, "Incomplete archive metadata")
-            _require(type(metadata) is dict and all(type(k) is str and type(v) is str for k, v in metadata.items()),
-                     "Invalid archive metadata")
-            content_type = result.get("ContentType")
-            _require(type(content_type) is str and bool(content_type), "Missing archive content type")
-            yield body, content_type, tuple(checkpoint.Metadata(k, v) for k, v in sorted(metadata.items()))
-        except Exception:
-            raise checkpoint.Refusal("Could not verify exact archive version") from None
-        finally:
-            if body is not None:
-                try:
-                    body.close()
-                except Exception:
-                    raise checkpoint.Refusal("Could not close exact archive version") from None
-
     def readbacks(self) -> tuple[catalog.Readback, ...]:
         rows = []
         retained_total = 0
@@ -104,7 +106,7 @@ class ArchiveVersionReader:
             stored = 0
             sha = hashlib.sha256()
             retained = bytearray()
-            with self._stream(row) as (body, content_type, metadata):
+            with exact_version_stream(self.client, self.owner, row) as (body, content_type, metadata):
                 while True:
                     part = body.read(min(CHUNK, row.size - stored + 1))
                     _require(type(part) is bytes and len(part) <= CHUNK, "Invalid archive stream chunk")
@@ -127,7 +129,7 @@ class ArchiveVersionReader:
         row = readback.listing
         _require(self.versions.get(row.ref) == row and readback.content is not None,
                  "Archive version was not independently inventoried")
-        with self._stream(row) as (body, content_type, metadata):
+        with exact_version_stream(self.client, self.owner, row) as (body, content_type, metadata):
             _require(readback.content.size == row.size and readback.content.content_type == content_type
                      and readback.content.metadata == metadata, "Archive metadata changed before physical verification")
             yield body
