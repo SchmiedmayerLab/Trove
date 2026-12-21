@@ -60,11 +60,20 @@ final class TroveUITests: XCTestCase {
         return app
     }
 
-    /// A web field can report focus before its keyboard accepts input, which drops the first keystrokes.
+    /// The keyboard can still be visible from the previously focused web field.
     @MainActor
     private func focus(_ field: XCUIElement, in application: XCUIApplication) {
-        field.tap()
-        XCTAssertTrue(application.keyboards.firstMatch.waitForExistence(timeout: 10), "The keyboard did not appear for the focused field.")
+        for _ in 0..<3 {
+            field.tap()
+            if field.wait(for: \.hasFocus, toEqual: true, timeout: 2) {
+                XCTAssertTrue(
+                    application.keyboards.firstMatch.waitForExistence(timeout: 10),
+                    "The keyboard did not appear for the focused field."
+                )
+                return
+            }
+        }
+        XCTFail("The Keycloak field did not acquire focus.")
     }
 
     /// Types into a readable field and retypes when the field did not retain the complete text.
