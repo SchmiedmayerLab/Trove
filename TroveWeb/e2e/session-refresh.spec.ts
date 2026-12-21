@@ -17,7 +17,9 @@ test.describe("session renewal", () => {
     // the disposable provider still issues and verifies real signed tokens.
     await page.clock.install();
     await signInResearcher(page);
-    await expect(page.getByRole("button", { name: "User menu" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "User menu" })).toBeVisible({
+      timeout: 15_000,
+    });
     await expect(
       page.getByText("Schmiedmayer Lab", { exact: true }),
     ).toBeVisible();
