@@ -27,10 +27,31 @@ export const signInResearcher = async (page: Page) => {
   await page.goto("/");
   const applicationOrigin = new URL(page.url()).origin;
   await page.getByRole("button", { name: "Sign into the dashboard" }).click();
-  await page
-    .locator("#username")
-    .fill(process.env.KEYCLOAK_DEV_USER ?? "leland@example.com");
-  await page.locator("#password").fill(password);
+  const username = process.env.KEYCLOAK_DEV_USER ?? "leland@example.com";
+  const usernameField = page.locator("#username");
+  const passwordField = page.locator("#password");
+  const hasCredentials = async () =>
+    (await usernameField.inputValue()) === username &&
+    (await passwordField.inputValue()) === password;
+  // Confirm that both fields retain the test input before submitting the form.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await usernameField.focus();
+    await usernameField.fill(username);
+    await passwordField.focus();
+    await passwordField.fill(password);
+    if (await hasCredentials()) break;
+  }
+  if (!(await hasCredentials())) {
+    // Clear both fields directly because focus may still be incorrect.
+    await page
+      .locator("input:is(#username, #password)")
+      .evaluateAll((fields) => {
+        for (const field of fields) {
+          if (field instanceof HTMLInputElement) field.value = "";
+        }
+      });
+    throw new Error("Keycloak fields did not retain the test input.");
+  }
   await page.locator("#kc-login").click();
   await page.waitForURL((url) => url.origin === applicationOrigin);
 };
