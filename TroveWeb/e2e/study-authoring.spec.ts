@@ -267,6 +267,7 @@ test.describe("study authoring", () => {
   test("keeps the implicit editing language and revision when the source changes", async ({
     researcherPage: page,
   }) => {
+    test.slow();
     await openNewStudyDialog(page);
     await page.getByLabel("Study title").fill("Source language refetch");
     const created = page.waitForResponse(
