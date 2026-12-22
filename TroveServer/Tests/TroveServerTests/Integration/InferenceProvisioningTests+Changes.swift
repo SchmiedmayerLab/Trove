@@ -168,11 +168,14 @@ extension InferenceProvisioningTests {
     /// What terraform/modules/inference-provider renders for an AWS deployment with the initial team Lab.
     @Test
     func theServerAcceptsTheRouteThatOpenTofuRenders() throws {
-        // swiftlint:disable line_length
         let routes = #"""
-            {"routes":[{"dataHandlingPolicy":"Requests stay within the institution's agreement <with> the provider.","endpoint":"https://gateway.example.edu/v1","generation":1,"id":"provider","inputBytes":262144,"inputTokens":131072,"model":"gpt-example","outputBytes":131072,"outputTokens":32768,"platformAWSSecret":{"accountID":"111122223333","partition":"aws","region":"us-west-2","secretNamespace":"trove-dev-inference-platform"},"platformTeamIDs":["96e143f8-bcb0-5dea-9614-309f83667f04"],"revision":"generation-1","storeResponses":false,"timeoutSeconds":120,"upstreamAllowanceID":"deployment-provider","wireBytes":524288}],"version":1}
+            {"routes":[{"dataHandlingPolicy":"Requests stay within the institution's agreement <with> the provider.",\#
+            "endpoint":"https://gateway.example.edu/v1","generation":1,"id":"provider","inputBytes":262144,"inputTokens":131072,\#
+            "model":"gpt-example","outputBytes":131072,"outputTokens":32768,"platformAWSSecret":{"accountID":"111122223333",\#
+            "partition":"aws","region":"us-west-2","secretNamespace":"trove-dev-inference-platform"},\#
+            "platformTeamIDs":["96e143f8-bcb0-5dea-9614-309f83667f04"],"revision":"generation-1","storeResponses":false,\#
+            "timeoutSeconds":120,"upstreamAllowanceID":"deployment-provider","wireBytes":524288}],"version":1}
             """#
-        // swiftlint:enable line_length
         let keyring = #"{"version":1,"currentKeyID":"k","keys":[{"id":"k","keyBase64":"\#(Data(repeating: 7, count: 32).base64EncodedString())"}]}"#
         let configuration = try InferenceServingConfiguration(routeBytes: Data(routes.utf8), keyBytes: Data(keyring.utf8))
         let route = try #require(configuration.routes.first)

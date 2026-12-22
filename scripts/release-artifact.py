@@ -24,6 +24,9 @@ REPOSITORIES = {
     "authoring": "ghcr.io/schmiedmayerlab/trove-authoring-worker",
 }
 COMPONENTS = tuple(REPOSITORIES)
+# The TimescaleDB extension workflow publishes its image separately, from release tags.
+CANDIDATE_REPOSITORIES = {**REPOSITORIES, "timescaledb-oss": "ghcr.io/schmiedmayerlab/trove-timescaledb-oss"}
+CANDIDATE_COMPONENTS = tuple(CANDIDATE_REPOSITORIES)
 ARCHITECTURES = ("amd64", "arm64")
 ENVIRONMENT = "image-publication"
 VALIDATOR_MANIFEST = Path("TroveInfrastructure/validator/manifest.json")
@@ -167,6 +170,8 @@ def package(root: Path, revision: str, component: str, architecture: str, image:
 
 
 def verify(directory: Path, component: str, architecture: str, revision: str, run: str, attempt: str) -> dict[str, object]:
+    if re.fullmatch(r"[0-9a-f]{40}", revision) is None or not run.isdecimal() or not attempt.isdecimal():
+        raise ValueError("Invalid expected workflow identity")
     artifact = object_file(directory / "artifact.json")
     if type(artifact.get("schemaVersion")) is not int or artifact["schemaVersion"] != 1:
         raise ValueError("Unsupported artifact manifest")
@@ -194,20 +199,25 @@ def verify(directory: Path, component: str, architecture: str, revision: str, ru
     return artifact
 
 
-def verify_set(root: Path, revision: str, run: str, attempt: str) -> dict[str, object]:
+def verify_set(root: Path, revision: str, run: str, attempt: str,
+               components: tuple[str, ...] = COMPONENTS) -> dict[str, object]:
     if re.fullmatch(r"[0-9a-f]{40}", revision) is None or not run.isdecimal() or not attempt.isdecimal():
         raise ValueError("Invalid expected workflow identity")
     artifacts = {(component, arch): verify(root / arch / component, component, arch, revision, run, attempt)
-                 for arch in ARCHITECTURES for component in COMPONENTS}
+                 for arch in ARCHITECTURES for component in components}
     if len({json.dumps(artifact["source"], sort_keys=True) for artifact in artifacts.values()}) != 1:
         raise ValueError("Architectures were built from different source trees")
-    validator = {artifacts["validator", arch]["validatorIdentity"] for arch in ARCHITECTURES}
-    if len(validator) != 1:
-        raise ValueError("Architectures were built from different validator manifests")
-    return {"sourceRevision": revision, "run": run, "attempt": attempt, "tag": f"sha-{revision}-{run}-{attempt}",
-            "validatorIdentity": validator.pop(), "repositories": REPOSITORIES,
-            "images": {component: {arch: artifacts[component, arch]["image"] for arch in ARCHITECTURES}
-                       for component in COMPONENTS}}
+    plan: dict[str, object] = {
+        "sourceRevision": revision, "run": run, "attempt": attempt, "tag": f"sha-{revision}-{run}-{attempt}",
+        "repositories": {component: CANDIDATE_REPOSITORIES[component] for component in components},
+        "images": {component: {arch: artifacts[component, arch]["image"] for arch in ARCHITECTURES}
+                   for component in components}}
+    if "validator" in components:
+        validator = {artifacts["validator", arch]["validatorIdentity"] for arch in ARCHITECTURES}
+        if len(validator) != 1:
+            raise ValueError("Architectures were built from different validator manifests")
+        plan["validatorIdentity"] = validator.pop()
+    return plan
 
 
 def identified_reviewer(entry: object) -> bool:
@@ -250,7 +260,7 @@ def approval_environment(path: Path, branch_policies: Path | None = None) -> Non
         raise ValueError("Selected branch policies must name specific branches")
 
 
-def registry_result(plan: Path, directory: Path) -> dict[str, object]:
+def registry_result(plan: Path, directory: Path, components: tuple[str, ...] = COMPONENTS) -> dict[str, object]:
     verified = object_file(plan)
     revision, run, attempt = verified.get("sourceRevision"), verified.get("run"), verified.get("attempt")
     if not isinstance(revision, str) or re.fullmatch(r"[0-9a-f]{40}", revision) is None:
@@ -260,10 +270,10 @@ def registry_result(plan: Path, directory: Path) -> dict[str, object]:
     if verified.get("tag") != f"sha-{revision}-{run}-{attempt}":
         raise ValueError("Tag does not identify the verified candidate")
     images = verified.get("images")
-    if not isinstance(images, dict) or set(images) != set(COMPONENTS):
+    if not isinstance(images, dict) or set(images) != set(components):
         raise ValueError("Missing verified image plan")
     published: dict[str, object] = {}
-    for component in COMPONENTS:
+    for component in components:
         platforms = images[component]
         if not isinstance(platforms, dict) or set(platforms) != set(ARCHITECTURES):
             raise ValueError("Missing verified image architecture")
@@ -297,10 +307,13 @@ def registry_result(plan: Path, directory: Path) -> dict[str, object]:
             map(lambda item: json.dumps(item, sort_keys=True), expected)
         ):
             raise ValueError("Combined manifest changed the tested image/provenance descriptors")
-        published[component] = {"repository": REPOSITORIES[component], "digest": sha(merged.get("digest"), "sha256:"),
+        published[component] = {"repository": CANDIDATE_REPOSITORIES[component], "digest": sha(merged.get("digest"), "sha256:"),
                                  "platforms": {architecture: platforms[architecture] for architecture in ARCHITECTURES}}
-    return {"schemaVersion": 1, "sourceRevision": revision, "run": run, "attempt": attempt, "tag": verified["tag"],
-            "validatorIdentity": sha(verified.get("validatorIdentity"), "sha256:"), "images": published}
+    result: dict[str, object] = {"schemaVersion": 1, "sourceRevision": revision, "run": run, "attempt": attempt,
+                                 "tag": verified["tag"], "images": published}
+    if "validator" in components:
+        result["validatorIdentity"] = sha(verified.get("validatorIdentity"), "sha256:")
+    return result
 
 
 def main() -> int:
@@ -309,7 +322,7 @@ def main() -> int:
     pack = subcommands.add_parser("package")
     pack.add_argument("--source", type=Path, required=True)
     pack.add_argument("--revision", required=True)
-    pack.add_argument("--component", choices=COMPONENTS, required=True)
+    pack.add_argument("--component", choices=CANDIDATE_COMPONENTS, required=True)
     pack.add_argument("--architecture", choices=ARCHITECTURES, required=True)
     pack.add_argument("--image", required=True)
     pack.add_argument("--scans", type=Path, required=True)
@@ -320,6 +333,15 @@ def main() -> int:
     check.add_argument("--run", required=True)
     check.add_argument("--attempt", required=True)
     check.add_argument("--output", type=Path, required=True)
+    check.add_argument("--component", choices=CANDIDATE_COMPONENTS, action="append", dest="components")
+    single = subcommands.add_parser("verify-component")
+    single.add_argument("--artifact", type=Path, required=True)
+    single.add_argument("--component", choices=CANDIDATE_COMPONENTS, required=True)
+    single.add_argument("--architecture", choices=ARCHITECTURES, required=True)
+    single.add_argument("--revision", required=True)
+    single.add_argument("--run", required=True)
+    single.add_argument("--attempt", required=True)
+    single.add_argument("--output", type=Path, required=True)
     approval = subcommands.add_parser("approval")
     approval.add_argument("--environment", type=Path, required=True)
     approval.add_argument("--branch-policies", type=Path)
@@ -327,6 +349,7 @@ def main() -> int:
     registry.add_argument("--plan", type=Path, required=True)
     registry.add_argument("--directory", type=Path, required=True)
     registry.add_argument("--output", type=Path, required=True)
+    registry.add_argument("--component", choices=CANDIDATE_COMPONENTS, action="append", dest="components")
     args = parser.parse_args()
     try:
         if args.mode == "package":
@@ -336,14 +359,22 @@ def main() -> int:
             approval_environment(args.environment.resolve(),
                                  args.branch_policies.resolve() if args.branch_policies else None)
         else:
-            result = (verify_set(args.artifacts.resolve(), args.revision, args.run, args.attempt)
-                      if args.mode == "verify" else registry_result(args.plan.resolve(), args.directory.resolve()))
+            if args.mode == "verify-component":
+                result = verify(args.artifact.resolve(), args.component, args.architecture, args.revision, args.run, args.attempt)
+            elif args.mode == "verify":
+                result = verify_set(args.artifacts.resolve(), args.revision, args.run, args.attempt,
+                                    tuple(dict.fromkeys(args.components or COMPONENTS)))
+            else:
+                result = registry_result(args.plan.resolve(), args.directory.resolve(),
+                                         tuple(dict.fromkeys(args.components or COMPONENTS)))
             # Refuse to overwrite an earlier plan; callers must stop on failure.
             with args.output.open("x") as stream:
                 json.dump(result, stream, indent=2)
         return 0
     except (OSError, ValueError, TypeError, tarfile.TarError, subprocess.SubprocessError):
-        print("Image artifact verification failed; publication is not authorized.", file=sys.stderr)
+        message = ("Candidate artifact verification failed." if args.mode == "verify-component"
+                   else "Image artifact verification failed; publication is not authorized.")
+        print(message, file=sys.stderr)
         return 1
 
 
