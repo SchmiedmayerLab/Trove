@@ -19,12 +19,15 @@ import Vapor
 
 struct ArtifactStoragePolicyTests {
     private final class VersioningTransport: AWSHTTPClient {
-        let state = Mutex((versioning: String?.none, methods: [HTTPMethod]()))
+        let state = Mutex((headStatus: HTTPResponseStatus.ok, versioning: String?.none, methods: [HTTPMethod]()))
 
         func execute(request: AWSHTTPRequest, timeout: TimeAmount, logger: Logger) async throws -> AWSHTTPResponse {
-            let versioning = state.withLock {
+            let (headStatus, versioning) = state.withLock {
                 $0.methods.append(request.method)
-                return $0.versioning
+                return ($0.headStatus, $0.versioning)
+            }
+            if request.method == .HEAD {
+                return .init(status: headStatus, headers: [:])
             }
             guard request.method == .GET, request.url.query?.hasPrefix("versioning") == true else {
                 return .init(status: .ok, headers: [:])
@@ -36,6 +39,43 @@ struct ArtifactStoragePolicyTests {
             let status = versioning.map { "<Status>\($0)</Status>" } ?? ""
             let xml = "<VersioningConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\(status)</VersioningConfiguration>"
             return .init(status: .ok, headers: ["Content-Type": "application/xml"], body: .init(bytes: xml.utf8))
+        }
+    }
+
+    @Test
+    func managedBucketMustAlreadyExist() async throws {
+        let transport = VersioningTransport()
+        transport.state.withLock { $0.headStatus = .notFound }
+
+        try await withProvider(transport: transport, endpoint: nil) { provider in
+            await #expect { try await provider.ensureBucketExists() } throws: { error in
+                (error as? any AWSErrorType)?.context?.responseCode == .notFound
+            }
+            #expect(transport.state.withLock { $0.methods } == [.HEAD])
+        }
+    }
+
+    @Test
+    func compatibleStorageCreatesMissingBucket() async throws {
+        let transport = VersioningTransport()
+        transport.state.withLock { $0.headStatus = .notFound }
+
+        try await withProvider(transport: transport, endpoint: "http://127.0.0.1:1") { provider in
+            try await provider.ensureBucketExists()
+            #expect(transport.state.withLock { $0.methods } == [.HEAD, .PUT])
+        }
+    }
+
+    @Test
+    func neverVersionedManagedBucketPermitsUploadAndDelete() async throws {
+        let transport = VersioningTransport()
+
+        try await withProvider(transport: transport, endpoint: nil) { provider in
+            try await provider.upload(body: HTTPBody("synthetic"), key: "artifact", contentType: "text/plain")
+            #expect(transport.state.withLock { $0.methods } == [.GET, .PUT])
+
+            try await provider.delete(key: "artifact")
+            #expect(transport.state.withLock { $0.methods } == [.GET, .PUT, .GET, .DELETE])
         }
     }
 
