@@ -44,10 +44,12 @@ const stylesheet = resolve(theme, "resources/css/trove.css");
 const properties = resolve(theme, "theme.properties");
 const generated =
   "This file is written by TroveWeb/scripts/keycloak-theme.ts. Do not edit it.";
+// REUSE-IgnoreStart
 const license = [
   "SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)",
   "SPDX-License-Identifier: MIT",
 ];
+// REUSE-IgnoreEnd
 
 /** The class attribute of the first element that a Grove component renders. */
 const classOf = (element: ReactElement) => {
