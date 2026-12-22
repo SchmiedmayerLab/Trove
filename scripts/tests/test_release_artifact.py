@@ -10,6 +10,8 @@ import json
 from pathlib import Path
 import tarfile
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -121,6 +123,113 @@ class ReleaseArtifactTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             RELEASE.verify_set(self.root, REVISION, "123", "1")
 
+    def test_extension_component_preflight_returns_verified_identity(self) -> None:
+        directory = self.candidate(component="timescaledb-oss")
+        output = self.root / "verified.json"
+        result = subprocess.run([
+            sys.executable, "-B", str(ROOT / "scripts/release-artifact.py"), "verify-component",
+            "--artifact", str(directory), "--component", "timescaledb-oss", "--architecture", "amd64",
+            "--revision", REVISION, "--run", "123", "--attempt", "1", "--output", str(output),
+        ], check=False, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(RELEASE.object_file(output), RELEASE.object_file(directory / "artifact.json"))
+
+    def assert_kind_preflight_rejects(self, directory: Path, revision: str, run: str, attempt: str,
+                                     diagnostic: str, *, accept_test_chart: bool = False, **overrides: str) -> None:
+        marker = self.root / "operation"
+        stubs = self.root / "stubs"
+        stubs.mkdir(exist_ok=True)
+        for tool in ("docker", "kind", "kubectl", "helm"):
+            stub = stubs / tool
+            stub.write_text('#!/bin/sh\nprintf "%s\\n" "$0" >> "$PROBE_MARKER"\nexit 99\n')
+            stub.chmod(0o755)
+        uname = stubs / "uname"
+        uname.write_text('#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo x86_64;; *) exit 2;; esac\n')
+        uname.chmod(0o755)
+        chart = self.root / "synthetic-chart"
+        chart.write_text("synthetic chart bytes")
+        if accept_test_chart:
+            # Supply only the pinned chart hash. The OCI archive is checked by the real verifier.
+            checksum = stubs / "shasum"
+            checksum.write_text(
+                '#!/bin/sh\nprintf "%s  %s\\n" b53d3991fe84bcf38767e7702cae78666265427a127a26fff168ab4207d2b1df "$3"\n'
+            )
+            checksum.chmod(0o755)
+        environment = {key: value for key, value in os.environ.items()
+                       if key not in ("DOCKER_HOST", "DOCKER_CONTEXT") and not key.startswith("HELM_KUBE")}
+        environment.update(PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}", PROBE_MARKER=str(marker),
+                           RUNNER_TEMP=str(self.root), **overrides)
+        result = subprocess.run([
+            "bash", str(ROOT / "TroveInfrastructure/timescaledb-extension/verify-kind.sh"),
+            "amd64", str(chart), str(directory), revision, run, attempt,
+        ], check=False, capture_output=True, text=True, env=environment, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(marker.exists(), "Docker, kind, Kubectl or Helm ran before preflight rejected the input.")
+        self.assertIn(diagnostic, result.stderr)
+        self.assertFalse((directory / "runtime-proof.json").exists())
+
+    def test_kind_rejects_intact_artifact_from_another_revision_run_or_attempt(self) -> None:
+        directory = self.candidate(component="timescaledb-oss")
+        for identity in (("d" * 40, "123", "1"), (REVISION, "124", "1"), (REVISION, "123", "2")):
+            with self.subTest(identity=identity):
+                self.assert_kind_preflight_rejects(directory, *identity, "Candidate artifact verification failed.")
+
+    def test_kind_rejects_expired_scan_even_with_intact_archive(self) -> None:
+        directory = self.candidate(component="timescaledb-oss")
+        database = directory / "scan/database.json"
+        self.write(database, {"NextUpdate": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()})
+        artifact = RELEASE.object_file(directory / "artifact.json")
+        artifact["evidence"]["database.json"] = RELEASE.digest(database)
+        self.write(directory / "artifact.json", artifact)
+        self.assert_kind_preflight_rejects(directory, REVISION, "123", "1", "Candidate artifact verification failed.")
+
+    def test_kind_rejects_invalid_chart_before_any_operation(self) -> None:
+        directory = self.candidate(component="timescaledb-oss")
+        self.assert_kind_preflight_rejects(directory, REVISION, "123", "1", "CNPG chart checksum verification failed.")
+
+    def test_kind_rejects_malformed_oci_before_any_operation(self) -> None:
+        directory = self.candidate(component="timescaledb-oss")
+        # The artifact envelope is valid, but image.tar lacks the OCI layout.
+        self.assert_kind_preflight_rejects(directory, REVISION, "123", "1",
+                                           "Cannot prepare named OCI archive: 'oci-layout'", accept_test_chart=True)
+
+    def test_kind_rejects_ambient_helm_endpoint_and_credentials_before_any_operation(self) -> None:
+        directory = self.candidate(component="timescaledb-oss")
+        for name, value in {
+            "HELM_KUBEAPISERVER": "https://other-cluster.invalid",
+            "HELM_KUBECONTEXT": "other-cluster",
+            "HELM_KUBETOKEN": "synthetic-test-token",
+            "HELM_KUBECAFILE": "/synthetic/other-ca",
+            "HELM_KUBEASUSER": "synthetic-user",
+            "HELM_KUBEASGROUPS": "synthetic-group",
+            "HELM_KUBEINSECURE_SKIP_TLS_VERIFY": "true",
+            "HELM_KUBETLS_SERVER_NAME": "other-cluster.invalid",
+        }.items():
+            with self.subTest(name=name):
+                self.assert_kind_preflight_rejects(directory, REVISION, "123", "1",
+                                                   f"Unexpected Helm Kubernetes override: {name}", **{name: value})
+
+    def test_extension_set_requires_both_architectures_from_one_source(self) -> None:
+        self.candidate(component="timescaledb-oss")
+        with self.assertRaises(ValueError):
+            RELEASE.verify_set(self.root, REVISION, "123", "1", ("timescaledb-oss",))
+        self.candidate("arm64", "timescaledb-oss")
+        result = RELEASE.verify_set(self.root, REVISION, "123", "1", ("timescaledb-oss",))
+        self.assertEqual(result, {
+            "sourceRevision": REVISION, "run": "123", "attempt": "1", "tag": f"sha-{REVISION}-123-1",
+            "repositories": {"timescaledb-oss": "ghcr.io/schmiedmayerlab/trove-timescaledb-oss"},
+            "images": {"timescaledb-oss": {"amd64": IDENTITY, "arm64": IDENTITY}},
+        })
+        # The extension is never part of the application image set.
+        with self.assertRaises(ValueError):
+            RELEASE.verify_set(self.root, REVISION, "123", "1")
+        path = self.root / "arm64/timescaledb-oss/artifact.json"
+        altered = RELEASE.object_file(path)
+        altered["source"]["treeSHA256"] = "d" * 64
+        self.write(path, altered)
+        with self.assertRaises(ValueError):
+            RELEASE.verify_set(self.root, REVISION, "123", "1", ("timescaledb-oss",))
+
     def test_candidate_is_verified_against_the_requested_revision(self) -> None:
         # A manual run builds a requested commit while the workflow runs from another revision.
         self.candidates()
@@ -214,6 +323,20 @@ class ReleaseArtifactTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 RELEASE.registry_result(plan, self.root)
         self.write(plan, verified)
+        with self.assertRaises(ValueError):
+            RELEASE.registry_result(plan, self.root, ("timescaledb-oss",))
+        extension = self.root / "extension"
+        extension.mkdir()
+        self.write(extension / "plan.json", {**verified, "validatorIdentity": None, "images": {
+            "timescaledb-oss": {architecture: IDENTITY for architecture in RELEASE.ARCHITECTURES}}})
+        for name in ("timescaledb-oss-amd64.json", "timescaledb-oss-arm64.json", "timescaledb-oss.json"):
+            (extension / name).write_bytes((self.root / name.replace("timescaledb-oss", "web")).read_bytes())
+        self.assertEqual(RELEASE.registry_result(extension / "plan.json", extension, ("timescaledb-oss",)), {
+            "schemaVersion": 1, "sourceRevision": REVISION, "run": "123", "attempt": "1",
+            "tag": f"sha-{REVISION}-123-1",
+            "images": {"timescaledb-oss": {"repository": "ghcr.io/schmiedmayerlab/trove-timescaledb-oss",
+                                           "digest": IDENTITY, "platforms": {"amd64": IDENTITY, "arm64": IDENTITY}}},
+        })
         path = self.root / "web.json"
         original = RELEASE.object_file(path)
         for descriptors in ([], original["manifests"][:-1], [*original["manifests"], {}]):
@@ -386,6 +509,51 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertNotIn("env", authoring)
         self.assertIn("SOURCE_REVISION", stack["env"])
 
+
+    def test_extension_publication_pushes_verified_archives_from_release_tags(self) -> None:
+        workflow = yaml.safe_load((ROOT / ".github/workflows/timescaledb-extension.yml").read_text())
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        self.assertNotIn("packages", workflow["jobs"]["verify"].get("permissions", {}))
+        # Branch pushes never start the workflow; only release tags, reviewed pull requests and manual runs do.
+        self.assertEqual(set(workflow[True]), {"workflow_dispatch", "push", "pull_request"})
+        self.assertEqual(workflow[True]["push"], {"tags": ["timescaledb-extension-*.*.*"]})
+        job = workflow["jobs"]["publish"]
+        self.assertEqual(job["needs"], "verify")
+        tag_push = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/timescaledb-extension-')"
+        self.assertEqual(job["if"], f"(github.event_name == 'workflow_dispatch' && inputs.publish) || ({tag_push})")
+        self.assertEqual(job["environment"], "image-publication")
+        self.assertEqual(job["runs-on"], "ubuntu-24.04")
+        self.assertEqual(job["permissions"], {"contents": "read", "actions": "read", "packages": "write"})
+        checkout = job["steps"][0]
+        self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
+        self.assertEqual(checkout["with"], {"persist-credentials": False})
+        commands = "\n".join(step.get("run", "") for step in job["steps"])
+        for forbidden in ("docker build ", "buildx build", "kubectl", ":latest"):
+            self.assertNotIn(forbidden, commands)
+        self.assertIn("environments/image-publication/deployment-branch-policies", commands)
+        self.assertIn('--environment "$environment" "${policies[@]}"', commands)
+        self.assertLess(commands.index("release-artifact.py approval"), commands.index("release-artifact.py verify"))
+        self.assertLess(commands.index("release-artifact.py verify"), commands.index("docker image push"))
+        self.assertLess(commands.index("docker image push"), commands.index("release-artifact.py registry"))
+        downloads = [step["with"]["name"] for step in job["steps"]
+                     if step.get("uses", "").startswith("actions/download-artifact@")]
+        self.assertEqual(downloads, [f"Trove-TimescaleDB-Extension-{architecture}-${{{{ github.run_attempt }}}}"
+                                     for architecture in RELEASE.ARCHITECTURES])
+        retain = workflow["jobs"]["verify"]["steps"][-1]
+        self.assertEqual(retain["with"]["name"], "Trove-TimescaleDB-Extension-${{ matrix.architecture }}-${{ github.run_attempt }}")
+        self.assertIn("inputs.publish", retain["if"])
+        self.assertIn(tag_push, retain["if"])
+        self.assertIn(".verification.verified == true", commands)
+        self.assertIn('.verification.reason == "valid"', commands)
+        self.assertIn('if [[ "$GITHUB_REF" == refs/tags/* ]]; then', commands)
+        self.assertNotIn("GITHUB_EVENT_NAME", commands)
+        names = [step.get("name", step.get("uses", "")) for step in job["steps"]]
+        tag_check = names.index("Require a signed annotated tag on the verified commit")
+        self.assertEqual(job["steps"][tag_check]["if"], "startsWith(github.ref, 'refs/tags/')")
+        login = next(index for index, step in enumerate(job["steps"])
+                     if step.get("uses", "").startswith("docker/login-action@"))
+        self.assertLess(tag_check, login)
+        self.assertLess(commands.index(".object.sha == $commit"), commands.index("docker image push"))
 
 if __name__ == "__main__":
     unittest.main()
