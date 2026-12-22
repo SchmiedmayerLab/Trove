@@ -22,7 +22,8 @@ screens, and the [capture guide](../docs/images/README.md) to reproduce them.
 3. Start the API server and Keycloak from [`TroveInfrastructure/docker`](../TroveInfrastructure/docker)
 4. Start the development server: `npm run dev`
 
-Use Node.js 26, matching the container, workflows, and shared verification command.
+Use Node.js 26.15.1 or a later 26.x release, matching the container, workflows, and
+shared verification command.
 TypeScript 7 supplies `tsc`; the `typescript` dependency aliases the official
 TypeScript 6 compatibility package, whose compiler API OpenAPI generation and typed
 ESLint use.
