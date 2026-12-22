@@ -19,14 +19,48 @@ struct EnumArrayLimitTests {
     /// block mappings, block sequences indented below or at the indent of their key, flow sequences of scalars and
     /// flow mappings whose values are scalars or flow sequences of scalars.
     struct Contract {
-        var scalars: [[String]: String] = [:]
-        var sequences: [[String]: [String]] = [:]
+        /// An array of distinct values: the path of its schema, its limit and its items' enumeration, if any.
+        struct DistinctArray {
+            let path: [String]
+            let maxItems: String?
+            /// The number of values, or nil when the items are not an enumeration.
+            let values: Int?
+            /// A reference to a schema the document does not define, which would otherwise be skipped silently.
+            let unresolved: String?
+        }
 
         static let shared: Self = {
             let url = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../openapi.yaml")
             // A missing contract leaves every lookup empty, which the tests report.
             return Self(text: (try? String(contentsOf: url, encoding: .utf8)) ?? "")
         }()
+
+        var scalars: [[String]: String] = [:]
+        var sequences: [[String]: [String]] = [:]
+
+        var distinctArrays: [DistinctArray] {
+            scalars.compactMap { path, value in
+                guard path.last == "uniqueItems", value == "true" else {
+                    return nil
+                }
+                let array = Array(path.dropLast())
+                let items = array + ["items"]
+                let maxItems = scalars[array + ["maxItems"]]
+                if let values = sequences[items + ["enum"]] {
+                    return DistinctArray(path: array, maxItems: maxItems, values: values.count, unresolved: nil)
+                }
+                let prefix = "#/components/schemas/"
+                guard let reference = scalars[items + ["$ref"]], reference.hasPrefix(prefix) else {
+                    return DistinctArray(path: array, maxItems: maxItems, values: nil, unresolved: nil)
+                }
+                let name = String(reference.dropFirst(prefix.count))
+                guard isSchema(name) else {
+                    return DistinctArray(path: array, maxItems: maxItems, values: nil, unresolved: reference)
+                }
+                let values = sequences[["components", "schemas", name, "enum"]]
+                return DistinctArray(path: array, maxItems: maxItems, values: values?.count, unresolved: nil)
+            }
+        }
 
         init(text: String) {
             var stack: [(indent: Int, key: String)] = []
@@ -58,19 +92,6 @@ struct EnumArrayLimitTests {
             }
         }
 
-        private mutating func record(_ value: String, at path: [String]) {
-            if value.hasPrefix("["), value.hasSuffix("]") {
-                sequences[path] = Self.split(value.dropFirst().dropLast()).map { Self.unquoted($0) }
-            } else if value.hasPrefix("{"), value.hasSuffix("}") {
-                for pair in Self.split(value.dropFirst().dropLast()) {
-                    let parts = pair.split(separator: ":", maxSplits: 1)
-                    if parts.count == 2 { record(Self.unquoted(parts[1]), at: path + [Self.unquoted(parts[0])]) }
-                }
-            } else if !value.isEmpty {
-                scalars[path] = Self.unquoted(value)
-            }
-        }
-
         /// Splits a flow collection's content at the commas outside nested brackets.
         private static func split(_ text: Substring) -> [Substring] {
             var parts: [Substring] = []
@@ -94,41 +115,22 @@ struct EnumArrayLimitTests {
             text.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
         }
 
+        private mutating func record(_ value: String, at path: [String]) {
+            if value.hasPrefix("["), value.hasSuffix("]") {
+                sequences[path] = Self.split(value.dropFirst().dropLast()).map { Self.unquoted($0) }
+            } else if value.hasPrefix("{"), value.hasSuffix("}") {
+                for pair in Self.split(value.dropFirst().dropLast()) {
+                    let parts = pair.split(separator: ":", maxSplits: 1)
+                    if parts.count == 2 { record(Self.unquoted(parts[1]), at: path + [Self.unquoted(parts[0])]) }
+                }
+            } else if !value.isEmpty {
+                scalars[path] = Self.unquoted(value)
+            }
+        }
+
         private func isSchema(_ name: String) -> Bool {
             let prefix = ["components", "schemas", name]
             return scalars.keys.contains { $0.starts(with: prefix) } || sequences.keys.contains { $0.starts(with: prefix) }
-        }
-
-        /// An array of distinct values: the path of its schema, its limit and its items' enumeration, if any.
-        struct DistinctArray {
-            let path: [String]
-            let maxItems: String?
-            /// The number of values, or nil when the items are not an enumeration.
-            let values: Int?
-            /// A reference to a schema the document does not define, which would otherwise be skipped silently.
-            let unresolved: String?
-        }
-
-        var distinctArrays: [DistinctArray] {
-            scalars.compactMap { path, value in
-                guard path.last == "uniqueItems", value == "true" else { return nil }
-                let array = Array(path.dropLast())
-                let items = array + ["items"]
-                let maxItems = scalars[array + ["maxItems"]]
-                if let values = sequences[items + ["enum"]] {
-                    return DistinctArray(path: array, maxItems: maxItems, values: values.count, unresolved: nil)
-                }
-                let prefix = "#/components/schemas/"
-                guard let reference = scalars[items + ["$ref"]], reference.hasPrefix(prefix) else {
-                    return DistinctArray(path: array, maxItems: maxItems, values: nil, unresolved: nil)
-                }
-                let name = String(reference.dropFirst(prefix.count))
-                guard isSchema(name) else {
-                    return DistinctArray(path: array, maxItems: maxItems, values: nil, unresolved: reference)
-                }
-                let values = sequences[["components", "schemas", name, "enum"]]
-                return DistinctArray(path: array, maxItems: maxItems, values: values?.count, unresolved: nil)
-            }
         }
     }
 
