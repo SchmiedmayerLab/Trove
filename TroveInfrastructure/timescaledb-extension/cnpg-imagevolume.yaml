@@ -1,0 +1,52 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: imagevolume-test
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: imagevolume-test
+  namespace: imagevolume-test
+spec:
+  imageName: POSTGRES_IMAGE
+  imagePullPolicy: Never
+  instances: 1
+  storage:
+    storageClass: standard
+    size: 1Gi
+  enableSuperuserAccess: false
+  bootstrap:
+    initdb:
+      database: synthetic
+      owner: synthetic
+  postgresql:
+    shared_preload_libraries:
+      - timescaledb
+    parameters:
+      "timescaledb.telemetry_level": "off"
+      "timescaledb.max_background_workers": "0"
+      max_locks_per_transaction: "128"
+    extensions:
+      - name: timescaledb-oss
+        image:
+          reference: EXTENSION_IMAGE
+          pullPolicy: Never
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: synthetic
+  namespace: imagevolume-test
+spec:
+  name: synthetic
+  owner: synthetic
+  cluster:
+    name: imagevolume-test
+  extensions:
+    - name: timescaledb
+      version: "2.32.3"
