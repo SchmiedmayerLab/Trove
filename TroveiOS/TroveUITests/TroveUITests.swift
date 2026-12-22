@@ -55,22 +55,25 @@ final class TroveUITests: XCTestCase {
         // Return submits the web form without relying on a button that the software keyboard can obscure.
         passwordField.typeText("password123\n") // Local development realm fixture; not a production credential.
 
-        // A fresh simulator can pause the authentication callback to offer password storage.
-        let savePassword = authenticationSession.alerts["Save Password?"]
-        if savePassword.waitForExistence(timeout: 5) {
-            savePassword.buttons["Not Now"].tap()
-        }
-
         let studies = app.navigationBars["Studies"]
         XCTAssertTrue(studies.waitForExistence(timeout: 30), "The app did not reach the study list after sign-in.")
         return app
     }
 
-    /// A web field can report focus before its keyboard accepts input, which drops the first keystrokes.
+    /// The keyboard can still be visible from the previously focused web field.
     @MainActor
     private func focus(_ field: XCUIElement, in application: XCUIApplication) {
-        field.tap()
-        XCTAssertTrue(application.keyboards.firstMatch.waitForExistence(timeout: 10), "The keyboard did not appear for the focused field.")
+        for _ in 0..<3 {
+            field.tap()
+            if field.wait(for: \.hasFocus, toEqual: true, timeout: 2) {
+                XCTAssertTrue(
+                    application.keyboards.firstMatch.waitForExistence(timeout: 10),
+                    "The keyboard did not appear for the focused field."
+                )
+                return
+            }
+        }
+        XCTFail("The Keycloak field did not acquire focus.")
     }
 
     /// Types into a readable field and retypes when the field did not retain the complete text.
