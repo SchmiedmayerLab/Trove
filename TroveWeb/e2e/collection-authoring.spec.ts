@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 // SPDX-License-Identifier: MIT
 
-import type { Page, Route } from "@playwright/test";
+import type { Page, Request, Route } from "@playwright/test";
 import { zStudyResponse } from "../src/lib/api/generated/zod.gen";
 import {
   bodyWeightProfile,
@@ -217,8 +217,21 @@ test("keeps an unsaved collection scope and refuses a stale revision", async ({
 test("blocks button and keyboard saves after a provider catalog refetch fails", async ({
   researcherPage: page,
 }) => {
+  const catalogRequests = new Set<Request>();
+  page.on("request", (request) => {
+    if (
+      request.method() === "GET" &&
+      request.url().endsWith("/collection-provider-capabilities")
+    )
+      catalogRequests.add(request);
+  });
+  page.on("requestfinished", (request) => catalogRequests.delete(request));
+  page.on("requestfailed", (request) => catalogRequests.delete(request));
   const initial = await openCollection(page);
   await heartRate(page).check();
+  // Opening the page refetches the catalog in the background, and a focus refetch joins a
+  // request that is still in flight. Wait for those requests so the refetch below is new.
+  await expect.poll(() => catalogRequests.size).toBe(0);
   const catalog = "**/studies/*/collection-provider-capabilities";
   await page.route(catalog, (route) =>
     route.fulfill({ status: 503, body: "{}" }),
@@ -233,7 +246,13 @@ test("blocks button and keyboard saves after a provider catalog refetch fails", 
   });
   const refetch = () =>
     page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+  const refused = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/collection-provider-capabilities") &&
+      response.status() === 503,
+  );
   await refetch();
+  await refused;
   await expect(
     page
       .getByRole("alert")

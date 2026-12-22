@@ -52,9 +52,13 @@ const openNewComponentDialog = async (page: Page) => {
     name: "Create component",
   });
   const listedComponent = page.getByRole("table").getByRole("link");
-  // The configuration overview has its own empty-state button, so first wait for the
-  // components route, then until its list has loaded into the empty state or a list.
+  // The configuration overview has its own empty-state button and stays on screen until
+  // the components route renders, after the URL has changed. Wait for that route's own
+  // heading, then until its list has loaded into the empty state or a list.
   await expect(page).toHaveURL(/\/configuration\/components\/?$/);
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Components", exact: true }),
+  ).toBeVisible();
   await expect(firstComponentButton.or(listedComponent).first()).toBeVisible();
   if (await firstComponentButton.isVisible()) {
     await firstComponentButton.click();
