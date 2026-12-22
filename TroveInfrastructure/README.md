@@ -225,7 +225,7 @@ closed if they are missing. These are fresh-database definitions, not in-place
 upgrades.
 
 The extension image, `ghcr.io/schmiedmayerlab/trove-timescaledb-oss`, contains the
-Apache-2 edition. The Docker Compose stack, the development cluster, the schema
+Apache-2 edition and is built from [its recipe](timescaledb-extension/README.md). The Docker Compose stack, the development cluster, the schema
 Job, the restart verifier and the PostgreSQL test job use the matching Apache-2
 image `timescale/timescaledb:2.32.3-pg18-oss`, so every environment runs the same
 edition. The Apache-2 edition supports the receiver and basic hypertables; it does
