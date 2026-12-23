@@ -371,6 +371,9 @@ class VerificationInputTests(unittest.TestCase):
         self.assertIn('TROVE_E2E_IMAGE: "true"', step)
         self.assertTrue(step.endswith("run: npm run test:e2e"))
         self.assertNotIn("if:", step)
+        self.assertNotIn("continue-on-error", step)
+        for architecture in ("amd64", "arm64"):
+            self.assertIn(f"          - architecture: {architecture}\n", workflow)
 
     def test_e2e_coverage_preserves_test_and_report_failures(self):
         command = json.loads((ROOT / "TroveWeb/package.json").read_text())["scripts"]["test:e2e:coverage"]
