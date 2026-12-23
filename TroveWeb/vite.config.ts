@@ -62,6 +62,11 @@ export default defineConfig(({ mode }) => ({
       },
     },
   },
+  optimizeDeps: {
+    // Prebundled with "lucide-react", the lazy imports of this entry split every icon into its own
+    // chunk, and the dev server then answers more than 2,000 icon requests on each page load.
+    exclude: ["lucide-react/dynamic"],
+  },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
