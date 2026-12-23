@@ -49,9 +49,9 @@ extension RecordingTransferService {
             guard try ClinicalEventIntent(targets: selected).serialized == declaration.intent.serialized else {
                 throw ServerError.badRequest("Recording targets do not match the clinical record")
             }
-            _ = try await database.transaction { transaction in
+            try await database.transaction { transaction in
                 try await TeamRows.useReadCommitted(on: transaction)
-                try await self.authorize(authorization, declaration: declaration, now: Date(), on: transaction)
+                _ = try await self.authorize(authorization, declaration: declaration, now: Date(), on: transaction)
             }
             let body = try await recordingBody(reference)
             let content = try await RecordingContentVerification.verify(body, declaration: declaration, maximumWindowByteCount: 8 * 1024 * 1024)
