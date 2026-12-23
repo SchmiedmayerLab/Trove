@@ -97,7 +97,15 @@ jobs:
               exit 0
               ;;
             upload-screenshots)
-              { echo; git ls-files TroveiOS/fastlane/screenshots | sed 's/^/- /'; } >> "$GITHUB_STEP_SUMMARY"
+              images="$(git ls-files 'TroveiOS/fastlane/screenshots/*.jpg')"
+              if [ -z "$images" ]; then
+                echo "::error::Commit reviewed screenshots first."
+                exit 1
+              fi
+              {
+                printf '\nAll existing screenshots of the listing are replaced by:\n\n'
+                while read -r image; do echo "- $image"; done <<< "$images"
+              } >> "$GITHUB_STEP_SUMMARY"
               exit 0
               ;;
           esac
@@ -115,6 +123,8 @@ jobs:
             echo "group=$GROUP_VALUE"
           } >> "$GITHUB_OUTPUT"
           {
+            echo "| Bundle identifier | $(sed -n 's/^APP_IDENTIFIER = "\(.*\)".freeze$/\1/p' TroveiOS/fastlane/Fastfile) |"
+            echo "| Distribution | Internal testing only |"
             echo "| Build number | $GITHUB_RUN_NUMBER |"
             echo "| Hostname | $HOSTNAME_VALUE |"
             [ "$OPERATION" != testflight ] || echo "| TestFlight group | $GROUP_VALUE |"

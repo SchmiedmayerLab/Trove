@@ -32,6 +32,8 @@ def verify_checks(names: set[str], pages: object, commit: str) -> None:
     """A later run of the same check replaces an earlier one, as on GitHub."""
     if not isinstance(pages, list):
         raise ValueError("Check runs must be a list of pages")
+    if {page["total_count"] for page in pages} != {sum(len(page["check_runs"]) for page in pages)}:
+        raise ValueError("The list of check runs is incomplete")
     latest: dict[str, dict[str, object]] = {}
     for run in (run for page in pages for run in page["check_runs"]):
         if run["head_sha"] != commit:

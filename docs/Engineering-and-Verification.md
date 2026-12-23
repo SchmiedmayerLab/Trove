@@ -87,8 +87,8 @@ candidate does not deploy it.
 
 ## iOS Distribution
 
-[iOS Distribution](https://github.com/SchmiedmayerLab/Trove/blob/main/.github/workflows/ios-distribution.yml) is started by hand on
-`main` and runs one operation of the [Fastfile](https://github.com/SchmiedmayerLab/Trove/blob/main/TroveiOS/fastlane/Fastfile):
+The iOS Distribution workflow (`.github/workflows/ios-distribution.yml`) is started by
+hand on `main` and runs one operation of `TroveiOS/fastlane/Fastfile`:
 
 | Operation | Result |
 | --- | --- |
@@ -96,7 +96,7 @@ candidate does not deploy it.
 | `testflight` | Also uploads the build, waits for Apple's processing and assigns it to the internal group. |
 | `screenshots` | Captures the App Store screenshots with synthetic data as a workflow artifact. |
 | `upload-metadata` | Uploads the text in `TroveiOS/fastlane/metadata` to the App Store listing. |
-| `upload-screenshots` | Uploads the reviewed images committed in `TroveiOS/fastlane/screenshots`. |
+| `upload-screenshots` | Replaces all screenshots of the listing with the reviewed images committed in `TroveiOS/fastlane/screenshots`. |
 
 Starting a run needs write access. Before a job can read signing or upload
 credentials, the release gate requires successful checks on that exact commit, and a
@@ -132,7 +132,7 @@ without the internal-testing mark. External testing also needs a beta descriptio
 feedback address, review contact details, a demo account and Apple's beta review. The
 App Store also needs a privacy policy URL, the privacy answers, an age rating,
 screenshots and App Review. The privacy answers must match
-[`PrivacyInfo.xcprivacy`](https://github.com/SchmiedmayerLab/Trove/blob/main/TroveiOS/Trove/PrivacyInfo.xcprivacy).
+`TroveiOS/Trove/PrivacyInfo.xcprivacy`.
 
 ## Local Development and Deployment
 

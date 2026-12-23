@@ -166,7 +166,7 @@ platform :ios do
 
     ipa = lane_context[SharedValues::IPA_OUTPUT_PATH]
     facts, signed_entitlements = inspect_ipa(ipa)
-    record("Signed Build", { "Commit" => commit, **facts })
+    record("Signed Build", { "Commit" => commit, "Distribution" => "Internal testing only", **facts })
     expected = { "Bundle identifier" => APP_IDENTIFIER, "Build number" => build_number, "Hostname" => hostname }
     UI.user_error!("The exported app differs from the approved values.") unless facts.slice(*expected.keys) == expected
     UI.user_error!("The app is signed with other entitlements.") unless signed_entitlements.slice(*entitlements.keys) == entitlements

@@ -32,6 +32,10 @@ def run(name: str, identifier: int = 1, conclusion: str | None = "success", app:
     return {"id": identifier, "name": name, "conclusion": conclusion, "app": {"slug": app}, "head_sha": commit}
 
 
+def page(total: int, *runs: dict) -> dict:
+    return {"total_count": total, "check_runs": list(runs)}
+
+
 class ReleaseGateTests(unittest.TestCase):
     environment = {
         "name": "testflight",
@@ -50,12 +54,17 @@ class ReleaseGateTests(unittest.TestCase):
                 GATE.required_checks(invalid)
 
     def test_every_required_check_must_succeed_on_the_commit(self) -> None:
-        GATE.verify_checks({"A", "B"}, [{"check_runs": [run("A")]}, {"check_runs": [run("B"), run("C", conclusion="failure")]}], COMMIT)
-        GATE.verify_checks({"A"}, [{"check_runs": [run("A", 2), run("A", 1, "failure")]}], COMMIT)
+        GATE.verify_checks({"A", "B"}, [page(3, run("A")), page(3, run("B"), run("C", conclusion="failure"))], COMMIT)
+        GATE.verify_checks({"A"}, [page(2, run("A", 2), run("A", 1, "failure"))], COMMIT)
         for runs in ([], [run("A", conclusion="failure")], [run("A", conclusion=None)], [run("A", conclusion="skipped")],
                      [run("A", 1), run("A", 2, "cancelled")], [run("A", app="other")], [run("A", commit="b" * 40)]):
             with self.subTest(runs=runs), self.assertRaises(ValueError):
-                GATE.verify_checks({"A"}, [{"check_runs": runs}], COMMIT)
+                GATE.verify_checks({"A"}, [page(len(runs), *runs)], COMMIT)
+
+    def test_an_incomplete_list_of_checks_is_refused(self) -> None:
+        for pages in ([], [page(2, run("A"))], [page(2, run("A")), page(3, run("B"))]):
+            with self.subTest(pages=pages), self.assertRaisesRegex(ValueError, "incomplete"):
+                GATE.verify_checks({"A"}, pages, COMMIT)
 
     def test_environment_needs_reviewers_without_a_bypass(self) -> None:
         GATE.verify_environment(self.environment, self.policies, "testflight")
