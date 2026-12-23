@@ -5,17 +5,16 @@
 
 import hashlib
 import io
+import json
 from pathlib import Path
 import tempfile
 import time
-from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 import uuid
 
 from verify_backup_restore import (
-    InterruptedArtifact, MAX_OBJECT_BYTES, RecoveryStateMismatch, RestoreCheckpoint,
-    file_digest, object_keys, read_object, require_current_state, verify_file,
+    InterruptedArtifact, MAX_OBJECT_BYTES, RestoreCheckpoint, file_digest, object_keys, read_object, verify_file,
 )
 from verify_process_restart import Checkpoint
 
@@ -57,77 +56,24 @@ class BackupRestoreTests(unittest.TestCase):
                 else:
                     checkpoint.s3.return_value.close.assert_called_once()
 
-    def test_current_state_requires_disabled_login_and_no_remaining_runtime_sessions(self):
-        for failure in (None, "login", "session"):
+    def test_quiescent_backup_requires_disabled_login_no_sessions_and_unchanged_rows(self):
+        tables = {"enrollments": "a" * 64}
+        for failure in (None, "login", "session", "rows"):
             with self.subTest(failure=failure):
                 checkpoint = object.__new__(RestoreCheckpoint)
                 checkpoint.name = "owned_fixture"
                 checkpoint.assert_stopped = Mock()
                 checkpoint.sql = Mock(side_effect=["", "0" if failure == "login" else "1",
                                                    "1" if failure == "session" else "0"])
-                checkpoint.table_digests = Mock(return_value={"enrollments": "a" * 64})
+                checkpoint.table_digests = Mock(return_value={"enrollments": "b" * 64} if failure == "rows" else dict(tables))
                 if failure:
                     with self.assertRaises(RuntimeError):
-                        checkpoint.capture_current_state()
-                    checkpoint.table_digests.assert_not_called()
+                        checkpoint.verify_source_unchanged(tables)
+                    self.assertEqual(checkpoint.table_digests.called, failure == "rows")
                 else:
-                    self.assertEqual(checkpoint.capture_current_state(), {"enrollments": "a" * 64})
+                    checkpoint.verify_source_unchanged(tables)
                     checkpoint.assert_stopped.assert_called_once()
                     self.assertEqual(checkpoint.sql.call_args_list[0].args, ("ALTER ROLE owned_fixture NOLOGIN;",))
-
-    def test_activation_requires_complete_current_state_not_only_backup_integrity(self):
-        restored = {"enrollments": "a" * 64, "source_bindings": "b" * 64}
-        require_current_state(restored, dict(restored))
-        for current in (None, {}, {"enrollments": "a" * 64},
-                        {**restored, "enrollments": "c" * 64},
-                        {**restored, "new_table": "d" * 64},
-                        {"invalid-name": "a" * 64}, {"enrollments": "not-a-digest"}):
-            with self.subTest(current=current), self.assertRaises(RuntimeError):
-                require_current_state(restored, current)
-        with self.assertRaises(RuntimeError):
-            require_current_state({}, restored)
-
-    def test_replacement_gate_precedes_runtime_activation_and_checks_superseded_authority(self):
-        restored, current = {"enrollments": "a" * 64}, {"enrollments": "b" * 64}
-        for failure in (None, "runtime-role", "enrollment", "source", "unknown-current"):
-            with self.subTest(failure=failure):
-                checkpoint = object.__new__(RestoreCheckpoint)
-                checkpoint.args = SimpleNamespace(post_backup_restrictions=True)
-                checkpoint.name = "owned_fixture"
-                checkpoint.summary = {}
-                checkpoint.assert_stopped = Mock()
-                checkpoint.sql = Mock(side_effect=["1" if failure == "runtime-role" else "0",
-                                                   "0" if failure == "enrollment" else "1",
-                                                   "0" if failure == "source" else "1"])
-                with self.assertRaises(RuntimeError) as raised:
-                    checkpoint.authorize_replacement(restored, None if failure == "unknown-current" else current)
-                if failure is None:
-                    self.assertIsInstance(raised.exception, RecoveryStateMismatch)
-                    self.assertTrue(checkpoint.summary["staleBackupRefused"])
-                    result = checkpoint.summary["recoveryAuthority"]
-                    self.assertTrue(result["runtimeRoleAbsent"])
-                    self.assertFalse(result["replacementBackendStarted"])
-                    self.assertFalse(result["artifactCleanupStarted"])
-                else:
-                    self.assertNotIn("staleBackupRefused", checkpoint.summary)
-
-    def test_negative_mode_cannot_report_success_without_verified_refusal(self):
-        for result in ("activated", "unverified-mismatch", "verified-refusal"):
-            with self.subTest(result=result):
-                checkpoint = object.__new__(RestoreCheckpoint)
-                checkpoint.args = SimpleNamespace(post_backup_restrictions=True)
-                checkpoint.summary = {"staleBackupRefused": result == "verified-refusal"}
-                checkpoint.assert_stopped = Mock()
-                error = None if result == "activated" else RecoveryStateMismatch("stale")
-                with patch.object(Checkpoint, "exercise", side_effect=error):
-                    if result == "verified-refusal":
-                        checkpoint.exercise()
-                        self.assertTrue(checkpoint.summary["passed"])
-                        checkpoint.assert_stopped.assert_called_once()
-                    else:
-                        with self.assertRaises(RuntimeError):
-                            checkpoint.exercise()
-                        self.assertNotIn("passed", checkpoint.summary)
 
     def test_retained_source_checks_cannot_pass_reopened_identity_or_missing_audit(self):
         source = {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -175,6 +121,35 @@ class BackupRestoreTests(unittest.TestCase):
         identifier = uuid.UUID("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
         artifact = InterruptedArtifact(identifier, owner, "staging", False)
         self.assertEqual(artifact.key, "artifacts/consents/AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA/BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB")
+
+    def test_retained_objects_use_recovered_domain_ownership_before_object_restore(self):
+        owner = uuid.UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+        identifier = uuid.UUID("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+        abandoned = InterruptedArtifact(uuid.uuid4(), owner, "ready", True)
+        key = InterruptedArtifact(identifier, owner, "ready", True).key
+        digest = hashlib.sha256(b"retained").hexdigest()
+        scope = {"study_id": str(uuid.uuid4()), "group_id": str(uuid.uuid4()),
+                 "participant_id": None, "source_binding_id": None}
+        identity = dict(scope, owner_id=str(owner), purpose="consent", digest=digest)
+        registry = [dict(identity, id=str(identifier), byte_count=8, state="retained",
+                         cleanup_after=None, last_deleted_at=None),
+                    dict(identity, id=str(abandoned.identifier), byte_count=8, state="ready",
+                         cleanup_after="synthetic", last_deleted_at=None)]
+        reference = dict(identity, artifact_id=str(identifier), key=key, valid=True, byte_count=None)
+        snapshot = dict(registry=registry, references=[reference], completed_exports=0)
+        retained = dict(key=key, sha256=digest, bytes=8, contentType="application/pdf", metadata={}, file="object-0.bin")
+        transient = dict(retained, key=abandoned.key, file="object-1.bin")
+        checkpoint = object.__new__(RestoreCheckpoint)
+        checkpoint.assert_stopped = Mock()
+        checkpoint.sql = Mock(return_value=json.dumps(snapshot))
+        checkpoint.s3 = Mock()
+        self.assertEqual(checkpoint.retained_objects([transient, retained], (abandoned,)), [retained])
+        for objects in ([transient], [retained], [transient, dict(retained, sha256="0" * 64)],
+                        [transient, dict(retained, metadata={"extra": "synthetic"})],
+                        [transient, retained, dict(retained, key="unowned")]):
+            with self.subTest(), self.assertRaises(RuntimeError):
+                checkpoint.retained_objects(objects, (abandoned,))
+        checkpoint.s3.assert_not_called()
 
     def test_cleanup_verification_requires_locators_audits_and_unchanged_retained_objects(self):
         artifacts = tuple(InterruptedArtifact(uuid.uuid4(), uuid.uuid4(), "discarding", True) for _ in range(4))

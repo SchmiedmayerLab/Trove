@@ -196,5 +196,24 @@ class ProcessRestartIdentityTests(unittest.TestCase):
                 self.assertEqual(call.args[1]["SOURCE_IDENTITY_KEYRING_FILE"], str(Path(private) / "keyring.secret"))
 
 
+class StatementFailureTests(unittest.TestCase):
+    def test_failure_carries_only_the_sqlstate_of_its_own_statement(self):
+        for output, state in ((b"ERROR:  42883: synthetic private text\nLOCATION:  op_error\n", "42883"), (b"psql: error: connection\n", None)):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as directory:
+                checkpoint = object.__new__(Checkpoint)
+                checkpoint.evidence, checkpoint.name, checkpoint.pg_container = Path(directory), "owned", "owned"
+                log = checkpoint.evidence / "commands.log"
+                log.write_bytes(b"ERROR:  23505: earlier statement\n")
+
+                def failed(command, *, data, log=log, output=output):
+                    log.write_bytes(log.read_bytes() + output)
+                    raise RuntimeError("Verification command failed; inspect commands.log")
+                checkpoint.run = failed
+                with self.assertRaises(RuntimeError) as error:
+                    checkpoint.sql("SELECT 1;")
+                self.assertEqual(error.exception.sqlstate, state)
+                self.assertNotIn("private", str(error.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

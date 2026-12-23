@@ -206,6 +206,7 @@ case "${1:-}" in
         shellcheck scripts/prepare-hosted-disk.sh scripts/check-xcode.sh TroveServer/tools/test-directory/start.sh TroveServer/tools/test-directory/run.sh
         shellcheck TroveWeb/docker-entrypoint.sh
         shellcheck TroveInfrastructure/aws/account/*.sh TroveInfrastructure/tools/platform-check/*.sh
+        shellcheck TroveInfrastructure/validator/paired_physical_restore.sh TroveInfrastructure/validator/realm_physical_restore.sh
         python3 -B -m unittest discover -s scripts/tests -v
         python3 -B -m unittest discover -s TroveServer/Benchmarks -v
         python3 -B -m unittest discover -s TroveInfrastructure/tools/tests -v
