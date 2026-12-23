@@ -12,7 +12,21 @@ environment   = "dev"
 region        = "us-west-2"
 dns_zone_name = "trove.example.org"
 
+# Keep the runtime enabled for an ordinary deployment. Follow AWS.md before
+# fencing access or disabling the runtime for a rebuild.
+runtime_enabled       = true
+runtime_access_fenced = false
+
 # development: private access plus a public endpoint for the listed addresses.
 # production: private access only, through a Session Manager port forward.
 api_access        = "development"
 api_allowed_cidrs = ["198.51.100.0/24"]
+
+# The existing database recovery window. Review retained data and backups before
+# changing it. Only an isolated development environment should use disposable
+# recovery (mode = "disposable", with window_days omitted).
+recovery_policy = { mode = "bounded", window_days = 14 }
+
+# Fresh independently allocated generation and exact retained store ARN. Omit both in tlsrehearsal.
+certificate_publisher_generation = "replace-with-approved-generation"
+certificate_secret_arn           = "arn:aws:secretsmanager:us-west-2:000000000000:secret:tls-certificate-ABC123"

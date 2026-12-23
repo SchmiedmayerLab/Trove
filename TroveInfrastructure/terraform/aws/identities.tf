@@ -7,11 +7,11 @@
 #
 
 locals {
-  oidc_issuer = replace(aws_eks_cluster.this.identity[0].oidc[0].issuer, "https://", "")
+  oidc_issuer = var.runtime_enabled ? replace(aws_eks_cluster.this.identity[0].oidc[0].issuer, "https://", "") : null
 
   # Roles for Kubernetes service accounts. Each role trusts exactly one
   # service account through the cluster's OIDC provider.
-  workloads = {
+  workloads = merge({
     vpc-cni = {
       service_account = "kube-system:aws-node"
       managed         = ["AmazonEKS_CNI_Policy"]
@@ -60,7 +60,14 @@ locals {
       service_account = "trove:trove-database-operator"
       managed         = []
     }
-  }
+    }, var.environment == "tlsrehearsal" ? {} : {
+    certificate-publisher = {
+      service_account = "trove:trove-certificate-publisher"
+      managed         = []
+    }
+  })
+
+  runtime_workloads = { for name, workload in local.workloads : name => workload if var.runtime_enabled }
 
   inference_platform_secrets = "arn:aws:secretsmanager:${var.region}:${local.account_id}:secret:${local.inference_platform_namespace}-*"
 
@@ -69,6 +76,9 @@ locals {
   # StudyExportArchiveStorage.Scope.prefix and DerivedArtifactCache.root.
   artifact_cleanup_list_prefixes   = ["study-export-archives/*", "derived/*"]
   artifact_cleanup_delete_prefixes = ["artifacts/", "study-export-archives/", "derived/"]
+
+  # The backup bucket policy uses these names without depending on created roles.
+  workload_role_names = { for name in keys(local.workloads) : name => "${local.name}-${name}" }
 
   # The roles that may write the backup bucket.
   backup_workloads = ["trove-db-backup", "keycloak-db-backup", "artifact-backup"]
@@ -89,7 +99,7 @@ locals {
         },
         {
           Effect   = "Allow"
-          Action   = ["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
+          Action   = ["s3:PutObject", "s3:GetObject", "s3:AbortMultipartUpload"]
           Resource = "${aws_s3_bucket.backups.arn}/databases/${cluster}*"
         },
       ]
@@ -97,7 +107,7 @@ locals {
   }
 
   # Inline policies by workload. Values may be unknown until apply; the keys are static.
-  workload_policies = merge(local.database_backup_policies, {
+  workload_policies = var.runtime_enabled ? merge(local.database_backup_policies, {
     load-balancer-controller = local.load_balancer_controller_policy
 
     # Exactly the bucket permissions from AWS.md. Changing versioning is not
@@ -202,26 +212,14 @@ locals {
       ]
     })
 
-    # Reads the deployment secrets, and reads and saves the platform
-    # certificate. Saving checks the External Secrets tag, skips an unchanged
-    # value and removes a resource policy, of which the secret has none.
+    # External Secrets reads only the deployment's application credentials.
     secret-reader = jsonencode({
       Version = "2012-10-17"
-      Statement = [
-        {
-          Effect   = "Allow"
-          Action   = "secretsmanager:GetSecretValue"
-          Resource = sort([for secret in aws_secretsmanager_secret.deployment : secret.arn])
-        },
-        {
-          Effect = "Allow"
-          Action = [
-            "secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret", "secretsmanager:PutSecretValue",
-            "secretsmanager:DeleteResourcePolicy",
-          ]
-          Resource = local.tls_certificate_secret
-        },
-      ]
+      Statement = [{
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = sort([for secret in aws_secretsmanager_secret.deployment : secret.arn])
+      }]
     })
 
     # The DNS-01 validation record of the deployment hostname in the one
@@ -252,7 +250,34 @@ locals {
         },
       ]
     })
-  })
+    }, var.environment == "tlsrehearsal" ? {} : {
+    certificate-publisher = jsonencode({
+      Version = "2012-10-17"
+      Statement = [{
+        Effect = "Allow"
+        Action = [
+          "secretsmanager:DescribeSecret", "secretsmanager:ListSecretVersionIds",
+          "secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue",
+          "secretsmanager:UpdateSecretVersionStage",
+        ]
+        Resource = data.aws_secretsmanager_secret.certificate[0].arn
+        Condition = {
+          StringEquals = {
+            "aws:ResourceTag/Environment"      = var.environment
+            "aws:ResourceTag/Hostname"         = local.hostname
+            "aws:ResourceTag/managed-by"       = "external-secrets"
+            "aws:ResourceTag/ActiveGeneration" = var.certificate_publisher_generation
+          }
+          StringLike = {
+            "aws:ResourceTag/BootstrapIntent" = [
+              "registered:${var.certificate_publisher_generation}:*:empty",
+              "registered:${var.certificate_publisher_generation}:*:ready",
+            ]
+          }
+        }
+      }]
+    })
+  }) : {}
 
   # The AWS Load Balancer Controller policy without the Cognito, ACM, WAF and
   # Shield statements, which the account boundary denies; the controller needs
@@ -370,7 +395,7 @@ locals {
 }
 
 data "aws_iam_policy_document" "workload_trust" {
-  for_each = local.workloads
+  for_each = local.runtime_workloads
 
   statement {
     actions = ["sts:AssumeRoleWithWebIdentity"]
@@ -395,16 +420,21 @@ data "aws_iam_policy_document" "workload_trust" {
 }
 
 resource "aws_iam_role" "workload" {
-  for_each = local.workloads
+  for_each = local.runtime_workloads
 
-  name                 = "${local.name}-${each.key}"
+  # Only the certificate identity changes across generations. The name binds
+  # the allocated generation to the cluster's independent OIDC issuer.
+  name = each.key == "certificate-publisher" ? (
+    "${local.name}-certpub-${substr(sha256("${var.certificate_publisher_generation}:${local.oidc_issuer}"), 0, 32)}"
+  ) : local.workload_role_names[each.key]
+  path                 = "/"
   assume_role_policy   = data.aws_iam_policy_document.workload_trust[each.key].json
   permissions_boundary = local.permissions_boundary
 }
 
 resource "aws_iam_role_policy_attachment" "workload" {
   for_each = merge([
-    for workload, settings in local.workloads : {
+    for workload, settings in local.runtime_workloads : {
       for policy in settings.managed : "${workload}/${policy}" => { role = workload, policy = policy }
     }
   ]...)

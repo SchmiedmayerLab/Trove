@@ -13,11 +13,15 @@ data "aws_availability_zones" "available" {
     name   = "opt-in-status"
     values = ["opt-in-not-required"]
   }
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 locals {
   vpc_cidr = "10.20.0.0/16"
-  zones    = slice(sort(data.aws_availability_zones.available.names), 0, 2)
+  zones    = var.runtime_enabled ? slice(sort(data.aws_availability_zones.available.names), 0, 2) : []
   # Interface endpoints whose private addresses the network policies allow:
   # S3 and STS for the server and the backups, Secrets Manager for the
   # artifact copy, which records the keyring version.
@@ -30,6 +34,10 @@ resource "aws_vpc" "this" {
   enable_dns_hostnames = true
 
   tags = { Name = local.name }
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_subnet" "public" {
@@ -63,6 +71,10 @@ resource "aws_internet_gateway" "this" {
   vpc_id = aws_vpc.this.id
 
   tags = { Name = local.name }
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_route_table" "public" {
@@ -74,6 +86,10 @@ resource "aws_route_table" "public" {
   }
 
   tags = { Name = "${local.name}-public" }
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_route_table_association" "public" {
@@ -89,6 +105,10 @@ resource "aws_eip" "nat" {
   domain = "vpc"
 
   tags = { Name = "${local.name}-nat" }
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_nat_gateway" "this" {
@@ -98,6 +118,10 @@ resource "aws_nat_gateway" "this" {
   tags = { Name = local.name }
 
   depends_on = [aws_internet_gateway.this]
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_route_table" "private" {
@@ -109,6 +133,10 @@ resource "aws_route_table" "private" {
   }
 
   tags = { Name = "${local.name}-private" }
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_route_table_association" "private" {
@@ -124,6 +152,10 @@ resource "aws_security_group" "endpoints" {
   vpc_id      = aws_vpc.this.id
 
   tags = { Name = "${local.name}-endpoints" }
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_vpc_security_group_ingress_rule" "endpoints" {
@@ -133,12 +165,16 @@ resource "aws_vpc_security_group_ingress_rule" "endpoints" {
   ip_protocol       = "tcp"
   from_port         = 443
   to_port           = 443
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 # Regional S3, STS and Secrets Manager endpoints with private DNS, so the
 # server and External Secrets reach them without the NAT gateway.
 resource "aws_vpc_endpoint" "interface" {
-  for_each = toset(["s3", "sts", "secretsmanager"])
+  for_each = var.runtime_enabled ? toset(local.storage_endpoints) : toset([])
 
   vpc_id              = aws_vpc.this.id
   service_name        = "com.amazonaws.${var.region}.${each.key}"
@@ -187,6 +223,10 @@ data "aws_iam_policy_document" "s3_endpoint" {
       type        = "*"
       identifiers = ["*"]
     }
+  }
+
+  lifecycle {
+    enabled = var.runtime_enabled
   }
 }
 

@@ -36,6 +36,10 @@ data "archive_file" "deploy_function" {
     filename = "set_aws_revision.py"
     content  = file("${path.module}/../../tools/set_aws_revision.py")
   }
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 data "aws_iam_policy_document" "deploy_function_trust" {
@@ -46,17 +50,29 @@ data "aws_iam_policy_document" "deploy_function_trust" {
       identifiers = ["lambda.amazonaws.com"]
     }
   }
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_iam_role" "deploy_function" {
   name                 = "${local.name}-deploy"
   assume_role_policy   = data.aws_iam_policy_document.deploy_function_trust.json
   permissions_boundary = local.permissions_boundary
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_cloudwatch_log_group" "deploy_function" {
   name              = "/aws/lambda/${local.deploy_function}"
   retention_in_days = 30
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 # Logging and the network interfaces of a function in a VPC. The Kubernetes
@@ -83,6 +99,10 @@ resource "aws_iam_role_policy" "deploy_function" {
       },
     ]
   })
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_security_group" "deploy_function" {
@@ -91,6 +111,10 @@ resource "aws_security_group" "deploy_function" {
   vpc_id      = aws_vpc.this.id
 
   tags = { Name = local.deploy_function }
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_vpc_security_group_egress_rule" "deploy_function" {
@@ -100,6 +124,10 @@ resource "aws_vpc_security_group_egress_rule" "deploy_function" {
   ip_protocol       = "tcp"
   from_port         = 443
   to_port           = 443
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_vpc_security_group_ingress_rule" "api_from_deploy_function" {
@@ -109,6 +137,10 @@ resource "aws_vpc_security_group_ingress_rule" "api_from_deploy_function" {
   ip_protocol                  = "tcp"
   from_port                    = 443
   to_port                      = 443
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_lambda_function" "deploy" {
@@ -147,6 +179,7 @@ resource "aws_lambda_function" "deploy" {
   # Set by the spend limit and removed by the account setup; the provisioning
   # role may not change it, so a plan during a spend stop must not either.
   lifecycle {
+    enabled        = var.runtime_enabled
     ignore_changes = [reserved_concurrent_executions]
   }
 
@@ -158,11 +191,15 @@ resource "aws_eks_access_entry" "deploy_function" {
   principal_arn     = aws_iam_role.deploy_function.arn
   kubernetes_groups = [local.deployment_group]
   type              = "STANDARD"
+
+  lifecycle {
+    enabled = var.runtime_enabled && !var.runtime_access_fenced
+  }
 }
 
-# A spend stop is otherwise invisible in a plan: the configuration ignores
-# the concurrency that the first budget stage sets to zero. Before the
-# function exists, the lookup fails, which a check reports as a warning only.
+# The deployment function can be read by its exact name. Keep the lookup in
+# the check so an absent function on initial creation or after removal is a
+# warning, while an existing stopped function still reports zero concurrency.
 check "deploy_function_not_blocked" {
   data "aws_lambda_function" "deploy" {
     function_name = local.deploy_function
