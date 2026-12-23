@@ -1,0 +1,22 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# The operator seeds this issuance Secret before enabling cert-manager.
+# Only the publisher updates trove-main-tls-secret, which consumers mount.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: trove-main-tls-cert
+  namespace: trove
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  secretName: trove-main-tls-issued
+  issuerRef:
+    group: cert-manager.io
+    name: letsencrypt-prod
+    kind: ClusterIssuer
+  commonName: trove.example.org
+  dnsNames:
+    - trove.example.org

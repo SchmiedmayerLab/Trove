@@ -23,9 +23,6 @@ redis:
 
 configs:
   cm:
-    resource.customizations.ignoreResourceUpdates.external-secrets.io_PushSecret: |
-      jsonPointers:
-        - /status
     # App-of-apps waves must wait for child sync, hooks, and resource health.
     resource.customizations.health.argoproj.io_Application: |
       hs = {}

@@ -98,7 +98,10 @@ patches:
       - op: replace
         path: /spec/serverName
         value: trove.example.org
-  - patch: |
+  - target:
+      kind: Deployment
+      name: keycloak
+    patch: |
       apiVersion: apps/v1
       kind: Deployment
       metadata:
@@ -112,7 +115,10 @@ patches:
                 env:
                   - name: KC_HOSTNAME
                     value: https://trove.example.org/auth
-  - patch: |
+  - target:
+      kind: Job
+      name: keycloak-config-cli
+    patch: |
       apiVersion: batch/v1
       kind: Job
       metadata:

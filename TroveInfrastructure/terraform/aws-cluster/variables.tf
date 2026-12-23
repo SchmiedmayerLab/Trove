@@ -34,8 +34,19 @@ variable "overlay" {
   }
 }
 
+variable "archive_generation" {
+  description = "Exact applied archive generation. Null preserves the implicit legacy database server names."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.archive_generation == null ? true : can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.archive_generation))
+    error_message = "Archive generation must be a canonical lowercase UUID."
+  }
+}
+
 variable "staging_certificate" {
-  description = "Issue the platform certificate from the Let's Encrypt staging endpoint instead of production, for test rebuilds, as described in AWS.md under Certificate Issuer. Browsers and the platform's own clients do not trust it. The stored production certificate stays unchanged."
+  description = "Use the untrusted Let's Encrypt staging issuer only in tlsrehearsal. Trove staging uses trusted TLS."
   type        = bool
   default     = false
   nullable    = false
@@ -147,4 +158,51 @@ variable "directory" {
     result_fields      = optional(list(string), [])
   })
   default = null
+}
+
+variable "certificate_generation" {
+  description = "Operator-registered active generation after independent TLS bootstrap. Null leaves trusted issuance and publication disabled."
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.certificate_generation == null ? true : (
+      !var.staging_certificate && lower(var.certificate_generation) != "disabled" &&
+      can(regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", var.certificate_generation))
+    )
+    error_message = "A trusted certificate generation is a nonempty identifier of up to 64 characters and is forbidden in tlsrehearsal."
+  }
+}
+
+variable "certificate_serving_ready" {
+  description = "Open trusted consumer traffic and unsuspend renewal after the operator verifies the ready registration and serving pair."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "certificate_candidate" {
+  description = "Independently verified immutable publication candidate used for certificate activation. The existing root, infrastructure Application and staged publisher must agree with it."
+  type = object({
+    revision                  = string
+    server_digest             = string
+    web_digest                = string
+    fhir_validator_digest     = string
+    document_extractor_digest = string
+    fhir_validator_identity   = string
+  })
+  default = null
+
+  validation {
+    condition = var.certificate_candidate == null ? true : (
+      can(regex("^[0-9a-f]{40}$", var.certificate_candidate.revision)) &&
+      var.certificate_candidate.revision != "0000000000000000000000000000000000000000" &&
+      alltrue([for digest in [var.certificate_candidate.server_digest, var.certificate_candidate.web_digest,
+        var.certificate_candidate.fhir_validator_digest, var.certificate_candidate.document_extractor_digest,
+        var.certificate_candidate.fhir_validator_identity] :
+        can(regex("^sha256:[0-9a-f]{64}$", digest)) && digest != "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      ])
+    )
+    error_message = "The certificate candidate requires an immutable nonzero revision, four nonzero SHA-256 image digests and validator identity."
+  }
 }

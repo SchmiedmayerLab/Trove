@@ -16,6 +16,10 @@
 set -euo pipefail
 
 hostname=${1:?Usage: tls-check.sh HOSTNAME}
+certificate=trove-main-tls-cert
+if [[ ${TROVE_ENVIRONMENT:-} == tlsrehearsal ]]; then
+  certificate=trove-rehearsal-tls-cert
+fi
 routes=(
   /
   /api/v0/revision
@@ -25,11 +29,11 @@ routes=(
 
 served() {
   openssl s_client -connect "$1" -servername "$hostname" </dev/null 2>/dev/null |
-    openssl x509 -noout -serial -enddate | paste -sd ' ' -
+    openssl x509 -noout -serial -enddate -sha256 -fingerprint | paste -sd ' ' -
 }
 
 echo "Time: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-echo "Certificate: $(kubectl get certificate -n trove trove-main-tls-cert \
+echo "Certificate: $(kubectl get certificate -n trove "$certificate" \
   -o jsonpath='revision={.status.revision} notAfter={.status.notAfter} renewalTime={.status.renewalTime} ready={.status.conditions[?(@.type=="Ready")].status}')"
 echo "Outside, Traefik: $(served "$hostname:443")"
 for route in "${routes[@]}"; do

@@ -1,0 +1,158 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: trove-certificate-publisher
+  namespace: trove
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/trove-certificate-publisher
+    eks.amazonaws.com/sts-regional-endpoints: "true"
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: trove-certificate-publisher
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    resourceNames: [kube-system]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: trove-certificate-publisher
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: trove-certificate-publisher
+subjects:
+  - kind: ServiceAccount
+    name: trove-certificate-publisher
+    namespace: trove
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: trove-certificate-publisher
+  namespace: trove
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [trove-main-tls-secret]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: trove-certificate-publisher
+  namespace: trove
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: trove-certificate-publisher
+subjects:
+  - kind: ServiceAccount
+    name: trove-certificate-publisher
+    namespace: trove
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-certificate-publisher-egress
+  namespace: trove
+spec:
+  podSelector:
+    matchLabels:
+      app: trove-certificate-publisher
+  policyTypes: [Egress]
+  egress:
+    # Kubernetes API, regional STS and Secrets Manager private endpoints.
+    - to: [{ipBlock: {cidr: 192.0.2.1/32}}]
+      ports: [{protocol: TCP, port: 443}]
+    - to: [{ipBlock: {cidr: 192.0.2.1/32}}]
+      ports: [{protocol: TCP, port: 443}]
+    - to: [{ipBlock: {cidr: 192.0.2.1/32}}]
+      ports: [{protocol: TCP, port: 443}]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: trove-certificate-publisher
+  namespace: trove
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+    # Intentional suspension is an activation state; verify individual Jobs separately.
+    argocd.argoproj.io/ignore-healthcheck: "true"
+spec:
+  schedule: "*/2 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  # The operator can create an explicitly approved Job from this verified template.
+  suspend: true
+  startingDeadlineSeconds: 60
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 110
+      template:
+        metadata:
+          labels:
+            app: trove-certificate-publisher
+        spec:
+          serviceAccountName: trove-certificate-publisher
+          automountServiceAccountToken: true
+          restartPolicy: Never
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            fsGroup: 999
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: publish-certificate
+              # The infrastructure Application injects the verified server digest.
+              image: ghcr.io/schmiedmayerlab/trove-server@sha256:0000000000000000000000000000000000000000000000000000000000000000
+              imagePullPolicy: Always
+              command: ["./TroveServer", "publish-certificate"]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests: {cpu: 50m, memory: 128Mi}
+                limits: {cpu: 500m, memory: 512Mi}
+              # EKS injects AWS_ROLE_ARN and AWS_WEB_IDENTITY_TOKEN_FILE from this service account.
+              env:
+                - name: TROVE_ENVIRONMENT
+                  value: REPLACE_ENVIRONMENT
+                - name: TROVE_TLS_HOSTNAME
+                  value: trove.example.org
+                - name: TROVE_TLS_SECRET_ARN
+                  value: REPLACE_CERTIFICATE_ARN
+                - name: TROVE_TLS_ACTIVE_GENERATION
+                  value: REPLACE_GENERATION
+                - name: AWS_REGION
+                  value: us-west-2
+              volumeMounts:
+                - name: issued-tls
+                  mountPath: /var/run/trove/tls-issued/
+                  readOnly: true
+          volumes:
+            - name: issued-tls
+              secret:
+                secretName: trove-main-tls-issued
+                optional: true
+                defaultMode: 0440
+                items:
+                  - key: tls.crt
+                    path: tls.crt
+                  - key: tls.key
+                    path: tls.key

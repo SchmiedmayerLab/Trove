@@ -44,11 +44,23 @@ data "terraform_remote_state" "infrastructure" {
     key    = var.infrastructure_state_key
     region = var.region
   }
+
+  lifecycle {
+    postcondition {
+      condition = try(
+        try(self.outputs.runtime_enabled, true) == true &&
+        length(self.outputs.cluster_name) > 0 && length(self.outputs.cluster_endpoint) > 0,
+        false
+      )
+      error_message = "The AWS runtime must be enabled and have an EKS endpoint before operating on the cluster configuration."
+    }
+  }
 }
 
 locals {
-  infrastructure = data.terraform_remote_state.infrastructure.outputs
-  endpoint       = local.infrastructure.cluster_endpoint
+  infrastructure      = data.terraform_remote_state.infrastructure.outputs
+  runtime_access_open = try(local.infrastructure.runtime_access_fenced, false) == false
+  endpoint            = local.infrastructure.cluster_endpoint
 
   # In the production API setting the API is reached through the Session
   # Manager port forward, which presents the cluster's own certificate.
