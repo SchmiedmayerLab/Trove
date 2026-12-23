@@ -7,7 +7,7 @@ COPY ExtractWord.swift /src/ExtractWord.swift
 RUN swiftc -O -static-stdlib /src/ExtractWord.swift -o /extract-word
 
 # The same minimal base as the server and web images; the Wolfi Runtime Refresh workflow moves them together.
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:a3d83c66a74e1b56efd55040a69a92e1f7b6d23176636e404379be291b7902f2
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc
 RUN apk upgrade --no-cache \
     && apk add --no-cache glibc libstdc++ libgcc "so:libxml2.so.2" python-3.13 poppler-utils \
     && install -d -o 999 -g 999 -m 0700 /run/trove-authoring

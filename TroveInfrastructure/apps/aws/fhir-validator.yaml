@@ -1,0 +1,161 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# The pinned FHIR validator with the restrictions of its Compose service
+# (../../validator/compose.yaml). The worker serves plain HTTP; the server
+# accepts only HTTPS outside development, so a TLS proxy in the same pod
+# terminates TLS with a certificate of the internal CA
+# (../../infrastructure/aws/internal-tls.yaml). The NetworkPolicies in
+# ../../infrastructure/aws/validation-network.yaml admit only the server.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: trove-fhir-validator
+  namespace: trove
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trove-fhir-validator
+  namespace: trove
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+  labels:
+    app: trove-fhir-validator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: trove-fhir-validator
+  # One worker at a time; a second one would need its memory again.
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app: trove-fhir-validator
+    spec:
+      serviceAccountName: trove-fhir-validator
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 5
+      # The validator resolves no names. Lookups fail on the loopback address
+      # instead of leaving the pod.
+      dnsPolicy: None
+      dnsConfig:
+        nameservers:
+          - 127.0.0.1
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 2Gi
+        - name: serving-identity
+          secret:
+            secretName: trove-fhir-validator-tls
+            defaultMode: 0440
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+      containers:
+        - name: fhir-validator
+          image: ghcr.io/schmiedmayerlab/trove-fhir-validator
+          # The image's entrypoint, started with the file size and open file
+          # limits of the Compose service, which Kubernetes cannot set.
+          command:
+            - python3
+            - -c
+            - >-
+              import os, resource;
+              resource.setrlimit(resource.RLIMIT_FSIZE, (268435456, 268435456));
+              resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256));
+              os.execvp("python3", ["python3", "/opt/validator/worker.py"])
+          ports:
+            - containerPort: 8080
+          securityContext:
+            runAsUser: 10001
+            runAsGroup: 10001
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 500m
+              memory: 3Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          # Loading the pinned packages takes up to two minutes. The worker
+          # handles one request at a time, so later probes could time out
+          # behind a long validation; it has none.
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 60
+        - name: tls-proxy
+          image: docker.io/ghostunnel/ghostunnel:v1.11.5-distroless@sha256:a3199c5d87b90ebcaf83ac03ae4ae0c229e41118b6fc7ec5a7a4deb38ec6f0a4
+          args:
+            - server
+            - --listen=0.0.0.0:8443
+            - --target=127.0.0.1:8080
+            - --cert=/run/secrets/https/tls.crt
+            - --key=/run/secrets/https/tls.key
+            # The server presents no client certificate; the NetworkPolicy admits only the server.
+            - --disable-authentication
+            # Picks up the renewed certificate.
+            - --timed-reload=1h
+          ports:
+            - containerPort: 8443
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: serving-identity
+              mountPath: /run/secrets/https
+              readOnly: true
+          readinessProbe:
+            tcpSocket:
+              port: 8443
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: trove-fhir-validator
+  namespace: trove
+spec:
+  selector:
+    app: trove-fhir-validator
+  ports:
+    - name: https
+      port: 8443
+      targetPort: 8443

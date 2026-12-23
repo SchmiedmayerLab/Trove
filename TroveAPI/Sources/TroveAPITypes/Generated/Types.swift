@@ -30,6 +30,13 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /collection-capabilities`.
     /// - Remark: Generated from `#/paths//collection-capabilities/get(getCollectionCapabilities)`.
     func getCollectionCapabilities(_ input: Operations.GetCollectionCapabilities.Input) async throws -> Operations.GetCollectionCapabilities.Output
+    /// Get the source revision of the running server
+    ///
+    /// Returns the commit the running server image was built from, the same value as the image's `org.opencontainers.image.revision` label. The image build records it; deployment configuration cannot change it. The operation requires no authentication, and a successful response is not cached.
+    ///
+    /// - Remark: HTTP `GET /revision`.
+    /// - Remark: Generated from `#/paths//revision/get(getSourceRevision)`.
+    func getSourceRevision(_ input: Operations.GetSourceRevision.Input) async throws -> Operations.GetSourceRevision.Output
     /// List all groups (synced from Keycloak)
     ///
     /// - Remark: HTTP `GET /groups`.
@@ -908,6 +915,15 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//collection-capabilities/get(getCollectionCapabilities)`.
     public func getCollectionCapabilities(headers: Operations.GetCollectionCapabilities.Input.Headers = .init()) async throws -> Operations.GetCollectionCapabilities.Output {
         try await getCollectionCapabilities(Operations.GetCollectionCapabilities.Input(headers: headers))
+    }
+    /// Get the source revision of the running server
+    ///
+    /// Returns the commit the running server image was built from, the same value as the image's `org.opencontainers.image.revision` label. The image build records it; deployment configuration cannot change it. The operation requires no authentication, and a successful response is not cached.
+    ///
+    /// - Remark: HTTP `GET /revision`.
+    /// - Remark: Generated from `#/paths//revision/get(getSourceRevision)`.
+    public func getSourceRevision(headers: Operations.GetSourceRevision.Input.Headers = .init()) async throws -> Operations.GetSourceRevision.Output {
+        try await getSourceRevision(Operations.GetSourceRevision.Input(headers: headers))
     }
     /// List all groups (synced from Keycloak)
     ///

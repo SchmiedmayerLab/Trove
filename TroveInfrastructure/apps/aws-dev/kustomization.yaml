@@ -1,0 +1,69 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# Development sizing of the AWS application overlay: one replica each and
+# smaller requests for the two-node development node group. The dashboard marks
+# the instance as a development preview. Every other AWS setting stays in ../aws.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../aws
+patches:
+  - patch: |
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: trove-web-config
+        namespace: trove
+      data:
+        VITE_DEVELOPMENT_PREVIEW: "true"
+  # One replica cannot keep a minimum available during a node drain.
+  - target:
+      kind: PodDisruptionBudget
+      name: (trove-server-pdb|trove-web-pdb)
+    patch: |
+      apiVersion: policy/v1
+      kind: PodDisruptionBudget
+      metadata:
+        name: unused
+      $patch: delete
+  - patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: trove-server
+        namespace: trove
+      spec:
+        replicas: 1
+        template:
+          spec:
+            containers:
+              - name: trove-server-container
+                resources:
+                  requests:
+                    cpu: 100m
+                    memory: 256Mi
+  - patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: trove-web
+        namespace: trove
+      spec:
+        replicas: 1
+  - patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: trove-fhir-validator
+        namespace: trove
+      spec:
+        template:
+          spec:
+            containers:
+              - name: fhir-validator
+                resources:
+                  requests:
+                    cpu: 100m
+                    memory: 2Gi

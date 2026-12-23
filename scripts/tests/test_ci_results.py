@@ -45,7 +45,18 @@ def fixture(selected: tuple[str, ...] = ()) -> dict[str, dict[str, object]]:
     jobs: dict[str, dict[str, object]] = {
         name: {"result": "success" if name in required else "skipped"} for name in JOBS
     }
-    jobs["changes"]["outputs"] = {name: "true" if name in selected else "false" for name in SELECTORS}
+    jobs["changes"]["outputs"] = {**{name: "true" if name in selected else "false" for name in SELECTORS},
+                                  "candidate": "false"}
+    return jobs
+
+
+def candidate_fixture() -> dict[str, dict[str, object]]:
+    # The workflow selects every hosted component for a requested commit and none of the Apple jobs.
+    hosted = ("api", "server", "web", "infrastructure", "devstack")
+    jobs = fixture(hosted)
+    for name in ("api-macos", "coverage"):
+        jobs[name]["result"] = "skipped"
+    jobs["changes"]["outputs"].update(candidate="true", revision="a" * 40)
     return jobs
 
 
@@ -99,23 +110,59 @@ class CIResultTests(unittest.TestCase):
                 GATE.verify(value)
 
     def test_missing_or_noncanonical_selectors_fail_closed(self) -> None:
-        for name in SELECTORS:
+        names = (*SELECTORS, "candidate")
+        for name in names:
             for value in (None, True, False, 0, 1, [], {}, "", "True", "FALSE", "true "):
                 jobs = fixture()
                 jobs["changes"]["outputs"] = {
-                    selector: value if selector == name else "false" for selector in SELECTORS
+                    selector: value if selector == name else "false" for selector in names
                 }
                 with self.subTest(selector=name, value=value), self.assertRaises(ValueError):
                     GATE.verify(jobs)
             jobs = fixture()
-            jobs["changes"]["outputs"] = {selector: "false" for selector in SELECTORS if selector != name}
+            jobs["changes"]["outputs"] = {selector: "false" for selector in names if selector != name}
             with self.subTest(missing=name), self.assertRaises(ValueError):
                 GATE.verify(jobs)
-        for outputs in (None, [], {}, {**dict.fromkeys(SELECTORS, "false"), "unexpected": "false"}):
+        for outputs in (None, [], {}, {**dict.fromkeys(names, "false"), "unexpected": "false"}):
             jobs = fixture()
             jobs["changes"]["outputs"] = outputs
             with self.subTest(outputs=outputs), self.assertRaises(ValueError):
                 GATE.verify(jobs)
+
+    def test_requested_revision_requires_hosted_jobs_and_skips_self_hosted_jobs(self) -> None:
+        self.assertEqual(GATE.verify(candidate_fixture()), [
+            "api", "changes", "dev-stack", "infrastructure", "secret-scan", "server", "vulnerability-scan", "web"])
+        for name in ("api", "server", "web", "infrastructure", "dev-stack", "secret-scan", "vulnerability-scan"):
+            jobs = candidate_fixture()
+            jobs[name]["result"] = "skipped"
+            with self.subTest(skipped=name), self.assertRaises(ValueError):
+                GATE.verify(jobs)
+        for name in GATE.SELF_HOSTED:
+            jobs = candidate_fixture()
+            jobs[name]["result"] = "success"
+            with self.subTest(ran=name), self.assertRaises(ValueError):
+                GATE.verify(jobs)
+        for selector in ("participant", "ios", "ios_ui"):
+            jobs = candidate_fixture()
+            jobs["changes"]["outputs"][selector] = "true"
+            with self.subTest(selected=selector), self.assertRaises(ValueError):
+                GATE.verify(jobs)
+        for revision in (None, "", "a" * 39, "A" * 40, "main", 1):
+            jobs = candidate_fixture()
+            jobs["changes"]["outputs"]["revision"] = revision
+            with self.subTest(revision=revision), self.assertRaises(ValueError):
+                GATE.verify(jobs)
+        jobs = candidate_fixture()
+        del jobs["changes"]["outputs"]["revision"]
+        with self.assertRaises(ValueError):
+            GATE.verify(jobs)
+        # Without a requested commit an empty revision output is accepted, but a commit is not.
+        jobs = fixture()
+        jobs["changes"]["outputs"]["revision"] = ""
+        GATE.verify(jobs)
+        jobs["changes"]["outputs"]["revision"] = "a" * 40
+        with self.assertRaises(ValueError):
+            GATE.verify(jobs)
 
     def test_cli_preserves_failure_status_and_does_not_echo_untrusted_payload(self) -> None:
         for payload, expected in ((json.dumps(fixture(SELECTORS)), 0), ("private-malformed-input", 1),
@@ -133,18 +180,19 @@ class CIResultTests(unittest.TestCase):
         self.assertEqual(set(gate["needs"]), set(JOBS))
         self.assertEqual(gate["if"], "always()")
         self.assertEqual(gate["runs-on"], "ubuntu-24.04")
-        self.assertEqual(set(jobs["changes"]["outputs"]), set(SELECTORS))
+        self.assertEqual(set(jobs["changes"]["outputs"]), {*SELECTORS, "candidate", "revision"})
         step = gate["steps"][-1]
         self.assertEqual(step["env"]["TROVE_CI_NEEDS"], "${{ toJSON(needs) }}")
         self.assertIn("set -euo pipefail", step["run"])
         self.assertIn("python3 scripts/check-ci-results.py", step["run"])
-        self.assertEqual(set(jobs) - {"verification", "publish-images"}, set(JOBS))
+        self.assertEqual(set(jobs) - {"verification", "publish-images", "deploy"}, set(JOBS))
         for selector, job in (("api", "api"), ("server", "server"), ("web", "web"),
                               ("ios", "ios"), ("ios_ui", "ios-ui"), ("infrastructure", "infrastructure")):
             self.assertEqual(jobs[job]["needs"], "changes")
             self.assertEqual(jobs[job]["if"], f"needs.changes.outputs.{selector} == 'true'")
         native = jobs["api-macos"]
-        self.assertEqual(native["if"], "needs.changes.outputs.api == 'true' || needs.changes.outputs.participant == 'true'")
+        self.assertEqual(" ".join(native["if"].split()), "!inputs.revision && "
+                         "(needs.changes.outputs.api == 'true' || needs.changes.outputs.participant == 'true')")
         participant = next(step for step in native["steps"] if step.get("working-directory") == "TroveParticipant")
         self.assertEqual(participant["if"], "needs.changes.outputs.participant == 'true'")
         self.assertEqual(participant["run"], "swift test --force-resolved-versions")
@@ -152,7 +200,97 @@ class CIResultTests(unittest.TestCase):
         self.assertEqual(" ".join(jobs["dev-stack"]["if"].split()), " || ".join(
             f"needs.changes.outputs.{name} == 'true'" for name in ("server", "web", "infrastructure", "devstack")
         ))
-        self.assertEqual(set(jobs["publish-images"]["needs"]), {"verification", "dev-stack"})
+        self.assertEqual(set(jobs["publish-images"]["needs"]), {"changes", "verification", "dev-stack"})
+        self.assertIn("always() && !inputs.revision &&", " ".join(jobs["coverage"]["if"].split()))
+
+    def test_deployment_follows_publication_in_the_dev_environment(self) -> None:
+        workflows = ROOT / ".github/workflows"
+        jobs = yaml.safe_load((workflows / "build-and-test.yml").read_text())["jobs"]
+        deploy = jobs["deploy"]
+        self.assertEqual(set(deploy["needs"]), {"changes", "publish-images"})
+        # Which refs may deploy is decided by the dev environment, not by the workflow.
+        self.assertEqual(" ".join(deploy["if"].split()), "!cancelled() && needs.publish-images.result == 'success' && "
+                         "vars.TROVE_DEPLOYMENT_ENABLED == 'true' && "
+                         "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy))")
+        self.assertEqual(deploy["uses"], "./.github/workflows/deploy.yml")
+        self.assertEqual(deploy["with"], {"environment": "dev", "revision": "${{ needs.changes.outputs.revision }}",
+                                          "evidence-artifact-id": "${{ needs.publish-images.outputs.evidence-artifact-id }}"})
+        self.assertEqual(deploy["permissions"], {"contents": "read", "id-token": "write"})
+
+        source = (workflows / "deploy.yml").read_text()
+        job = yaml.safe_load(source)["jobs"]["deploy"]
+        self.assertEqual(job["environment"]["name"], "${{ inputs.environment }}")
+        self.assertEqual(job["concurrency"], {"group": "deploy-${{ inputs.environment }}", "cancel-in-progress": False})
+        self.assertEqual(job["permissions"], {"contents": "read", "id-token": "write"})
+        self.assertNotIn("if", job)
+        self.assertTrue(job["runs-on"].startswith("ubuntu-"))
+        steps = job["steps"]
+        evidence = next(step for step in steps if "download-artifact" in step.get("uses", ""))
+        guard = steps[steps.index(evidence) - 1]
+        self.assertEqual(guard["env"], {"EVIDENCE_ARTIFACT_ID": "${{ inputs.evidence-artifact-id }}"})
+        self.assertIn('=~ ^[0-9]+$ ]]', guard["run"])
+        plan = next(step for step in steps if step.get("id") == "plan")
+        self.assertEqual(plan["env"]["PUSH_EVENT"], "${{ github.event_name == 'push' }}")
+        self.assertIn("skip=(--skip-earlier)", plan["run"])
+        self.assertTrue(all(step.get("if") for step in steps[steps.index(plan) + 1:]))
+        self.assertEqual(evidence["with"]["artifact-ids"], "${{ inputs.evidence-artifact-id }}")
+        self.assertNotIn("name", evidence["with"])
+        credentials = next(step for step in job["steps"] if "configure-aws-credentials" in step.get("uses", ""))
+        role_check = steps[steps.index(credentials) - 1]
+        self.assertEqual(credentials["if"], "steps.plan.outputs.action == 'deploy'")
+        self.assertEqual(role_check["if"], credentials["if"])
+        self.assertEqual(role_check["env"], {
+            "AWS_DEPLOY_ROLE_ARN": credentials["with"]["role-to-assume"],
+            "DEPLOY_ENVIRONMENT": "${{ inputs.environment }}",
+        })
+        for role, expected in (
+            ("", 1),
+            ("trove-dev-github-deploy", 1),
+            ("arn:unknown:iam::000000000000:role/trove-dev-github-deploy", 1),
+            ("arn:aws:iam::000000000000:role/unfinished/", 1),
+            ("arn:aws:iam::000000000000:role/trove-dev:github-deploy", 1),
+            ("arn:aws:iam::000000000000:role/trove-staging-github-deploy", 1),
+            ("arn:aws:iam::000000000000:role/trove-dev-github-deploy ", 1),
+            ("arn:aws:iam::000000000000:role/trove-dev-github-deploy", 0),
+        ):
+            with self.subTest(role=role):
+                result = subprocess.run(
+                    ["bash", "-c", role_check["run"]],
+                    env={"AWS_DEPLOY_ROLE_ARN": role, "DEPLOY_ENVIRONMENT": "dev"},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, expected)
+                output = result.stdout + result.stderr
+                if role:
+                    self.assertNotIn(role, output)
+                self.assertNotIn("000000000000", output)
+                if expected:
+                    self.assertIn("valid AWS_DEPLOY_ROLE_ARN secret", output)
+                else:
+                    self.assertEqual(output, "")
+        for environment, expected in (("staging", 0), ("prod", 0), ("a", 1), ("dev-test", 1), ("bad/name", 1), ("A1", 1)):
+            with self.subTest(environment=environment):
+                result = subprocess.run(
+                    ["bash", "-c", role_check["run"]],
+                    env={
+                        "AWS_DEPLOY_ROLE_ARN": f"arn:aws:iam::000000000000:role/trove-{environment}-github-deploy",
+                        "DEPLOY_ENVIRONMENT": environment,
+                    },
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, expected)
+                output = result.stdout + result.stderr
+                self.assertNotIn("000000000000", output)
+                if expected:
+                    self.assertIn("deployment environment name must match the AWS account setup", output)
+                else:
+                    self.assertEqual(output, "")
+        self.assertRegex(credentials["uses"], r"@[0-9a-f]{40}$")
+        self.assertEqual(credentials["with"]["role-to-assume"], "${{ secrets.AWS_DEPLOY_ROLE_ARN }}")
+        self.assertIs(credentials["with"]["mask-aws-account-id"], True)
+        # The workflow reaches the cloud only through the deployment function.
+        for forbidden in ("kubectl", "eks ", "aws-access-key-id", "github.actor", "github.ref"):
+            self.assertNotIn(forbidden, source)
 
     def test_linux_workflow_installs_the_execution_verifier_runtime(self) -> None:
         workflow = yaml.safe_load((ROOT / ".github/workflows/swift-package.yml").read_text())

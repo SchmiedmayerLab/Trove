@@ -1,0 +1,269 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+name: TimescaleDB Extension
+
+on:
+  workflow_dispatch:
+    inputs:
+      retain_candidate:
+        description: Retain the validated Linux AMD64 and ARM64 candidate archives
+        type: boolean
+        required: true
+        default: false
+      publish:
+        description: Publish the verified archives of a release tag to ghcr.io/schmiedmayerlab/trove-timescaledb-oss after environment approval
+        type: boolean
+        required: true
+        default: false
+  push:
+    # The repository's release tag ruleset limits who may create these tags.
+    tags:
+      - 'timescaledb-extension-*.*.*'
+  pull_request:
+    paths:
+      - '.github/workflows/timescaledb-extension.yml'
+      - '.github/actions/setup-trivy/**'
+      - 'TroveInfrastructure/timescaledb-extension/**'
+      - 'scripts/release-artifact.py'
+      - 'scripts/check-vulnerabilities.py'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: TimescaleDB Extension (${{ matrix.architecture }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: amd64
+            runner: ubuntu-24.04
+            kind_sha: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+            kind_sha: 20022bee6cfcd5086cb7234d218e3454e6090022f2a8f55d1fa7fcf42c3867a2
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      ARCH: ${{ matrix.architecture }}
+      RECIPE: TroveInfrastructure/timescaledb-extension
+      IMAGE: ghcr.io/schmiedmayerlab/trove-timescaledb-oss:sha-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
+        with:
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
+      - uses: ./.github/actions/setup-trivy
+      - name: Verify the OCI fixture controls
+        run: python3 -B "$RECIPE/test-name-oci-import.py"
+      - name: Prepare verified chart and kind binary
+        env:
+          KIND_SHA: ${{ matrix.kind_sha }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/extension-tools"
+          kind_binary="$RUNNER_TEMP/extension-tools/kind"
+          chart="$RUNNER_TEMP/cloudnative-pg-0.29.1.tgz"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' \
+            "https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-$ARCH" -o "$kind_binary"
+          printf '%s  %s\n' "$KIND_SHA" "$kind_binary" | sha256sum --check --strict
+          chmod +x "$kind_binary"
+          echo "$RUNNER_TEMP/extension-tools" >> "$GITHUB_PATH"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' \
+            https://github.com/cloudnative-pg/charts/releases/download/cloudnative-pg-v0.29.1/cloudnative-pg-0.29.1.tgz -o "$chart"
+      - name: Build the native extension payload without network access
+        run: |
+          set -euo pipefail
+          case "$ARCH/$(uname -s)/$(uname -m)" in
+            amd64/Linux/x86_64|arm64/Linux/aarch64) ;;
+            *) exit 1 ;;
+          esac
+          bash "$RECIPE/stage.sh" "$ARCH" "$RUNNER_TEMP/extension-packages" "$RUNNER_TEMP/extension-context" --fetch
+          docker build --platform "linux/$ARCH" --network=none --provenance=mode=max --sbom=true \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" --tag "$IMAGE" "$RUNNER_TEMP/extension-context"
+      - name: Scan and package the exact image
+        run: |
+          set -euo pipefail
+          scan="$RUNNER_TEMP/extension-scan"
+          artifact="$RUNNER_TEMP/trove-timescaledb-oss"
+          bash scripts/check vulnerabilities image --image "$IMAGE" --output "$scan" --cache "$RUNNER_TEMP/trivy-cache"
+          jq -e --arg arch "$ARCH" '
+            [.Results[] | select(.Class == "os-pkgs" and .Type == "debian") | .Packages[]]
+            | all(.[]; .Version == "2.32.3~debian13" and .Release == "1807" and .Arch == $arch)
+              and (map(.Name) | sort == ["timescaledb-2-loader-postgresql-18", "timescaledb-2-oss-postgresql-18"])
+          ' "$scan/vulnerabilities.json"
+          python3 -B scripts/release-artifact.py package --source "$GITHUB_WORKSPACE" --revision "$GITHUB_SHA" \
+            --component timescaledb-oss --architecture "$ARCH" --image "$IMAGE" --scans "$scan" --output "$artifact"
+          cp "$RUNNER_TEMP/extension-context/licenses/"*.sha256 "$artifact/"
+      - name: Verify the candidate mount and logical restore
+        run: |
+          set -euo pipefail
+          artifact="$RUNNER_TEMP/trove-timescaledb-oss"
+          bash "$RECIPE/verify-kind.sh" "$ARCH" "$RUNNER_TEMP/cloudnative-pg-0.29.1.tgz" "$artifact" \
+            "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+            | tee "$artifact/runtime.log"
+          jq -c . "$artifact/runtime-proof.json"
+
+      - name: Retain the validated extension candidate
+        if: >-
+          ${{ success() && (
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.retain_candidate) ||
+          (startsWith(github.ref, 'refs/tags/timescaledb-extension-') && (github.event_name == 'push' || inputs.publish))) }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Trove-TimescaleDB-Extension-${{ matrix.architecture }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/trove-timescaledb-oss/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish the Verified TimescaleDB Extension
+    needs: verify
+    # A manual run publishes only when it is started on a release tag.
+    if: >-
+      startsWith(github.ref, 'refs/tags/timescaledb-extension-') && (github.event_name == 'push' || inputs.publish)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: image-publication
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    env:
+      REPOSITORY: ghcr.io/schmiedmayerlab/trove-timescaledb-oss
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require a signed annotated tag on the verified commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/tags/$GITHUB_REF_NAME" && "$GITHUB_REF_NAME" =~ ^timescaledb-extension-[0-9.]+-[0-9]+\.[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-ref.json"
+          jq -e '.object.type == "tag"' "$RUNNER_TEMP/release-ref.json"
+          gh api "repos/$GITHUB_REPOSITORY/git/tags/$(jq -r .object.sha "$RUNNER_TEMP/release-ref.json")" \
+            > "$RUNNER_TEMP/release-tag.json"
+          jq -e --arg name "$GITHUB_REF_NAME" --arg commit "$GITHUB_SHA" '
+            .tag == $name and .object.type == "commit" and .object.sha == $commit and .verification.verified == true
+            and .verification.reason == "valid"
+          ' "$RUNNER_TEMP/release-tag.json"
+      - name: Require the configured approval boundary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          environment="$RUNNER_TEMP/publication-environment.json"
+          gh api "repos/$GITHUB_REPOSITORY/environments/image-publication" > "$environment"
+          policies=()
+          if jq -e '.deployment_branch_policy.custom_branch_policies == true' "$environment" > /dev/null; then
+            gh api --paginate "repos/$GITHUB_REPOSITORY/environments/image-publication/deployment-branch-policies" \
+              --jq '.branch_policies[]' | jq -s . > "$RUNNER_TEMP/publication-branch-policies.json"
+            policies=(--branch-policies "$RUNNER_TEMP/publication-branch-policies.json")
+          fi
+          python3 -B scripts/release-artifact.py approval --environment "$environment" "${policies[@]}"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Trove-TimescaleDB-Extension-amd64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidates/amd64/timescaledb-oss
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Trove-TimescaleDB-Extension-arm64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidates/arm64/timescaledb-oss
+      - name: Verify both architectures from this successful run
+        run: |
+          set -euo pipefail
+          python3 -B scripts/release-artifact.py verify --component timescaledb-oss --artifacts "$RUNNER_TEMP/candidates" \
+            --revision "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --output "$RUNNER_TEMP/publication-plan.json"
+          for architecture in amd64 arm64; do
+            candidate="$RUNNER_TEMP/candidates/$architecture/timescaledb-oss"
+            jq -e --slurpfile artifact "$candidate/artifact.json" --arg revision "$GITHUB_SHA" \
+              --arg platform "linux/$architecture" '
+              .image == $artifact[0].image and .archiveSHA256 == $artifact[0].archiveSHA256
+              and .run == $artifact[0].run and .attempt == $artifact[0].attempt
+              and .source == $artifact[0].source and .source.revision == $revision and .platform == $platform
+              and .imageVolume == true and .schedulerDisabled == true
+              and .hypertable == true and .logicalRestore == true
+            ' "$candidate/runtime-proof.json"
+          done
+      - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
+        with:
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish the verified bytes without rebuilding
+        run: |
+          set -euo pipefail
+          plan="$RUNNER_TEMP/publication-plan.json"
+          evidence="$RUNNER_TEMP/registry-evidence"
+          mkdir "$evidence"
+          for architecture in amd64 arm64; do
+            identity="$(jq -r --arg a "$architecture" '.images["timescaledb-oss"][$a]' "$plan")"
+            docker image load --input "$RUNNER_TEMP/candidates/$architecture/timescaledb-oss/image.tar"
+            [[ "$(docker image inspect "$identity" --format '{{.Id}}')" == "$identity" ]]
+            [[ "$(docker image inspect "$identity" --format '{{.Architecture}}')" == "$architecture" ]]
+            docker image inspect "$identity" --format '{{json .Config.Labels}}' > "$evidence/labels-$architecture.json"
+          done
+          # The version tag comes from the labels of the verified images, which must agree.
+          cmp "$evidence/labels-amd64.json" "$evidence/labels-arm64.json"
+          labels="$evidence/labels-amd64.json"
+          jq -e --arg revision "$GITHUB_SHA" '
+            .["org.opencontainers.image.revision"] == $revision
+            and .["org.opencontainers.image.licenses"] == "Apache-2.0"
+            and (.["org.opencontainers.image.version"] | test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
+            and (.["io.cloudnativepg.image.base.pgmajor"] | test("^[0-9]+$"))
+          ' "$labels"
+          timescaledb="$(jq -r '.["org.opencontainers.image.version"]' "$labels")"
+          postgresql="$(jq -r '.["io.cloudnativepg.image.base.pgmajor"]' "$labels")"
+          # The digest-bound scans must show the packaged TimescaleDB build for that PostgreSQL major.
+          for architecture in amd64 arm64; do
+            jq -e --arg version "$timescaledb" --arg major "$postgresql" '
+              [.Results[] | select(.Class == "os-pkgs" and .Type == "debian") | .Packages[]]
+              | length > 0 and all(.[]; (.Version | startswith($version + "~"))
+                and (.Name | startswith("timescaledb-")) and (.Name | endswith("-postgresql-" + $major)))
+            ' "$RUNNER_TEMP/candidates/$architecture/timescaledb-oss/scan/vulnerabilities.json"
+          done
+          release="${GITHUB_REF_NAME#"timescaledb-extension-$timescaledb-$postgresql."}"
+          [[ "$release" =~ ^[0-9]+$ ]]
+          tag="$timescaledb-$postgresql-$(jq -r .tag "$plan")"
+          for architecture in amd64 arm64; do
+            identity="$(jq -r --arg a "$architecture" '.images["timescaledb-oss"][$a]' "$plan")"
+            docker image tag "$identity" "$REPOSITORY:$tag-$architecture"
+            docker image push "$REPOSITORY:$tag-$architecture"
+            docker buildx imagetools inspect "$REPOSITORY:$tag-$architecture" --format '{{json .Manifest}}' \
+              > "$evidence/timescaledb-oss-$architecture.json"
+            [[ "$(jq -r .digest "$evidence/timescaledb-oss-$architecture.json")" == "$identity" ]]
+          done
+          amd64="$(jq -r '.images["timescaledb-oss"].amd64' "$plan")"
+          arm64="$(jq -r '.images["timescaledb-oss"].arm64' "$plan")"
+          docker buildx imagetools create --tag "$REPOSITORY:$tag" "$REPOSITORY@$amd64" "$REPOSITORY@$arm64"
+          docker buildx imagetools inspect "$REPOSITORY:$tag" --format '{{json .Manifest}}' \
+            > "$evidence/timescaledb-oss.json"
+          python3 -B scripts/release-artifact.py registry --component timescaledb-oss --plan "$plan" \
+            --directory "$evidence" --output "$evidence/registry.json"
+          jq -n --arg repository "$REPOSITORY" --arg tag "$tag" --arg timescaledb "$timescaledb" \
+            --arg postgresql "$postgresql" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --slurpfile plan "$plan" --slurpfile registry "$evidence/registry.json" '
+            {repository: $repository, tag: $tag, timescaledb: $timescaledb, postgresqlMajor: $postgresql,
+             sourceRevision: $registry[0].sourceRevision, run: $run, attempt: $attempt,
+             index: $registry[0].images["timescaledb-oss"].digest, architectures: $plan[0].images["timescaledb-oss"]}
+          ' > "$evidence/publication.json"
+          jq -r '"Published `\(.repository)@\(.index)` as `\(.tag)`."' "$evidence/publication.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain published extension digests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Trove-TimescaleDB-Extension-Published-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/registry-evidence
+          if-no-files-found: error
+          retention-days: 90

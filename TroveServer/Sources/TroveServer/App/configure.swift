@@ -321,6 +321,8 @@ private func configureAuthenticatedRoutes(
     signingKeys: KeycloakSigningKeys,
     audit: AuditConfiguration
 ) async throws {
+    // A malformed revision file prevents startup before any route serves.
+    let sourceRevision = try SourceRevision.load(directory: app.directory.workingDirectory)
     let inferenceConnections = try await InferenceServingConfiguration.configured(application: app)
     let auth = AuthMiddleware(
         keyProvider: signingKeys,
@@ -343,7 +345,8 @@ private func configureAuthenticatedRoutes(
             ),
             authorizeSession: keycloak.checkBrowserSession
         ),
-        inferenceConnections: inferenceConnections
+        inferenceConnections: inferenceConnections,
+        sourceRevision: sourceRevision
     )
 }
 
@@ -357,12 +360,14 @@ func configureRoutes(
     middlewares: [any ServerMiddleware],
     browserDownloads: StudyExportBrowserDownloads.Configuration = .init(),
     inferenceConnections: InferenceConnectionHTTPRuntime? = nil,
+    sourceRevision: SourceRevision? = nil,
     routePrefix: String? = nil
 ) throws {
     let controller = Controller(
         grove: app.grove,
         browserDownloads: .init(database: app.db, configuration: browserDownloads),
-        inferenceConnections: inferenceConnections
+        inferenceConnections: inferenceConnections,
+        sourceRevision: sourceRevision
     )
     let routes: any RoutesBuilder = routePrefix.map { app.grouped(PathComponent(stringLiteral: $0)) } ?? app
     let transport = VaporTransport(routesBuilder: routes)

@@ -74,6 +74,18 @@ class VerificationInputTests(unittest.TestCase):
         self.assertEqual(len(build_images), 1)
         self.assertEqual(re.findall(image_pattern, workflow), build_images * 2)
 
+    def test_server_image_records_its_source_revision(self):
+        runtime = (ROOT / "TroveServer/Dockerfile").read_text().split("# Run image", 1)[1]
+        self.assertIn('ARG SOURCE_REVISION=""', runtime)
+        self.assertIn('LABEL org.opencontainers.image.revision="$SOURCE_REVISION"', runtime)
+        self.assertIn('case "$SOURCE_REVISION" in *[!0-9a-f]*) exit 1 ;; esac', runtime)
+        self.assertIn('[ "${#SOURCE_REVISION}" -eq 40 ]', runtime)
+        self.assertIn('> /app/source-revision', runtime)
+        # Image candidates pass the commit they build, and the running stack must report it.
+        stack = (ROOT / ".github/workflows/dev-stack.yml").read_text()
+        self.assertIn('--build-arg SOURCE_REVISION="$SOURCE_REVISION" \\\n            -f TroveServer/Dockerfile', stack)
+        self.assertIn('/api/v0/revision | jq -r .revision)" = "$SOURCE_REVISION"', stack)
+
     def test_runtime_updates_installed_base_packages_before_adding_libraries(self):
         for path, stage in (("TroveServer/Dockerfile", "# Run image"), ("TroveWeb/Dockerfile", "# ---- Serve stage ----")):
             with self.subTest(path=path):
@@ -104,7 +116,7 @@ class VerificationInputTests(unittest.TestCase):
         compose = (ROOT / "TroveInfrastructure/docker/docker-compose.yml").read_text()
         self.assertIn("server_authority_data:/pgdata", compose)
         self.assertIn("PGDATA: /pgdata", compose)
-        self.assertIn("timescale/timescaledb:2.32.0-pg18@sha256:", compose)
+        self.assertIn("timescale/timescaledb:2.32.3-pg18-oss@sha256:", compose)
         self.assertNotIn("server_db_data", compose)
         self.assertNotIn("server_timescale_data", compose)
         self.assertNotIn("server-timescale", compose)
@@ -129,9 +141,10 @@ class VerificationInputTests(unittest.TestCase):
     def test_dependency_updates_point_at_manifests(self):
         source = (ROOT / ".github/dependabot.yml").read_text()
         updates = re.findall(r'package-ecosystem: "([^"]+)"\s+directory: "([^"]+)"', source)
-        self.assertEqual(len(updates), 16)
+        self.assertEqual(len(updates), 19)
         self.assertIn(("docker-compose", "/TroveServer/Benchmarks"), updates)
-        for directory in ("infrastructure/base/keycloak", "infrastructure/dev", "database-operator", "argocd-apps/dev"):
+        for directory in ("infrastructure/base/keycloak", "infrastructure/dev", "database-operator", "argocd-apps/dev",
+                          "apps/aws", "infrastructure/aws"):
             self.assertIn(("docker", "/TroveInfrastructure/" + directory), updates)
         self.assertIn(("pip", "/documentation"), updates)
         self.assertIn(("pip", "/TroveInfrastructure/tools"), updates)
@@ -329,8 +342,9 @@ class VerificationInputTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/infrastructure.yml").read_text()
         self.assertIn("tofu init -backend=false -lockfile=readonly", workflow)
         self.assertRegex(workflow, r"setup-opentofu@[0-9a-f]{40} # v[0-9.]+\n\s+with:\n\s+tofu_version: \d+\.\d+\.\d+\n")
-        lock = (ROOT / "TroveInfrastructure/terraform/.terraform.lock.hcl").read_text()
-        for provider in ("hashicorp/google", "hashicorp/google-beta"):
+        for configuration, provider in (("gke", "hashicorp/google"), ("gke", "hashicorp/google-beta"),
+                                        ("aws", "hashicorp/aws")):
+            lock = (ROOT / f"TroveInfrastructure/terraform/{configuration}/.terraform.lock.hcl").read_text()
             block = lock.split(f'provider "registry.opentofu.org/{provider}"', 1)[1].split("\n}\n", 1)[0]
             self.assertRegex(block, r'version\s+= "\d+\.\d+\.\d+"')
             self.assertIn('"h1:', block)
@@ -343,6 +357,23 @@ class VerificationInputTests(unittest.TestCase):
         setup = workflow.index("- uses: actions/setup-node@")
         self.assertLess(setup, install)
         self.assertIn(f'node-version: {package["engines"]["node"]}', workflow[setup:install])
+
+    def test_dev_stack_runs_every_browser_on_the_image_and_coverage_in_webkit(self):
+        config = (ROOT / "TroveWeb/playwright.config.ts").read_text()
+        for browser in ("chromium", "firefox", "webkit"):
+            self.assertIn(f'\n      name: "{browser}"', config)
+        scripts = json.loads((ROOT / "TroveWeb/package.json").read_text())["scripts"]
+        # The image run must not select browsers, or a browser would no longer be tested anywhere.
+        self.assertEqual(scripts["test:e2e"], "playwright test")
+        self.assertTrue(scripts["test:e2e:coverage"].startswith("COVERAGE=true playwright test --project=webkit;"))
+        workflow = (ROOT / ".github/workflows/dev-stack.yml").read_text()
+        step = workflow.split("- name: End-to-end tests against the built dashboard image\n")[1].split("\n      - ")[0]
+        self.assertIn('TROVE_E2E_IMAGE: "true"', step)
+        self.assertTrue(step.endswith("run: npm run test:e2e"))
+        self.assertNotIn("if:", step)
+        self.assertNotIn("continue-on-error", step)
+        for architecture in ("amd64", "arm64"):
+            self.assertIn(f"          - architecture: {architecture}\n", workflow)
 
     def test_e2e_coverage_preserves_test_and_report_failures(self):
         command = json.loads((ROOT / "TroveWeb/package.json").read_text())["scripts"]["test:e2e:coverage"]

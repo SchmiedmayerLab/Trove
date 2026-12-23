@@ -13,12 +13,32 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      revision:
+        description: Full commit SHA to build and test instead of the selected branch, on GitHub-hosted runners only
+        required: false
+        type: string
+        default: ''
+      publish:
+        description: Publish the verified images as a development candidate; the image-publication environment decides which branches may publish and who approves
+        required: false
+        type: boolean
+        default: false
+      deploy:
+        description: Deploy the published candidate to the development environment; requires publish, and the dev environment decides which branches may deploy
+        required: false
+        type: boolean
+        default: false
   schedule:
     - cron: '17 6 * * 0'
 
 concurrency:
-  group: build-and-test-${{ github.ref }}
-  cancel-in-progress: true
+  # Runs of different events never block each other. Each push runs in its own group and is never
+  # cancelled, so a later push to main cannot cancel the deployment of an earlier commit; the Deploy
+  # job's own group serializes deployments. A manual run for a requested commit runs separately
+  # from other requested commits. Only a newer push to a pull request cancels the previous run.
+  group: build-and-test-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}${{ inputs.revision && format('-{0}', inputs.revision) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -33,16 +53,39 @@ jobs:
     outputs:
       # Manual and weekly runs exercise every Trove component independently of
       # changed-file selection. Pull requests and pushes keep their affected scope.
+      # A requested commit runs only on GitHub-hosted runners, so its Apple-only jobs are not selected.
+      candidate: ${{ steps.source.outputs.candidate }}
+      revision: ${{ steps.source.outputs.revision }}
       api: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.api }}
-      participant: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.participant }}
+      participant: ${{ !inputs.revision && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.participant) }}
       server: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.server }}
       web: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.web }}
-      ios: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.ios }}
-      ios_ui: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.ios_ui }}
+      ios: ${{ !inputs.revision && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.ios) }}
+      ios_ui: ${{ !inputs.revision && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.ios_ui) }}
       infrastructure: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.infrastructure }}
       devstack: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.filter.outputs.devstack }}
     steps:
+      - name: Resolve the requested source revision
+        id: source
+        env:
+          REQUESTED_REVISION: ${{ inputs.revision }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$REQUESTED_REVISION" ]]; then
+            echo "candidate=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$REQUESTED_REVISION" =~ ^[0-9a-f]{40}$ ]]; then
+            { echo "candidate=true"; echo "revision=$REQUESTED_REVISION"; } >> "$GITHUB_OUTPUT"
+          else
+            echo "The requested revision must be a full lowercase commit SHA." >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Require the requested commit on a branch of this repository
+        # Checkout fetches any commit of the fork network by SHA; admit only commits on a branch here.
+        if: steps.source.outputs.candidate == 'true'
+        env:
+          REQUESTED_REVISION: ${{ steps.source.outputs.revision }}
+        run: python3 -B scripts/check-requested-revision.py
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
@@ -109,6 +152,7 @@ jobs:
               - ".github/codecov.yml"
               - ".github/workflows/dev-stack.yml"
               - ".github/workflows/publish-images.yml"
+              - ".github/workflows/deploy.yml"
               - ".github/actions/setup-trivy/**"
 
   api:
@@ -121,18 +165,23 @@ jobs:
     with:
       path: TroveAPI
       artifact-name: Trove-API-Tests.lcov
+      revision: ${{ needs.changes.outputs.revision }}
 
   # The Linux job cannot build the HealthKit and SensorKit acquisition targets or run their tests.
   api-macos:
     name: API (macOS)
     needs: changes
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.participant == 'true'
+    if: >-
+      !inputs.revision &&
+      (needs.changes.outputs.api == 'true' || needs.changes.outputs.participant == 'true')
     runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '["xcode-27"]' || '["self-hosted", "macOS"]') }}
     timeout-minutes: 45
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: '27.2'
@@ -162,6 +211,7 @@ jobs:
     with:
       path: TroveServer
       artifact-name: Trove-Server-Tests.lcov
+      revision: ${{ needs.changes.outputs.revision }}
 
   ios:
     name: iOS
@@ -197,6 +247,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: '27.2'
@@ -357,6 +409,8 @@ jobs:
     uses: ./.github/workflows/web.yml
     permissions:
       contents: read
+    with:
+      revision: ${{ needs.changes.outputs.revision }}
 
   infrastructure:
     name: Infrastructure
@@ -365,6 +419,8 @@ jobs:
     uses: ./.github/workflows/infrastructure.yml
     permissions:
       contents: read
+    with:
+      revision: ${{ needs.changes.outputs.revision }}
 
   dev-stack:
     name: Dev Stack
@@ -377,18 +433,26 @@ jobs:
     uses: ./.github/workflows/dev-stack.yml
     permissions:
       contents: read
+    with:
+      revision: ${{ needs.changes.outputs.revision }}
 
   secret-scan:
     name: Secret Scan
+    needs: changes
     uses: ./.github/workflows/secret-scan.yml
     permissions:
       contents: read
+    with:
+      revision: ${{ needs.changes.outputs.revision }}
 
   vulnerability-scan:
     name: Vulnerability Scan
+    needs: changes
     uses: ./.github/workflows/vulnerability-scan.yml
     permissions:
       contents: read
+    with:
+      revision: ${{ needs.changes.outputs.revision }}
 
   verification:
     name: Required Verification
@@ -400,6 +464,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Require every selected verification job to succeed
         shell: bash
         env:
@@ -410,19 +476,43 @@ jobs:
 
   publish-images:
     name: Publish Verified Images
-    needs: [verification, dev-stack]
+    needs: [changes, verification, dev-stack]
     # Required Verification runs with always() above, so the implicit success() check would
     # also see the components it skipped; require the two direct results explicitly instead.
+    # Pushes run only for main. A manual run publishes a development candidate when its publish
+    # input is set; the image-publication environment decides which branches may publish.
     if: >-
       !cancelled() &&
       needs.verification.result == 'success' &&
       needs.dev-stack.result == 'success' &&
-      github.event_name == 'push' && github.ref == 'refs/heads/main'
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish))
     uses: ./.github/workflows/publish-images.yml
     permissions:
       actions: read
       contents: read
       packages: write
+    with:
+      revision: ${{ needs.changes.outputs.revision }}
+
+  deploy:
+    name: Deploy to Development
+    needs: [changes, publish-images]
+    # Every push to main that published images deploys them; a manual run deploys its published
+    # candidate when its deploy input is set. TROVE_DEPLOYMENT_ENABLED turns deployment on separately
+    # from publication. The dev environment decides which branches may deploy.
+    if: >-
+      !cancelled() &&
+      needs.publish-images.result == 'success' &&
+      vars.TROVE_DEPLOYMENT_ENABLED == 'true' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.deploy))
+    uses: ./.github/workflows/deploy.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: dev
+      evidence-artifact-id: ${{ needs.publish-images.outputs.evidence-artifact-id }}
+      revision: ${{ needs.changes.outputs.revision }}
 
   native-line-coverage:
     name: Native Line Coverage
@@ -441,6 +531,8 @@ jobs:
       NATIVE_COVERAGE_SUBDIRECTORY: native-coverage-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: '27.2'
@@ -489,8 +581,9 @@ jobs:
     needs: [api, server, ios, ios-ui, native-line-coverage, web, dev-stack]
     # Only collect when the change selected at least one covered test suite.
     # Report each suite separately so Codecov can retain results for suites skipped by path filtering.
+    # A requested commit runs only on GitHub-hosted runners and uploads no coverage.
     if: >-
-      always() &&
+      always() && !inputs.revision &&
       !contains(needs.*.result, 'failure') &&
       !contains(needs.*.result, 'cancelled') && (
         needs.api.result == 'success' ||
@@ -508,6 +601,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Download API coverage
         if: needs.api.result == 'success'

@@ -1,0 +1,315 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# Kustomize patches with the site values on the children of root-aws. site.tf
+# renders this template into the root's spec.source.kustomize.patches; the
+# deployment tests render it with test values. The *_peers and default_tags
+# values are JSON; every other value is a plain string.
+
+- target:
+    kind: Application
+    name: infrastructure
+  patch: |
+    apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      name: infrastructure
+    spec:
+      source:
+        path: TroveInfrastructure/infrastructure/${overlay}
+        kustomize:
+          patches:
+            - target:
+                kind: IngressRoute
+                name: trove-ingress
+              patch: |
+                - op: replace
+                  path: /spec/routes/0/match
+                  value: "Host(`${hostname}`)"
+                - op: replace
+                  path: /spec/routes/1/match
+                  value: "Host(`${hostname}`) && PathPrefix(`/api`)"
+            - target:
+                kind: IngressRoute
+                name: auth-ingress
+              patch: |
+                - op: replace
+                  path: /spec/routes/0/match
+                  value: "Host(`${hostname}`) && PathPrefix(`/auth`)"
+            - target:
+                kind: ServersTransport
+                name: platform-https
+              patch: |
+                - op: replace
+                  path: /spec/serverName
+                  value: "${hostname}"
+            - target:
+                kind: Certificate
+                name: trove-main-tls-cert
+              patch: |
+                - op: replace
+                  path: /spec/commonName
+                  value: "${hostname}"
+                - op: replace
+                  path: /spec/dnsNames
+                  value: ["${hostname}"]
+            - target:
+                kind: ClusterIssuer
+                name: letsencrypt-prod
+              patch: |
+                - op: replace
+                  path: /spec/acme/solvers/0/dns01/route53
+                  value:
+                    region: "${region}"
+                    hostedZoneID: "${hosted_zone_id}"
+            - target:
+                kind: ClusterSecretStore
+                name: secret-store
+              patch: |
+                - op: replace
+                  path: /spec/provider/aws/region
+                  value: "${region}"
+            - patch: |
+                apiVersion: apps/v1
+                kind: Deployment
+                metadata:
+                  name: keycloak
+                  namespace: trove
+                spec:
+                  template:
+                    spec:
+                      containers:
+                        - name: keycloak
+                          env:
+                            - name: KC_HOSTNAME
+                              value: "https://${hostname}/auth"
+            - patch: |
+                apiVersion: batch/v1
+                kind: Job
+                metadata:
+                  name: keycloak-config-cli
+                  namespace: trove
+                spec:
+                  template:
+                    spec:
+                      containers:
+                        - name: keycloak-config-cli
+                          env:
+                            - name: KEYCLOAK_URL
+                              value: "https://${hostname}/auth"
+                            - name: WEB_URL
+                              value: "https://${hostname}"
+            # Kubernetes Service address and the private EKS API addresses.
+            - target:
+                kind: NetworkPolicy
+                name: allow-cnpg-to-k8s-api
+              patch: |
+                - op: replace
+                  path: /spec/egress/0/to
+                  value: ${api_peers}
+            - target:
+                kind: NetworkPolicy
+                name: allow-traefik-egress
+              patch: |
+                - op: replace
+                  path: /spec/egress/2/to
+                  value: ${api_peers}
+            # Public addresses of the load balancer for the platform hostname.
+            - target:
+                kind: NetworkPolicy
+                name: allow-server-to-keycloak-egress
+              patch: |
+                - op: replace
+                  path: /spec/egress/0/to
+                  value: ${load_balancer_peers}
+            - target:
+                kind: NetworkPolicy
+                name: allow-config-cli-to-keycloak-egress
+              patch: |
+                - op: replace
+                  path: /spec/egress/0/to
+                  value: ${load_balancer_peers}
+            # S3 and STS interface endpoint addresses.
+            - target:
+                kind: NetworkPolicy
+                name: allow-server-to-aws-storage
+              patch: |
+                - op: replace
+                  path: /spec/egress/0/to
+                  value: ${storage_endpoint_peers}
+            - target:
+                kind: NetworkPolicy
+                name: allow-backup-to-aws-storage
+              patch: |
+                - op: replace
+                  path: /spec/egress/0/to
+                  value: ${storage_endpoint_peers}
+            # Secrets Manager interface endpoint addresses.
+            - target:
+                kind: NetworkPolicy
+                name: allow-artifact-backup-to-secrets-manager
+              patch: |
+                - op: replace
+                  path: /spec/egress/0/to
+                  value: ${secrets_manager_peers}
+            # The backup bucket and the roles of the backups.
+            - target:
+                kind: ObjectStore
+                name: trove-backup
+              patch: |
+                - op: replace
+                  path: /spec/configuration/destinationPath
+                  value: "s3://${backup_bucket}/databases"
+            - patch: |
+                apiVersion: postgresql.cnpg.io/v1
+                kind: Cluster
+                metadata:
+                  name: trove-db
+                  namespace: trove
+                spec:
+                  serviceAccountTemplate:
+                    metadata:
+                      annotations:
+                        eks.amazonaws.com/role-arn: "${trove_db_backup_role_arn}"
+            - patch: |
+                apiVersion: postgresql.cnpg.io/v1
+                kind: Cluster
+                metadata:
+                  name: keycloak-db
+                  namespace: trove
+                spec:
+                  serviceAccountTemplate:
+                    metadata:
+                      annotations:
+                        eks.amazonaws.com/role-arn: "${keycloak_db_backup_role_arn}"
+            - patch: |
+                apiVersion: v1
+                kind: ServiceAccount
+                metadata:
+                  name: trove-artifact-backup
+                  namespace: trove
+                  annotations:
+                    eks.amazonaws.com/role-arn: "${artifact_backup_role_arn}"
+            - patch: |
+                apiVersion: batch/v1
+                kind: CronJob
+                metadata:
+                  name: trove-artifact-backup
+                  namespace: trove
+                spec:
+                  jobTemplate:
+                    spec:
+                      template:
+                        spec:
+                          containers:
+                            - name: copy
+                              env:
+                                - name: ARTIFACT_BUCKET
+                                  value: "${artifact_bucket}"
+                                - name: BACKUP_BUCKET
+                                  value: "${backup_bucket}"
+                                - name: KEYRING_SECRET
+                                  value: "${keyring_secret}"
+- target:
+    kind: Application
+    name: apps
+  patch: |
+    apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      name: apps
+    spec:
+      source:
+        path: TroveInfrastructure/apps/${overlay}
+        kustomize:
+          patches:
+            - patch: |
+                apiVersion: v1
+                kind: ServiceAccount
+                metadata:
+                  name: trove-server
+                  namespace: trove
+                  annotations:
+                    eks.amazonaws.com/role-arn: "${server_role_arn}"
+            - patch: |
+                apiVersion: v1
+                kind: ConfigMap
+                metadata:
+                  name: trove-server-config
+                  namespace: trove
+                data:
+                  KEYCLOAK_URL: "https://${hostname}/auth"
+                  KEYCLOAK_ISSUER: "https://${hostname}/auth/realms/trove"
+                  TROVE_STUDY_CANONICAL_BASE: "https://${hostname}/fhir"
+                  S3_REGION: "${region}"
+                  S3_BUCKET: "${artifact_bucket}"
+            - patch: |
+                apiVersion: v1
+                kind: ConfigMap
+                metadata:
+                  name: trove-web-config
+                  namespace: trove
+                data:
+                  VITE_API_BASE_PATH: "https://${hostname}"
+                  VITE_KEYCLOAK_URL: "https://${hostname}/auth"
+- target:
+    kind: Application
+    name: traefik
+  patch: |
+    - op: add
+      path: /spec/sources/0/helm/valuesObject
+      value:
+        service:
+          annotations:
+            service.beta.kubernetes.io/aws-load-balancer-subnets: "${load_balancer_subnets}"
+            service.beta.kubernetes.io/aws-load-balancer-eip-allocations: "${load_balancer_allocations}"
+- target:
+    kind: Application
+    name: external-secrets-operator
+  patch: |
+    apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      name: external-secrets-operator
+    spec:
+      source:
+        helm:
+          valuesObject:
+            serviceAccount:
+              annotations:
+                eks.amazonaws.com/role-arn: "${secret_reader_role_arn}"
+- target:
+    kind: Application
+    name: cert-manager
+  patch: |
+    apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      name: cert-manager
+    spec:
+      source:
+        helm:
+          valuesObject:
+            serviceAccount:
+              annotations:
+                eks.amazonaws.com/role-arn: "${cert_manager_role_arn}"
+- target:
+    kind: Application
+    name: aws-load-balancer-controller
+  patch: |
+    apiVersion: argoproj.io/v1alpha1
+    kind: Application
+    metadata:
+      name: aws-load-balancer-controller
+    spec:
+      source:
+        helm:
+          valuesObject:
+            clusterName: "${cluster_name}"
+            region: "${region}"
+            vpcId: "${vpc_id}"
+            serviceAccount:
+              annotations:
+                eks.amazonaws.com/role-arn: "${load_balancer_controller_role_arn}"
+            defaultTags: ${default_tags}

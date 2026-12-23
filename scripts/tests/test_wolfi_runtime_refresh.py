@@ -38,6 +38,15 @@ class WolfiRuntimeRefreshTests(unittest.TestCase):
         self.assertEqual(REFRESH.parse_policy(output),
                          {"python-3.15": ["3.15.2_git20261113-r0", "3.15.2_git20261120-r0"]})
 
+    def test_versions_outside_the_apk_version_characters_are_refused(self):
+        for version in ("1.0;touch${IFS}x", "1.0 -r0", "$(id)", "-r0", "1.0`x`"):
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "Not an apk package version"):
+                REFRESH.parse_policy(f"tool policy:\n  {version}:\n    https://apk.cgr.dev/chainguard\n")
+        current = REFRESH.pins((ROOT / REFRESH.RUNTIME).read_text())
+        crafted = {name: [current[name], "9;touch${IFS}x"] for name in self.names}
+        with self.assertRaisesRegex(ValueError, "Not an apk package version"):
+            REFRESH.refresh(self.root, DIGEST, [crafted, crafted])
+
     def test_newest_version_must_exist_on_every_architecture(self):
         amd64 = {"tool": ["1-r0", "1-r1", "2-r0"]}
         arm64 = {"tool": ["1-r0", "1-r1"]}

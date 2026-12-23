@@ -21,7 +21,7 @@ export const PhonePreview = ({ children }: PhonePreviewProps) => {
       className={cn(
         "sticky",
         "top-[calc(var(--header-height)+var(--route-header-height)+var(--card-padding))]",
-        "h-[calc(100vh-var(--header-height)-var(--route-header-height)-var(--card-padding)*2)]",
+        "h-[calc(100vh-var(--header-height)-var(--route-header-height)-var(--card-padding)*2-var(--development-preview-height,0px))]",
         "max-h-[36rem]",
       )}
     >

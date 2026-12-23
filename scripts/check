@@ -167,7 +167,12 @@ case "${1:-}" in
             echo "Expected the image tag to build and test." >&2
             exit 2
         fi
-        docker build --tag "$2" TroveInfrastructure/authoring
+        build=(docker build --tag "$2")
+        if [[ -n "${SOURCE_REVISION:-}" ]]; then
+            # Image candidates record their source commit, provenance and SBOM like the server and web images.
+            build+=(--provenance=mode=max --sbom=true --label "org.opencontainers.image.revision=$SOURCE_REVISION")
+        fi
+        "${build[@]}" TroveInfrastructure/authoring
         # The tests run beside the image's production files with the Compose service's limits.
         docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
             --user 999:999 --pids-limit 16 --memory 512m --cpus 1 \
@@ -199,6 +204,7 @@ case "${1:-}" in
         shellcheck TroveInfrastructure/database-operator/grant-runtime.sh TroveInfrastructure/authoring/verify-stack.sh
         shellcheck scripts/prepare-hosted-disk.sh scripts/check-xcode.sh
         shellcheck TroveWeb/docker-entrypoint.sh
+        shellcheck TroveInfrastructure/aws/account/*.sh
         python3 -B -m unittest discover -s scripts/tests -v
         python3 -B -m unittest discover -s TroveServer/Benchmarks -v
         python3 -B -m unittest discover -s TroveInfrastructure/tools/tests -v

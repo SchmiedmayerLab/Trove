@@ -1,0 +1,21 @@
+#
+# This source file is part of the Trove open-source project
+#
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+#
+# SPDX-License-Identifier: MIT
+#
+
+# Copy to terraform.tfvars, which Git ignores.
+
+region       = "us-west-2"
+state_bucket = "trove-dev-tofu-state-111122223333"
+
+# aws-dev runs the development sizing; aws runs the production sizing.
+overlay = "aws-dev"
+
+# Commit that root-aws starts from when it is created.
+initial_revision = "0123456789abcdef0123456789abcdef01234567"
+
+# Production API setting only: the local end of the port forward.
+# kubernetes_api_url = "https://127.0.0.1:8443"

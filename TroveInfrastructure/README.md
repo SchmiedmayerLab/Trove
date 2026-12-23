@@ -18,7 +18,7 @@ The GitOps deployment layer: manages deployment of the [TroveServer](../TroveSer
 
 - **Local development.** Start the backing services with [Docker Compose](docker/README.md) or run the full GitOps stack on [local Kubernetes](#local-kubernetes).
 - **Google Cloud.** Use the [GKE deployment configuration](#google-kubernetes-engine) and the production `make prod-*` targets.
-- **AWS.** Follow the [AWS deployment guide](AWS.md) to run the production overlays on an existing EKS cluster.
+- **AWS.** Follow the [AWS deployment guide](AWS.md) to set up the account, create an EKS cluster with the [OpenTofu configuration](terraform/aws/) and run the production overlays on it.
 
 ## Prerequisites
 
@@ -58,9 +58,10 @@ must supply real values through Secret Manager before synchronization.
 
 ### Google Kubernetes Engine
 
-Use the [OpenTofu configuration](terraform/) for GKE and `make prod-bootstrap` on the intended GKE context.
+Use the [OpenTofu configuration](terraform/gke/) for GKE and `make prod-bootstrap` on the intended GKE context.
+The configuration keeps local state in `terraform/gke`; move an existing `terraform.tfstate` and `terraform.tfvars` from `terraform/` into that directory before running OpenTofu there.
 New clusters use GKE Regular channel version `1.36.4-gke.1469000` or later and create the managed node pool directly.
-Supply the production TLS Secret and the six values named in [the Secret Manager inventory](terraform/secrets.tf).
+Supply the production TLS Secret and the six values named in [the Secret Manager inventory](terraform/gke/secrets.tf).
 The External Secrets Operator's Google service account reads those six secrets through Workload Identity.
 For an existing deployment, follow [the IAM adoption procedure](#gke-secret-access-adoption) before removing the legacy project grant.
 
@@ -93,20 +94,20 @@ set -euo pipefail
 : "${GKE_CONTEXT:?Set GKE_CONTEXT to the intended GKE context}"
 plan_dir=$(mktemp -d)
 trap 'rm -f "$plan_dir/secret-access.tfplan" "$plan_dir/remove-project-access.tfplan"; rmdir "$plan_dir"' EXIT
-tofu -chdir=terraform state show google_project_iam_member.external_secrets_accessor
-tofu -chdir=terraform plan \
+tofu -chdir=terraform/gke state show google_project_iam_member.external_secrets_accessor
+tofu -chdir=terraform/gke plan \
   -target=google_secret_manager_secret_iam_member.external_secrets_accessor \
   -out="$plan_dir/secret-access.tfplan"
-tofu -chdir=terraform show "$plan_dir/secret-access.tfplan"
+tofu -chdir=terraform/gke show "$plan_dir/secret-access.tfplan"
 ```
 
 After reviewing the first plan, apply it and confirm the cluster's secret store uses the project and service account from OpenTofu.
 Check that all six secrets have the direct secret-level grant.
 
 ```bash
-tofu -chdir=terraform apply "$plan_dir/secret-access.tfplan"
-project=$(tofu -chdir=terraform output -raw project_id)
-eso_account=$(tofu -chdir=terraform output -raw external_secrets_sa_email)
+tofu -chdir=terraform/gke apply "$plan_dir/secret-access.tfplan"
+project=$(tofu -chdir=terraform/gke output -raw project_id)
+eso_account=$(tofu -chdir=terraform/gke output -raw secret_reader_identity)
 store_project=$(kubectl --context "$GKE_CONTEXT" get clustersecretstore secret-store \
   -o 'jsonpath={.spec.provider.gcpsm.projectID}')
 store_account=$(kubectl --context "$GKE_CONTEXT" -n external-secrets get serviceaccount external-secrets-sa \
@@ -158,8 +159,8 @@ verify_gke_refresh() {
 }
 
 verify_gke_refresh "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-tofu -chdir=terraform plan -out="$plan_dir/remove-project-access.tfplan"
-tofu -chdir=terraform show "$plan_dir/remove-project-access.tfplan"
+tofu -chdir=terraform/gke plan -out="$plan_dir/remove-project-access.tfplan"
+tofu -chdir=terraform/gke show "$plan_dir/remove-project-access.tfplan"
 ```
 
 For stage two, apply only a reviewed plan that removes `google_project_iam_member.external_secrets_accessor` and retains all six secret-level grants.
@@ -167,7 +168,7 @@ Verify the removed project binding for the same service account before triggerin
 Record the post-removal cutoff and the seven resulting refresh timestamps as deployment evidence.
 
 ```bash
-tofu -chdir=terraform apply "$plan_dir/remove-project-access.tfplan"
+tofu -chdir=terraform/gke apply "$plan_dir/remove-project-access.tfplan"
 present=$(gcloud projects get-iam-policy "$project" --format=json | accessor_present)
 if [ "$present" != false ]; then
   printf '%s\n' 'The project-level Secret Manager grant is still present.' >&2
@@ -206,14 +207,15 @@ not identity recovery. Production never uses this development seeder.
 
 ### Production Database
 
-Production uses CloudNativePG 1.30.1 (chart 0.29.1), PostgreSQL 18.6 and TimescaleDB
-2.32.0, with immutable multi-architecture image references. Its supported
+Production uses CloudNativePG 1.30.1 (chart 0.29.1), PostgreSQL 18.7 and TimescaleDB
+2.32.3, with immutable multi-architecture image references. Its supported
 [image-volume extension mechanism](https://cloudnative-pg.io/docs/1.30/imagevolume_extensions/)
 requires Kubernetes 1.35 or later and a compatible runtime (containerd 2.1+ or
 CRI-O 1.31+). Confirm ImageVolume support before bootstrap. The PostgreSQL and
 extension images both target PostgreSQL 18 on Debian Trixie; do not mix their OS,
-major version or architecture. Keycloak's database has no extension and uses
-PostgreSQL 18.7.
+major version or architecture. The pinned extension image is built from the
+TimescaleDB packages for PostgreSQL 18.7, the server version that Keycloak's
+database, without an extension, also uses.
 
 The Cluster preloads TimescaleDB and disables its telemetry. The `Database/trove`
 resource installs the extension at the pinned SQL version. On first installation,
@@ -222,11 +224,15 @@ before running the schema Job. The server verifies these prerequisites and fails
 closed if they are missing. These are fresh-database definitions, not in-place
 upgrades.
 
-The maintained extension image contains the Apache-2 edition. It supports the
-receiver and basic hypertables; it does not provide the additional
-Timescale-licensed features used by the historical compression benchmark. That
-benchmark is not production-capacity evidence. Clinical facts are stored in
-ordinary indexed tables without partitioning or compression.
+The extension image, `ghcr.io/schmiedmayerlab/trove-timescaledb-oss`, contains the
+Apache-2 edition and is built from [its recipe](timescaledb-extension/README.md). The Docker Compose stack, the development cluster, the schema
+Job, the restart verifier and the PostgreSQL test job use the matching Apache-2
+image `timescale/timescaledb:2.32.3-pg18-oss`, so every environment runs the same
+edition. The Apache-2 edition supports the receiver and basic hypertables; it does
+not provide the additional Timescale-licensed features, such as compression, that
+the benchmark uses. The benchmark therefore runs the community edition and is not
+production-capacity evidence. Clinical facts are stored in ordinary indexed tables
+without partitioning or compression.
 
 The schema owner receives only `CREATEROLE` and `pg_read_all_settings` in addition
 to database ownership, through two fixed bootstrap statements. Its Secret username
@@ -263,11 +269,11 @@ validator assets, participant data or application credentials.
 
 The verifier owns a randomly named two-node cluster and explicit kubeconfig;
 it never uses the current kubectl context. It checks listener reachability before
-applying the rendered production policies, then requires two passing matrices of
+applying the rendered AWS policies, which extend the production policies, then requires two passing matrices of
 allowed and denied connections through both pod and Service addresses, including
 the dashboard's port-80-to-8080 translation. Cases include database separation,
-dashboard isolation, rejected plaintext identity routing and matching labels from
-another namespace. Fresh connections prevent existing sessions from hiding policy
+dashboard isolation, rejected plaintext identity routing, validator isolation and
+matching labels from another namespace. Fresh connections prevent existing sessions from hiding policy
 changes. The cluster is removed on success or failure and results remain locally.
 
 This verifies the local policy implementation and selected pod/Service paths, not
@@ -289,6 +295,8 @@ certificate authority or fall back to plaintext when trust is unavailable:
   Sharing this certificate avoids a second PKI, but gives ingress, Keycloak, API and dashboard access to its private key; restrict Secret access accordingly.
   The database operator never receives the serving key.
   The dashboard's ClusterIP Service still uses port 80; its connection to the container is HTTPS on port 8080, not plaintext HTTP.
+- On AWS, a private CA in the `trove` namespace signs the FHIR validator's certificate, and an init container joins its certificate with `trove-db-ca`'s `ca.crt` into the server's trust file at pod start.
+  The file changes only when the pod is recreated; see [AWS.md](AWS.md#fhir-validator-and-document-extractor).
 - The server and realm importer use the site's HTTPS `/auth` URL with certificate verification enabled.
   Their identity egress is restricted to the configured load-balancer addresses on port 443.
   Update those addresses together with the Traefik service configuration.

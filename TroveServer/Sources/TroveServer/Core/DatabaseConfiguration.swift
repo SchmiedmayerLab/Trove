@@ -23,10 +23,10 @@ public enum DatabaseConfiguration: Sendable {
 
     static func validatePrerequisites(serverVersion: Int, extensionVersion: String?, preloadLibraries: String) throws {
         let libraries = preloadLibraries.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-        guard [17, 18].contains(serverVersion / 10000),
+        guard serverVersion / 10000 == 18,
               extensionVersion.map(supportsTimescaleVersion) == true,
               libraries.contains("timescaledb") else {
-            throw Abort(.internalServerError, reason: "PostgreSQL 17 or 18 with preloaded TimescaleDB 2.29.2 or later in major 2 is required")
+            throw Abort(.internalServerError, reason: "PostgreSQL 18 with preloaded TimescaleDB 2.29.2 or later in major 2 is required")
         }
     }
 

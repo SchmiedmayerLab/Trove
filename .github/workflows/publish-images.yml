@@ -5,17 +5,34 @@
 name: Publish Verified Images
 on:
   workflow_call:
+    inputs:
+      revision:
+        description: Requested source commit of a development candidate; defaults to the workflow's revision.
+        required: false
+        type: string
+        default: ''
+    outputs:
+      evidence-artifact-id:
+        description: Artifact ID of Trove-Published-Candidate, which holds candidate.json.
+        value: ${{ jobs.publish.outputs.evidence-artifact-id }}
 permissions:
   contents: read
 jobs:
   publish:
     name: Publish the Verified Candidate
+    # This job holds the package credential. It runs only the workflow revision's scripts and
+    # never checks out or executes the requested source commit; it loads the verified archives.
+    # The candidate job runs the requested commit's code next to its own scan, so this job scans
+    # the loaded bytes again before it pushes them.
+    # Branch admission and approval belong to the image-publication environment.
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.publish == 'true')) &&
       vars.TROVE_CANDIDATE_PUBLICATION_ENABLED == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    environment: candidate-publication
+    timeout-minutes: 45
+    environment: image-publication
+    outputs:
+      evidence-artifact-id: ${{ steps.evidence.outputs.artifact-id }}
     permissions:
       contents: read
       actions: read
@@ -23,14 +40,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Require the configured approval boundary
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/environments/candidate-publication" > "$RUNNER_TEMP/publication-environment.json"
-          python3 -B scripts/release-artifact.py approval --environment "$RUNNER_TEMP/publication-environment.json"
+          environment="$RUNNER_TEMP/publication-environment.json"
+          gh api "repos/$GITHUB_REPOSITORY/environments/image-publication" > "$environment"
+          policies=()
+          if jq -e '.deployment_branch_policy.custom_branch_policies == true' "$environment" > /dev/null; then
+            gh api --paginate "repos/$GITHUB_REPOSITORY/environments/image-publication/deployment-branch-policies" \
+              --jq '.branch_policies[]' | jq -s . > "$RUNNER_TEMP/publication-branch-policies.json"
+            policies=(--branch-policies "$RUNNER_TEMP/publication-branch-policies.json")
+          fi
+          python3 -B scripts/release-artifact.py approval --environment "$environment" "${policies[@]}"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: Trove-Candidates-amd64
@@ -40,13 +65,39 @@ jobs:
           name: Trove-Candidates-arm64
           path: ${{ runner.temp }}/candidates/arm64
       - name: Verify both architectures from this successful run
+        env:
+          SOURCE_REVISION: ${{ inputs.revision || github.sha }}
         run: |
           python3 -B scripts/release-artifact.py verify --artifacts "$RUNNER_TEMP/candidates" \
-            --revision "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --revision "$SOURCE_REVISION" --run "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
             --output "$RUNNER_TEMP/publication-plan.json"
       - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
         with:
           daemon-config: '{"features":{"containerd-snapshotter":true}}'
+      - uses: ./.github/actions/setup-trivy
+      - name: Scan the verified archives again
+        run: |
+          set -euo pipefail
+          plan="$RUNNER_TEMP/publication-plan.json"
+          result=0
+          for component in $(jq -r '.images | keys[]' "$plan"); do
+            for architecture in amd64 arm64; do
+              identity="$(jq -r --arg c "$component" --arg a "$architecture" '.images[$c][$a]' "$plan")"
+              docker image load --input "$RUNNER_TEMP/candidates/$architecture/$component/image.tar"
+              [[ "$(docker image inspect "$identity" --format '{{.Id}}')" == "$identity" ]]
+              python3 -B scripts/check-vulnerabilities.py image --image "$identity" \
+                --output "$RUNNER_TEMP/publication-scans/$component-$architecture" --cache "$RUNNER_TEMP/trivy-cache" || result=1
+            done
+          done
+          exit "$result"
+      - name: Retain the publication scans
+        if: success() || failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Trove-Publication-Scans
+          path: ${{ runner.temp }}/publication-scans
+          # An earlier failure leaves no scans; the failing step already reports it.
+          if-no-files-found: warn
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -59,8 +110,8 @@ jobs:
           plan="$RUNNER_TEMP/publication-plan.json"
           tag="$(jq -r .tag "$plan")"
           mkdir "$RUNNER_TEMP/registry-evidence"
-          for component in server web; do
-            repository="ghcr.io/schmiedmayerlab/trove-$component"
+          for component in $(jq -r '.images | keys[]' "$plan"); do
+            repository="$(jq -r --arg c "$component" '.repositories[$c]' "$plan")"
             for architecture in amd64 arm64; do
               identity="$(jq -r --arg c "$component" --arg a "$architecture" '.images[$c][$a]' "$plan")"
               docker image load --input "$RUNNER_TEMP/candidates/$architecture/$component/image.tar"
@@ -81,6 +132,7 @@ jobs:
           python3 -B scripts/release-artifact.py registry --plan "$plan" --directory "$RUNNER_TEMP/registry-evidence" \
             --output "$RUNNER_TEMP/registry-evidence/candidate.json"
       - name: Retain published candidate digests
+        id: evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Trove-Published-Candidate

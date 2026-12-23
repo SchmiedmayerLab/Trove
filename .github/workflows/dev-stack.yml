@@ -10,6 +10,12 @@ name: Dev Stack
 
 on:
   workflow_call:
+    inputs:
+      revision:
+        description: Commit to check out instead of the workflow's own revision.
+        required: false
+        type: string
+        default: ''
   workflow_dispatch:
 
 permissions:
@@ -32,10 +38,25 @@ jobs:
     env:
       COMPOSE_FILE: docker-compose.yml:../validator/compose.yaml:../authoring/compose.yaml
       AUTHORING_WORKER_IMAGE: trove-authoring-worker:ci
+      SOURCE_REVISION: ${{ inputs.revision || github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.revision }}
           persist-credentials: false
+      - name: Use the evidence scripts of the workflow revision
+        # A manual candidate run builds and tests a requested commit. The image scan and packaging
+        # scripts come from the workflow's revision. The requested commit's code runs in this job too,
+        # so the publication job scans the archives again before it pushes them.
+        run: |
+          set -euo pipefail
+          if ! git cat-file -e "$GITHUB_SHA^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          fi
+          mkdir "$RUNNER_TEMP/workflow-revision"
+          git archive "$GITHUB_SHA" scripts/check-vulnerabilities.py scripts/release-artifact.py \
+            | tar --extract --directory "$RUNNER_TEMP/workflow-revision"
+          echo "WORKFLOW_SCRIPTS=$RUNNER_TEMP/workflow-revision/scripts" >> "$GITHUB_ENV"
       - name: Prepare hosted runner disk capacity
         run: bash scripts/prepare-hosted-disk.sh
       - uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
@@ -53,11 +74,9 @@ jobs:
       # Dockerfiles the deployment uses keeps the local stack and production in step,
       # and means this job fails if either Dockerfile breaks.
       - name: Build the server and web images
-        env:
-          SOURCE_REVISION: ${{ github.sha }}
         run: |
           set -euo pipefail
-          docker build --provenance=mode=max --sbom=true --label "org.opencontainers.image.revision=$SOURCE_REVISION" \
+          docker build --provenance=mode=max --sbom=true --build-arg SOURCE_REVISION="$SOURCE_REVISION" \
             -f TroveServer/Dockerfile -t ghcr.io/schmiedmayerlab/trove-server:main .
           # Release the much larger Swift build before npm needs its own cache.
           if [ "${{ runner.environment }}" = "github-hosted" ]; then
@@ -78,6 +97,7 @@ jobs:
           # Only the runtime base needs the network; the validator build adds verified assets offline.
           docker build -t trove-fhir-validator-runtime:ci TroveInfrastructure/validator/runtime
           docker build --network=none --build-arg RUNTIME_IMAGE=trove-fhir-validator-runtime:ci \
+            --provenance=mode=max --sbom=true --label "org.opencontainers.image.revision=$SOURCE_REVISION" \
             -t trove-fhir-validator:ci "$RUNNER_TEMP/validator-context"
           echo "FHIR_VALIDATOR_IMAGE=$(docker image inspect trove-fhir-validator:ci --format '{{.Id}}')" >> "$GITHUB_ENV"
           echo "FHIR_VALIDATOR_IDENTITY=sha256:$(sha256sum "$manifest" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
@@ -95,7 +115,7 @@ jobs:
             image="ghcr.io/schmiedmayerlab/trove-$component:main"
             if [ "$component" = validator ]; then image=trove-fhir-validator:ci; fi
             if [ "$component" = authoring ]; then image="$AUTHORING_WORKER_IMAGE_ID"; fi
-            bash scripts/check vulnerabilities image --image "$image" \
+            python3 -B "$WORKFLOW_SCRIPTS/check-vulnerabilities.py" image --image "$image" \
               --output "$RUNNER_TEMP/trove-image-scans/$component" --cache "$RUNNER_TEMP/trivy-cache" || result=1
           done
           exit "$result"
@@ -129,6 +149,8 @@ jobs:
       - name: Verify the stack
         working-directory: TroveInfrastructure/docker
         run: ./smoke-test.sh
+      - name: Verify the revision the server reports
+        run: test "$(curl -fsS http://127.0.0.1:8080/api/v0/revision | jq -r .revision)" = "$SOURCE_REVISION"
       - name: Verify the running authoring worker identity
         working-directory: TroveInfrastructure/docker
         run: |
@@ -193,9 +215,12 @@ jobs:
           TARGET_ARCHITECTURE: ${{ matrix.architecture }}
         run: |
           set -euo pipefail
-          for component in server web; do
-            python3 -B scripts/release-artifact.py package --component "$component" \
-              --architecture "$TARGET_ARCHITECTURE" --image "ghcr.io/schmiedmayerlab/trove-$component:main" \
+          for component in server web validator authoring; do
+            image="ghcr.io/schmiedmayerlab/trove-$component:main"
+            if [ "$component" = validator ]; then image=trove-fhir-validator:ci; fi
+            if [ "$component" = authoring ]; then image="$AUTHORING_WORKER_IMAGE"; fi
+            python3 -B "$WORKFLOW_SCRIPTS/release-artifact.py" package --source "$GITHUB_WORKSPACE" --revision "$SOURCE_REVISION" \
+              --component "$component" --architecture "$TARGET_ARCHITECTURE" --image "$image" \
               --scans "$RUNNER_TEMP/trove-image-scans/$component" --output "$RUNNER_TEMP/trove-candidates/$component"
           done
       - name: Retain tested image candidates

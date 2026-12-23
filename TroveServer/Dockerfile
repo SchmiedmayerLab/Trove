@@ -68,7 +68,7 @@ RUN if [ -d /build/TroveServer/Resources ]; then mv /build/TroveServer/Resources
 # ================================
 # Run image
 # ================================
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:a3d83c66a74e1b56efd55040a69a92e1f7b6d23176636e404379be291b7902f2
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc
 
 # Keep the Swift toolchain in the build stage. The serving image needs only the
 # binary's dynamic libraries, certificate roots and time-zone data.
@@ -86,6 +86,17 @@ WORKDIR /app
 
 # Copy built executable and any staged resources from builder
 COPY --from=build --chown=vapor:vapor /staging /app
+
+# The commit the image is built from. The label and the revision the server reports at
+# /api/v0/revision both come from this argument; a build without it reports none.
+ARG SOURCE_REVISION=""
+LABEL org.opencontainers.image.revision="$SOURCE_REVISION"
+RUN if [ -n "$SOURCE_REVISION" ]; then \
+        case "$SOURCE_REVISION" in *[!0-9a-f]*) exit 1 ;; esac \
+        && [ "${#SOURCE_REVISION}" -eq 40 ] \
+        && printf '%s' "$SOURCE_REVISION" > /app/source-revision \
+        && chmod 0444 /app/source-revision; \
+    fi
 
 # Provide configuration needed by the built-in crash reporter and some sensible default behaviors.
 ENV SWIFT_BACKTRACE=enable=yes,sanitize=yes,threads=all,images=all,interactive=no,swift-backtrace=./swift-backtrace-static

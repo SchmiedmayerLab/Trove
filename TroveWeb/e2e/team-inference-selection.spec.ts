@@ -24,6 +24,11 @@ test.beforeAll(async () => {
     configFile: false,
     root,
     resolve: { alias: { "@": resolve(root, "src") } },
+    // A separate dependency cache keeps other Vite servers from reloading this page.
+    cacheDir: resolve(
+      root,
+      `node_modules/.vite-team-inference-selection-${process.env.TEST_PARALLEL_INDEX ?? "0"}`,
+    ),
     optimizeDeps: { entries: [fixture.slice(1)] },
     server: { host: "127.0.0.1", port: 0 },
   });
