@@ -153,6 +153,11 @@ def run(root: Path, output: Path) -> int:
             "TroveInfrastructure/infrastructure/dev/vault-token-secret.yaml",
             "TroveServer/Tests/TroveServerTests/Support/TransportCertificates.swift",
             "TroveServer/Tests/TroveServerTests/Integration/InboundTransportTests.swift",
+            "TroveInfrastructure/terraform/aws/terraform.tfvars.example",
+            "TroveInfrastructure/tools/tests/test_archive_generation.py",
+            "TroveInfrastructure/tools/tests/test_deployment.py",
+            "TroveInfrastructure/tools/tests/test_setup_aws_environment.py",
+            "TroveInfrastructure/tools/tests/test_verify_aws_runtime_plan.py",
             "TroveServer/Tests/TroveServerTests/Unit/CertificatePublisherIdentityTests.swift",
             "TroveServer/Tests/TroveServerTests/Unit/CertificatePublisherTests.swift",
         ]

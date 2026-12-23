@@ -109,7 +109,11 @@ def identity(value: str) -> str:
 def candidate(path: str) -> tuple[str, dict[str, str], str]:
     """Read the revision, the four index digests and the validator identity from a published candidate's candidate.json."""
     with open(path) as file:
-        evidence = json.load(file)
+        return candidate_values(json.load(file))
+
+
+def candidate_values(evidence: dict) -> tuple[str, dict[str, str], str]:
+    """Validate the candidate identity from an already read publication record."""
     if not isinstance(evidence, dict) or evidence.get("schemaVersion") != 1 or not isinstance(evidence.get("images"), dict):
         raise ValueError("expected candidate.json of a published candidate")
     if set(evidence["images"]) != {component for component, _ in CANDIDATE.values()}:
