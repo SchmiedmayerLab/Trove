@@ -163,6 +163,12 @@ REVOKE ALL (id, study_id, owner_key, request_id, base_revision, format, source_d
     work_until, status, passages, candidate, applied_revision, attempt, lease_until)
     ON public.authoring_jobs FROM PUBLIC, :"runtime_name";
 REVOKE ALL ON FUNCTION public.trove_guard_authoring_source() FROM PUBLIC, :"runtime_name";
+REVOKE ALL ON FUNCTION public.trove_claim_task_outcome(), public.trove_guard_enrollment_invitation_code(),
+    public.trove_guard_invitation_code(), public.trove_guard_source_bindings_insert(),
+    public.trove_guard_source_installations_insert(), public.trove_guard_study_delegation_insert(),
+    public.trove_guard_study_delegations_update(), public.trove_protect_source_bindings(),
+    public.trove_protect_source_installations(), public.trove_reject_enrollment_reactivation(),
+    public.trove_reject_provider_account_pseudonym_change() FROM PUBLIC, :"runtime_name";
 REVOKE ALL ON public.inference_connections, public.inference_connection_approvals, public.inference_credential_versions FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.trove_guard_inference_connection(),
     public.trove_guard_inference_approval(), public.trove_guard_inference_credential(),
