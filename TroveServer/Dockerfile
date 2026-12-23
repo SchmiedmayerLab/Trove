@@ -74,7 +74,7 @@ FROM cgr.dev/chainguard/wolfi-base:latest@sha256:0832f44406b8c9adac5783a829e2cae
 # binary's dynamic libraries, certificate roots and time-zone data.
 # Refresh the base digest for security fixes: apk upgrade preserves its exact world pins.
 RUN apk upgrade --no-cache \
-    && apk add --no-cache glibc libstdc++ libgcc jemalloc zlib ca-certificates tzdata "so:libcurl.so.4" \
+    && apk add --no-cache glibc libstdc++ libgcc jemalloc zlib ca-certificates tzdata "so:libcurl.so.4" "so:libxml2.so.2" \
     && addgroup -S -g 999 vapor \
     && adduser -S -D -H -u 999 -G vapor -h /app vapor \
     && mkdir -p /var/lib/trove/source-identity \
@@ -103,6 +103,12 @@ ENV SWIFT_BACKTRACE=enable=yes,sanitize=yes,threads=all,images=all,interactive=n
 
 # Ensure all further commands run as the vapor user
 USER vapor:vapor
+
+# Check the dynamic loader's dependencies as the serving user during image construction.
+RUN dependencies="$(LD_TRACE_LOADED_OBJECTS=1 ./TroveServer)" \
+    && [ -n "$dependencies" ] \
+    && printf '%s\n' "$dependencies" \
+    && case "$dependencies" in *"not found"*) exit 1 ;; esac
 
 # Let Docker bind to port 8080
 EXPOSE 8080
