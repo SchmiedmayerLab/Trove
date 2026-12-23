@@ -152,8 +152,11 @@ provide the required extensions and privileges.
 
 Before a field deployment, verify the selected target's access controls,
 encryption, network policy, volume durability, certificate renewal and recovery
-with synthetic data. Restoration must reconcile identity, erasures and revoked
-permissions before serving records or resuming external work.
+with synthetic data. A restore goes to the latest recoverable point and loses the
+changes made after it, including erasures and revocations, so the lost window is
+recorded. Every session and token is ended and recorded sign-in disables are
+applied again. The service and external work stay stopped until the restored data
+is reconciled.
 
 A participant-facing deployment requires research and operational owners,
 approved content, a supported device matrix and defined acceptance measures.
