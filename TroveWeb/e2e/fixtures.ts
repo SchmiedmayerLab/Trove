@@ -149,7 +149,9 @@ export const test = base.extend<Fixtures>({
 
     await mkdir(OUTPUT_DIRECTORY, { recursive: true });
     const name = createHash("sha256")
-      .update(`${testInfo.titlePath.join(" ")}${testInfo.repeatEachIndex}`)
+      .update(
+        `${testInfo.project.name} ${testInfo.titlePath.join(" ")} ${testInfo.repeatEachIndex}`,
+      )
       .digest("hex")
       .slice(0, 16);
     await writeFile(
