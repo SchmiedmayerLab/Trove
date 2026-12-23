@@ -10,13 +10,8 @@ import { expect, isPKCECodeExchange, signInResearcher, test } from "./fixtures";
 
 test.describe("sign in", () => {
   test("signs out through Keycloak and protects the previous dashboard URL", async ({
-    browserName,
     researcherPage: page,
   }) => {
-    if (browserName === "firefox" && process.env.COVERAGE === "true") {
-      // The coverage server loads the dashboard modules on each cold navigation.
-      test.setTimeout(60_000);
-    }
     await expect(page.getByRole("button", { name: "User menu" })).toBeVisible();
     const dashboardURL = page.url();
     const logout = page.waitForRequest(
