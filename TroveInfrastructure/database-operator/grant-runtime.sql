@@ -104,6 +104,20 @@ SELECT format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), :'runtim
 REVOKE ALL ON SCHEMA public FROM :"runtime_name";
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM :"runtime_name";
 REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM :"runtime_name";
+-- A new function is executable by PUBLIC, and a restored dump without privileges leaves out the migrations' revokes.
+-- Take back every routine that no extension owns. The grants below name each function that a login may call.
+SELECT format('REVOKE ALL ON ROUTINE %s FROM PUBLIC, %I', routine.oid::regprocedure, :'runtime_name')
+FROM pg_catalog.pg_proc routine
+WHERE routine.pronamespace = 'public'::regnamespace
+    AND NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_depend
+        WHERE classid = 'pg_catalog.pg_proc'::regclass AND objid = routine.oid AND deptype = 'e'
+    )
+    AND EXISTS (
+        SELECT 1 FROM pg_catalog.aclexplode(coalesce(routine.proacl, pg_catalog.acldefault('f', routine.proowner))) acl
+        WHERE acl.grantee IN (0, (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = :'runtime_name'))
+    )
+\gexec
 GRANT USAGE ON SCHEMA public TO :"runtime_name";
 \if :finalization_enabled
     GRANT EXECUTE ON FUNCTION public.trove_check_task_observation_finalization() TO :"runtime_name";
@@ -132,64 +146,27 @@ WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped
         WHERE acl.grantee = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = :'runtime_name')
     )
 \gexec
-REVOKE ALL ON FUNCTION public.trove_claim_study_export(uuid), public.trove_release_study_export(uuid, uuid),
-    public.trove_renew_study_export(uuid, uuid), public.trove_lock_study_export_execution(uuid),
-    public.trove_claim_study_export_cleanup(uuid, uuid), public.trove_finish_study_export_cleanup(uuid, uuid),
-    public.trove_guard_study_export_file(),
-    public.trove_guard_study_export_file_member(), public.trove_guard_study_export_capture(),
-    public.trove_guard_browser_export_expiry()
-FROM PUBLIC, :"runtime_name";
 
 REVOKE ALL ON public.collection_omissions, public.collection_omission_reasons, public.collection_omission_targets FROM PUBLIC;
 REVOKE ALL ON public.account_attribute_observations, public.account_attribute_disclosures,
     public.account_attribute_policy, public.expired_account_attribute_observations FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.trove_check_omission_admission_order() FROM PUBLIC, :"runtime_name";
-REVOKE ALL ON FUNCTION public.trove_check_account_attribute_disclosure(), public.trove_guard_disclosed_observation_id()
-FROM PUBLIC, :"runtime_name";
 
 REVOKE ALL ON public.task_observation_sources, public.task_observation_derivations FROM PUBLIC;
-\if :finalization_enabled
-\else
-REVOKE ALL ON FUNCTION public.trove_guard_task_observation_derivation(), public.trove_guard_clinical_event_source_admission()
-FROM PUBLIC, :"runtime_name";
-\endif
 
 REVOKE ALL ON public.authoring_jobs FROM PUBLIC;
 REVOKE ALL ON public.team_memberships, public.team_invitations, public.researcher_identities, public.study_grants,
     public.initial_teams FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.trove_guard_team_memberships_update(), public.trove_guard_team_invitations_update(),
-    public.trove_guard_study_grants_update() FROM PUBLIC, :"runtime_name";
 REVOKE ALL (id, study_id, owner_key, request_id, base_revision, format, source_digest, source_bytes,
     work_until, status, passages, candidate, applied_revision, attempt, lease_until)
     ON public.authoring_jobs FROM PUBLIC, :"runtime_name";
-REVOKE ALL ON FUNCTION public.trove_guard_authoring_source() FROM PUBLIC, :"runtime_name";
-REVOKE ALL ON FUNCTION public.trove_claim_task_outcome(), public.trove_guard_enrollment_invitation_code(),
-    public.trove_guard_invitation_code(), public.trove_guard_source_bindings_insert(),
-    public.trove_guard_source_installations_insert(), public.trove_guard_study_delegation_insert(),
-    public.trove_guard_study_delegations_update(), public.trove_protect_source_bindings(),
-    public.trove_protect_source_installations(), public.trove_reject_enrollment_reactivation(),
-    public.trove_reject_provider_account_pseudonym_change() FROM PUBLIC, :"runtime_name";
 REVOKE ALL ON public.inference_connections, public.inference_connection_approvals, public.inference_credential_versions FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.trove_guard_inference_connection(),
-    public.trove_guard_inference_approval(), public.trove_guard_inference_credential(),
-    public.trove_preserve_inference_history() FROM PUBLIC, :"runtime_name";
 REVOKE ALL ON public.inference_credential_commands FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.trove_guard_inference_credential_command() FROM PUBLIC, :"runtime_name";
 REVOKE ALL ON public.inference_platform_default FROM PUBLIC, :"runtime_name";
-REVOKE ALL ON FUNCTION public.trove_guard_inference_platform_default() FROM PUBLIC, :"runtime_name";
 REVOKE ALL ON public.inference_platform_default_eligibility FROM PUBLIC, :"runtime_name";
-REVOKE ALL ON FUNCTION public.trove_guard_inference_default_eligibility() FROM PUBLIC, :"runtime_name";
 REVOKE ALL ON public.inference_route_registrations, public.inference_connection_check_attempts FROM PUBLIC, :"runtime_name";
-REVOKE ALL ON FUNCTION public.trove_guard_inference_route_registration(), public.trove_require_inference_approval_registration(),
-    public.trove_guard_inference_connection_check() FROM PUBLIC, :"runtime_name";
 REVOKE ALL ON public.integration_credentials, public.integration_credential_versions, public.integration_credential_assignments
     FROM PUBLIC, :"runtime_name";
-REVOKE ALL ON FUNCTION public.trove_guard_integration_credentials(),
-    public.trove_guard_integration_credential_versions(), public.trove_guard_integration_credential_assignments()
-    FROM PUBLIC, :"runtime_name";
 REVOKE ALL ON public.hosted_authoring_attempts, public.hosted_authoring_allowance_limits FROM PUBLIC, :"runtime_name";
-REVOKE ALL ON FUNCTION public.trove_guard_hosted_authoring_attempt(), public.trove_lock_hosted_authoring_allowance(), public.trove_guard_inference_ledger()
-    FROM PUBLIC, :"runtime_name";
 
 \if :cleanup_mode
 -- Cleanup gets only sweep metadata, reference probes and the fenced cleanup transition.

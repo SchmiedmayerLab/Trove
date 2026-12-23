@@ -143,6 +143,12 @@ esac
             "initial_teams": {"SELECT, INSERT"},
         })
 
+    def test_every_routine_is_revoked_before_the_first_execute_grant(self):
+        source = (SCRIPT.parent / "grant-runtime.sql").read_text()
+        revoke = "SELECT format('REVOKE ALL ON ROUTINE %s FROM PUBLIC, %I', routine.oid::regprocedure, :'runtime_name')"
+        self.assertEqual(source.count(revoke), 1)
+        self.assertLess(source.index(revoke), source.index("GRANT EXECUTE"))
+
     def test_authoring_runtime_accepts_only_lifecycle_updates(self):
         source = (SCRIPT.parent / "grant-runtime.sql").read_text()
         privileges = set()
@@ -155,7 +161,6 @@ esac
             "SELECT, INSERT",
             "UPDATE (status, source_bytes, passages, candidate, applied_revision, attempt, lease_until)",
         })
-        self.assertIn('REVOKE ALL ON FUNCTION public.trove_guard_authoring_source() FROM PUBLIC, :"runtime_name";', source)
 
     def test_shared_integration_credential_grants_are_column_scoped(self):
         source = (SCRIPT.parent / "grant-runtime.sql").read_text()
