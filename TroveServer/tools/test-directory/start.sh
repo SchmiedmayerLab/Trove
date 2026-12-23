@@ -30,7 +30,7 @@ fixtures="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # the exact package versions below from the Wolfi repository, which verifies each package's signature. The same base
 # and versions give the same directory. Should Wolfi withdraw a version, apk fails here and the pins move together
 # with the validator runtime's.
-image=cgr.dev/chainguard/wolfi-base:latest@sha256:a3d83c66a74e1b56efd55040a69a92e1f7b6d23176636e404379be291b7902f2
+image=cgr.dev/chainguard/wolfi-base:latest@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc
 # run.sh installs every OpenLDAP package at this version and checks that slapd loads its libraries from it.
 openldap_version=2.6.14-r0
 
