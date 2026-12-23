@@ -16,6 +16,8 @@ locals {
     "source-identity-keyring",
     # The client secret of the identity provider, read only with the identity-provider component.
     "identity-provider-credentials",
+    # The keys that seal platform inference credentials, read only with the inference-provider component.
+    "inference-keyring",
   ])
 }
 

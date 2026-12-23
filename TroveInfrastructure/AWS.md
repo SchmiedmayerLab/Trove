@@ -177,10 +177,10 @@ From `TroveInfrastructure/terraform/aws`, with credentials of the provisioning r
 A plan without changes lists `data.aws_lambda_function.deploy` as read during apply and ends with `Plan: 0 to add, 0 to change, 0 to destroy.`
 The check block `deploy_function_not_blocked`, which reports a spend stop of the deploy function, reads the function again on every apply, so `tofu plan -detailed-exitcode` exits with 2 also when nothing changes.
 
-The script generates the values listed under [Identity and Storage](#identity-and-storage), except `identity-provider-credentials`, and passes each to the AWS CLI on standard input, so no value appears in the OpenTofu state, files, command arguments or output.
+The script generates the values listed under [Identity and Storage](#identity-and-storage), except `identity-provider-credentials` and `inference-provider-key`, and passes each to the AWS CLI on standard input, so no value appears in the OpenTofu state, files, command arguments or output.
 A rerun keeps existing values.
 `--replace NAME` replaces one named secret; the consuming component must then pick up the new value, for example a database password through its database.
-The source identity keyring is never replaced, because retained data needs it.
+The source identity keyring and the inference keyring are never replaced, because retained data and platform credentials need them.
 
 The node group runs two on-demand `t3.large` amd64 nodes.
 IAM cannot restrict the instance types of a managed node group, so `eks.tf` fixes the instance type, capacity type and size, and the apply fails when EKS reports other values.
@@ -277,7 +277,8 @@ See [EKS service-account roles](https://docs.aws.amazon.com/eks/latest/userguide
 
 | IRSA trust subject | Permissions |
 | --- | --- |
-| `system:serviceaccount:trove:trove-server` | `s3:ListBucket` (for HeadBucket) and `s3:GetBucketVersioning` on `arn:aws:s3:::BUCKET`. Grant `s3:PutObject`, `s3:GetObject` and `s3:DeleteObject` on `arn:aws:s3:::BUCKET/*`. |
+| `system:serviceaccount:trove:trove-server` | `s3:ListBucket` (for HeadBucket) and `s3:GetBucketVersioning` on `arn:aws:s3:::BUCKET`. Grant `s3:PutObject`, `s3:GetObject` and `s3:DeleteObject` on `arn:aws:s3:::BUCKET/*`. `secretsmanager:CreateSecret`, `secretsmanager:PutSecretValue` and `secretsmanager:GetSecretValue` on the platform inference credentials `trove-ENVIRONMENT-inference-platform-*`. |
+| `system:serviceaccount:trove:trove-database-operator` | `secretsmanager:GetSecretValue` on the `inference-provider-key` secret, and `secretsmanager:CreateSecret` and `secretsmanager:GetSecretValue` on `trove-ENVIRONMENT-inference-platform-*`, to carry a key over to the next route generation and to recover a first write whose response was lost. Only the `provision-inference` container of the operator Job receives these credentials, as described under [Inference Provider](#inference-provider). |
 | `system:serviceaccount:external-secrets:external-secrets-sa` | `secretsmanager:GetSecretValue` on the exact AWS Secrets Manager secret ARNs for this deployment. A customer-managed Secrets Manager key also requires `kms:Decrypt` on that key. |
 | `system:serviceaccount:cert-manager:cert-manager` | `route53:ChangeResourceRecordSets` on the hosted zone, limited to the TXT record `_acme-challenge.HOSTNAME`, `route53:ListResourceRecordSets` on the hosted zone and `route53:GetChange`. |
 | `system:serviceaccount:trove:trove-db` and `system:serviceaccount:trove:keycloak-db`, one role each | `s3:ListBucket` on the backup bucket, and `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` on `arn:aws:s3:::BACKUP_BUCKET/databases/CLUSTER*` of its own cluster. Barman Cloud checks the bucket with HeadBucket, which needs `s3:ListBucket` without a prefix condition, so each role can list the key names of the whole bucket. |
@@ -306,8 +307,8 @@ Set `S3_AUTH_MODE=aws-web-identity`, `S3_BUCKET`, and `S3_REGION` through the AW
 The IRSA webhook supplies `AWS_ROLE_ARN` and the projected file identified by `AWS_WEB_IDENTITY_TOKEN_FILE`.
 Leave `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_STS` and `AWS_ENDPOINT_URL_S3` unset.
 
-OpenTofu creates these Secrets Manager secrets without values, and [the secret script](tools/write_aws_secrets.py) writes all but `identity-provider-credentials` before synchronization, as described under [Provisioning](#provisioning).
-The shared ExternalSecret definitions map them to Kubernetes Secrets.
+OpenTofu creates these Secrets Manager secrets without values, and [the secret script](tools/write_aws_secrets.py) writes all but `identity-provider-credentials` and `inference-provider-key` before synchronization, as described under [Provisioning](#provisioning).
+The shared ExternalSecret definitions map all but `inference-provider-key` to Kubernetes Secrets; the secret reader role cannot read that one.
 
 | Secret name | Value |
 | --- | --- |
@@ -318,6 +319,8 @@ The shared ExternalSecret definitions map them to Kubernetes Secrets.
 | `server-credentials` | JSON with `KEYCLOAK_CLIENT_SECRET`. |
 | `source-identity-keyring` | Complete keyring JSON. See [Source Identity Encryption Keys](README.md#source-identity-encryption-keys). |
 | `identity-provider-credentials` | JSON with `clientSecret`, the client secret that the identity provider issued. Read only with an identity provider and written by the operator, as described under [Identity Provider](#identity-provider). |
+| `inference-keyring` | Keyring JSON in the format of the source identity keyring. It seals the platform inference credentials. Read only with an inference provider. |
+| `inference-provider-key` | The inference provider's key as a string. Read only by the database operator with an inference provider and written by the operator, as described under [Inference Provider](#inference-provider). |
 
 cert-manager issues the certificate for the hostname into the `trove-main-tls-secret` Secret, which Traefik, Keycloak, the server and the web pods mount, and renews it after two thirds of its lifetime, 30 days before a 90-day certificate expires.
 It uses the Let's Encrypt production endpoint, because the server and the realm import verify the chain and hostname, which a staging certificate fails.
@@ -548,7 +551,7 @@ The AWS health check for the CloudNativePG `Database` waits for the database ext
 The committed AWS overlays hold placeholders for every account-specific value.
 The cluster configuration reads the values from the outputs of the infrastructure configuration's state and writes them into the root's `spec.source.kustomize.patches`, rendered from [`site-patches.yaml.tftpl`](terraform/aws-cluster/site-patches.yaml.tftpl): hostname, region, hosted zone, VPC, cluster name, role ARNs, buckets, subnets and Elastic IP allocations, the NetworkPolicy addresses and the overlay paths.
 The variable `overlay` selects `aws-dev`, the development sizing, or `aws`.
-The variable `identity_provider` adds sign-in through an identity provider, as described under [Identity Provider](#identity-provider), and the variable `team_invitation_domains` lists the email domains of [team invitations](#team-invitations).
+The variable `identity_provider` adds sign-in through an identity provider, as described under [Identity Provider](#identity-provider), the variable `team_invitation_domains` lists the email domains of [team invitations](#team-invitations), and the variable `inference_provider` adds the deployment's [inference provider](#inference-provider).
 
 From `TroveInfrastructure/terraform/aws-cluster`, with credentials of the provisioning role, after the [provisioning](#provisioning) steps:
 
@@ -640,6 +643,20 @@ The variable `team_invitation_domains` lists lowercase email domains, such as `[
 
 The server reads both settings from `trove-server-config` at start. The site values also write them into the annotations `troveplatform.org/identity-claim` and `troveplatform.org/team-invitation-domains` of the server's pod template. Adding or removing `identity_provider` or changing `team_invitation_domains` therefore changes the pod template, and the synchronization of the `apps` Application replaces the server pods.
 
+### Initial Teams
+
+The variable `initial_teams` names teams that the server creates at start, each with the identities of its first administrators:
+
+```hcl
+initial_teams = [
+  { name = "Example Lab", administrators = ["jdoe", "asmith"] },
+]
+```
+
+With `identity_provider` the administrators are values of `identity_claim`; without it they are email addresses. The identity-provider module validates the list, `terraform/aws-cluster` checks its email addresses against `team_invitation_domains`, and the server checks it again at start. The server receives it as JSON in `INITIAL_TEAMS` of `trove-server-config`, and the site values write its SHA-256 digest into the annotation `troveplatform.org/initial-teams-digest` of the server's pod template, so a changed list replaces the server pods.
+
+At start, the server creates each listed team that it has not provisioned before and invites each listed identity as administrator for 30 days, as the [server](../TroveServer/README.md#teams-and-study-grants) describes. An administrator joins at their first sign-in within that time. A team is provisioned once: removing it from the list, renaming or deleting it, or changing its administrators in the list changes nothing at later starts, and a team with the name that exists already is recorded without a change. Invite further administrators, and invite again after an invitation expired, through team administration. Every plan and start validates the whole list, so a provisioned team may be removed from it, for example before `team_invitation_domains` is narrowed.
+
 ### Registration
 
 Register the deployment with the identity provider as a confidential client:
@@ -675,6 +692,54 @@ When the provider or its settings fail, researchers cannot sign in; Keycloak's o
 3. When a researcher's first sign-in fails because an account with the same email address or username exists in the `trove-researchers` realm, for example a local account from before the provider, check that this account belongs to the researcher. Delete it, and the next sign-in through the provider creates the researcher's account.
 4. When the provider releases no identity claim for an account, or gives it a name that another account holds, follow [Account Names](#account-names).
 5. To return to local accounts, remove `identity_provider` and apply. The next import removes the provider, its mappers and the flow `trove-researcher-sign-in` and sets the realm's browser flow back to Keycloak's built-in `browser`, so the researcher clients show the password form again. The flow `trove-identity-provider-first-sign-in` remains until it is deleted under Authentication in the Keycloak console; without the provider it is not used. In the `trove-researchers` realm, give each researcher a local account with a password. The server keys memberships by account, so a new account holds none of the team memberships or study grants of the account it replaces. Accounts created through the provider keep the platform administrator role that the mapper last set, and no sign-in removes it any more. Review these accounts and remove the role where it should not continue, or delete the accounts. Team invitations name email addresses again, so pending invitations that name an account name match no one; revoke them.
+
+## Inference Provider
+
+The variable `inference_provider` gives the [initial teams](#initial-teams) an OpenAI-compatible inference provider for hosted authoring:
+
+```hcl
+inference_provider = {
+  base_url             = "https://gateway.example.edu/v1"
+  model                = "gpt-example"
+  data_handling_policy = "Requests and responses stay within the institution's agreement with the provider."
+}
+```
+
+`base_url` is the base of the provider's Responses API, to which the server appends `/responses`.
+`data_handling_policy` is the text that team members review before they approve the route.
+`generation`, 1 by default, numbers the route's versions, `egress_cidrs` optionally lists the provider's address ranges, and `daily_input_tokens` and `daily_output_tokens`, 5,000,000 and 1,000,000 by default, bound the tokens that all teams send to the provider per day.
+The provider needs at least one initial team.
+The [inference-provider module](terraform/modules/inference-provider) validates the values and renders the route file: the route `provider` with the endpoint and model, the identifiers of the initial teams, which it derives from their names as the server does, the platform credential vault `trove-ENVIRONMENT-inference-platform` of the deployment's account, and fixed bounds of one request.
+The site values add the component [`apps/components/inference-provider`](apps/components/inference-provider), put the route file, the allowance and the key's secret into the ConfigMap `trove-inference-provider`, set the operator role on the ServiceAccount `trove-database-operator`, and write the route file's SHA-256 digest into the annotation `troveplatform.org/inference-routes-digest` of the server's pod template, so a changed route replaces the server pods.
+
+Write the provider's key once, before the first synchronization with the provider, from `TroveInfrastructure/terraform/aws` with credentials of the provisioning role.
+The script reads it from standard input, here from the macOS Keychain, and passes it to the AWS CLI on standard input:
+
+```bash
+security find-generic-password -s inference-provider-key -w |
+  python3 ../../tools/write_aws_secrets.py --region "$(tofu output -raw region)" --inference-provider-key
+```
+
+The operator Job runs `provision-inference` after schema initialization and before the grants, with the schema owner's login and the operator role, as the [server](../TroveServer/README.md#inference-provider) describes.
+It creates the initial teams, sets the allowance, registers the route, imports the key from `inference-provider-key` into a platform credential once, assigns it to the initial teams, selects the route as the platform default when none was selected and grants the default to the initial teams.
+Only that container receives the role's credentials; the annotation `eks.amazonaws.com/skip-containers` keeps them from the schema and grant containers.
+The key never enters the OpenTofu state, a Kubernetes Secret, a command argument or a log; the vault holds it sealed with the inference keyring.
+Rotate or revoke the credential as a platform administrator; a new value in `inference-provider-key` changes nothing, because later generations carry the active key over.
+A team creates its connection and approves its policy as for any route.
+
+Changing a value of `inference_provider` or the list of initial teams changes the route, so raise `generation` by one in the same apply; the operator Job stops on a changed route without its next generation.
+The next generation gets its own platform credential with the key of the previous generation's active credential, and a platform default that the Job selected follows it.
+The latest decision of an administrator stays: after an administrator revoked the credential that held the key, the next generation gets none and an administrator registers one, and a team whose latest assignment or default grant is revoked does not get it back, while one that an administrator restored keeps it.
+A credential that never held a key, such as an unconfirmed one that was revoked, does not count as a revoked key.
+A write that the secret store refuses fails the Job, so the sync runs it again.
+Only teams that the server created from `initial_teams` have the identifiers that the route binds; the Job names a listed team that existed under its name before in a warning, and such a team is not reached.
+When the Job reports an unconfirmed credential, revoke it as a platform administrator and register one with the provider's key.
+
+The server sends requests to the provider's endpoint and reaches the platform credentials through the Secrets Manager endpoint.
+A NetworkPolicy selects addresses, not host names, so by default the server may connect to every public address on the port of `base_url`, 443 unless the URL names another.
+When the provider's addresses are known, `egress_cidrs`, such as `["192.0.2.0/24"]`, admits only those ranges on that port, also private ones; the server connects only to the endpoint of a registered route either way.
+The operator Job reaches the STS and Secrets Manager endpoints; its NetworkPolicy admits the addresses of the S3 and STS endpoints, which the site values list together, and those of the Secrets Manager endpoint.
+Platform credentials are secrets that the server and the operator create outside the OpenTofu state, one per credential; the removal script under [Deployment Removal](#deployment-removal) deletes them.
 
 ## Revision and Image Digests
 
@@ -907,9 +972,9 @@ aws iam get-role --role-name trove-ENVIRONMENT-server \
 - The role trusts only `system:serviceaccount:trove:trove-server` with audience `sts.amazonaws.com`, and `RoleLastUsed` follows the server pod's start.
 - The server pod is ready. In web identity mode the server checks the bucket and its versioning before it serves, so readiness shows that these requests succeeded with the role.
 
-The deployment has seven Secrets Manager secrets: the six that the secret script writes and `identity-provider-credentials`.
-Seven ExternalSecrets map the six generated secrets, because `keycloak-db-credentials` feeds both `keycloak-db-secret` and `keycloak-postgres-credentials`.
-With an identity provider, an eighth, `keycloak-identity-provider-secret`, maps `identity-provider-credentials`.
+The deployment has nine Secrets Manager secrets from OpenTofu: the seven that the secret script writes, `identity-provider-credentials` and `inference-provider-key`, and one more for each platform inference credential.
+Seven ExternalSecrets map six of the generated secrets, because `keycloak-db-credentials` feeds both `keycloak-db-secret` and `keycloak-postgres-credentials`.
+With an identity provider, `keycloak-identity-provider-secret` maps `identity-provider-credentials`, and with an inference provider, `trove-inference-keyring` maps `inference-keyring`.
 The store is valid and ready, and every ExternalSecret reports `SecretSynced`:
 
 ```bash
@@ -1064,9 +1129,9 @@ Confirm the prices on those pages before relying on the figures.
 | Interface endpoints | S3, STS and Secrets Manager in two zones | 0.01 per hour per zone | 1.44 | 43.80 |
 | Network Load Balancer | One load balancer, at most one capacity unit | 0.0225 per hour and 0.006 per capacity unit hour | 0.68 | 20.81 |
 | Public IPv4 addresses | NAT gateway and two load balancer addresses | 0.005 per hour each | 0.36 | 10.95 |
-| Secrets Manager | Seven secrets | 0.40 per secret-month | 0.09 | 2.80 |
+| Secrets Manager | Nine secrets and one per platform inference credential, assuming ten | 0.40 per secret-month | 0.13 | 4.00 |
 | S3 backups | Base backups and WAL of both databases for 14 days and noncurrent versions for seven more, assuming 4.5 GB, and about 18,000 PUT requests for WAL segments every five minutes | 0.023 per GB-month and 0.005 per 1,000 PUT requests | 0.01 | 0.19 |
-| Total | | | 10.21 | 310.67 |
+| Total | | | 10.25 | 311.87 |
 
 A month has 730 hours.
 The account setup bills the hosted zone at 0.50 USD per month and the state bucket's storage, a few cents per month.
@@ -1090,9 +1155,10 @@ Remove them while the cluster still runs, in this order:
 2. Delete the Certificate, so cert-manager removes the TXT record `_acme-challenge.HOSTNAME` that it created in the hosted zone.
 3. Delete the Traefik Service; the controller deletes the NLB and its security groups within about a minute.
 4. Delete the volume claims and then the retained volumes.
-5. Run `tofu destroy` in `terraform/aws`.
+5. Delete the platform inference credentials, which the server and the database operator created outside the state.
+6. Run `tofu destroy` in `terraform/aws`.
 
-From `terraform/aws`, steps 2 to 4 are:
+From `terraform/aws`, steps 2 to 5 are:
 
 ```bash
 kubectl delete certificate -n trove trove-main-tls-cert   # cert-manager removes the TXT record
@@ -1103,7 +1169,14 @@ aws ec2 describe-volumes --region "$(tofu output -raw region)" \
   --query 'Volumes[].VolumeId' --output text
 aws ec2 delete-volume --region "$(tofu output -raw region)" --volume-id VOLUME_ID   # for each listed volume
 aws s3 rm "s3://$(tofu output -raw artifact_bucket)" --recursive
+python3 ../../tools/remove_aws_platform_credentials.py --region "$(tofu output -raw region)" \
+  --namespace "$(tofu output -raw inference_platform_namespace)" \
+  --recovery-window-days "$(tofu output -raw secret_recovery_window_days)"
 ```
+
+[The removal script](tools/remove_aws_platform_credentials.py) deletes only the secrets named `trove-ENVIRONMENT-inference-platform-` followed by a credential UUID, with the recovery window of the deployment's other secrets: at once in the dev environment, where it also deletes those already scheduled for deletion, and after `secret_recovery_window_days`, seven days by default, in the others.
+A rebuild with the same environment name within that window needs these secrets deleted without recovery first, because the first credential of a route has the same name again.
+It then lists every secret with that prefix that remains, in the dev environment also those scheduled for deletion, and exits with 1 when one remains.
 
 The backup bucket is versioned, so `aws s3 rm` leaves its versions.
 Only the provisioning role may delete versions.

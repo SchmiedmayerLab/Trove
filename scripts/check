@@ -143,6 +143,7 @@ case "${1:-}" in
         npm run lint -- --max-warnings 0
         npm run format:check
         npm run build
+        npm run check:keycloak-theme
         npm run test:coverage
         ;;
     secrets)

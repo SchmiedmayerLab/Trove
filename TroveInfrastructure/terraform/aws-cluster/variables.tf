@@ -86,3 +86,43 @@ variable "team_invitation_domains" {
     error_message = "The team invitation domains are at most 64 lowercase domain names with at least two labels, such as example.edu."
   }
 }
+
+variable "initial_teams" {
+  description = "Teams that the server creates at the first start after they are listed, each with the identities of its first administrators, as described in AWS.md under Initial Teams. The identity-provider module validates it."
+  type = list(object({
+    name           = string
+    administrators = list(string)
+  }))
+  default  = []
+  nullable = false
+
+  # The server refuses an administrator with @ outside the listed domains; check it before the rollout.
+  validation {
+    condition = length(var.team_invitation_domains) == 0 || alltrue(flatten([
+      for team in var.initial_teams : [
+        for identity in team.administrators :
+        !strcontains(identity, "@") || contains(var.team_invitation_domains, lower(element(split("@", identity), length(split("@", identity)) - 1)))
+      ]
+    ]))
+    error_message = "With team_invitation_domains, every administrator of an initial team with @ is in one of the listed domains."
+  }
+}
+
+variable "inference_provider" {
+  description = "The deployment's inference provider, as described in AWS.md under Inference Provider: base_url of an OpenAI-compatible Responses API, the model, the data handling policy that teams review, and optionally the generation, the daily token allowances and the provider's address ranges. The initial teams use it through the platform default. Null configures no provider. The inference-provider module validates it."
+  type = object({
+    base_url             = string
+    model                = string
+    data_handling_policy = string
+    generation           = optional(number, 1)
+    daily_input_tokens   = optional(number, 5000000)
+    daily_output_tokens  = optional(number, 1000000)
+    egress_cidrs         = optional(list(string))
+  })
+  default = null
+
+  validation {
+    condition     = var.inference_provider == null || length(var.initial_teams) > 0
+    error_message = "The inference provider serves the initial teams; list at least one in initial_teams."
+  }
+}

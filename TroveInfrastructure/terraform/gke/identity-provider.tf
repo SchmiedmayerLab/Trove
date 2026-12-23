@@ -13,6 +13,7 @@
 module "identity_provider" {
   source            = "../modules/identity-provider"
   identity_provider = var.identity_provider
+  initial_teams     = var.initial_teams
 }
 
 output "identity_provider_settings" {
@@ -23,4 +24,9 @@ output "identity_provider_settings" {
 output "identity_provider_server_settings" {
   description = "Settings of trove-server-config that go with the identity provider."
   value       = module.identity_provider.configured ? { KEYCLOAK_IDENTITY_CLAIM = module.identity_provider.server_identity_claim } : {}
+}
+
+output "initial_teams_server_settings" {
+  description = "Settings of trove-server-config with the initial teams; empty without initial teams."
+  value       = module.identity_provider.server_initial_teams == "" ? {} : { INITIAL_TEAMS = module.identity_provider.server_initial_teams }
 }

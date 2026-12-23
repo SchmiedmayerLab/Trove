@@ -4,6 +4,7 @@
 
 """Check the rendered deployment contract, not just individual YAML fragments."""
 
+import hashlib
 import json
 from ipaddress import ip_network
 import os
@@ -116,6 +117,15 @@ SITE_VALUES = {
     "identity_provider_settings": "{}",
     "identity_claim": json.dumps(""),
     "team_invitation_domains": json.dumps(""),
+    "initial_teams": json.dumps(""),
+    "initial_teams_digest": hashlib.sha256(b"").hexdigest(),
+    "apps_components": "[]",
+    "inference_provider_settings": "{}",
+    "database_operator_role_arn": "arn:aws:iam::111122223333:role/trove-test-database-operator",
+    "inference_routes_digest": hashlib.sha256(b"").hexdigest(),
+    "inference_provider_peers": json.dumps([{"ipBlock": {"cidr": "0.0.0.0/0", "except": [
+        "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"]}}]),
+    "inference_provider_port": "443",
 }
 # What terraform/modules/identity-provider renders for its test values; its tests compare the two.
 IDENTITY_PROVIDER_SETTINGS = json.loads((ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json").read_text())
@@ -290,6 +300,7 @@ class DeploymentContractTests(unittest.TestCase):
     def test_local_stacks_list_the_domain_of_their_accounts_for_invitations(self):
         compose = yaml.safe_load((ROOT / "docker/docker-compose.yml").read_text())
         self.assertEqual(compose["services"]["server"]["environment"]["TEAM_INVITATION_DOMAINS"], "${TEAM_INVITATION_DOMAINS}")
+        self.assertEqual(compose["services"]["server"]["environment"]["INITIAL_TEAMS"], "${INITIAL_TEAMS:-}")
         self.assertIn("TEAM_INVITATION_DOMAINS=example.com\n", (ROOT / "docker/.env.example").read_text())
         server = named(self.rendered["apps", "dev"], "ConfigMap", "trove-server-config")["data"]
         self.assertEqual(server["TEAM_INVITATION_DOMAINS"], "example.com")
@@ -349,6 +360,38 @@ class DeploymentContractTests(unittest.TestCase):
                     api = next(scope for scope in realm["clientScopes"] if scope["name"] == "trove-api")
                     self.assertNotIn("oidc-usersessionmodel-note-mapper", {mapper["protocolMapper"] for mapper in api["protocolMappers"]})
 
+    def test_keycloak_mounts_the_theme_that_every_realm_names(self):
+        theme = ROOT / "infrastructure/base/keycloak/theme"
+        files = sorted(str(path.relative_to(theme)) for path in theme.rglob("*") if path.is_file())
+        for environment in ("dev", "prod", "aws"):
+            with self.subTest(environment=environment):
+                documents = self.rendered["infrastructure", environment]
+                keycloak = named(documents, "Deployment", "keycloak")["spec"]["template"]["spec"]
+                container, = keycloak["containers"]
+                mount, = [item for item in container["volumeMounts"] if item["mountPath"] == "/opt/keycloak/themes/trove"]
+                self.assertIs(mount["readOnly"], True)
+                volume = next(item for item in keycloak["volumes"] if item["name"] == mount["name"])["configMap"]
+                # A changed theme renames the ConfigMap and so starts new pods; Keycloak caches themes until it restarts.
+                self.assertRegex(volume["name"], r"^keycloak-theme-[a-z0-9]{10}$")
+                data = named(documents, "ConfigMap", volume["name"])["data"]
+                self.assertEqual(sorted(item["path"] for item in volume["items"]), files)
+                self.assertEqual(sorted(data), sorted(item["key"] for item in volume["items"]))
+                for item in volume["items"]:
+                    self.assertEqual(item["key"], item["path"].replace("/", "_"))
+                    self.assertEqual(data[item["key"]], (theme / item["path"]).read_text())
+                # Kubernetes refuses a ConfigMap over 1 MiB; the theme stays far below it.
+                self.assertLess(sum(len(value.encode()) for value in data.values()), 256 * 1024)
+        compose = yaml.safe_load((ROOT / "docker/docker-compose.yml").read_text())
+        self.assertIn("../infrastructure/base/keycloak/theme:/opt/keycloak/themes/trove:ro", compose["services"]["keycloak"]["volumes"])
+        environment = {"WEB_URL": "https://example.org", "SERVER_CLIENT_SECRET": "x"}
+        for path in sorted((ROOT / "docker/keycloak").glob("*-realm.json")) + sorted((ROOT / "infrastructure").glob("*/realm/*-realm.json")) \
+                + sorted((ROOT / "infrastructure/base/keycloak/realm").glob("*-realm.json")):
+            with self.subTest(path=str(path.relative_to(ROOT))):
+                realm = substituted(path.read_text(), environment)
+                # The account console stays Keycloak's own.
+                self.assertEqual({key: realm.get(key) for key in ("displayName", "loginTheme", "emailTheme", "accountTheme")},
+                                 {"displayName": "Trove", "loginTheme": "trove", "emailTheme": "trove", "accountTheme": None})
+
     def test_server_dashboard_and_argo_cd_name_the_realm_of_their_population(self):
         researcher = json.loads((ROOT / "docker/keycloak/researcher-realm.json").read_text())["realm"]
         participant = json.loads((ROOT / "docker/keycloak/participant-realm.json").read_text())["realm"]
@@ -394,7 +437,7 @@ class DeploymentContractTests(unittest.TestCase):
                 self.assertEqual(accounts["admin@example.com"]["credentials"], accounts["leland@example.com"]["credentials"])
 
     def test_only_the_server_client_can_obtain_admin_api_tokens(self):
-        # Keycloak 26.8.2 rejects Admin REST API tokens without the kc-admin-api scope.
+        # Since 26.8.2, Keycloak rejects Admin REST API tokens without the kc-admin-api scope.
         environment = {"WEB_URL": "https://example.org", "SERVER_CLIENT_SECRET": "x"}
         for path in (ROOT / "docker/keycloak/participant-realm.json", ROOT / "docker/keycloak/researcher-realm.json",
                      ROOT / "infrastructure/base/keycloak/realm/participant-realm.json",
@@ -652,8 +695,9 @@ class DeploymentContractTests(unittest.TestCase):
         }
         provider_names = set(re.findall(r'^    "([a-z-]+)",$', (ROOT / "terraform/gke/secrets.tf").read_text(),
                                         re.MULTILINE))
-        # The identity-provider component, which an overlay adds with a provider, reads the client secret.
-        self.assertEqual(provider_names, set(expected) | {"identity-provider-credentials"})
+        # The identity-provider component, which an overlay adds with a provider, reads the client secret, and the
+        # inference-provider component of the apps reads the inference keyring.
+        self.assertEqual(provider_names, set(expected) | {"identity-provider-credentials", "inference-keyring"})
         references = {}
         for document in self.rendered["infrastructure", "prod"]:
             if document["kind"] == "ExternalSecret":
@@ -1188,6 +1232,81 @@ class DeploymentContractTests(unittest.TestCase):
         controller = named(applications, "Application", "aws-load-balancer-controller")["spec"]["source"]["helm"]
         self.assertEqual(controller["valuesObject"]["defaultTags"], {"Environment": "test", "Project": "Trove"})
 
+    def test_aws_inference_provider_renders_only_with_its_site_values(self):
+        component = {("ConfigMap", "trove-inference-provider"), ("ExternalSecret", "trove-inference-keyring"),
+                     ("NetworkPolicy", "allow-server-to-inference-provider-egress"),
+                     ("NetworkPolicy", "allow-server-to-credential-vault"),
+                     ("NetworkPolicy", "allow-database-operator-to-credential-vault")}
+        without = render_site(SITE_VALUES, deployment_annotations())[2]["apps"]
+        self.assertFalse(component & {(item["kind"], item["metadata"]["name"]) for item in without})
+        job = named(without, "Job", "trove-database-operator")["spec"]["template"]
+        self.assertEqual([container["name"] for container in job["spec"]["initContainers"]], ["initialize-schema"])
+        self.assertNotIn("eks.amazonaws.com/role-arn",
+                         named(without, "ServiceAccount", "trove-database-operator")["metadata"].get("annotations", {}))
+
+        routes = json.dumps({"version": 1, "routes": [{"id": "provider", "generation": 1}]}, separators=(",", ":"))
+        settings = {"routes.json": routes, "INFERENCE_ALLOWANCE_LIMITS": '[{"dailyInput":5,"dailyOutput":1,"id":"deployment-provider"}]',
+                    "INFERENCE_CREDENTIAL_SOURCE": "aws-secrets-manager/eu-central-1/inference-provider-key"}
+        values = {**SITE_VALUES, "apps_components": json.dumps(["../components/inference-provider"]),
+                  "inference_provider_settings": json.dumps(settings),
+                  "inference_routes_digest": hashlib.sha256(routes.encode()).hexdigest()}
+        apps = render_site(values, deployment_annotations())[2]["apps"]
+        self.assertLessEqual(component, {(item["kind"], item["metadata"]["name"]) for item in apps})
+        provider, = named(apps, "NetworkPolicy", "allow-server-to-inference-provider-egress")["spec"]["egress"]
+        self.assertEqual(provider, {"to": json.loads(values["inference_provider_peers"]), "ports": [{"protocol": "TCP", "port": 443}]})
+        narrowed = render_site({**values, "inference_provider_peers": json.dumps([{"ipBlock": {"cidr": "192.0.2.0/24"}}]),
+                                "inference_provider_port": "8443"}, deployment_annotations())[2]["apps"]
+        self.assertEqual(named(narrowed, "NetworkPolicy", "allow-server-to-inference-provider-egress")["spec"]["egress"],
+                         [{"to": [{"ipBlock": {"cidr": "192.0.2.0/24"}}], "ports": [{"protocol": "TCP", "port": 8443}]}])
+        for placeholder in PLACEHOLDERS:
+            with self.subTest(placeholder=placeholder):
+                self.assertNotIn(placeholder, json.dumps(apps))
+        self.assertEqual(named(apps, "ConfigMap", "trove-inference-provider")["data"], settings)
+        self.assertEqual(named(apps, "ExternalSecret", "trove-inference-keyring")["spec"]["data"][0]["remoteRef"]["key"],
+                         "inference-keyring")
+        account = named(apps, "ServiceAccount", "trove-database-operator")["metadata"]["annotations"]
+        self.assertEqual(account["eks.amazonaws.com/role-arn"], values["database_operator_role_arn"])
+
+        # The provisioning step runs after schema initialization and before the grants, and alone receives the
+        # operator's workload credentials.
+        job = named(apps, "Job", "trove-database-operator")["spec"]["template"]
+        self.assertEqual([container["name"] for container in job["spec"]["initContainers"]],
+                         ["initialize-schema", "provision-inference"])
+        self.assertEqual([container["name"] for container in job["spec"]["containers"]], ["grant-runtime"])
+        self.assertEqual(job["metadata"]["annotations"]["eks.amazonaws.com/skip-containers"], "initialize-schema,grant-runtime")
+        provision = job["spec"]["initContainers"][1]
+        self.assertEqual(provision["image"], f"ghcr.io/schmiedmayerlab/trove-server@sha256:{'a' * 64}")
+        self.assertEqual(provision["command"], ["./TroveServer", "provision-inference"])
+        self.assertEqual(secrets(provision), {"trove-postgres-credentials"})
+        environment = {entry["name"]: entry.get("value", entry.get("valueFrom")) for entry in provision["env"]}
+        self.assertEqual(environment["INFERENCE_CREDENTIAL_SOURCE"],
+                         {"configMapKeyRef": {"name": "trove-inference-provider", "key": "INFERENCE_CREDENTIAL_SOURCE"}})
+        self.assertEqual(environment["INITIAL_TEAMS"],
+                         {"configMapKeyRef": {"name": "trove-server-config", "key": "INITIAL_TEAMS", "optional": True}})
+        volumes = {volume["name"]: volume for volume in job["spec"]["volumes"]}
+        self.assertEqual(volumes["inference-keyring"]["secret"]["defaultMode"], 0o440)
+        self.assertEqual(job["spec"]["securityContext"]["fsGroup"], 999)
+
+        # The server reads the route file and the keyring, and the pods follow the route file.
+        pod = named(apps, "Deployment", "trove-server")["spec"]["template"]
+        server = pod["spec"]["containers"][0]
+        self.assertEqual({entry["name"]: entry.get("value") for entry in server["env"] if entry["name"].startswith("INFERENCE_")},
+                         {"INFERENCE_CONFIGURATION_FILE": "/run/trove/inference/routes.json",
+                          "INFERENCE_KEYS_FILE": "/run/secrets/inference-keyring/keyring.json"})
+        self.assertNotIn("trove-postgres-credentials", secrets(server))
+        self.assertEqual(pod["metadata"]["annotations"]["troveplatform.org/inference-routes-digest"], values["inference_routes_digest"])
+        peers = {name: [rule["to"] for rule in named(apps, "NetworkPolicy", name)["spec"]["egress"]] for name in (
+            "allow-server-to-credential-vault", "allow-database-operator-to-credential-vault")}
+        self.assertEqual(peers["allow-server-to-credential-vault"], [json.loads(values["secrets_manager_peers"])])
+        self.assertEqual(peers["allow-database-operator-to-credential-vault"],
+                         [json.loads(values["storage_endpoint_peers"]), json.loads(values["secrets_manager_peers"])])
+        # Everything the operator Job uses exists before the hook runs.
+        job_wave = int(named(apps, "Job", "trove-database-operator")["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"])
+        for kind, name in sorted(component) + [("ServiceAccount", "trove-database-operator")]:
+            with self.subTest(kind=kind, name=name):
+                wave = int(named(apps, kind, name)["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"])
+                self.assertLess(wave, job_wave)
+
     def test_aws_identity_provider_renders_only_with_its_site_values(self):
         component = {("ConfigMap", "keycloak-identity-provider"), ("ExternalSecret", "keycloak-identity-provider-secret"),
                      ("NetworkPolicy", "allow-keycloak-to-identity-provider-egress")}
@@ -1307,23 +1426,32 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertIs(provider["trustEmail"], True)
         self.assertIs(realm["verifyEmail"], False)
 
-    def test_aws_server_pods_are_replaced_when_its_invitation_settings_change(self):
+    def test_aws_server_pods_are_replaced_when_its_team_settings_change(self):
         # The server reads trove-server-config through envFrom at start. Its pod template carries the invitation
-        # settings as annotations, so a changed setting rolls the Deployment.
+        # settings and the initial teams as annotations, so a changed setting rolls the Deployment.
         def server(values):
             apps = render_site(values, deployment_annotations())[2]["apps"]
             return named(apps, "ConfigMap", "trove-server-config")["data"], named(apps, "Deployment", "trove-server")
         listed = {**SITE_VALUES, "team_invitation_domains": json.dumps("example.edu,med.example.edu")}
+        # As terraform/aws-cluster encodes the module's JSON once more for the YAML of the patch.
+        teams = [{"administrators": ["jane@example.edu"], "name": "R&D \"Lab\""}]
+        encoded = json.dumps(teams, separators=(",", ":"))
+        initial = {**SITE_VALUES, "initial_teams": json.dumps(encoded),
+                   "initial_teams_digest": hashlib.sha256(encoded.encode()).hexdigest()}
         rendered = {name: server(values) for name, values in (("unset", SITE_VALUES), ("domains", listed),
-                                                                ("provider", IDENTITY_PROVIDER_SITE_VALUES))}
+                                                                ("provider", IDENTITY_PROVIDER_SITE_VALUES), ("teams", initial))}
+        self.assertEqual(json.loads(rendered["teams"][0]["INITIAL_TEAMS"]), teams)
+        self.assertEqual(rendered["unset"][0]["INITIAL_TEAMS"], "")
         for name, (config, deployment) in rendered.items():
             with self.subTest(site=name):
                 template = deployment["spec"]["template"]
                 self.assertIn({"configMapRef": {"name": "trove-server-config"}}, template["spec"]["containers"][0]["envFrom"])
                 annotations = template["metadata"]["annotations"]
                 self.assertEqual((annotations["troveplatform.org/identity-claim"],
-                                  annotations["troveplatform.org/team-invitation-domains"]),
-                                 (config["KEYCLOAK_IDENTITY_CLAIM"], config["TEAM_INVITATION_DOMAINS"]))
+                                  annotations["troveplatform.org/team-invitation-domains"],
+                                  annotations["troveplatform.org/initial-teams-digest"]),
+                                 (config["KEYCLOAK_IDENTITY_CLAIM"], config["TEAM_INVITATION_DOMAINS"],
+                                  hashlib.sha256(config["INITIAL_TEAMS"].encode()).hexdigest()))
         templates = {name: json.dumps(deployment["spec"]["template"], sort_keys=True) for name, (_, deployment) in rendered.items()}
         self.assertEqual(len(set(templates.values())), len(templates))
 
@@ -1664,6 +1792,12 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertIn(f"^{checksum}$", (repository / ".gitleaks.toml").read_text())
         for readme in ("TroveInfrastructure/validator/README.md", "TroveServer/Benchmarks/README.md"):
             self.assertEqual(set(references(r"keycloak-(\d+\.\d+\.\d+)\.tar\.gz", readme)), {version})
+        self.assertEqual(set(references(r"keycloak-(\d+\.\d+\.\d+)\b", "TroveiOS/README.md")), {version})
+        configuration = references(r"image: (quay\.io/adorsys/keycloak-config-cli:\S+)",
+                                   "TroveInfrastructure/docker/docker-compose.yml",
+                                   "TroveInfrastructure/infrastructure/base/keycloak/keycloak-config-cli-job.yaml")
+        self.assertEqual(len(configuration), 2)
+        self.assertEqual(len(set(configuration)), 1)
 
         vault = references(r"image: (hashicorp/vault:\S+)", "TroveInfrastructure/infrastructure/dev/vault-server.yaml",
                            "TroveInfrastructure/infrastructure/dev/vault-seed-jobs.yaml")

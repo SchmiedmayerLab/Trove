@@ -16,7 +16,7 @@ metadata:
 spec:
   # The pinned TimescaleDB 2.32.3 extension image is built from packages for
   # PostgreSQL 18.7 and loads into this server version.
-  imageName: ghcr.io/cloudnative-pg/postgresql:18.7-minimal-trixie@sha256:452a15584e2aa1ce658c4ae8538b5dc157eb031d41b82fd19882e0c03bcec01d
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.7-minimal-trixie@sha256:219bfbb7aba55a5bb19af7e4969aed6c8c88d1b6e86439a38df66ff3ce84fdcd
   instances: 1
   storage:
     size: 1Gi

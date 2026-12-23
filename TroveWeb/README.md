@@ -176,6 +176,16 @@ development preview whose data may be reset. Screen readers reach it before the 
 content. The root error screen, shown when the application itself fails, has no notice. It defaults to `false`, and other values prevent the container from starting.
 Only the [`aws-dev` overlay](../TroveInfrastructure/apps/aws-dev/kustomization.yaml) sets it.
 
+## Keycloak theme
+
+The Keycloak sign-in pages use the dashboard's styles. [`scripts/keycloak-theme.ts`](scripts/keycloak-theme.ts) takes the class names of the Grove components that the dashboard renders and compiles [`src/styles/keycloak-theme.css`](src/styles/keycloak-theme.css) with the dashboard's Tailwind configuration and colors into the [theme](../TroveInfrastructure/infrastructure/base/keycloak/theme). After a change to the colors, Tailwind, Grove or the theme's templates, regenerate it:
+
+```bash
+npm run build:keycloak-theme
+```
+
+`npm run check:keycloak-theme`, part of the web checks, fails while the committed theme differs. The end-to-end test [`e2e/keycloak-theme.spec.ts`](e2e/keycloak-theme.spec.ts) compares the computed styles of the Keycloak sign-in page with the dashboard's sign-in page and Grove components in both appearances.
+
 ## API client
 
 The TypeScript client is generated from the shared contract at [`TroveAPI/openapi.yaml`](../TroveAPI/openapi.yaml). Regenerate it after the contract changes:

@@ -48,6 +48,16 @@ updates:
       compatible-updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+  - package-ecosystem: "swift"
+    directory: "/TroveParticipant"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      compatible-updates:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
   - package-ecosystem: "npm"
     directory: "/TroveWeb"
     schedule:
@@ -94,6 +104,19 @@ updates:
       default-days: 7
     ignore:
       # The Wolfi Runtime Refresh workflow moves this base together with the web, validator and authoring worker runtimes.
+      - dependency-name: "chainguard/wolfi-base"
+    groups:
+      compatible-updates:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "docker"
+    directory: "/TroveInfrastructure/authoring"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    ignore:
+      # The Wolfi Runtime Refresh workflow moves this base with the server, web and validator runtimes.
       - dependency-name: "chainguard/wolfi-base"
     groups:
       compatible-updates:
@@ -205,6 +228,16 @@ updates:
         update-types: ["minor", "patch"]
   - package-ecosystem: "terraform"
     directory: "/TroveInfrastructure/terraform/aws"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      compatible-updates:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "terraform"
+    directory: "/TroveInfrastructure/terraform/aws-cluster"
     schedule:
       interval: "weekly"
     cooldown:

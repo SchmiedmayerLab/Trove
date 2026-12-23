@@ -216,6 +216,25 @@ extension InferenceConnectionService {
         }
     }
 
+    /// Settles a first write whose outcome is unknown by locating the version that its attempt created, reading it and
+    /// verifying its binding. False when the vault cannot locate versions or the attempt created none.
+    func recoverPlatformCredentialFirstWrite(
+        _ request: PlatformCredentialRotationRequest, access: PlatformAdministrationAccess
+    ) async throws -> Bool {
+        let (rotation, binding) = try preparePlatformRotation(request, access: access)
+        let located: ManagedCredentialVault.Reference?
+        do {
+            located = try await rotation.vault.locateFirstWrite(binding.versionID) { submit in try submit() }
+        } catch ManagedCredentialVault.Failure.rejected {
+            return false
+        }
+        guard let located else {
+            return false
+        }
+        _ = try await rotation.recover(binding, reference: located, expectedVersionID: nil, firstWrite: true)
+        return true
+    }
+
     func activateConfirmedPlatformCredential(
         _ request: PlatformCredentialRotationRequest, access: PlatformAdministrationAccess
     ) async throws {

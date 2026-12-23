@@ -171,9 +171,11 @@ extension PlatformCredentialRotation {
     }
 
     /// Reconciles a lost provider response by reading an exact version and verifying its original binding.
-    /// AWS recovery reads require a full ARN from a previously recorded provider receipt.
+    /// AWS recovery reads require a full ARN from a previously recorded provider receipt, except for the first write of a
+    /// credential, which no receipt precedes: `firstWrite` accepts the ARN that the vault located for the attempt when
+    /// the credential owns no ARN yet.
     func recover(
-        _ binding: Binding, reference: ManagedCredentialVault.Reference, expectedVersionID: UUID?
+        _ binding: Binding, reference: ManagedCredentialVault.Reference, expectedVersionID: UUID?, firstWrite: Bool = false
     ) async throws -> UUID {
         guard !database.inTransaction, reference.resource.utf8.elementsEqual(vault.resource.name.utf8),
               !vault.resource.name.hasPrefix("aws-secrets-manager/")
@@ -181,14 +183,17 @@ extension PlatformCredentialRotation {
             throw IntegrationCredentialRepository.Failure.unavailable
         }
         let needsRead = try await authorized(binding) { sql, _, _ in
-            try await needsRecovery(binding, reference: reference, expectedVersionID: expectedVersionID, on: sql)
+            try await needsRecovery(binding, reference: reference, expectedVersionID: expectedVersionID, firstWrite: firstWrite, on: sql)
         }
         if needsRead {
             _ = try await vault.access(reference) { keyID in
                 try binding.authenticatedData(resource: reference.resource, keyID: keyID)
             } authorize: { submit in
                 try await authorized(binding) { sql, _, authorize in
-                    guard try await needsRecovery(binding, reference: reference, expectedVersionID: expectedVersionID, on: sql) else {
+                    let needed = try await needsRecovery(
+                        binding, reference: reference, expectedVersionID: expectedVersionID, firstWrite: firstWrite, on: sql
+                    )
+                    guard needed else {
                         throw IntegrationCredentialRepository.Failure.unavailable
                     }
                     _ = try authorize()
@@ -196,7 +201,7 @@ extension PlatformCredentialRotation {
                 }
             }
             try await authorized(binding) { sql, _, _ in
-                if try await needsRecovery(binding, reference: reference, expectedVersionID: expectedVersionID, on: sql) {
+                if try await needsRecovery(binding, reference: reference, expectedVersionID: expectedVersionID, firstWrite: firstWrite, on: sql) {
                     try await updateAttempt(binding, result: .confirmed(reference), on: sql, reconciling: true)
                 }
             }
@@ -231,6 +236,11 @@ extension PlatformCredentialRotation {
                 }
             }
         } catch {
+            if case ManagedCredentialVault.Failure.rejected = error {
+                // The provider refused the request, so nothing was written and a later attempt may write.
+                try await Task { try await recordAttempt(binding, result: .aborted) }.value
+                throw error
+            }
             if enteredStart.withLock({ $0 }) {
                 try await Task { try await recordAttempt(binding, result: .uncertain) }.value
                 throw ManagedCredentialVault.Failure.writeUnconfirmed
@@ -374,7 +384,7 @@ extension PlatformCredentialRotation {
     }
 
     private func needsRecovery(
-        _ binding: Binding, reference: ManagedCredentialVault.Reference, expectedVersionID: UUID?, on sql: any SQLDatabase
+        _ binding: Binding, reference: ManagedCredentialVault.Reference, expectedVersionID: UUID?, firstWrite: Bool, on sql: any SQLDatabase
     ) async throws -> Bool {
         let row = try await sql.raw("""
             SELECT state, secret_version, secret_arn FROM integration_credential_versions
@@ -395,9 +405,16 @@ extension PlatformCredentialRotation {
         }
         guard state == "dispatching" || state == "uncertain" else { throw IntegrationCredentialRepository.Failure.unavailable }
         try await Self.requireActiveVersion(binding, expectedVersionID: expectedVersionID, on: sql)
-        try await requireOwnedARN(
-            reference, binding: binding, on: sql, required: vault.resource.name.hasPrefix("aws-secrets-manager/")
-        )
+        if firstWrite {
+            guard expectedVersionID == nil, reference.secretARN != nil,
+                  try await ownedSecretARN(binding.credentialID, on: sql) == nil else {
+                throw IntegrationCredentialRepository.Failure.unavailable
+            }
+        } else {
+            try await requireOwnedARN(
+                reference, binding: binding, on: sql, required: vault.resource.name.hasPrefix("aws-secrets-manager/")
+            )
+        }
         return true
     }
 }

@@ -5,8 +5,10 @@
 # Kustomize patches with the site values on the children of root-aws. site.tf
 # renders this template into the root's spec.source.kustomize.patches; the
 # deployment tests render it with test values. The *_peers, default_tags,
-# infrastructure_components, identity_provider_settings, identity_claim and
-# team_invitation_domains values are JSON; every other value is a plain string.
+# infrastructure_components, identity_provider_settings, identity_claim,
+# team_invitation_domains, initial_teams, apps_components and
+# inference_provider_settings values are JSON; every other value is a plain
+# string.
 
 - target:
     kind: Application
@@ -234,7 +236,53 @@
       source:
         path: TroveInfrastructure/apps/${overlay}
         kustomize:
+          # The inference provider component, when the site has a provider.
+          components: ${apps_components}
           patches:
+            # No match without the inference provider component.
+            - target:
+                kind: ConfigMap
+                name: trove-inference-provider
+              patch: |
+                - op: replace
+                  path: /data
+                  value: ${inference_provider_settings}
+            - target:
+                kind: ServiceAccount
+                name: trove-database-operator
+                annotationSelector: eks.amazonaws.com/sts-regional-endpoints=true
+              patch: |
+                - op: replace
+                  path: /metadata/annotations/eks.amazonaws.com~1role-arn
+                  value: "${database_operator_role_arn}"
+            - target:
+                kind: NetworkPolicy
+                name: allow-server-to-inference-provider-egress
+              patch: |
+                - op: replace
+                  path: /spec/egress/0/to
+                  value: ${inference_provider_peers}
+                - op: replace
+                  path: /spec/egress/0/ports/0/port
+                  value: ${inference_provider_port}
+            # Secrets Manager interface endpoint addresses, and the STS ones for the operator.
+            - target:
+                kind: NetworkPolicy
+                name: allow-server-to-credential-vault
+              patch: |
+                - op: replace
+                  path: /spec/egress/0/to
+                  value: ${secrets_manager_peers}
+            - target:
+                kind: NetworkPolicy
+                name: allow-database-operator-to-credential-vault
+              patch: |
+                - op: replace
+                  path: /spec/egress/0/to
+                  value: ${storage_endpoint_peers}
+                - op: replace
+                  path: /spec/egress/1/to
+                  value: ${secrets_manager_peers}
             - patch: |
                 apiVersion: v1
                 kind: ServiceAccount
@@ -258,8 +306,9 @@
                   S3_BUCKET: "${artifact_bucket}"
                   KEYCLOAK_IDENTITY_CLAIM: ${identity_claim}
                   TEAM_INVITATION_DOMAINS: ${team_invitation_domains}
-            # The server reads trove-server-config at start; a changed invitation setting changes its pod template,
-            # so the Deployment replaces the server pods.
+                  INITIAL_TEAMS: ${initial_teams}
+            # The server reads trove-server-config and the inference route file at start; a changed invitation setting,
+            # list of initial teams or route file changes its pod template, so the Deployment replaces the server pods.
             - patch: |
                 apiVersion: apps/v1
                 kind: Deployment
@@ -272,6 +321,8 @@
                       annotations:
                         troveplatform.org/identity-claim: ${identity_claim}
                         troveplatform.org/team-invitation-domains: ${team_invitation_domains}
+                        troveplatform.org/initial-teams-digest: "${initial_teams_digest}"
+                        troveplatform.org/inference-routes-digest: "${inference_routes_digest}"
             - patch: |
                 apiVersion: v1
                 kind: ConfigMap

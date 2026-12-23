@@ -63,6 +63,17 @@ class WebImageVerificationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Missing asset unexpectedly"):
                 self.verification.check_content(8080, secure=True)
 
+    def test_tls12_requires_forward_secret_aead_or_sha2_suites(self):
+        for cipher in ("ECDHE-ECDSA-AES256-GCM-SHA384", "ECDHE-RSA-CHACHA20-POLY1305", "ECDHE-RSA-AES128-SHA256"):
+            with self.subTest(cipher=cipher), patch.object(self.verification, "handshake", return_value=("TLSv1.2", cipher)):
+                self.verification.tls12(8080)
+        for version, cipher in (("TLSv1.2", "AES256-GCM-SHA384"), ("TLSv1.2", "ECDHE-RSA-AES256-SHA"),
+                                ("TLSv1.2", "DHE-RSA-AES256-GCM-SHA384"), ("TLSv1.3", "TLS_AES_256_GCM_SHA384")):
+            with self.subTest(version=version, cipher=cipher), \
+                    patch.object(self.verification, "handshake", return_value=(version, cipher)):
+                with self.assertRaisesRegex(RuntimeError, "TLS 1.2 negotiated"):
+                    self.verification.tls12(8080)
+
     def test_renewal_waits_for_the_new_certificate_without_a_restart(self):
         with patch.object(self.verification, "fingerprint", side_effect=["first", "first", OSError("mismatch"), "renewed"]), \
                 patch.object(web_image, "command", return_value="2026-01-01T00:00:00Z 0"), \

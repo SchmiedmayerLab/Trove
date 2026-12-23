@@ -612,7 +612,6 @@ const SidebarMenuSkeleton = ({
 }) => {
   // Random width between 50 to 90%. Cosmetic only: this drives a loading skeleton.
   const width = useMemo(() => {
-    // eslint-disable-next-line sonarjs/pseudo-random -- cosmetic skeleton width, not a security context
     return `${Math.floor(Math.random() * 40) + 50}%`;
   }, []);
 

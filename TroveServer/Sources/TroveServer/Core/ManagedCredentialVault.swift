@@ -13,6 +13,7 @@ struct ManagedCredentialVault: Sendable {
     typealias Authorization = @Sendable (@escaping Submit) async throws -> Void
     typealias PrepareWrite = @Sendable (Data, UUID, String?) async throws -> Start<Reference>
     typealias PrepareRead = @Sendable (Reference) async throws -> Start<Data>
+    typealias PrepareLocate = @Sendable (UUID) async throws -> Start<Reference>
 
     struct PendingResponse<Response: Sendable>: Sendable {
         let response: @Sendable () async throws -> Response
@@ -60,6 +61,8 @@ struct ManagedCredentialVault: Sendable {
         case invalidCredential
         /// A write may have succeeded. Reconcile it before allowing another write.
         case writeUnconfirmed
+        /// The provider refused the request with the named error, so it changed nothing.
+        case rejected(String)
         case unavailable
     }
 
@@ -125,12 +128,20 @@ struct ManagedCredentialVault: Sendable {
     private let encryption: CredentialEncryption
     private let prepareWrite: PrepareWrite
     private let prepareRead: PrepareRead
+    private let prepareLocate: PrepareLocate?
 
-    init(resource: Resource, encryption: CredentialEncryption, prepareWrite: @escaping PrepareWrite, prepareRead: @escaping PrepareRead) {
+    init(
+        resource: Resource,
+        encryption: CredentialEncryption,
+        prepareWrite: @escaping PrepareWrite,
+        prepareRead: @escaping PrepareRead,
+        prepareLocate: PrepareLocate? = nil
+    ) {
         self.resource = resource
         self.encryption = encryption
         self.prepareWrite = prepareWrite
         self.prepareRead = prepareRead
+        self.prepareLocate = prepareLocate
     }
 
     static func dispatch<Response: Sendable>(
@@ -184,6 +195,18 @@ struct ManagedCredentialVault: Sendable {
                 return reference
             }, cancel: pending.cancel)
         }
+    }
+
+    /// Finds the version that a first write with this attempt identifier created, for a provider that stores the
+    /// attempt identifier with the version. Nil when the provider cannot look a version up this way.
+    func locateFirstWrite(_ attemptID: UUID, authorize: Authorization) async throws -> Reference? {
+        guard let prepareLocate else {
+            return nil
+        }
+        let reference = try await Self.dispatch(try await prepareLocate(attemptID), authorize: authorize)
+        guard reference.resource.utf8.elementsEqual(resource.name.utf8),
+              reference.version.utf8.elementsEqual(attemptID.uuidString.lowercased().utf8) else { throw Failure.unavailable }
+        return reference
     }
 
     /// Reads only the authorized version. Providers must reject aliases and implicit rotation.

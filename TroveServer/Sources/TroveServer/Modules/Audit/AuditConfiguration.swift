@@ -42,6 +42,23 @@ extension AuditEvent.Context {
         )
     }
 
+    /// The server provisions the teams that the deployment names; no person initiates it.
+    static func initialTeams(configuration: AuditConfiguration? = nil) -> Self {
+        .init(
+            actor: .init(issuer: "urn:trove:system", subject: "initial-teams"),
+            applicationRevision: configuration?.applicationRevision
+        )
+    }
+
+    /// The database operator's provisioning command applies the deployment's inference configuration; no person
+    /// initiates it.
+    static func inferenceProvisioning(configuration: AuditConfiguration? = nil) -> Self {
+        .init(
+            actor: .init(issuer: "urn:trove:system", subject: "inference-provisioning"),
+            applicationRevision: configuration?.applicationRevision
+        )
+    }
+
     /// The operator command is the actor; a shell invocation does not establish a human initiator.
     static func retractionReversal(configuration: AuditConfiguration? = nil) -> Self {
         .init(

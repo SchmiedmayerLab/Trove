@@ -1,0 +1,29 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# The keys that seal platform inference credentials in the vault. The server
+# and the database operator read them as INFERENCE_KEYS_FILE.
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: trove-inference-keyring
+  namespace: trove
+  annotations:
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  refreshInterval: 15s
+  secretStoreRef:
+    name: secret-store
+    kind: ClusterSecretStore
+  target:
+    name: trove-inference-keyring
+    creationPolicy: Owner
+  data:
+    - secretKey: keyring.json
+      remoteRef:
+        key: inference-keyring
+        conversionStrategy: Default
+        decodingStrategy: None
+        metadataPolicy: None

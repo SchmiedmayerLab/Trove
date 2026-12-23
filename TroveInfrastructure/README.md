@@ -371,6 +371,24 @@ With the provider, the researcher realm refuses registration, password reset and
 A session of a local account from before the provider continues until the account is deleted, and a group created outside the import stays.
 An import without the settings removes the provider and its sign-in flow and restores the built-in browser flow, and an import creates the researcher realm with the provider in one run.
 The infrastructure workflow runs it; locally it needs Docker and Python 3.
+It also checks that Keycloak reads the mounted theme, that both realms name it and that their sign-in pages use its stylesheets.
+A mail catcher receives a password reset email of the participant realm, whose HTML part has the Trove layout and whose plain text part has the same link.
+
+### Sign-In Theme
+
+Both realms show their sign-in pages and send their emails with the theme `trove` in [`infrastructure/base/keycloak/theme`](infrastructure/base/keycloak/theme); the account console keeps Keycloak's own theme.
+The theme extends Keycloak's `base` theme: its layout, the sign-in form, the expired page and the English texts replace those of `base`, and every other page keeps the template of `base` within the Trove layout.
+Pages follow the system's light or dark appearance and print in the light palette.
+
+The upstream Keycloak image reads the theme from `/opt/keycloak/themes/trove`.
+Kubernetes mounts it read-only from the ConfigMap `keycloak-theme`, which [`kustomization.yaml`](infrastructure/base/keycloak/kustomization.yaml) generates with a hash of the content in its name, so a changed theme starts new Keycloak pods; Keycloak caches themes until it restarts.
+The Compose stack mounts the same folder.
+A new file in the theme needs an entry in the ConfigMap generator and in the volume's `items` of [`keycloak.yaml`](infrastructure/base/keycloak/keycloak.yaml).
+
+The pages use the class names of the dashboard's Grove components and its Tailwind utilities.
+[`TroveWeb/scripts/keycloak-theme.ts`](../TroveWeb/scripts/keycloak-theme.ts) writes the class names into the login theme's `theme.properties` and compiles its stylesheet `trove.css` from [`keycloak-theme.css`](../TroveWeb/src/styles/keycloak-theme.css) with the dashboard's Tailwind configuration and colors.
+After a change to the dashboard's colors, Tailwind, Grove or the theme's templates, run `npm run build:keycloak-theme` in `TroveWeb`; the web checks fail while the committed files differ from its output.
+[`tools/keycloak_theme.py`](tools/keycloak_theme.py) writes the emails' colors to `palette.ftl` from the dashboard's [`color.css`](../TroveWeb/src/styles/color.css), as hexadecimal values for email clients; the tooling tests fail while it is stale.
 
 ### Identity Provider
 
@@ -380,8 +398,20 @@ Every deployment applies the same three parts: the [identity provider component]
 Registration at the provider, the settings and the claim that names an account are described under [Identity Provider](AWS.md#identity-provider) in the AWS guide; they are the same for every deployment.
 
 - AWS: the variable `identity_provider` of [`terraform/aws-cluster`](terraform/aws-cluster) adds the component and the settings through the site values, and [`terraform/aws`](terraform/aws) creates the secret.
-- GKE: [`terraform/gke`](terraform/gke) creates the secret in Secret Manager. With its variable `identity_provider` it outputs `identity_provider_settings` and `identity_provider_server_settings`. Add `../components/identity-provider` under `components` of [`infrastructure/prod`](infrastructure/prod), patch the data of the ConfigMap `keycloak-identity-provider` with `tofu output -json identity_provider_settings`, and add `identity_provider_server_settings` to `trove-server-config` in [`apps/prod`](apps/prod).
+- GKE: [`terraform/gke`](terraform/gke) creates the secret in Secret Manager. With its variable `identity_provider` it outputs `identity_provider_settings` and `identity_provider_server_settings`. Add `../components/identity-provider` under `components` of [`infrastructure/prod`](infrastructure/prod), patch the data of the ConfigMap `keycloak-identity-provider` with `tofu output -json identity_provider_settings`, and add `identity_provider_server_settings` to `trove-server-config` in [`apps/prod`](apps/prod). With its variable `initial_teams` it outputs `initial_teams_server_settings`, which also goes into `trove-server-config`.
 - Local: the development cluster and the Compose stack import researcher realms with fixture accounts that read no provider settings. [`tools/verify_keycloak_realm.py`](tools/verify_keycloak_realm.py) imports the base realms with the module's test settings into a local Keycloak, with a second Keycloak as the provider.
+
+### Inference Provider
+
+A deployment can give its initial teams an OpenAI-compatible inference provider for hosted authoring.
+The OpenTofu module [`terraform/modules/inference-provider`](terraform/modules/inference-provider) validates the provider's settings and renders the route file and the daily allowance, which bind the initial teams and the deployment's platform credential vault.
+Every deployment applies the same parts: the [inference provider component](apps/components/inference-provider), the rendered settings as the data of its ConfigMap `trove-inference-provider`, the keyring under `inference-keyring` and the provider's key under `inference-provider-key` in the deployment's secret store.
+The database operator's `provision-inference` step registers the route and imports the key into the vault, as the [server](../TroveServer/README.md#inference-provider) describes.
+The settings and the key are described under [Inference Provider](AWS.md#inference-provider) in the AWS guide.
+
+- AWS: the variable `inference_provider` of [`terraform/aws-cluster`](terraform/aws-cluster) adds the component and the settings through the site values, and [`terraform/aws`](terraform/aws) creates the secrets, the operator role and the server's access to the vault.
+- GKE: [`terraform/gke`](terraform/gke) creates `inference-keyring`, `inference-provider-key` and the vault secret `trove-inference-platform` in Secret Manager, and grants the Kubernetes service accounts `trove-server` and `trove-database-operator` access through Workload Identity Federation. With its variable `inference_provider` it outputs `inference_provider_settings` and `inference_provider_egress`. Add `../components/inference-provider` under `components` of [`apps/prod`](apps/prod), patch the data of the ConfigMap `trove-inference-provider` with `tofu output -json inference_provider_settings` and the egress of the NetworkPolicy `allow-server-to-inference-provider-egress` with the peers and port of `inference_provider_egress`, and replace the AWS addresses and annotations of the component with the Google API and metadata server access of the site. Write a 32-byte keyring in the format of the source identity keyring to `inference-keyring` and the provider's key to `inference-provider-key`.
+- Local: the Compose stack and the development cluster have no inference provider, because platform credentials need AWS Secrets Manager or Google Secret Manager with a workload identity.
 
 ### Local Kubernetes
 
