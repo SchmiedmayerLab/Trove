@@ -1,0 +1,184 @@
+#
+# This source file is part of the Trove open-source project
+#
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+#
+# SPDX-License-Identifier: MIT
+#
+
+name: iOS Distribution
+run-name: "iOS Distribution: ${{ inputs.operation }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: |
+          rehearsal archives, signs and exports without an upload; testflight also uploads to the internal group.
+          screenshots captures images as an artifact; the upload operations change the App Store listing without a review submission.
+        required: true
+        default: rehearsal
+        type: choice
+        options:
+          - rehearsal
+          - testflight
+          - screenshots
+          - upload-metadata
+          - upload-screenshots
+
+# One group, so uploads and their build numbers stay in order.
+concurrency:
+  group: ios-distribution
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # Runs without secrets. The jobs that name an environment wait for it and then for the environment's reviewer.
+  gate:
+    name: Release Gate
+    if: inputs.operation != 'screenshots'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    outputs:
+      hostname: ${{ steps.configuration.outputs.hostname }}
+      group: ${{ steps.configuration.outputs.group }}
+    steps:
+      - name: Require the main branch
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Releases are built from main only."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require the checks on this commit and the approval boundary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENVIRONMENT: ${{ startsWith(inputs.operation, 'upload-') && 'app-store-listing' || 'testflight' }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" > "$RUNNER_TEMP/rules.json"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" > "$RUNNER_TEMP/checks.json"
+          gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT" > "$RUNNER_TEMP/environment.json"
+          python3 -B scripts/check-release-gate.py --commit "$GITHUB_SHA" --rules "$RUNNER_TEMP/rules.json" \
+            --checks "$RUNNER_TEMP/checks.json" --environment-name "$ENVIRONMENT" --environment "$RUNNER_TEMP/environment.json"
+      - name: Validate and show what the reviewer approves
+        id: configuration
+        env:
+          HOSTNAME_VALUE: ${{ vars.TROVE_APP_HOSTNAME }}
+          GROUP_VALUE: ${{ vars.TESTFLIGHT_GROUP }}
+          OPERATION: ${{ inputs.operation }}
+        run: |
+          set -euo pipefail
+          # Both values become part of the deployment command, so only plain characters are accepted.
+          if [[ ! "$HOSTNAME_VALUE" =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]]; then
+            echo "::error::Set the repository variable TROVE_APP_HOSTNAME to a hostname."
+            exit 1
+          fi
+          if [[ ! "$GROUP_VALUE" =~ ^[A-Za-z0-9]([A-Za-z0-9 -]*[A-Za-z0-9])?$ ]]; then
+            echo "::error::Set the repository variable TESTFLIGHT_GROUP to the name of the internal group."
+            exit 1
+          fi
+          {
+            echo "hostname=$HOSTNAME_VALUE"
+            echo "group=$GROUP_VALUE"
+          } >> "$GITHUB_OUTPUT"
+          version="$(sed -n 's/^.*MARKETING_VERSION = \(.*\);$/\1/p' TroveiOS/Trove.xcodeproj/project.pbxproj | sort -u)"
+          {
+            echo "### Approval Request"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Operation | $OPERATION |"
+            echo "| Commit | $GITHUB_SHA |"
+            echo "| Version | $version |"
+            echo "| Build number | $GITHUB_RUN_NUMBER |"
+            echo "| Hostname | $HOSTNAME_VALUE |"
+            echo "| TestFlight group | $GROUP_VALUE |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  rehearsal:
+    name: Rehearsal
+    needs: gate
+    if: inputs.operation == 'rehearsal'
+    uses: SchmiedmayerLab/.github/.github/workflows/xcode-deploy.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
+    permissions:
+      contents: read
+    with:
+      job_name: Archive and Export
+      path: TroveiOS
+      # Self-hosted runners also run pull request jobs, so signing uses an ephemeral hosted runner.
+      runs_on_labels: '["xcode-27"]'
+      xcode_version: '27.2'
+      environment: testflight
+      setup_signing: true
+      command: fastlane archive build_number:"${{ github.run_number }}" hostname:"${{ needs.gate.outputs.hostname }}"
+    secrets:
+      BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+      BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.BUILD_PROVISION_PROFILE_BASE64 }}
+      P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+
+  testflight:
+    name: TestFlight
+    needs: gate
+    if: inputs.operation == 'testflight'
+    uses: SchmiedmayerLab/.github/.github/workflows/xcode-deploy.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
+    permissions:
+      contents: read
+    with:
+      job_name: Upload to the Internal Group
+      path: TroveiOS
+      runs_on_labels: '["xcode-27"]'
+      xcode_version: '27.2'
+      environment: testflight
+      setup_signing: true
+      command: >-
+        fastlane deploy build_number:"${{ github.run_number }}" hostname:"${{ needs.gate.outputs.hostname }}"
+        group:"${{ needs.gate.outputs.group }}"
+    secrets:
+      APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
+      APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+      APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+      BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.BUILD_PROVISION_PROFILE_BASE64 }}
+      P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+
+  listing:
+    name: App Store Listing
+    needs: gate
+    if: startsWith(inputs.operation, 'upload-')
+    uses: SchmiedmayerLab/.github/.github/workflows/xcode-deploy.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
+    permissions:
+      contents: read
+    with:
+      job_name: Update the Listing
+      path: TroveiOS
+      runs_on_labels: '["xcode-27"]'
+      xcode_version: '27.2'
+      environment: app-store-listing
+      command: fastlane ${{ inputs.operation == 'upload-metadata' && 'upload_metadata' || 'upload_store_screenshots' }}
+    secrets:
+      APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
+      APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+      APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+
+  screenshots:
+    name: Screenshots
+    if: inputs.operation == 'screenshots'
+    uses: SchmiedmayerLab/.github/.github/workflows/xcodebuild-or-fastlane.yml@7e1b85d9085e05dd86e879660720383c041f9423 # v0.5.28
+    permissions:
+      contents: read
+    with:
+      job_name: Capture
+      # fastlane also runs from its own folder, and the artifact name cannot contain a path.
+      path: TroveiOS/fastlane
+      artifactname: screenshots
+      runsonlabels: '["xcode-27"]'
+      xcodeversion: '27.2'
+      fastlanelane: screenshots

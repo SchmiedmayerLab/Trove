@@ -1,0 +1,76 @@
+#
+# This source file is part of the Trove open-source project
+#
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+#
+# SPDX-License-Identifier: MIT
+#
+
+"""Require green checks on one commit and an approval boundary before a job may use release credentials."""
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+
+def required_checks(rules: object) -> set[str]:
+    """The check names that the rules of the default branch require."""
+    if not isinstance(rules, list):
+        raise ValueError("Branch rules must be a list")
+    names = {
+        check["context"]
+        for rule in rules if rule["type"] == "required_status_checks"
+        for check in rule["parameters"]["required_status_checks"]
+    }
+    if not names:
+        raise ValueError("The branch rules require no checks")
+    return names
+
+
+def verify_checks(names: set[str], pages: object, commit: str) -> None:
+    """A later run of the same check replaces an earlier one, as on GitHub."""
+    if not isinstance(pages, list):
+        raise ValueError("Check runs must be a list of pages")
+    latest: dict[str, dict[str, object]] = {}
+    for run in (run for page in pages for run in page["check_runs"]):
+        if run["head_sha"] != commit:
+            raise ValueError("Check runs belong to another commit")
+        if run["app"]["slug"] == "github-actions" and (run["name"] not in latest or run["id"] > latest[run["name"]]["id"]):
+            latest[run["name"]] = run
+    failed = sorted(name for name in names if latest.get(name, {}).get("conclusion") != "success")
+    if failed:
+        raise ValueError("Required checks without success on this commit: " + ", ".join(failed))
+
+
+def verify_environment(environment: object, name: str) -> None:
+    """GitHub creates a missing environment without protection, so its protection is checked first."""
+    if not isinstance(environment, dict) or environment.get("name") != name:
+        raise ValueError(f"Environment {name} is missing")
+    if not any(rule["type"] == "required_reviewers" and rule["reviewers"] for rule in environment["protection_rules"]):
+        raise ValueError(f"Environment {name} has no required reviewer")
+    if not environment.get("deployment_branch_policy"):
+        raise ValueError(f"Environment {name} accepts every branch")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--commit", required=True)
+    parser.add_argument("--rules", type=Path, required=True)
+    parser.add_argument("--checks", type=Path, required=True)
+    parser.add_argument("--environment-name", required=True)
+    parser.add_argument("--environment", type=Path, required=True)
+    arguments = parser.parse_args()
+    try:
+        names = required_checks(json.loads(arguments.rules.read_text()))
+        verify_checks(names, json.loads(arguments.checks.read_text()), arguments.commit)
+        verify_environment(json.loads(arguments.environment.read_text()), arguments.environment_name)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"Release gate failed: {error}", file=sys.stderr)
+        return 1
+    print("Required checks passed: " + ", ".join(sorted(names)))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

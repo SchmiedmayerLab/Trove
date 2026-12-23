@@ -1,0 +1,7 @@
+Trove is the participant app of an open-source platform for digital health research studies.
+
+Browse the studies that are open to you, read about each study and review its consent document before you take part. After you agree, the app shares the health data that the study requests and that you authorize in Health.
+
+You can see your participation and data collection status in the app, and you can withdraw from a study at any time.
+
+Trove is for research. It is not a medical device and does not provide medical advice, diagnosis or treatment.

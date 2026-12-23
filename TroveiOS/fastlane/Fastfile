@@ -1,0 +1,219 @@
+#
+# This source file is part of the Trove open-source project
+#
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+#
+# SPDX-License-Identifier: MIT
+#
+
+require "digest"
+require "plist"
+require "tmpdir"
+
+default_platform(:ios)
+skip_docs
+
+APP_IDENTIFIER = "org.troveplatform.app".freeze
+PROJECT = File.expand_path("../Trove.xcodeproj", __dir__).freeze
+BUILD_DIRECTORY = File.expand_path("../build", __dir__).freeze
+SCREENSHOTS_DIRECTORY = File.expand_path("screenshots", __dir__).freeze
+SENSORKIT_ENTITLEMENT = "com.apple.developer.sensorkit.reader.allow".freeze
+
+def required_option(options, name, format)
+  value = options[name].to_s
+  UI.user_error!("Pass a valid #{name}.") unless value.match?(format)
+  value
+end
+
+# The one installed App Store profile of the app. It also decides the team.
+def distribution_profile
+  directories = ["~/Library/MobileDevice/Provisioning Profiles", "~/Library/Developer/Xcode/UserData/Provisioning Profiles"]
+  profiles = directories
+             .flat_map { |directory| Dir.glob(File.join(File.expand_path(directory), "*.mobileprovision")) }
+             .map { |path| FastlaneCore::ProvisioningProfile.parse(path) }
+             .select { |profile| profile["Entitlements"]["application-identifier"].to_s.end_with?(".#{APP_IDENTIFIER}") }
+             .reject { |profile| profile["ProvisionedDevices"] || profile["ProvisionsAllDevices"] }
+             .uniq { |profile| profile["UUID"] }
+  UI.user_error!("Install exactly one App Store profile for #{APP_IDENTIFIER} (found #{profiles.count}).") unless profiles.one?
+  profiles.first
+end
+
+# Distributed builds have SensorKit disabled, and Apple grants its entitlement to each app separately.
+def write_distribution_entitlements(profile)
+  entitlements = Plist.parse_xml(File.read(File.expand_path("../Trove.entitlements", __dir__)))
+  entitlements.delete(SENSORKIT_ENTITLEMENT)
+  missing = entitlements.keys - profile["Entitlements"].keys
+  UI.user_error!("The provisioning profile lacks: #{missing.join(', ')}") unless missing.empty?
+  path = File.join(BUILD_DIRECTORY, "Distribution.entitlements")
+  FileUtils.mkdir_p(BUILD_DIRECTORY)
+  File.write(path, entitlements.to_plist)
+  path
+end
+
+# Reads the facts from the exported file, so that the record describes what is uploaded.
+def inspect_ipa(ipa)
+  Dir.mktmpdir do |directory|
+    sh("unzip", "-q", ipa, "-d", directory, log: false)
+    app = Dir.glob(File.join(directory, "Payload", "*.app")).first
+    info = Plist.parse_xml(sh("plutil", "-convert", "xml1", "-o", "-", File.join(app, "Info.plist"), log: false))
+    signature = sh("codesign", "--display", "--entitlements", "-", "--xml", app, log: false)
+    entitlements = Plist.parse_xml(signature[/<\?xml.*<\/plist>/m])
+    {
+      "Bundle identifier" => info["CFBundleIdentifier"],
+      "Version" => info["CFBundleShortVersionString"],
+      "Build number" => info["CFBundleVersion"],
+      "Hostname" => info["TroveHostname"],
+      "Xcode" => "#{info['DTXcode']} (#{info['DTXcodeBuild']})",
+      "Entitlements" => entitlements.keys.sort.join(", "),
+      "SHA-256" => Digest::SHA256.file(ipa).hexdigest
+    }
+  end
+end
+
+def record(title, facts)
+  facts.each { |name, value| UI.message("#{name}: #{value}") }
+  return unless ENV["GITHUB_STEP_SUMMARY"]
+
+  rows = facts.map { |name, value| "| #{name} | #{value} |" }
+  File.write(ENV["GITHUB_STEP_SUMMARY"], ["### #{title}", "", "| | |", "| --- | --- |", *rows, "", ""].join("\n"), mode: "a")
+end
+
+def sign_in_to_app_store_connect
+  app_store_connect_api_key(
+    key_id: ENV.fetch("APP_STORE_CONNECT_API_KEY_ID"),
+    issuer_id: ENV.fetch("APP_STORE_CONNECT_ISSUER_ID"),
+    key_content: ENV.fetch("APP_STORE_CONNECT_API_KEY_BASE64"),
+    is_key_content_base64: true
+  )
+end
+
+# Changes the editable version in App Store Connect. Submitting it for review stays a manual step there.
+def update_listing(**options)
+  sign_in_to_app_store_connect
+  upload_to_app_store(
+    app_identifier: APP_IDENTIFIER,
+    app_version: get_version_number(xcodeproj: PROJECT, target: "Trove"),
+    metadata_path: File.expand_path("metadata", __dir__),
+    screenshots_path: SCREENSHOTS_DIRECTORY,
+    skip_binary_upload: true,
+    submit_for_review: false,
+    automatic_release: false,
+    run_precheck_before_submit: false,
+    precheck_include_in_app_purchases: false,
+    force: true,
+    **options
+  )
+end
+
+platform :ios do
+  before_all do
+    ENV["FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT"] = "120"
+    ENV["FASTLANE_XCODEBUILD_SETTINGS_RETRIES"] = "4"
+  end
+
+  desc "Archive, sign and export the app without uploading it"
+  lane :archive do |options|
+    build_number = required_option(options, :build_number, /\A[1-9]\d*\z/)
+    hostname = required_option(options, :hostname, /\A[a-z0-9-]+(\.[a-z0-9-]+)+\z/)
+    sh("bash", File.expand_path("../../scripts/check-xcode.sh", __dir__))
+    commit = sh("git", "rev-parse", "HEAD", log: false).strip
+    commit += " with local changes" unless sh("git", "status", "--porcelain", log: false).strip.empty?
+    profile = distribution_profile
+    entitlements = write_distribution_entitlements(profile)
+
+    project_file = File.join(PROJECT, "project.pbxproj")
+    original_project = File.binread(project_file)
+    begin
+      update_code_signing_settings(
+        path: PROJECT,
+        targets: ["Trove"],
+        build_configurations: ["Release"],
+        use_automatic_signing: false,
+        team_id: profile["TeamIdentifier"].first,
+        code_sign_identity: "Apple Distribution",
+        profile_name: profile["UUID"],
+        entitlements_file_path: entitlements
+      )
+      build_app(
+        project: PROJECT,
+        scheme: "Trove",
+        configuration: "Release",
+        output_directory: BUILD_DIRECTORY,
+        output_name: "Trove.ipa",
+        derived_data_path: ".derivedData",
+        skip_profile_detection: true,
+        disable_package_automatic_updates: true,
+        xcargs: "-skipPackagePluginValidation -skipMacroValidation " \
+                "CURRENT_PROJECT_VERSION=#{build_number} TROVE_HOSTNAME=#{hostname}",
+        export_options: {
+          method: "app-store-connect",
+          teamID: profile["TeamIdentifier"].first,
+          provisioningProfiles: { APP_IDENTIFIER => profile["UUID"] },
+          manageAppVersionAndBuildNumber: false,
+          # Apple refuses this build for external testing and for the App Store.
+          testFlightInternalTestingOnly: true
+        }
+      )
+    ensure
+      File.binwrite(project_file, original_project)
+    end
+
+    ipa = lane_context[SharedValues::IPA_OUTPUT_PATH]
+    facts = inspect_ipa(ipa)
+    record("Signed Build", { "Commit" => commit, **facts })
+    expected = { "Bundle identifier" => APP_IDENTIFIER, "Build number" => build_number, "Hostname" => hostname }
+    UI.user_error!("The exported app differs from the approved values.") unless facts.slice(*expected.keys) == expected
+    { ipa: ipa, commit: commit, version: facts["Version"], build_number: build_number }
+  end
+
+  desc "Upload a signed build to an internal TestFlight group"
+  lane :deploy do |options|
+    group_name = required_option(options, :group, /\A[A-Za-z0-9][A-Za-z0-9 -]*\z/)
+    ensure_git_status_clean
+    sign_in_to_app_store_connect
+
+    # Checked before the build, because an upload does not fail when the group is missing.
+    app = Spaceship::ConnectAPI::App.find(APP_IDENTIFIER)
+    UI.user_error!("App Store Connect has no app #{APP_IDENTIFIER} for this key.") unless app
+    group = app.get_beta_groups.find { |candidate| candidate.name == group_name }
+    UI.user_error!("#{group_name} is not an internal TestFlight group of the app.") unless group&.is_internal_group
+
+    build = archive(options)
+    upload_to_testflight(
+      app_identifier: APP_IDENTIFIER,
+      ipa: build[:ipa],
+      changelog: "Development build of commit #{build[:commit]}. Use synthetic data only.",
+      # App Store Connect refuses to assign a build to a group that receives every build.
+      groups: group.has_access_to_all_builds ? nil : [group_name],
+      distribute_external: false,
+      submit_beta_review: false,
+      wait_processing_timeout_duration: 3600
+    )
+
+    uploaded = Spaceship::ConnectAPI::Build.all(
+      app_id: app.id, version: build[:version], build_number: build[:build_number]
+    ).first
+    processing = uploaded&.processing_state
+    testing = uploaded&.build_beta_detail&.internal_build_state
+    record("App Store Connect", { "Processing" => processing, "Internal testing" => testing, "Group" => group_name })
+    unless processing == "VALID" && %w[READY_FOR_BETA_TESTING IN_BETA_TESTING].include?(testing)
+      UI.user_error!("The build is not available for internal testing.")
+    end
+  end
+
+  desc "Capture the App Store screenshots with synthetic data"
+  lane :screenshots do
+    sh("bash", File.expand_path("../scripts/capture-store-screenshots.sh", __dir__))
+  end
+
+  desc "Upload the App Store listing text without submitting it for review"
+  lane :upload_metadata do
+    update_listing(skip_screenshots: true)
+  end
+
+  desc "Upload the committed App Store screenshots without submitting them for review"
+  lane :upload_store_screenshots do
+    UI.user_error!("Commit reviewed screenshots first.") if Dir.glob(File.join(SCREENSHOTS_DIRECTORY, "*", "*.jpg")).empty?
+    update_listing(skip_metadata: true, overwrite_screenshots: true)
+  end
+end
