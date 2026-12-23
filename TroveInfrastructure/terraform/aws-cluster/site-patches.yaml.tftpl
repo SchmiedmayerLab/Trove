@@ -50,7 +50,7 @@
                   value: "Host(`${hostname}`)"
                 - op: replace
                   path: /spec/routes/1/match
-                  value: "Host(`${hostname}`) && PathPrefix(`/api`)"
+                  value: "Host(`${hostname}`) && PathPrefix(`/api`) && !PathPrefix(`/api/v0/health/ready`)"
             - target:
                 kind: IngressRoute
                 name: auth-ingress
@@ -246,6 +246,24 @@
                   path: /spec/plugins/0/parameters/serverName
                   value: "keycloak-db-${archive_generation}"
 %{ endif }
+%{ if trove_db_recovery_source != "" }
+            - target:
+                kind: Cluster
+                name: trove-db
+              patch: |
+                - op: replace
+                  path: /spec/externalClusters/0/plugin/parameters/serverName
+                  value: "${trove_db_recovery_source}"
+%{ endif }
+%{ if keycloak_db_recovery_source != "" }
+            - target:
+                kind: Cluster
+                name: keycloak-db
+              patch: |
+                - op: replace
+                  path: /spec/externalClusters/0/plugin/parameters/serverName
+                  value: "${keycloak_db_recovery_source}"
+%{ endif }
             - patch: |
                 apiVersion: postgresql.cnpg.io/v1
                 kind: Cluster
@@ -394,6 +412,66 @@
                   KEYCLOAK_IDENTITY_CLAIM: ${identity_claim}
                   TEAM_INVITATION_DOMAINS: ${team_invitation_domains}
                   INITIAL_TEAMS: ${initial_teams}
+%{ if archive_generation != "" }
+            # The server and the artifact cleanup compare this generation with the one their database holds. An
+            # explicit reference keeps a pod from starting without the value.
+            - target:
+                kind: ConfigMap
+                name: trove-server-config
+              patch: |
+                apiVersion: v1
+                kind: ConfigMap
+                metadata:
+                  name: trove-server-config
+                  namespace: trove
+                data:
+                  TROVE_DATABASE_GENERATION: "${archive_generation}"
+            - target:
+                kind: Deployment
+                name: trove-server
+              patch: |
+                apiVersion: apps/v1
+                kind: Deployment
+                metadata:
+                  name: trove-server
+                  namespace: trove
+                spec:
+                  template:
+                    metadata:
+                      annotations:
+                        troveplatform.org/database-generation: "${archive_generation}"
+                    spec:
+                      containers:
+                        - name: trove-server-container
+                          env:
+                            - name: TROVE_DATABASE_GENERATION
+                              valueFrom:
+                                configMapKeyRef:
+                                  name: trove-server-config
+                                  key: TROVE_DATABASE_GENERATION
+            - target:
+                kind: CronJob
+                name: trove-artifact-cleanup
+              patch: |
+                apiVersion: batch/v1
+                kind: CronJob
+                metadata:
+                  name: trove-artifact-cleanup
+                  namespace: trove
+                spec:
+                  jobTemplate:
+                    spec:
+                      template:
+                        spec:
+                          containers:
+                            - name: cleanup-artifacts
+                              env:
+                                - name: TROVE_DATABASE_GENERATION
+                                  valueFrom:
+                                    configMapKeyRef:
+                                      name: trove-server-config
+                                      key: TROVE_DATABASE_GENERATION
+%{ endif }
             # The directory lookup's settings; none without a directory.
             - target:
                 kind: ConfigMap
@@ -441,9 +519,9 @@
       path: /spec/sources/0/helm/valuesObject
       value:
         deployment:
-          enabled: ${consumers_ready}
+          enabled: ${public_access}
         service:
-          enabled: ${consumers_ready}
+          enabled: ${public_access}
           annotations:
             service.beta.kubernetes.io/aws-load-balancer-subnets: "${load_balancer_subnets}"
             service.beta.kubernetes.io/aws-load-balancer-eip-allocations: "${load_balancer_allocations}"

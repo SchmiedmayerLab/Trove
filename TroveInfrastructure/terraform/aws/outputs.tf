@@ -152,7 +152,7 @@ output "recovery_policy" {
 }
 
 output "archive_generation" {
-  description = "Persistent approved database archive generation, independent of the runtime lifetime."
+  description = "Generation of the database archives and their data, independent of the runtime lifetime."
   value       = var.archive_generation
 }
 
@@ -169,6 +169,11 @@ output "trove_db_backup_role_arn" {
 output "keycloak_db_backup_role_arn" {
   description = "Role of the keycloak-db cluster's service account for its backups."
   value       = var.runtime_enabled ? aws_iam_role.workload["keycloak-db-backup"].arn : null
+}
+
+output "trove_db_side_restore_role_arn" {
+  description = "Role of the trove-db-side cluster's service account, which reads the database archives."
+  value       = var.runtime_enabled ? aws_iam_role.workload["trove-db-side-restore"].arn : null
 }
 
 output "artifact_backup_role_arn" {

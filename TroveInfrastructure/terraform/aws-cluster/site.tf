@@ -38,6 +38,10 @@ locals {
     data.aws_secretsmanager_secret.certificate[0].tags.ServingBootstrap == "ready", false
   ))
 
+  # The TLS rehearsal has no databases to verify before its consumers become public.
+  public_access = local.consumers_ready && (var.staging_certificate || var.public_access)
+  internal      = local.consumers_ready && !local.public_access
+
   peers = {
     for name, addresses in {
       # The Kubernetes Service address and the private EKS API addresses.
@@ -53,8 +57,10 @@ locals {
     infrastructure_overlay            = local.infrastructure_overlay
     recovery_mode                     = local.recovery_mode
     archive_generation                = var.archive_generation == null ? "" : var.archive_generation
+    trove_db_recovery_source          = lookup(local.recovery_sources, "trove-db", "")
+    keycloak_db_recovery_source       = lookup(local.recovery_sources, "keycloak-db", "")
     apps_overlay                      = local.consumers_ready ? var.overlay : "closed"
-    consumers_ready                   = tostring(local.consumers_ready)
+    public_access                     = tostring(local.public_access)
     certificate_publisher_suspended   = tostring(!local.consumers_ready || !local.certificate_active)
     hostname                          = local.infrastructure.hostname
     region                            = local.infrastructure.region
@@ -91,6 +97,8 @@ locals {
       !var.staging_certificate ? ["../components/certificate-publication"] : [],
       local.certificate_active ? ["../components/certificate-issuance"] : [],
       !local.consumers_ready ? ["../components/consumers-closed"] : [],
+      local.internal ? ["../components/consumers-internal"] : [],
+      [for cluster in ["trove-db", "keycloak-db"] : "../components/${cluster}-recovery" if contains(keys(local.recovery_sources), cluster)],
     ))
     identity_provider_settings = jsonencode(local.identity_provider_settings)
     # Settings of the server's team invitations; an empty value counts as unset.
@@ -103,6 +111,7 @@ locals {
     apps_components = jsonencode(local.consumers_ready ? concat(
       module.inference_provider.configured ? ["../components/inference-provider"] : [],
       var.staging_certificate ? ["../components/staging-certificate"] : [],
+      local.internal ? ["../components/consumers-internal"] : [],
     ) : [])
     inference_provider_settings = jsonencode(module.inference_provider.settings)
     database_operator_role_arn  = local.infrastructure.database_operator_role_arn
@@ -117,6 +126,15 @@ locals {
     directory_settings_digest = sha256(jsonencode(module.directory.server_settings))
     directory_port            = module.directory.port
   }
+
+  # The archive each restored database was created from.
+  recovery_sources = {
+    for cluster in try(var.recovery_bootstrap.clusters, []) :
+    cluster => join("-", compact([cluster, var.recovery_bootstrap.source_archive_generation]))
+  }
+
+  # These values are empty when the site has none.
+  optional_site_values = ["archive_generation", "trove_db_recovery_source", "keycloak_db_recovery_source"]
 
   # Built here with jsonencode from validated variables; JSON on one line is valid YAML.
   encoded_site_values = [
@@ -250,9 +268,14 @@ resource "terraform_data" "site_values" {
     precondition {
       condition = (
         var.archive_generation == try(local.infrastructure.archive_generation, null) &&
-        (var.archive_generation == null || (local.recovery_mode == "bounded" && local.infrastructure.tags.Environment == "dev"))
+        (var.archive_generation != null) == (local.recovery_mode == "bounded")
       )
-      error_message = "The archive generation must match the independently applied bounded dev archive binding."
+      error_message = "Bounded recovery requires the archive generation that the infrastructure applied; disposable recovery has none."
+    }
+
+    precondition {
+      condition     = var.recovery_bootstrap == null ? true : var.archive_generation != null && var.archive_generation != var.recovery_bootstrap.source_archive_generation
+      error_message = "A restored database archives under another generation than the one it was restored from."
     }
 
     precondition {
@@ -292,7 +315,7 @@ resource "terraform_data" "site_values" {
     precondition {
       condition = alltrue([
         for name, value in local.site_values :
-        contains(local.encoded_site_values, name) || (name == "archive_generation" && value == "") || can(regex(endswith(name, "_peers") || name == "default_tags" ? "^[][{}\":,./A-Za-z0-9_ -]+$" : "^[A-Za-z0-9:/.,_-]+$", value))
+        contains(local.encoded_site_values, name) || (contains(local.optional_site_values, name) && value == "") || can(regex(endswith(name, "_peers") || name == "default_tags" ? "^[][{}\":,./A-Za-z0-9_ -]+$" : "^[A-Za-z0-9:/.,_-]+$", value))
       ])
       error_message = "A site value contains characters outside its expected set."
     }

@@ -85,6 +85,7 @@ variables {
   certificate_publisher_generation = "generation-1"
   dns_zone_name                    = "trove.example.org"
   api_allowed_cidrs                = ["198.51.100.0/24"]
+  archive_generation               = "20000000-0000-4000-8000-000000000002"
 }
 
 # Plan other environments before the dev fixture creates synthetic state.
@@ -155,41 +156,49 @@ run "production_defaults_to_bounded_recovery" {
   }
 }
 
-run "bounded_dev_archive_generation_is_preserved_in_the_state_output" {
+run "bounded_recovery_records_its_archive_generation" {
   command = plan
-  variables {
-    archive_generation = "20000000-0000-0000-0000-000000000002"
-  }
 
   assert {
     condition = (
-      output.archive_generation == var.archive_generation &&
+      output.archive_generation == var.archive_generation && output.archive_generation != null &&
       output.recovery_policy.mode == "bounded" && output.recovery_policy.window_days == 14
     )
-    error_message = "A bounded development generation must persist the configured archive identity without changing retention."
+    error_message = "Bounded recovery records the configured archive generation in the state."
   }
 }
 
-run "archive_generation_requires_bounded_dev" {
+run "bounded_recovery_requires_an_archive_generation" {
   command = plan
   variables {
-    archive_generation = "20000000-0000-0000-0000-000000000002"
-    recovery_policy    = { mode = "disposable" }
+    archive_generation = null
   }
 
   expect_failures = [var.archive_generation]
 }
 
-run "archive_generation_refused_outside_dev" {
+run "archive_generation_is_a_lowercase_uuid" {
   command = plan
   variables {
-    environment        = "staging"
-    archive_generation = "20000000-0000-0000-0000-000000000002"
+    archive_generation = "AAAAAAAA-0000-4000-8000-000000000002"
   }
 
-  override_data {
-    target = data.aws_secretsmanager_secret.certificate[0]
-    values = { tags = { Environment = "staging", Hostname = "staging.trove.example.org", managed-by = "external-secrets" } }
+  expect_failures = [var.archive_generation]
+}
+
+run "archive_generation_is_not_the_all_zero_uuid" {
+  command = plan
+  variables {
+    archive_generation = "00000000-0000-0000-0000-000000000000"
+  }
+
+  expect_failures = [var.archive_generation]
+}
+
+run "disposable_recovery_refuses_an_archive_generation" {
+  command = plan
+  variables {
+    recovery_policy = { mode = "disposable" }
   }
 
   expect_failures = [var.archive_generation]
@@ -198,8 +207,9 @@ run "archive_generation_refused_outside_dev" {
 run "disposable_staging_is_invalid" {
   command = plan
   variables {
-    environment     = "staging"
-    recovery_policy = { mode = "disposable" }
+    environment        = "staging"
+    recovery_policy    = { mode = "disposable" }
+    archive_generation = null
   }
 
   override_data {
@@ -213,8 +223,9 @@ run "disposable_staging_is_invalid" {
 run "disposable_production_is_invalid" {
   command = plan
   variables {
-    environment     = "prod"
-    recovery_policy = { mode = "disposable" }
+    environment        = "prod"
+    recovery_policy    = { mode = "disposable" }
+    archive_generation = null
   }
 
   override_data {
@@ -614,11 +625,33 @@ run "development" {
   }
 
   assert {
+    condition = (
+      local.workloads["trove-db-side-restore"].service_account == "trove:trove-db-side" &&
+      local.workloads["trove-db-side-restore"].managed == [] &&
+      jsondecode(aws_iam_role_policy.workload["trove-db-side-restore"].policy).Statement == [
+        {
+          Effect    = "Allow", Action = "s3:ListBucket", Resource = "arn:aws:s3:::trove-dev-backups-example",
+          Condition = { StringLikeIfExists = { "s3:prefix" = ["databases/trove-db*"] } }
+        },
+        { Effect = "Allow", Action = "s3:GetObject", Resource = "arn:aws:s3:::trove-dev-backups-example/databases/trove-db*" },
+      ] &&
+      one([
+        for condition in data.aws_iam_policy_document.workload_trust["trove-db-side-restore"].statement[0].condition :
+        condition.values if endswith(condition.variable, ":sub")
+      ]) == tolist(["system:serviceaccount:trove:trove-db-side"]) &&
+      aws_iam_role.workload["trove-db-side-restore"].name == "trove-dev-trove-db-side-restore" &&
+      aws_iam_role.workload["trove-db-side-restore"].permissions_boundary == aws_iam_role.workload["server"].permissions_boundary
+    )
+    error_message = "The side restore role trusts only the side cluster's service account and may only read the archives of the Trove database."
+  }
+
+  assert {
     condition = alltrue([
       for name, policy in aws_iam_role_policy.workload :
-      !strcontains(policy.policy, "trove-dev-backups-example") if !contains(local.backup_workloads, name)
+      !strcontains(policy.policy, "trove-dev-backups-example")
+      if !contains(local.backup_workloads, name) && name != "trove-db-side-restore"
     ])
-    error_message = "No role except the backup roles, the server role included, has access to the backup bucket."
+    error_message = "No role except the backup roles and the side restore role, the server role included, has access to the backup bucket."
   }
 
   assert {
@@ -976,7 +1009,8 @@ run "disposable_dev_retains_existing_storage_and_keys" {
   }
 
   variables {
-    recovery_policy = { mode = "disposable" }
+    recovery_policy    = { mode = "disposable" }
+    archive_generation = null
   }
 
   assert {
@@ -996,7 +1030,8 @@ run "disposable_dev_retains_existing_storage_and_keys" {
 run "disposable_with_a_window_is_invalid" {
   command = plan
   variables {
-    recovery_policy = { mode = "disposable", window_days = 7 }
+    recovery_policy    = { mode = "disposable", window_days = 7 }
+    archive_generation = null
   }
   expect_failures = [var.recovery_policy]
 }
