@@ -336,7 +336,7 @@ Traefik verifies the chain and hostname of these backends, so it also accepts a 
 ### Forced Renewal
 
 A forced renewal counts toward the rate limit.
-First count the certificates issued for exactly the hostname in the last seven days, for example on [crt.sh](https://crt.sh) or with the [Cert Spotter API](https://sslmate.com/help/reference/ct_search_api_v1) at `https://api.certspotter.com/v1/issuances?domain=HOSTNAME`.
+First count the certificates issued for exactly the hostname in the last seven days, for example on crt.sh or with the [Cert Spotter API](https://sslmate.com/help/reference/ct_search_api_v1) at `https://api.certspotter.com/v1/issuances?domain=HOSTNAME`.
 `cmctl renew -n trove trove-main-tls-cert` starts a renewal; without `cmctl`, add the `Issuing` condition that it sets:
 
 ```bash

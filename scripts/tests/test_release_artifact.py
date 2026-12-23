@@ -519,8 +519,9 @@ class ReleaseArtifactTests(unittest.TestCase):
         self.assertEqual(workflow[True]["push"], {"tags": ["timescaledb-extension-*.*.*"]})
         job = workflow["jobs"]["publish"]
         self.assertEqual(job["needs"], "verify")
-        tag_push = "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/timescaledb-extension-')"
-        self.assertEqual(job["if"], f"(github.event_name == 'workflow_dispatch' && inputs.publish) || ({tag_push})")
+        # A manual run publishes only from a release tag, with the same checks as a tag push.
+        release = "startsWith(github.ref, 'refs/tags/timescaledb-extension-') && (github.event_name == 'push' || inputs.publish)"
+        self.assertEqual(job["if"], release)
         self.assertEqual(job["environment"], "image-publication")
         self.assertEqual(job["runs-on"], "ubuntu-24.04")
         self.assertEqual(job["permissions"], {"contents": "read", "actions": "read", "packages": "write"})
@@ -541,15 +542,16 @@ class ReleaseArtifactTests(unittest.TestCase):
                                      for architecture in RELEASE.ARCHITECTURES])
         retain = workflow["jobs"]["verify"]["steps"][-1]
         self.assertEqual(retain["with"]["name"], "Trove-TimescaleDB-Extension-${{ matrix.architecture }}-${{ github.run_attempt }}")
-        self.assertIn("inputs.publish", retain["if"])
-        self.assertIn(tag_push, retain["if"])
+        self.assertEqual(" ".join(retain["if"].split()),
+                         "${{ success() && ( (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' "
+                         f"&& inputs.retain_candidate) || ({release})) }}}}")
         self.assertIn(".verification.verified == true", commands)
         self.assertIn('.verification.reason == "valid"', commands)
-        self.assertIn('if [[ "$GITHUB_REF" == refs/tags/* ]]; then', commands)
+        self.assertIn('release="${GITHUB_REF_NAME#"timescaledb-extension-$timescaledb-$postgresql."}"', commands)
         self.assertNotIn("GITHUB_EVENT_NAME", commands)
         names = [step.get("name", step.get("uses", "")) for step in job["steps"]]
         tag_check = names.index("Require a signed annotated tag on the verified commit")
-        self.assertEqual(job["steps"][tag_check]["if"], "startsWith(github.ref, 'refs/tags/')")
+        self.assertNotIn("if", job["steps"][tag_check])
         login = next(index for index, step in enumerate(job["steps"])
                      if step.get("uses", "").startswith("docker/login-action@"))
         self.assertLess(tag_check, login)

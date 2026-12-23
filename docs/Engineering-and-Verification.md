@@ -92,9 +92,9 @@ exact archives to `ghcr.io/schmiedmayerlab/trove-server`, `trove-web`,
 and the same tag with `-amd64` or `-arm64` names each platform image.
 `Trove-Published-Candidate/candidate.json` records the source commit, run, tag,
 validator identity and the index and platform digests of every image.
-The [TimescaleDB Extension](https://github.com/SchmiedmayerLab/Trove/blob/main/.github/workflows/timescaledb-extension.yml)
-workflow builds and verifies the PostgreSQL extension image from
-[its recipe](https://github.com/SchmiedmayerLab/Trove/blob/main/TroveInfrastructure/timescaledb-extension/README.md)
+The TimescaleDB Extension workflow (`.github/workflows/timescaledb-extension.yml`)
+builds and verifies the PostgreSQL extension image from the recipe in
+`TroveInfrastructure/timescaledb-extension`
 and publishes it to `ghcr.io/schmiedmayerlab/trove-timescaledb-oss` from a signed release tag.
 
 A manual run of Build and Test with a full commit SHA as `revision` verifies that
