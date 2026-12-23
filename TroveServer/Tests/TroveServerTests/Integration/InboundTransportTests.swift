@@ -26,13 +26,15 @@ struct InboundTransportTests {
         (["TroveServer", "cleanup-artifacts"], false, false),
         (["TroveServer", "drain-task-observations", "--limit", "1"], false, false),
         (["TroveServer", "provision-inference"], false, false),
-        (["TroveServer", "serve", "--hostname", "provision-inference"], true, false)
+        (["TroveServer", "serve", "--hostname", "provision-inference"], true, false),
+        (["TroveServer", "restore", "reconcile"], false, false),
+        (["TroveServer", "serve", "--hostname", "restore"], true, false)
     ])
     func onlyExplicitOperatorCommandsSkipServingIdentity(arguments: [String], serving: Bool, migration: Bool) {
         let environment = Environment(name: "production", arguments: arguments)
         #expect(environment.isServing == serving)
         #expect(environment.isDatabaseMigration == migration)
-        #expect(environment.usesSchemaOwnerLogin == (migration || arguments.dropFirst().first == ProvisionInferenceCommand.name))
+        #expect(environment.usesSchemaOwnerLogin == (migration || ["provision-inference", "restore"].contains(arguments.dropFirst().first)))
         #expect(environment.isTaskObservationDrain == (arguments.dropFirst().first == TaskObservationDrainCommand.name))
     }
 

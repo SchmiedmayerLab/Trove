@@ -105,7 +105,8 @@ extension CreateHostedAuthoringAttempts {
                 CHECK ((settled_at IS NULL AND outcome IS NULL AND measured_input IS NULL AND measured_output IS NULL)
                     OR (settled_at IS NOT NULL AND settled_at >= reserved_at AND outcome IS NOT NULL
                         AND ((outcome = 'uncertain' AND COALESCE(measured_input, 0) >= 0 AND COALESCE(measured_output, 0) >= 0
-                                AND (COALESCE(measured_input, 0) > reserved_input OR COALESCE(measured_output, 0) > reserved_output))
+                                AND ((measured_input IS NULL AND measured_output IS NULL)
+                                    OR COALESCE(measured_input, 0) > reserved_input OR COALESCE(measured_output, 0) > reserved_output))
                             OR (measured_input IS NOT NULL AND measured_output IS NOT NULL AND (
                                 (outcome = 'not_sent' AND measured_input = 0 AND measured_output = 0)
                                 OR (outcome = 'measured' AND measured_input >= 0 AND measured_output >= 0))))))

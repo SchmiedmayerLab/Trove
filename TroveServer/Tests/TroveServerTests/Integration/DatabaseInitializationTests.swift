@@ -63,6 +63,7 @@ struct DatabaseInitializationTests {
             try await DatabaseInitialization.prepare(on: app.db, migrations: app.migrations)
             let second = try #require(try await sql.raw(query).first()).decode(column: "history", as: String.self)
             #expect(first == second)
+            #expect(try await DatabaseGeneration.stored(on: app.db) == nil)
             let events = try #require(try await sql.raw("SELECT count(*) AS count FROM clinical_events").first())
             #expect(try events.decode(column: "count", as: Int.self) == 0)
         }

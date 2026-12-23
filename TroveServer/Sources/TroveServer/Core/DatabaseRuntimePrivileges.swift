@@ -209,6 +209,7 @@ enum DatabaseRuntimePrivileges {
                 AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_check_account_attribute_disclosure()', 'EXECUTE')
                 AND NOT pg_catalog.has_function_privilege(current_user, 'public.trove_guard_disclosed_observation_id()', 'EXECUTE')
                 AND (\(accountAttributePrivilegeQuery))
+                AND (\(databaseGenerationPrivilegeQuery))
                 AND (\(exportPrivilegeQuery))
                 AND (\(taskObservationPrivilegeQuery))
                 AND (finalization OR (\(taskObservationChildGuardsQuery)))

@@ -169,6 +169,16 @@ esac
             "UPDATE (status, source_bytes, passages, candidate, applied_revision, attempt, lease_until)",
         })
 
+    def test_every_runtime_login_only_reads_the_database_generation(self):
+        source = (SCRIPT.parent / "grant-runtime.sql").read_text()
+        statements = [line for line in source.splitlines() if "public.database_generation" in line]
+        self.assertEqual(statements, [
+            "REVOKE ALL ON public.database_generation FROM PUBLIC;",
+            'GRANT SELECT ON public.database_generation TO :"runtime_name";',
+        ])
+        # The grant precedes the branch between the serving and the cleanup login, so both receive it.
+        self.assertLess(source.index(statements[1]), source.index("\n\\if :cleanup_mode\n"))
+
     def test_shared_integration_credential_grants_are_column_scoped(self):
         source = (SCRIPT.parent / "grant-runtime.sql").read_text()
         grants = {}
