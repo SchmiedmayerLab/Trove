@@ -19,8 +19,7 @@ struct TransportCertificates {
     let privateKey: Data
     let server: TLSConfiguration
 
-    init(hostname: String = "localhost", expired: Bool = false) throws {
-        let now = Date()
+    init(hostname: String = "localhost", expired: Bool = false, now: Date = Date()) throws {
         let authorityKey = P256.Signing.PrivateKey()
         let serverKey = P256.Signing.PrivateKey()
         let name = try DistinguishedName { CommonName("Trove Synthetic Test CA") }

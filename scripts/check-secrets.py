@@ -153,6 +153,8 @@ def run(root: Path, output: Path) -> int:
             "TroveInfrastructure/infrastructure/dev/vault-token-secret.yaml",
             "TroveServer/Tests/TroveServerTests/Support/TransportCertificates.swift",
             "TroveServer/Tests/TroveServerTests/Integration/InboundTransportTests.swift",
+            "TroveServer/Tests/TroveServerTests/Unit/CertificatePublisherIdentityTests.swift",
+            "TroveServer/Tests/TroveServerTests/Unit/CertificatePublisherTests.swift",
         ]
         for name in probe_paths:
             target = probe / name
