@@ -118,6 +118,23 @@ WHERE routine.pronamespace = 'public'::regnamespace
         WHERE acl.grantee IN (0, (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = :'runtime_name'))
     )
 \gexec
+-- PostgreSQL only warns when the operator may not revoke, as for a routine that another role owns.
+SELECT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_proc routine
+    WHERE routine.pronamespace = 'public'::regnamespace
+        AND NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_depend
+            WHERE classid = 'pg_catalog.pg_proc'::regclass AND objid = routine.oid AND deptype = 'e'
+        )
+        AND EXISTS (
+            SELECT 1 FROM pg_catalog.aclexplode(coalesce(routine.proacl, pg_catalog.acldefault('f', routine.proowner))) acl
+            WHERE acl.grantee IN (0, (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = :'runtime_name'))
+        )
+) AS exposed_routine
+\gset
+\if :exposed_routine
+    DO $$ BEGIN RAISE EXCEPTION 'A routine that the operator cannot revoke is executable by the application login'; END $$;
+\endif
 GRANT USAGE ON SCHEMA public TO :"runtime_name";
 \if :finalization_enabled
     GRANT EXECUTE ON FUNCTION public.trove_check_task_observation_finalization() TO :"runtime_name";
