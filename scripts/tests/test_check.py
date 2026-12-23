@@ -358,6 +358,20 @@ class VerificationInputTests(unittest.TestCase):
         self.assertLess(setup, install)
         self.assertIn(f'node-version: {package["engines"]["node"]}', workflow[setup:install])
 
+    def test_dev_stack_runs_every_browser_on_the_image_and_coverage_in_webkit(self):
+        config = (ROOT / "TroveWeb/playwright.config.ts").read_text()
+        for browser in ("chromium", "firefox", "webkit"):
+            self.assertIn(f'\n      name: "{browser}"', config)
+        scripts = json.loads((ROOT / "TroveWeb/package.json").read_text())["scripts"]
+        # The image run must not select browsers, or a browser would no longer be tested anywhere.
+        self.assertEqual(scripts["test:e2e"], "playwright test")
+        self.assertTrue(scripts["test:e2e:coverage"].startswith("COVERAGE=true playwright test --project=webkit;"))
+        workflow = (ROOT / ".github/workflows/dev-stack.yml").read_text()
+        step = workflow.split("- name: End-to-end tests against the built dashboard image\n")[1].split("\n      - ")[0]
+        self.assertIn('TROVE_E2E_IMAGE: "true"', step)
+        self.assertTrue(step.endswith("run: npm run test:e2e"))
+        self.assertNotIn("if:", step)
+
     def test_e2e_coverage_preserves_test_and_report_failures(self):
         command = json.loads((ROOT / "TroveWeb/package.json").read_text())["scripts"]["test:e2e:coverage"]
         for test_status, coverage_status, expected in ((0, 0, 0), (23, 0, 23), (0, 29, 29), (23, 29, 23)):
