@@ -3,8 +3,8 @@
 
 # Networked runtime base for the offline validator build. Keep these pins equal to
 # runtimeImages in ../manifest.json; the validator identity changes with them.
-FROM cgr.dev/chainguard/wolfi-base:latest@sha256:a3d83c66a74e1b56efd55040a69a92e1f7b6d23176636e404379be291b7902f2
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc
 RUN apk add --no-cache \
-        openjdk-21-default-jvm=21.0.13.1-r2 \
-        openjdk-21-jre=21.0.13.1-r2 \
+        openjdk-21-default-jvm=21.0.13.1-r3 \
+        openjdk-21-jre=21.0.13.1-r3 \
         python-3.15=3.15.3_git20261218-r0

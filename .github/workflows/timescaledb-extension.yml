@@ -13,7 +13,7 @@ on:
         required: true
         default: false
       publish:
-        description: Publish the verified archives to ghcr.io/schmiedmayerlab/trove-timescaledb-oss after environment approval
+        description: Publish the verified archives of a release tag to ghcr.io/schmiedmayerlab/trove-timescaledb-oss after environment approval
         type: boolean
         required: true
         default: false
@@ -112,9 +112,8 @@ jobs:
       - name: Retain the validated extension candidate
         if: >-
           ${{ success() && (
-          (github.event_name == 'workflow_dispatch' &&
-          ((github.ref == 'refs/heads/main' && inputs.retain_candidate) || inputs.publish)) ||
-          (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/timescaledb-extension-'))) }}
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.retain_candidate) ||
+          (startsWith(github.ref, 'refs/tags/timescaledb-extension-') && (github.event_name == 'push' || inputs.publish))) }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Trove-TimescaleDB-Extension-${{ matrix.architecture }}-${{ github.run_attempt }}
@@ -125,9 +124,9 @@ jobs:
   publish:
     name: Publish the Verified TimescaleDB Extension
     needs: verify
+    # A manual run publishes only when it is started on a release tag.
     if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.publish) ||
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/timescaledb-extension-'))
+      startsWith(github.ref, 'refs/tags/timescaledb-extension-') && (github.event_name == 'push' || inputs.publish)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: image-publication
@@ -141,9 +140,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Manual runs on a tag ref must pass the same checks as tag pushes.
       - name: Require a signed annotated tag on the verified commit
-        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -237,10 +234,8 @@ jobs:
                 and (.Name | startswith("timescaledb-")) and (.Name | endswith("-postgresql-" + $major)))
             ' "$RUNNER_TEMP/candidates/$architecture/timescaledb-oss/scan/vulnerabilities.json"
           done
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            release="${GITHUB_REF_NAME#"timescaledb-extension-$timescaledb-$postgresql."}"
-            [[ "$release" =~ ^[0-9]+$ ]]
-          fi
+          release="${GITHUB_REF_NAME#"timescaledb-extension-$timescaledb-$postgresql."}"
+          [[ "$release" =~ ^[0-9]+$ ]]
           tag="$timescaledb-$postgresql-$(jq -r .tag "$plan")"
           for architecture in amd64 arm64; do
             identity="$(jq -r --arg a "$architecture" '.images["timescaledb-oss"][$a]' "$plan")"
