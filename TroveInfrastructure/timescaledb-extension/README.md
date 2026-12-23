@@ -40,7 +40,7 @@ git push origin timescaledb-extension-2.32.3-18.1
 
 The repository's release tag ruleset limits creating, moving and deleting such tags to administrators.
 The `<n>` counter allows another publication of the same versions, for example after a new scan.
-A manual run with `publish` enabled follows the same path on a branch that the environment admits.
+A manual run with `publish` enabled follows the same path when it is started on such a tag; on a branch it does not publish.
 
 The tag run builds, scans and verifies both architectures, then starts the publication job, which waits for approval by the required reviewers of the `image-publication` environment.
 The environment's deployment policy admits the `timescaledb-extension-*.*.*` tag pattern.
