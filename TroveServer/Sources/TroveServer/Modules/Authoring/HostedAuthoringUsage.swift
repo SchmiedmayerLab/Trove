@@ -180,7 +180,10 @@ enum HostedAuthoringUsage {
         guard transaction.inTransaction, let sql = transaction as? any SQLDatabase else { throw Failure.unavailable }
         let target = binding.target
         let accounting: SQLQueryString = switch use {
-        case .dispatch: "settled_at IS NULL"
+        case .dispatch: try """
+            settled_at IS NULL AND reserved_at > \(InferenceConnectionCheckSchema.clock(on: sql))
+                - \(literal: InferenceLedgerSchema.authoringDispatchWindowSeconds)
+            """
         case .candidate: "outcome = 'measured' AND measured_input <= reserved_input AND measured_output <= reserved_output"
         }
         let row = try await sql.raw("""
@@ -201,7 +204,7 @@ enum HostedAuthoringUsage {
         guard row != nil else { throw Failure.unavailable }
     }
 
-    /// Unknown, partial and interrupted outcomes leave the reservation charged.
+    /// Unknown, partial and interrupted outcomes leave the reservation open and charged in full.
     /// Count a measured overrun in full even though the candidate must then be refused.
     static func settle(_ reservation: Reservation, as settlement: Settlement, on database: any Database) async throws {
         guard !database.inTransaction else { throw Failure.unavailable }

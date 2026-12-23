@@ -70,7 +70,7 @@ struct InferenceServingConfiguration: Sendable {
                   [id, revision, upstreamAllowanceID].allSatisfy({ !$0.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) }),
                   (1...120).contains(model.utf8.count),
                   model.utf8.allSatisfy({ (33...126).contains($0) }),
-                  (1...120).contains(timeoutSeconds),
+                  (1...InferenceLedgerSchema.authoringDispatchWindowSeconds).contains(timeoutSeconds),
                   let url = URL(string: endpoint, encodingInvalidCharacters: false),
                   url.absoluteString == endpoint, url.scheme == "https", let host = url.host(), !host.isEmpty,
                   url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,

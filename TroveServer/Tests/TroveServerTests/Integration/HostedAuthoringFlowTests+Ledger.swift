@@ -17,6 +17,22 @@ extension HostedAuthoringFlowTests {
         let previousReview: String?
     }
 
+    /// Only the uncertain hosted attempt carries into a synthetic day that starts within the hour after its reservation.
+    /// It costs the 160 observed input tokens and the eight reserved output tokens of the limits 388 and 10000.
+    private static func verifyUncertainCarry(of attempt: UUID, on sql: any SQLDatabase) async throws {
+        let stored = try await sql.raw("SELECT reserved_at FROM hosted_authoring_attempts WHERE audit_id = \(bind: attempt)").first()
+        let reservedAt = try #require(stored).decode(column: "reserved_at", as: Int64.self)
+        for (delay, input, output, fits) in [
+            (3600, 228, 9992, true), (3600, 229, 1, false), (3600, 1, 9993, false), (3601, 388, 10_000, true)
+        ] {
+            let capacity = InferenceLedgerSchema.hasCapacity(
+                allowance: "'fixture'", day: "\(literal: Int(reservedAt) + delay)", input: "\(literal: input)", output: "\(literal: output)"
+            )
+            let row = try #require(try await sql.raw("SELECT \(capacity) AS fits").first())
+            #expect(try row.decode(column: "fits", as: Bool.self) == fits)
+        }
+    }
+
     /// Exercise the database write boundary using grants available to the runtime.
     static func verifyLedger( // swiftlint:disable:this function_body_length
         job: UUID, revision: UUID, evidence: String, database: any Database
@@ -246,13 +262,6 @@ extension HostedAuthoringFlowTests {
         try await admit(nextAudit, requestValue: "\(bind: nextRequest)")
         let lowerBound = HostedAuthoringUsage.Reservation(auditID: nextAudit, proof: proof)
         try await HostedAuthoringUsage.settle(lowerBound, as: .uncertainOverrun(input: 160, output: nil), on: database)
-        // Only the uncertain hosted attempt carries into this synthetic future day. Its missing output still costs eight.
-        for (input, output) in [(229, 1), (1, 9993)] {
-            let capacity = InferenceLedgerSchema.hasCapacity(
-                allowance: "'fixture'", day: "9223372036854775807", input: "\(bind: input)", output: "\(bind: output)"
-            )
-            let row = try #require(try await sql.raw("SELECT \(capacity) AS fits").first())
-            #expect(try !row.decode(column: "fits", as: Bool.self))
-        }
+        try await Self.verifyUncertainCarry(of: nextAudit, on: sql)
     }
 }

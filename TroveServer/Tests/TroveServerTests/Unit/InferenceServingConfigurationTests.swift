@@ -94,6 +94,18 @@ struct InferenceServingConfigurationTests {
         }
     }
 
+    /// A longer timeout could send a request after its reservation stopped counting as a possible send.
+    @Test
+    func refusesATimeoutAboveTheDispatchWindow() throws {
+        func route(timeout: Int) -> String {
+            Self.route.replacingOccurrences(of: #""timeoutSeconds":15"#, with: #""timeoutSeconds":\#(timeout)"#)
+        }
+        _ = try Self.decode(route(timeout: InferenceLedgerSchema.authoringDispatchWindowSeconds))
+        #expect(throws: InferenceServingConfiguration.Failure.invalidConfiguration) {
+            try Self.decode(route(timeout: InferenceLedgerSchema.authoringDispatchWindowSeconds + 1))
+        }
+    }
+
     @Test
     func registeredRouteIssuesStoresOnlyToItsOwner() async throws {
         let configuration = try Self.decode(Self.route)

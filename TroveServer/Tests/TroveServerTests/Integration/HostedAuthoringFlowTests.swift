@@ -355,6 +355,15 @@ extension HostedAuthoringFlowTests {
         if fixture.terminalCounters != .complete {
             #expect(generated.status == .serviceUnavailable)
             try await Self.verifyMissingTerminalUsage(fixture.terminalCounters, target: target, database: app.db)
+            // An attempt without a known outcome refuses another request for its job even when it is no longer charged.
+            try await LedgerFixtures.backdate("hosted_authoring_attempts", by: 2 * 86_400, on: app.db)
+            let now = Int(Date().timeIntervalSince1970)
+            #expect(try await LedgerFixtures.chargedInput(route.upstreamAllowanceID, day: now - now % 86_400, on: app.db) == 0)
+            let second = try await target.hostedRequest().send(on: app, token: token)
+            #expect(second.status == .serviceUnavailable)
+            #expect(await fixture.vault.sends == 1)
+            // The same single attempt remains, open or with its observed overrun.
+            try await Self.verifyMissingTerminalUsage(fixture.terminalCounters, target: target, database: app.db)
             return
         }
         try #require(generated.status == .ok)

@@ -12,6 +12,16 @@ enum InferenceLedgerSchema {
     static let checkCapacityConstraint = "inference_connection_check_allowance_capacity"
     static let checkCapacityMessage = "Inference check allowance exhausted"
 
+    /// Seconds after its reservation in which an authoring request may be sent. No route may have a longer timeout.
+    static let authoringDispatchWindowSeconds = 120
+    /// Seconds in which a provider may still finish a request after the connection ended.
+    ///
+    /// This is an assumption: the provider does not confirm when it stops. It covers the longest configured answer at a
+    /// slow generation rate.
+    private static let providerCompletionSeconds = 3480
+    /// A request without a known outcome can use tokens only this long after its reservation.
+    static let unknownOutcomeCarrySeconds = authoringDispatchWindowSeconds + providerCompletionSeconds
+
     static var selectionAuditSuffix: SQLQueryString {
         """
         COALESCE('/' || lower(CAST(NEW.credential_selection_audit_id AS TEXT)), '')
@@ -19,7 +29,18 @@ enum InferenceLedgerSchema {
         """
     }
 
-    /// Pending sends carry over at midnight. Charge checks at least their fixed budget unless positively unsent.
+    /// The condition that selects the attempts charged on a day.
+    ///
+    /// A known outcome counts on the days of its reservation and its settlement. An open or uncertain attempt has no known
+    /// end, so it counts on every day that its reservation and the carry reach. Its settlement time does not matter.
+    private static func isCharged(on day: SQLQueryString, outcome: SQLQueryString) -> SQLQueryString {
+        """
+        (reserved_at >= \(day) OR (\(outcome) <> 'uncertain' AND settled_at >= \(day))
+            OR ((settled_at IS NULL OR \(outcome) = 'uncertain') AND reserved_at >= \(day) - \(literal: unknownOutcomeCarrySeconds)))
+        """
+    }
+
+    /// Charges an attempt without a known outcome in full, and a check at least its fixed budget unless positively unsent.
     static func hasCapacity(
         allowance: SQLQueryString, day: SQLQueryString, input: SQLQueryString, output: SQLQueryString
     ) -> SQLQueryString {
@@ -33,13 +54,13 @@ enum InferenceLedgerSchema {
                         CASE WHEN outcome = 'uncertain' AND COALESCE(measured_output, 0) < reserved_output
                             THEN reserved_output ELSE COALESCE(measured_output, reserved_output) END AS o
                     FROM hosted_authoring_attempts WHERE allowance_id = \(allowance)
-                        AND (outcome = 'uncertain' OR settled_at IS NULL OR reserved_at >= \(day) OR settled_at >= \(day))
+                        AND \(isCharged(on: day, outcome: "outcome"))
                     UNION ALL
                     SELECT CASE WHEN measured_input > reserved_input THEN measured_input ELSE reserved_input END,
                         CASE WHEN measured_output > reserved_output THEN measured_output ELSE reserved_output END
                     FROM inference_connection_check_attempts WHERE upstream_allowance_id = \(allowance)
                         AND (result IS NULL OR result <> 'not_sent')
-                        AND (result = 'uncertain' OR settled_at IS NULL OR reserved_at >= \(day) OR settled_at >= \(day))
+                        AND \(isCharged(on: day, outcome: "result"))
                 ) charges
             ) usage WHERE p.id = \(allowance) AND usage.used_input <= p.daily_input - \(input)
                 AND usage.used_output <= p.daily_output - \(output)
