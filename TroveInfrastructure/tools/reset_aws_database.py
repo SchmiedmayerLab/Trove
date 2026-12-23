@@ -15,10 +15,26 @@ for example from aws/account:
       --environment dev --candidate Trove-Published-Candidate/candidate.json \\
       --artifact-bucket ARTIFACT_BUCKET --backup-bucket BACKUP_BUCKET
 
-Use --backup-bucket for inventory only. Execution requires --no-backups
-and a disposable deployment without archive or copy workloads.
-The initialized infrastructure state in this checkout must explicitly select
-disposable recovery for the verified cluster and artifact bucket.
+A disposable deployment without archive or copy workloads resets with
+--no-backups. The initialized infrastructure state in this checkout must
+explicitly select disposable recovery for the verified cluster and artifact
+bucket. With managed backups, --backup-bucket alone lists what a reset would
+delete, and --new-generation resets into a new archive generation:
+
+    ... reset_aws_database.py --environment dev --candidate candidate.json \\
+      --artifact-bucket ARTIFACT_BUCKET --backup-bucket BACKUP_BUCKET \\
+      --new-generation UUID --record new-generation.json
+
+The new generation's archive prefixes in the backup bucket must be empty.
+Without --yes the command records the inventory. With --yes --inventory RECORD
+the applied infrastructure must already name the new generation; the first run
+pauses automated sync, requires both databases to archive under their earlier
+names, deletes and leaves sync paused. After the cluster stage with the new
+archive names, a second run turns sync on, waits until both databases archive
+under the new names and starts a base backup of each. The new database holds
+no generation, so the server starts only after recover_aws_environment.py
+reconcile. The reset keeps the backup bucket, the earlier archives, the
+keyrings and the Keycloak database.
 
 Without --yes it only lists what it would delete. With --yes, in this order:
 
@@ -49,6 +65,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import archive_generation  # noqa: E402
 import set_aws_revision  # noqa: E402
 from set_aws_revision import kubectl  # noqa: E402
 import verify_aws_runtime_plan  # noqa: E402
@@ -63,9 +80,13 @@ APPLICATIONS = ("root-aws", "infrastructure", "apps")
 BACKUP_PLUGIN = "barman-cloud.cloudnative-pg.io"
 OBJECT_STORE = "trove-backup"
 ARTIFACT_BACKUP = "trove-artifact-backup"
+GENERATION_LABEL = "troveplatform.org/archive-generation"
 # The root's policy in argocd-apps/aws/root-app.yaml, restored when an
 # interrupted reset already turned it off.
 ROOT_AUTOMATED = {"prune": True, "selfHeal": True}
+# The Trove database's archive names: the implicit name, numbered replacements
+# and named archive generations.
+SERVER = rf"{CLUSTER}(-[0-9]+|-{archive_generation.GENERATION_PATTERN})?"
 
 
 def aws(*arguments: str) -> str:
@@ -99,11 +120,16 @@ def require_development(environment: str) -> tuple[str, str]:
     """Refuse anything but the dev environment's cluster with the dev provisioning role."""
     if environment != ENVIRONMENT:
         raise RuntimeError(f"the reset deletes data and runs only in the {ENVIRONMENT} environment")
+    return require_cluster(environment)
+
+
+def require_cluster(environment: str) -> tuple[str, str]:
+    """The account and endpoint of the environment's cluster, with its provisioning role and kubeconfig."""
     name = f"trove-{environment}"
     identity = json.loads(aws("sts", "get-caller-identity"))
     role = re.fullmatch(rf"arn:aws:sts::([0-9]{{12}}):assumed-role/{name}-deployer/[^/]+", identity.get("Arn", ""))
     if role is None:
-        raise RuntimeError(f"run the reset with the provisioning role {name}-deployer")
+        raise RuntimeError(f"use the provisioning role {name}-deployer")
     endpoint = json.loads(aws("eks", "describe-cluster", "--name", name))["cluster"]["endpoint"]
     server = kubectl("config", "view", "--minify", "--output", "jsonpath={.clusters[0].cluster.server}").strip()
     if server != endpoint:
@@ -111,27 +137,33 @@ def require_development(environment: str) -> tuple[str, str]:
     return role.group(1), endpoint
 
 
-def require_disposable_policy(account: str, endpoint: str, artifact_bucket: str) -> dict:
-    """Bind the disposable policy to one canonical applied infrastructure state."""
+def applied_state(account: str, environment: str = ENVIRONMENT) -> tuple[dict, dict]:
+    """The outputs and identity of the one canonical applied infrastructure state."""
     directory = Path(__file__).resolve().parents[1] / "terraform/aws"
     for name in list(os.environ):
         if name in ("TF_CLI_ARGS", "TOFU_CLI_ARGS") or name.startswith(("TF_CLI_ARGS_", "TOFU_CLI_ARGS_")):
             os.environ.pop(name)
     try:
-        binding = verify_aws_runtime_plan.operator_binding(directory, ENVIRONMENT)
+        binding = verify_aws_runtime_plan.operator_binding(directory, environment)
         identity, backend = binding["identity"], binding["backend"]
         if identity["account"] != account or backend["key"] != "aws/terraform.tfstate" or backend["workspace"] != "default":
-            raise ValueError("Reset requires the canonical applied AWS infrastructure backend and default workspace.")
+            raise ValueError("Expected the canonical applied AWS infrastructure backend and default workspace.")
         state = verify_aws_runtime_plan.command_json(["tofu", f"-chdir={directory}", "state", "pull"])
         if (state.get("version") != 4 or not isinstance(state.get("lineage"), str) or not state["lineage"] or
                 type(state.get("serial")) is not int or state["serial"] < 0):
-            raise ValueError("Reset requires an identified applied AWS infrastructure state.")
+            raise ValueError("Expected an identified applied AWS infrastructure state.")
         outputs = {name: value["value"] for name, value in state["outputs"].items()}
     except (KeyError, OSError, subprocess.CalledProcessError, TypeError, ValueError) as error:
         raise RuntimeError(str(error) if type(error) is ValueError else "Could not verify the canonical applied AWS infrastructure state.") from None
+    return outputs, {"backend": backend, "lineage": state["lineage"], "serial": state["serial"], "region": identity["region"]}
+
+
+def require_disposable_policy(account: str, endpoint: str, artifact_bucket: str) -> dict:
+    """Bind the disposable policy to one canonical applied infrastructure state."""
+    outputs, evidence = applied_state(account)
     expected = {"account_id": account, "cluster_name": f"trove-{ENVIRONMENT}",
                 "cluster_endpoint": endpoint, "artifact_bucket": artifact_bucket,
-                "region": identity["region"], "recovery_policy": {"mode": "disposable", "window_days": None}}
+                "region": evidence["region"], "recovery_policy": {"mode": "disposable", "window_days": None}}
     for name, value in expected.items():
         if outputs.get(name) != value:
             raise RuntimeError("Reset requires matching applied disposable recovery policy and cluster identity.")
@@ -141,7 +173,7 @@ def require_disposable_policy(account: str, endpoint: str, artifact_bucket: str)
             source.get("path") not in ("TroveInfrastructure/infrastructure/aws-disposable",
                                        "TroveInfrastructure/infrastructure/aws-dev-disposable")):
         raise RuntimeError("Reset requires the deployed disposable infrastructure overlay.")
-    return {"backend": backend, "lineage": state["lineage"], "serial": state["serial"]}
+    return {key: evidence[key] for key in ("backend", "lineage", "serial")}
 
 
 def backup_items(kind: str) -> list[dict]:
@@ -151,9 +183,9 @@ def backup_items(kind: str) -> list[dict]:
     return value["items"]
 
 
-def require_no_backup_workloads() -> None:
-    """Reject schedules and outstanding backups, including jobs left by removed CronJobs."""
-    if backup_items("scheduledbackups.postgresql.cnpg.io"):
+def require_no_backup_workloads(schedules: bool = True) -> None:
+    """Reject outstanding backups, including jobs left by removed CronJobs, and unless allowed, schedules."""
+    if schedules and backup_items("scheduledbackups.postgresql.cnpg.io"):
         raise RuntimeError("--no-backups conflicts with deployed backup schedules")
     for backup in backup_items("backups.postgresql.cnpg.io"):
         if backup.get("status", {}).get("phase") not in ("completed", "failed"):
@@ -200,8 +232,13 @@ def inventory(artifact_bucket: str, backup_bucket: str | None) -> dict:
         if handle is None or re.fullmatch(r"vol-[0-9a-f]+", handle) is None:
             raise RuntimeError(f"the volume {volume['metadata']['name']} is not an EBS volume")
         claim_uid = claim.get("uid")
-        if not isinstance(claim_uid, str) or not claim_uid or (claim["name"] in claim_uids and claim_uid != claim_uids[claim["name"]]):
-            raise RuntimeError("Reset volume does not identify the reviewed claim incarnation.")
+        if not isinstance(claim_uid, str) or not claim_uid:
+            raise RuntimeError(f"Reset volume {volume['metadata']['name']} names the claim {claim['name']} without a UID, "
+                               "so its incarnation is unknown. Review the volume before the reset.")
+        if claim["name"] in claim_uids and claim_uid != claim_uids[claim["name"]]:
+            raise RuntimeError(f"Reset volume {volume['metadata']['name']} names an earlier incarnation of the claim "
+                               f"{claim['name']}, not the reviewed one. A restore keeps such a volume; remove it after "
+                               "review, then run the reset again.")
         name = volume["metadata"]["name"]
         if name in volumes:
             raise RuntimeError("Reset volume inventory contains duplicate identities.")
@@ -209,7 +246,10 @@ def inventory(artifact_bucket: str, backup_bucket: str | None) -> dict:
             volumes[name] = {"volume": handle, "claim": claim["name"], "uid": uid(volume), "claim_uid": claim_uid}
         else:
             volumes[name] = {"volume": None, "claim": claim["name"], "uid": uid(volume), "claim_uid": claim_uid}
-    config = get("configmap", SERVER_CONFIG, "--namespace", NAMESPACE) or {}
+    config = get("configmap", SERVER_CONFIG, "--namespace", NAMESPACE)
+    if config is None:
+        raise RuntimeError(f"{SERVER_CONFIG} does not exist, because the site is closed. Run the cluster stage without "
+                           "activation evidence first; it opens no public access.")
     if config.get("data", {}).get("S3_BUCKET") != artifact_bucket:
         raise RuntimeError(f"{SERVER_CONFIG} names another artifact bucket than {artifact_bucket}")
     backups = copy = None
@@ -234,7 +274,7 @@ def database_prefixes(backup_bucket: str) -> list[str]:
     """The Trove database's server prefixes: databases/trove-db/ and databases/trove-db-NUMBER/ of replacements."""
     listing = json.loads(aws("s3api", "list-objects-v2", "--bucket", backup_bucket, "--prefix", "databases/",
                              "--delimiter", "/", "--query", "CommonPrefixes[].Prefix"))
-    return sorted(prefix for prefix in listing or [] if re.fullmatch(rf"databases/{CLUSTER}(-[0-9]+)?/", prefix))
+    return sorted(prefix for prefix in listing or [] if re.fullmatch(rf"databases/{SERVER}/", prefix))
 
 
 def ebs_volume_exists(volume: str, claim: str) -> bool:
@@ -265,9 +305,9 @@ def check_backup_configuration(cluster: dict | None, backup_bucket: str) -> None
         if plugin.get("name") != BACKUP_PLUGIN:
             continue
         server = parameters.get("serverName") or CLUSTER
-        if parameters.get("barmanObjectName") != OBJECT_STORE or re.fullmatch(rf"{CLUSTER}(-[0-9]+)?", server) is None:
+        if parameters.get("barmanObjectName") != OBJECT_STORE or re.fullmatch(SERVER, server) is None:
             raise RuntimeError(f"the Cluster archives to {parameters.get('barmanObjectName')}/{server}, "
-                               f"not to a {CLUSTER} or {CLUSTER}-NUMBER server in {OBJECT_STORE}")
+                               f"not to a {CLUSTER}, {CLUSTER}-NUMBER or {CLUSTER}-GENERATION server in {OBJECT_STORE}")
     job = get("cronjob", ARTIFACT_BACKUP, "--namespace", NAMESPACE)
     if job is None:
         raise RuntimeError(f"the CronJob {ARTIFACT_BACKUP} does not exist; use --no-backups if backups are not configured")
@@ -275,6 +315,171 @@ def check_backup_configuration(cluster: dict | None, backup_bucket: str) -> None
     environment = {item["name"]: item.get("value") for container in containers for item in container.get("env", [])}
     if environment.get("BACKUP_BUCKET") != backup_bucket:
         raise RuntimeError(f"the artifact copy goes to {environment.get('BACKUP_BUCKET')}, not to {backup_bucket}")
+
+
+def kubectl_input(document: dict, *arguments: str) -> str:
+    """kubectl with a JSON document on standard input."""
+    result = subprocess.run(["kubectl", *arguments], input=json.dumps(document), capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"kubectl {arguments[0]} failed: {result.stderr.strip()}")
+    return result.stdout
+
+
+def empty_prefix(bucket: str, account: str, prefix: str) -> bool:
+    """Whether the bucket has no object version, delete marker or multipart upload under the prefix."""
+    def first(operation: str, limit: str) -> dict:
+        output = aws("s3api", operation, "--bucket", bucket, "--prefix", prefix, "--expected-bucket-owner", account,
+                     limit, "1", "--no-paginate")
+        return json.loads(output) if output.strip() else {}
+
+    versions = first("list-object-versions", "--max-keys")
+    uploads = first("list-multipart-uploads", "--max-uploads")
+    return not (versions.get("Versions") or versions.get("DeleteMarkers") or uploads.get("Uploads"))
+
+
+def archive_servers() -> dict[str, str]:
+    """The archive server name each existing database Cluster uses now."""
+    servers = {}
+    for database in archive_generation.DATABASES:
+        cluster = get(f"clusters.postgresql.cnpg.io/{database}", "--namespace", NAMESPACE)
+        for plugin in (cluster or {}).get("spec", {}).get("plugins") or []:
+            if plugin.get("name") == BACKUP_PLUGIN:
+                servers[database] = (plugin.get("parameters") or {}).get("serverName") or database
+    return servers
+
+
+def new_generation(arguments: argparse.Namespace, account: str, endpoint: str, artifact_bucket: str,
+                   backup_bucket: str, *, phase: str = "inventory") -> dict:
+    """Check the new archive generation and return the inventory record.
+
+    inventory and delete require unused targets and both databases still
+    archiving under their earlier names. delete and finish also require the
+    applied infrastructure to name the new generation; finish requires the
+    root Application to carry the new archive names.
+    """
+    generation = arguments.new_generation
+    names = archive_generation.names(generation)
+    outputs, evidence = applied_state(account)
+    policy = outputs.get("recovery_policy") or {}
+    expected = {"account_id": account, "cluster_name": f"trove-{ENVIRONMENT}", "cluster_endpoint": endpoint,
+                "artifact_bucket": artifact_bucket, "backup_bucket": backup_bucket, "region": evidence["region"],
+                "runtime_enabled": True, "runtime_access_fenced": False}
+    if (any(outputs.get(name) != value for name, value in expected.items()) or policy.get("mode") != "bounded" or
+            type(policy.get("window_days")) is not int or policy["window_days"] <= 0):
+        raise RuntimeError("A new generation requires the matching applied bounded recovery with open runtime access.")
+    if phase != "inventory" and outputs.get("archive_generation") != generation:
+        raise RuntimeError("Apply the new archive generation to the infrastructure before the reset.")
+    if phase == "finish":
+        root = json.dumps(application("root-aws").get("spec", {})).replace('\\"', '"')
+        if any(f'"{name}' not in root for name in names.values()):
+            raise RuntimeError("Apply the cluster stage with the new archive names, then run the reset again.")
+        return {}
+    servers = archive_servers()
+    if any(servers.get(database) == name for database, name in names.items()):
+        raise RuntimeError("A database already archives under the new archive generation. The cluster stage "
+                           "reached the running databases before the reset; reconcile the archives first.")
+    archives = [f"databases/{name}" for name in names.values()]
+    # Bare prefixes, so a key that merely starts with the name also counts.
+    if not all(empty_prefix(backup_bucket, account, prefix) for prefix in archives):
+        raise RuntimeError("The new archive generation's prefixes in the backup bucket are not empty.")
+    clusters = {database: get(f"clusters.postgresql.cnpg.io/{database}", "--namespace", NAMESPACE) or {} for database in names}
+    uids = {database: cluster.get("metadata", {}).get("uid") for database, cluster in clusters.items()}
+    # An empty replacement of a lost database cannot archive into the archive that its predecessor left.
+    if not any(condition.get("type") == "ContinuousArchiving" and condition.get("status") == "True"
+               for condition in clusters["keycloak-db"].get("status", {}).get("conditions", [])):
+        raise RuntimeError("The retained keycloak-db does not archive its WAL. Restore it, or repair its archiving, before the reset.")
+    return {"format_version": 1, "kind": "new-generation", "environment": ENVIRONMENT, "account": account,
+            "region": evidence["region"], "archive_generation": generation,
+            "retained_servers": servers, "trove_db_uid": uids["trove-db"],
+            "keycloak_db_uid": uids["keycloak-db"],
+            "empty_prefixes": [f"s3://{backup_bucket}/{prefix}" for prefix in archives],
+            "state": {"lineage": evidence["lineage"], "serial": evidence["serial"]}}
+
+
+def generation_phase(arguments: argparse.Namespace, found: dict) -> tuple[str, dict]:
+    """delete until the deletion is recorded; finish afterwards."""
+    try:
+        record = json.loads(Path(arguments.inventory).read_bytes())
+    except (OSError, ValueError):
+        raise RuntimeError("Could not read the new generation's inventory record.") from None
+    if (not isinstance(record, dict) or record.get("kind") != "new-generation" or
+            record.get("archive_generation") != arguments.new_generation or not record.get("trove_db_uid")):
+        raise RuntimeError("The inventory record belongs to another generation or names no Trove database.")
+    if record.get("deleted") is not None:
+        return "finish", record
+    if found["cluster_uid"] not in (None, record["trove_db_uid"]):
+        raise RuntimeError("Another Trove database exists before the reset recorded its deletion, for example because the "
+                           "cluster stage was applied early. Start again with another new generation.")
+    return "delete", record
+
+
+def replace_record(path: Path, record: dict) -> None:
+    """Replace the inventory record atomically and durably, readable only by the operator."""
+    temporary = path.with_name(f".{path.name}.{os.getpid()}")
+    try:
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w") as stream:
+            stream.write(json.dumps(record, indent=2, sort_keys=True) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def write_record(path: Path, record: dict) -> None:
+    """Write the reviewed evidence record once, readable only by the operator."""
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w") as stream:
+        stream.write(json.dumps(record, indent=2, sort_keys=True) + "\n")
+
+
+def start_generation(generation: str, wait_seconds: float) -> list[str]:
+    """Wait until both databases archive under the new names and are ready, then start a base backup of each."""
+    names = archive_generation.names(generation)
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        clusters = {database: get(f"clusters.postgresql.cnpg.io/{database}", "--namespace", NAMESPACE)
+                    for database in names}
+        if archive_servers() == names and all(
+                any(condition.get("type") == "Ready" and condition.get("status") == "True"
+                    for condition in (cluster or {}).get("status", {}).get("conditions", []))
+                for cluster in clusters.values()):
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError("The databases did not become ready under the new archive generation in time; "
+                               "check kubectl get clusters -n trove, then rerun the reset to resume.")
+        time.sleep(5)
+    backups = [start_backup(database, generation) for database in names]
+    print(f"Started the base backups {', '.join(backups)} under the new archive generation.")
+    return backups
+
+
+def base_backups(database: str, generation: str) -> list[dict]:
+    """The base backups that this tool or the restore tool started under the generation."""
+    items = (get("backups.postgresql.cnpg.io", "--namespace", NAMESPACE, "--selector", f"{GENERATION_LABEL}={generation}")
+             or {}).get("items", [])
+    return [item for item in items if item["spec"]["cluster"]["name"] == database]
+
+
+def start_backup(database: str, generation: str) -> str:
+    """Start the generation's base backup of a database, which the schedule took under the earlier name; keep one that has not failed."""
+    for item in base_backups(database, generation):
+        if item.get("status", {}).get("phase") != "failed":
+            return item["metadata"]["name"]
+    created = json.loads(kubectl_input(
+        {"apiVersion": "postgresql.cnpg.io/v1", "kind": "Backup",
+         "metadata": {"generateName": f"{database}-{generation[:8]}-", "namespace": NAMESPACE,
+                      "labels": {GENERATION_LABEL: generation}},
+         "spec": {"cluster": {"name": database}, "method": "plugin", "pluginConfiguration": {"name": BACKUP_PLUGIN}}},
+        "create", "-f", "-", "--output", "json"))
+    return created["metadata"]["name"]
 
 
 def automated(name: str) -> dict | None:
@@ -287,19 +492,25 @@ def stop_automated_sync() -> dict:
     A root operation that was still running can restore a child's policy, so
     the steps repeat until none of the three has automated sync.
     """
-    policy = automated("root-aws") or ROOT_AUTOMATED
+    policy = {key: value for key, value in (automated("root-aws") or {}).items() if key != "enabled"} or ROOT_AUTOMATED
     for _ in range(3):
         for name in APPLICATIONS:
-            if automated(name) is not None:
+            if not paused(name):
                 kubectl("patch", "application", name, "--namespace", "argocd", "--type", "json",
                         f"--field-manager={set_aws_revision.FIELD_MANAGER}",
                         "--patch", '[{"op": "remove", "path": "/spec/syncPolicy/automated"}]')
                 print(f"Turned off automated sync of {name}.")
         for name in APPLICATIONS:
             end_operation(name)
-        if all(automated(name) is None for name in APPLICATIONS):
+        if all(paused(name) for name in APPLICATIONS):
             return policy
     raise RuntimeError("automated sync came back on; check kubectl get applications -n argocd")
+
+
+def paused(name: str) -> bool:
+    """No automated sync, or one that a restore holds with enabled: false."""
+    policy = automated(name)
+    return policy is None or policy.get("enabled") is False
 
 
 def end_operation(name: str, wait_seconds: float = 300) -> None:
@@ -352,10 +563,26 @@ def main() -> None:
     backups = parser.add_mutually_exclusive_group(required=True)
     backups.add_argument("--backup-bucket", help="the backup_bucket output of terraform/aws")
     backups.add_argument("--no-backups", action="store_true", help="backups are not configured in this environment")
+    parser.add_argument("--new-generation", metavar="UUID",
+                        help="reset a bounded deployment into this new site.archive_generation")
+    parser.add_argument("--record", type=Path, help="write the new generation's inventory record here (without --yes)")
+    parser.add_argument("--inventory", type=Path, help="the inventory record that --new-generation --yes resets from")
     parser.add_argument("--yes", action="store_true", help="delete and deploy; without it, only list what is deleted")
     parser.add_argument("--wait-seconds", type=int, default=300,
                         help="how long to wait for a sync of the new revision to start (default 300)")
+    parser.add_argument("--generation-wait-seconds", type=int, default=1800,
+                        help="how long to wait for both databases under the new archive generation (default 1800)")
     arguments = parser.parse_args()
+    try:
+        archive_generation.names(arguments.new_generation)
+    except ValueError as error:
+        parser.error(str(error))
+    if arguments.new_generation and arguments.no_backups:
+        parser.error("--new-generation requires --backup-bucket")
+    if arguments.record is not None and (not arguments.new_generation or arguments.yes):
+        parser.error("--record writes the inventory of --new-generation without --yes")
+    if (arguments.inventory is not None) != bool(arguments.new_generation and arguments.yes):
+        parser.error("--new-generation --yes takes the --inventory record of the inventory run")
     try:
         revision, digests, validator_identity = set_aws_revision.candidate(arguments.candidate)
     except (OSError, ValueError, argparse.ArgumentTypeError) as error:
@@ -369,6 +596,8 @@ def main() -> None:
     found = inventory(artifact_bucket, backup_bucket)
     if backup_bucket is None:
         policy_evidence = require_disposable_policy(account, endpoint, artifact_bucket)
+    elif arguments.new_generation and not arguments.yes:
+        policy_evidence = new_generation(arguments, account, endpoint, artifact_bucket, backup_bucket)
     print(f"Reset of the {arguments.environment} Trove database for {revision}:")
     print(f"  Cluster {CLUSTER}: {'present' if found['cluster'] else 'absent'}")
     print(f"  Claims: {', '.join(found['claims']) or 'none'}")
@@ -377,13 +606,23 @@ def main() -> None:
     print(f"  Backups: {', '.join(found['backups'] or []) or 'none'}")
     print(f"  Artifact bucket: s3://{found['bucket']} (every object)")
     print(f"  Artifact copy: {found['artifact_copy'] or 'none'}")
-    if backup_bucket is not None:
+    if backup_bucket is not None and not arguments.new_generation:
         if arguments.yes:
-            raise RuntimeError("Reset is blocked with managed backups. Retain archives and use a fresh server name.")
-        print("Inventory only. Managed backups prevent reset.")
+            raise RuntimeError("Reset is blocked with managed backups. Reset into a new generation with --new-generation.")
+        print("Inventory only. Managed backups require --new-generation.")
         return
+    if arguments.new_generation:
+        print(f"  New archive generation: {arguments.new_generation}")
+        print("  Kept: the backup bucket with every earlier archive, the keyrings and the Keycloak database")
     if not arguments.yes:
+        if arguments.record is not None:
+            write_record(arguments.record, policy_evidence)
+            print(f"Wrote the new generation's inventory record to {arguments.record}.")
         print("Nothing was changed. Run again with --yes to delete these and deploy the new commit.")
+        return
+    if arguments.new_generation:
+        new_generation_reset(arguments, account, endpoint, artifact_bucket, backup_bucket, found,
+                             (revision, digests, validator_identity))
         return
     policy = stop_automated_sync()
     # Recheck after ending any Argo operation that could have recreated a
@@ -399,6 +638,51 @@ def main() -> None:
     root.patch({"spec": {"syncPolicy": {"automated": policy}}})
     print(f"Set root-aws to {revision} and turned its automated sync on again.")
     set_aws_revision.wait_for_operation(root, revision, arguments.wait_seconds)
+
+
+def new_generation_reset(arguments, account, endpoint, artifact_bucket, backup_bucket, found, candidate) -> None:
+    """Delete the earlier generation's database with sync paused, then finish after the cluster stage.
+
+    The cluster stage turns automated sync on again, and its sync moves both
+    databases to the new archive names. Applied before the deletion, it would
+    archive the earlier database into the new generation. The first run
+    therefore pauses sync first, requires both databases to archive under
+    their earlier names and deletes; the cluster stage follows; a second run
+    waits for the new databases and starts their base backups.
+    """
+    revision, digests, validator_identity = candidate
+    root = set_aws_revision.Kubectl()
+    phase, record = generation_phase(arguments, found)
+    if phase == "delete":
+        require_no_backup_workloads(schedules=False)
+        stop_automated_sync()
+        # Recheck after ending any Argo operation that could have changed the databases or started a backup.
+        new_generation(arguments, account, endpoint, artifact_bucket, backup_bucket, phase="delete")
+        require_no_backup_workloads(schedules=False)
+        if inventory(artifact_bucket, backup_bucket) != found:
+            raise RuntimeError("Reset targets changed after the reviewed inventory; no deletion was started.")
+        # A rerun after an interruption deletes what is left, empties the bucket and sets the revision again.
+        delete_data(found)
+        root.patch(set_aws_revision.patch(revision, digests, validator_identity))
+        record["deleted"] = {"revision": revision, "artifact_bucket": artifact_bucket, "recorded_at": time.strftime(
+            "%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        replace_record(Path(arguments.inventory), record)
+        print(f"Set root-aws to {revision} with automated sync paused. Apply the cluster stage with the new "
+              "archive generation, then run the reset again with --yes to finish.")
+        return
+    deleted = record["deleted"]
+    if (found["cluster_uid"] == record["trove_db_uid"] or deleted.get("revision") != revision or
+            deleted.get("artifact_bucket") != artifact_bucket):
+        raise RuntimeError("The recorded deletion belongs to another candidate or bucket, or the inventoried "
+                           "Trove database still exists.")
+    new_generation(arguments, account, endpoint, artifact_bucket, backup_bucket, phase="finish")
+    if paused("root-aws"):
+        root.patch({"spec": {"syncPolicy": {"automated": {**ROOT_AUTOMATED, "enabled": True}}}})
+        print("Turned automated sync of root-aws on again.")
+    set_aws_revision.wait_for_operation(root, revision, arguments.wait_seconds)
+    start_generation(arguments.new_generation, arguments.generation_wait_seconds)
+    print("Run recover_aws_environment.py reconcile next, then verify with this record as --reset-record; the server "
+          "starts only on a reconciled database.")
 
 
 if __name__ == "__main__":

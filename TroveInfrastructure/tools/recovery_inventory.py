@@ -445,6 +445,22 @@ def collect(environment: str, bucket: str, expected_account: str) -> BackupInven
                            _versions(target), _uploads(target))
 
 
+def _require_empty(target, names):
+    for name in names.values():
+        # Include the bare key and any suffix collision, not only descendants.
+        prefix = f"databases/{name}"
+        _require(not _versions(target, prefix=prefix, max_pages=1, max_entries=1)
+                 and not _uploads(target, prefix=prefix, max_pages=1, max_entries=1),
+                 "Archive target contains a version, marker or multipart upload")
+
+
+def require_empty_archives(environment, bucket, account, generation):
+    """No database has ever written an archive of this generation."""
+    target = _target(environment, bucket, account)
+    _validate_target(target)
+    _require_empty(target, archive_generation.names(generation))
+
+
 def fresh_archive_generation(environment, bucket, expected_account, generation, *, cluster_data_dir=None):
     """Read prerequisite evidence while the canonical runtime and cluster are stopped and fenced.
 
@@ -476,8 +492,8 @@ def fresh_archive_generation(environment, bucket, expected_account, generation, 
                      and type(current.get("serial")) is int and current["serial"] >= 0,
                      "Unknown infrastructure state identity")
             outputs = {name: item["value"] for name, item in current["outputs"].items()}
-            archive_generation.validate(generation, environment, outputs["recovery_policy"])
-            archive_generation.validate(outputs.get("archive_generation"), environment, outputs["recovery_policy"])
+            archive_generation.validate(generation, outputs["recovery_policy"])
+            archive_generation.names(outputs.get("archive_generation"))
             _require(outputs.get("archive_generation") != generation and outputs.get("runtime_enabled") is False
                      and outputs.get("runtime_access_fenced") is True and not outputs.get("cluster_name")
                      and type(outputs.get("certificate_secret_arn")) is str and bool(outputs["certificate_secret_arn"]),
@@ -517,12 +533,7 @@ def fresh_archive_generation(environment, bucket, expected_account, generation, 
 
         def empty_targets():
             _validate_target(target)
-            for name in names.values():
-                # Include the bare key and any suffix collision, not only descendants.
-                prefix = f"databases/{name}"
-                _require(not _versions(target, prefix=prefix, max_pages=1, max_entries=1)
-                         and not _uploads(target, prefix=prefix, max_pages=1, max_entries=1),
-                         "Archive target contains a version, marker or multipart upload")
+            _require_empty(target, names)
 
         # Match the local saved-plan lock. The environment-wide exclusion still
         # belongs to the operator, since other checkouts can use the same backend.

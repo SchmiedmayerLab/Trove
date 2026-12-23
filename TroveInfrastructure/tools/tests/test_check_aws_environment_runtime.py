@@ -37,7 +37,7 @@ def resource(kind, name, attrs, **extra):
 
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
-        self.files = {}
+        self.files, self.archiving, self.archiving_queries = {}, {}, []
         self.directory = Path("/runtime-fixture")
         self.descriptor = self.directory / "site.json"
         candidate_path = self.directory / "candidate.json"
@@ -72,6 +72,7 @@ class RuntimeTests(unittest.TestCase):
         self.fake = fixtures.FakeCommands(self.e)
         self.fake.env.update(AWS_ACCESS_KEY_ID="mock", AWS_SECRET_ACCESS_KEY="mock")
         self.fake.values.update(site["runtime_lifecycle"], recovery_policy=site["recovery_policy"],
+                                archive_generation=site["site"]["archive_generation"],
                                 certificate_secret_arn=fixtures.CERT_ARN)
         self.commands = runtime.Observations(self.e)
         self.commands.env = self.fake.env
@@ -160,6 +161,11 @@ class RuntimeTests(unittest.TestCase):
                 # Unlabelled versions are visible in the include-deprecated inventory.
                 result["VersionIdsToStages"] = {key: labels for key, labels in result["VersionIdsToStages"].items() if labels}
             return setup.encode(result)
+        if args[0] == "kubectl" and args[3] == "exec":
+            self.assertEqual(args[1:3], ("--kubeconfig", str(self.config)))
+            self.assertEqual(args[-1], setup.archive_generation.ARCHIVING_QUERY)
+            self.archiving_queries.append((args[6], args[-3]))
+            return self.archiving.get(args[6], b"t\n")
         if args[0] == "kubectl":
             self.assertEqual(args[1:4], ("--kubeconfig", str(self.config), "get"))
             if args[4] == "--raw":
@@ -423,13 +429,17 @@ class RuntimeTests(unittest.TestCase):
             "instanceSidecarConfiguration": {"resources": {"requests": {"cpu": "10m", "memory": "64Mi"},
                                                            "limits": {"cpu": "500m", "memory": "512Mi"}}}})
         self.objects["objectstores"] = [store]
-        plugin = {"name": "barman-cloud.cloudnative-pg.io", "isWALArchiver": True, "parameters": {"barmanObjectName": "trove-backup"}}
-        clusters = self.objects["clusters"] = [item(name, spec={"plugins": [plugin]}) for name in ("trove-db", "keycloak-db")]
+        generation = self.e.data["site"]["archive_generation"]
+        clusters = self.objects["clusters"] = [item(name, spec={"plugins": setup.archive_generation.plugins(generation, name)})
+                                               for name in ("trove-db", "keycloak-db")]
+        plugin = clusters[0]["spec"]["plugins"][0]
         accounts = self.objects["serviceaccounts"] = {}
         annotation = "eks.amazonaws.com/role-arn"
         for index, (cluster, uid) in enumerate(zip(clusters, (JOB_UID, POD_UID))):
             name = cluster["metadata"]["name"]
-            cluster.update(kind="Cluster", apiVersion="postgresql.cnpg.io/v1")
+            cluster.update(kind="Cluster", apiVersion="postgresql.cnpg.io/v1", status={
+                "currentPrimary": f"{name}-1", "systemID": f"{index + 7}" * 19,
+                "conditions": [{"type": "ContinuousArchiving", "status": "True"}]})
             cluster["metadata"]["uid"] = uid
             role = f"arn:aws:iam::{self.e.account}:role/trove-{self.e.name}-{name}-backup"
             self.fake.values[name.replace("-", "_") + "_backup_role_arn"] = role
@@ -460,6 +470,23 @@ class RuntimeTests(unittest.TestCase):
         with patch.dict(state["outputs"]), self.assertRaises(setup.Stop):
             del state["outputs"]["archive_generation"]
             runtime.barman_evidence(self.operator, self.config, state)
+
+    def test_barman_requires_working_archiving(self):
+        _, _, clusters, _ = self.barman_fixture()
+        state = {"outputs": {key: {"value": value} for key, value in self.fake.values.items()},
+                 "resources": self.infrastructure_resources}
+        runtime.barman_evidence(self.operator, self.config, state)
+        self.assertEqual(set(self.archiving_queries), {("pod/trove-db-1", "trove"), ("pod/keycloak-db-1", "keycloak")})
+        for cluster in clusters:
+            name = cluster["metadata"]["name"]
+            for change in ({"conditions": []}, {"conditions": [{"type": "ContinuousArchiving", "status": "False"}]}):
+                with patch.dict(cluster["status"], change), self.assertRaisesRegex(setup.Stop, f"{name} does not archive"):
+                    runtime.barman_evidence(self.operator, self.config, state)
+            for answer in (b"f\n", b"\n"):
+                with patch.dict(self.archiving, {f"pod/{name}-1": answer}), self.assertRaisesRegex(setup.Stop, f"{name} does not archive"):
+                    runtime.barman_evidence(self.operator, self.config, state)
+            with patch.dict(cluster["status"], currentPrimary=None), self.assertRaisesRegex(setup.Stop, "no known primary"):
+                runtime.barman_evidence(self.operator, self.config, state)
 
     def test_barman_requires_fresh_exact_protected_configuration(self):
         store, plugin, clusters, accounts = self.barman_fixture()
@@ -926,11 +953,31 @@ class RuntimeTests(unittest.TestCase):
             with self.assertRaisesRegex(setup.Stop, "intent differs"):
                 self.observe("certificate-registration")
 
+    def authorize(self, mode, /, **changes):
+        """The record of recover_aws_environment.py verify for the live databases."""
+        restored = mode == "retained-restored"
+        self.authority = {"schema_version": 1, **{key: self.e.data[key] for key in runtime.SITE}, "mode": mode,
+                          "archive_generation": self.e.data["site"]["archive_generation"],
+                          "reconciled": {"erased_jobs": 0, "settled_reservations": 1} if restored else None,
+                          "databases": {cluster["metadata"]["name"]: {
+                              "uid": cluster["metadata"]["uid"], "system_identifier": cluster["status"]["systemID"],
+                              "recovered_from": "trove-db-source" if restored else None,
+                              "recovered_to": {"timeline": 1, "lsn": "0/6000000", "last_transaction": None,
+                                               "archive_end": "verified", "later_files": None}
+                              if restored else None}
+                              for cluster in self.objects["clusters"]}} | changes
+        self.e.activation_record["data_authority"]["mode"] = mode
+        path = self.directory / "data-authority"
+        self.files[path] = setup.encode(self.authority)
+        self.e.evidence_files["data_authority_proof"] = (path, setup.sha(self.files[path]))
+
     def ready_runtime(self):
         self.retained(issuing=True)
         self.barman_fixture()
         self.node()
         self.resources[-2]["instances"][0]["attributes"]["input"]["ready"] = True
+        self.site = {"archive_generation": self.e.data["site"]["archive_generation"], "public_access": "true"}
+        self.resources.append(resource("terraform_data", "site_values", {"input": self.site, "output": self.site}))
         self.objects["cronjobs"][0]["spec"]["suspend"] = False
         root, apps, infrastructure, traefik = self.objects["applications"]
         for app in (root, apps, infrastructure):
@@ -950,12 +997,12 @@ class RuntimeTests(unittest.TestCase):
                                     "certificate": {"cluster_uid": fixtures.CLUSTER_UID,
                                                     "serving_secret_uid": fixtures.SERVING_UID,
                                                     "version": fixtures.CERT_VERSION}}
-        for name in ("activation", "data_authority_proof"):
-            self.e.evidence_files[name] = self.e.evidence_files["custody_proof"]
+        self.e.evidence_files["activation"] = self.e.evidence_files["custody_proof"]
+        self.authorize("fresh-empty")
         host = f"Host(`{fixtures.HOST}`)"
         routes = {"http-redirect": item("http-redirect")}
         for name, matches in (("auth-ingress", [host + " && PathPrefix(`/auth`)"]),
-                              ("trove-ingress", [host, host + " && PathPrefix(`/api`)"])):
+                              ("trove-ingress", [host, host + " && PathPrefix(`/api`) && !PathPrefix(`/api/v0/health/ready`)"])):
             routes[name] = item(name, spec={"routes": [{"match": value} for value in matches],
                                            "tls": {"secretName": runtime.SERVING}})
         services = {"traefik": item("traefik", spec={"type": "LoadBalancer"},
@@ -993,8 +1040,7 @@ class RuntimeTests(unittest.TestCase):
     def test_ready_gate_needs_live_pods_matching_every_candidate_image(self):
         self.ready_runtime()
 
-        with self.assertRaisesRegex(setup.Stop, "independent live fresh-empty"):
-            self.observe("deployment")
+        self.assertEqual(self.observe("deployment")["evidence"]["consumer_gate"], "ready")
         self.operator.verify_certificate.assert_called_with(self.config)
         self.assertEqual(self.requests.call_count, 32)
         for pod in self.objects["pods"][:3]:
@@ -1015,21 +1061,55 @@ class RuntimeTests(unittest.TestCase):
              self.assertRaisesRegex(setup.Stop, "ReplicaSet"):
             self.observe("deployment")
 
+    def internal_runtime(self):
+        """The consumers after a cluster stage without activation evidence."""
+        self.ready_runtime()
+        self.e.activation_record = None
+        self.site["public_access"] = "false"
+        _, _, infrastructure, traefik = self.objects["applications"]
+        infrastructure["spec"]["source"]["kustomize"]["components"].append("../components/consumers-internal")
+        for setting in traefik["spec"]["sources"][0]["helm"]["valuesObject"].values():
+            setting["enabled"] = False
+        self.objects["ingressroutes"], self.objects["services"] = [], [item("keycloak", spec={"type": "ClusterIP"})]
+        self.objects["deployments"] = [deployment for deployment in self.objects["deployments"]
+                                       if deployment["metadata"]["name"] != "traefik"]
+        server = next(item for item in self.objects["deployments"] if item["metadata"]["name"] == "trove-server")
+        server["spec"]["replicas"] = 0
+        self.objects["cronjobs"].append(item("trove-artifact-cleanup", spec={"suspend": True}))
+        return server
+
+    def test_consumers_without_activation_evidence_stay_internal(self):
+        server = self.internal_runtime()
+        for phase in ("prepare", "verify"):
+            evidence = self.observe("cluster", phase)["evidence"]
+            self.assertEqual(evidence["consumer_gate"], "internal")
+            self.assertNotIn("activation_evidence_sha256", evidence)
+        cleanup, traefik = self.objects["cronjobs"][-1], self.objects["applications"][-1]
+        for values, change, message in (
+                (server["spec"], {"replicas": 1}, "server or the artifact cleanup"),
+                (cleanup["spec"], {"suspend": False}, "server or the artifact cleanup"),
+                (self.objects, {"services": [item("other", spec={"type": "LoadBalancer"})]}, "public route"),
+                (self.objects, {"ingressroutes": [item("auth-ingress", spec={"routes": []})]}, "public route"),
+                (traefik["spec"]["sources"][0]["helm"]["valuesObject"], {"service": {"enabled": True}}, "Gateway settings"),
+                (self.site, {"public_access": "true"}, "gate")):
+            with self.subTest(change=change), patch.dict(values, change), self.assertRaisesRegex(setup.Stop, message):
+                self.observe("cluster")
+        with self.assertRaisesRegex(setup.Stop, "activation is missing"):
+            self.observe("deployment")
+
     def test_named_archive_generation_is_activated_and_served(self):
         generation = "12345678-1234-4234-8234-123456789abc"
         self.ready_runtime()
         self.retained_custody()
-        self.e.activation_record["data_authority"]["mode"] = "retained-restored"
-        for name in ("activation", "data_authority_proof"):
-            self.e.evidence_files[name] = self.e.evidence_files["custody_proof"]
         _, _, clusters, _ = self.barman_fixture()
         for cluster in clusters:
             cluster["spec"]["plugins"] = setup.archive_generation.plugins(generation, cluster["metadata"]["name"])
         self.objects["customresourcedefinitions"].extend(item(name, None) for name in
             ("clusters.postgresql.cnpg.io", "objectstores.barmancloud.cnpg.io"))
         self.e.data["site"]["archive_generation"] = self.fake.values["archive_generation"] = generation
-        site = {"archive_generation": generation}
-        self.resources.append(resource("terraform_data", "site_values", {"input": site, "output": site}))
+        self.e.evidence_files["activation"] = self.e.evidence_files["custody_proof"]
+        self.authorize("retained-restored")
+        self.site["archive_generation"] = generation
         evidence = self.observe("deployment", "verify")["evidence"]
         self.assertEqual(evidence["consumer_gate"], "ready")
         self.assertRegex(evidence["barman_sha256"], "^[a-f0-9]{64}$")
@@ -1097,13 +1177,95 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(setup.Stop, "consumer gate"):
             self.observe("certificate-issuance", "verify")
         with self.assertRaisesRegex(setup.Stop, "Gateway"):
-            runtime.consumers(self.e, lambda *args: {}, {}, {}, {}, {}, True)
+            runtime.consumers(self.e, lambda *args: {}, {}, {}, {}, {}, "ready")
 
-    def test_no_boolean_or_digest_can_activate(self):
-        self.e.activation_record = {"data_authority": {"mode": "fresh-empty", "verified": True}}
-        self.e.evidence_files["data_authority_proof"] = self.e.evidence_files["custody_proof"]
-        with self.assertRaisesRegex(setup.Stop, "independent live fresh-empty"):
-            runtime.activation(self.e)
+    def activation_refuses(self, message):
+        with self.assertRaisesRegex(setup.Stop, message):
+            runtime.activation(self.operator, self.config, True)
+
+    def test_only_a_data_authority_record_can_activate(self):
+        self.barman_fixture()
+        for mode in ("fresh-empty", "retained-restored"):
+            self.e.activation_record = {"data_authority": {"mode": mode}}
+            self.e.evidence_files["data_authority_proof"] = self.e.evidence_files["custody_proof"]
+            self.activation_refuses("missing or unknown fields")
+            self.authorize(mode)
+            runtime.activation(self.operator, self.config, True)
+            complete = self.authority
+            for change, message in (
+                    ({"unknown": 1}, "unknown fields"), ({"schema_version": True}, "another site"), ({"hostname": "other"}, "another site"),
+                    ({"mode": "retained-restored" if mode == "fresh-empty" else "fresh-empty"}, "another site or mode"),
+                    ({"archive_generation": JOB_UID}, "another archive generation"), ({"archive_generation": None}, "another archive generation"),
+                    ({"databases": {}}, "missing or unknown"), ({"reconciled": {"erased_jobs": 0}}, "missing or unknown|no reconcile"),
+                    ({"reconciled": {"erased_jobs": True, "settled_reservations": 0}}, "invalid reconcile|no reconcile")):
+                with self.subTest(mode=mode, change=change):
+                    self.authorize(mode, **change)
+                    if "mode" in change:
+                        self.e.activation_record["data_authority"]["mode"] = mode
+                    self.activation_refuses(message)
+            for name, database in complete["databases"].items():
+                position = {"timeline": 1, "lsn": "0/6000000", "last_transaction": None, "archive_end": "verified", "later_files": None}
+                files = {"count": 1, "first": "a", "last": "a", "sha256": "0" * 64}
+                for change in ({"unknown": 1}, {"recovered_to": None if mode == "retained-restored" else "now"},
+                               {"recovered_to": "the end of the archive"}, {"recovered_to": position | {"archive_end": "unknown"}},
+                               {"recovered_to": position | {"archive_end": "accepted"}},
+                               {"recovered_to": position | {"archive_end": "accepted", "later_files": files | {"count": 0}}},
+                               {"recovered_to": position | {"archive_end": "accepted", "later_files": files | {"sha256": "0"}}},
+                               {"recovered_to": position | {"later_files": files}}, {"recovered_to": position | {"lsn": "6000000"}},
+                               {"recovered_from": 1}, {"uid": JOB_UID[:-1] + "0"}, {"system_identifier": "9" * 19}):
+                    with self.subTest(mode=mode, name=name, change=change):
+                        self.authorize(mode, databases=complete["databases"] | {name: database | change})
+                        self.activation_refuses("unknown fields|recovery point|is not the database")
+                for missing in database:
+                    self.authorize(mode, databases=complete["databases"] | {name: {
+                        key: value for key, value in database.items() if key != missing}})
+                    self.activation_refuses("missing or unknown")
+            for missing in complete:
+                self.authorize(mode)
+                del self.authority[missing]
+                path = self.e.evidence_files["data_authority_proof"][0]
+                self.files[path] = setup.encode(self.authority)
+                self.e.evidence_files["data_authority_proof"] = (path, setup.sha(self.files[path]))
+                self.activation_refuses("missing or unknown")
+
+    def test_a_database_recreated_after_the_record_does_not_activate(self):
+        self.ready_runtime()
+        self.observe("deployment")
+        for cluster in self.objects["clusters"]:
+            name = cluster["metadata"]["name"]
+            # Argo CD recreates a lost Cluster empty; a lost volume alone leaves the Cluster and changes the system.
+            for values, change in ((cluster["metadata"], {"uid": "99999999-1234-1234-1234-123456789012"}), (cluster["status"], {"systemID": "9" * 19})):
+                with self.subTest(name=name), patch.dict(values, change), \
+                     self.assertRaisesRegex(setup.Stop, f"live {name} is not the database"):
+                    self.observe("deployment")
+            with patch.dict(cluster["status"], systemID=None), self.assertRaisesRegex(setup.Stop, "no PostgreSQL system identifier"):
+                self.observe("deployment")
+        first, second = self.objects["clusters"]
+        uids = first["metadata"]["uid"], second["metadata"]["uid"]
+        with patch.dict(first["metadata"], uid=uids[1]), patch.dict(second["metadata"], uid=uids[0]), self.assertRaisesRegex(setup.Stop, "is not the database"):
+            self.observe("deployment")
+
+    def test_a_record_of_another_generation_does_not_activate(self):
+        self.ready_runtime()
+        self.authorize("fresh-empty", archive_generation="12345678-1234-4234-8234-123456789abc")
+        with self.assertRaisesRegex(setup.Stop, "another archive generation"):
+            self.observe("deployment")
+
+    def test_disposable_recovery_needs_empty_databases_only_for_the_first_activation(self):
+        self.barman_fixture()
+        self.e.activation_record = {"data_authority": {}}
+        with patch.dict(self.e.data, recovery_policy={"mode": "disposable", "window_days": None}), \
+             patch.dict(self.e.data["site"], archive_generation=None):
+            self.authorize("fresh-empty")
+            runtime.activation(self.operator, self.config, False)
+            with patch.dict(self.objects["clusters"][0]["metadata"], uid="99999999-1234-1234-1234-123456789012"):
+                with self.assertRaisesRegex(setup.Stop, "is not the database"):
+                    runtime.activation(self.operator, self.config, False)
+                # A reset replaced the database of the running environment.
+                runtime.activation(self.operator, self.config, True)
+            self.authorize("retained-restored")
+            with self.assertRaisesRegex(setup.Stop, "another archive generation"):
+                runtime.activation(self.operator, self.config, False)
 
     def test_cli_redacts_raw_error(self):
         with patch.object(setup, "Environment", side_effect=ValueError("raw marker")), \

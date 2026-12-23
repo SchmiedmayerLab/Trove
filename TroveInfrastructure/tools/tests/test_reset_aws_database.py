@@ -79,6 +79,21 @@ FAKE_KUBECTL = textwrap.dedent("""\
                 app.pop("operation", None)
             if arguments[2] == "root-aws" and app["spec"]["syncPolicy"].get("automated") and "spec" in body:
                 app["operation"] = {{"sync": {{"source": copy.deepcopy(app["spec"]["source"])}}}}
+                generation = state.get("generation_after_sync")
+                if generation and "syncPolicy" in body.get("spec", {{}}):
+                    ready = {{"conditions": [{{"type": "Ready", "status": "True"}}]}}
+                    state["cluster"] = {{"metadata": {{"name": "trove-db", "uid": "uid-new"}}, "status": ready,
+                        "spec": {{"plugins": [{{"name": "barman-cloud.cloudnative-pg.io", "isWALArchiver": True,
+                        "parameters": {{"barmanObjectName": "trove-backup", "serverName": "trove-db-" + generation}}}}]}}}}
+                    keycloak = state["keycloak_cluster"]
+                    keycloak["spec"]["plugins"][0]["parameters"]["serverName"] = "keycloak-db-" + generation
+                    keycloak["status"] = ready
+    elif command == "create":
+        document = json.loads(sys.stdin.read())
+        document["metadata"]["name"] = document["metadata"].pop("generateName") + str(len(state.setdefault("created", [])))
+        state["created"].append(document)
+        state["backup_lists"]["backups.postgresql.cnpg.io"]["items"].append(document)
+        show(document)
     elif command == "delete":
         kind = arguments[1]
         if kind.startswith("clusters.postgresql.cnpg.io/"):
@@ -115,12 +130,21 @@ FAKE_AWS = textwrap.dedent("""\
     with open(os.environ["FAKE_LOG"], "a") as log:
         log.write(json.dumps(["aws", *arguments]) + "\\n")
     state = json.load(open(os.environ["FAKE_STATE"]))
+    if arguments[:2] == ["s3", "rm"] and state.get("rm_fails"):
+        state["rm_fails"] = False
+        json.dump(state, open(os.environ["FAKE_STATE"], "w"))
+        sys.exit("upload failed: connection reset")
     if arguments[:2] == ["sts", "get-caller-identity"]:
         print(json.dumps({{"Arn": state["identity"], "Account": state["identity"].split(":")[4]}}))
     elif arguments[:2] == ["eks", "describe-cluster"]:
         print(json.dumps({{"cluster": {{"endpoint": state["endpoint"]}}}}))
     elif arguments[:2] == ["s3api", "list-objects-v2"]:
         print(json.dumps(state.get("prefixes", ["databases/trove-db/", "databases/keycloak-db/"])))
+    elif arguments[:2] in (["s3api", "list-object-versions"], ["s3api", "list-multipart-uploads"]):
+        bucket, prefix = arguments[arguments.index("--bucket") + 1], arguments[arguments.index("--prefix") + 1]
+        occupied = f"{{bucket}}/{{prefix}}" in state.get("occupied", [])
+        key = "Versions" if arguments[1] == "list-object-versions" else "Uploads"
+        print(json.dumps({{key: [{{"Key": prefix + "/0"}}]}} if occupied else {{}}))
     elif arguments[:2] == ["ec2", "describe-volumes"]:
         volume = arguments[3]
         if volume in state.get("deleted_volumes", []):
@@ -176,6 +200,29 @@ def state(**changes):
     }
     value.update(changes)
     return value
+
+
+GENERATION = "12345678-1234-4234-8234-123456789abc"
+
+
+def generation_state(applied=True, **changes):
+    """A bounded deployment with managed backups whose infrastructure and root name the new generation."""
+    fake = state(**changes)
+    plugin = {"name": "barman-cloud.cloudnative-pg.io", "isWALArchiver": True, "parameters": {"barmanObjectName": "trove-backup"}}
+    fake["keycloak_cluster"] = {
+        "metadata": {"name": "keycloak-db", "uid": "uid-keycloak-db"}, "spec": {"plugins": [copy.deepcopy(plugin)]},
+        "status": {"conditions": [{"type": "ContinuousArchiving", "status": "True"}]}}
+    fake["outputs"].update(backup_bucket="trove-dev-backups-example", runtime_enabled=True, runtime_access_fenced=False)
+    fake["backup_lists"]["scheduledbackups.postgresql.cnpg.io"]["items"] = [{"metadata": {"name": "trove-db-daily"}}]
+    if applied:
+        fake["outputs"]["archive_generation"] = GENERATION
+        fake["apps"]["root-aws"]["spec"]["source"]["kustomize"] = {"patches": [{"patch": (
+            f'value: "trove-db-{GENERATION}"\nvalue: "keycloak-db-{GENERATION}"\n')}]}
+    fake["generation_after_sync"] = GENERATION
+    return fake
+
+
+NEW_GENERATION = ("--new-generation", GENERATION, "--generation-wait-seconds", "0")
 
 
 class ResetTests(unittest.TestCase):
@@ -489,6 +536,222 @@ class ResetTests(unittest.TestCase):
         # No serverName parameter: the plugin archives under destinationPath/CLUSTER/.
         self.assertEqual(plugins, [{"name": "barman-cloud.cloudnative-pg.io", "isWALArchiver": True,
                                     "parameters": {"barmanObjectName": store["metadata"]["name"]}}])
+
+    def inventory_record(self, directory, fake=None):
+        record = Path(directory) / "new-generation.json"
+        result, _, _ = self.run_reset(*NEW_GENERATION, "--record", str(record), fake=fake or generation_state(applied=False))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return record
+
+    def test_new_generation_requires_the_retained_keycloak_database_to_archive(self):
+        for conditions in ([], [{"type": "ContinuousArchiving", "status": "False"}]):
+            fake = generation_state(applied=False)
+            fake["keycloak_cluster"]["status"]["conditions"] = conditions
+            result, calls, after = self.run_reset(*NEW_GENERATION, fake=fake)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("keycloak-db does not archive its WAL", result.stderr)
+            self.assertEqual(after, fake)
+
+    def test_new_generation_inventory_records_unused_targets_and_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            record = Path(directory) / "new-generation.json"
+            fake = generation_state(applied=False)
+            result, calls, after = self.run_reset(*NEW_GENERATION, "--record", str(record), fake=fake)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(after, fake)
+            self.assertFalse([call for call in calls if call[1] in ("patch", "delete", "create") or "rm" in call])
+            value = json.loads(record.read_text())
+            self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+            self.assertEqual((value["kind"], value["archive_generation"], value["trove_db_uid"], value["keycloak_db_uid"]),
+                             ("new-generation", GENERATION, "uid-trove-db", "uid-keycloak-db"))
+            self.assertEqual(value["retained_servers"], {"trove-db": "trove-db", "keycloak-db": "keycloak-db"})
+            self.assertEqual(value["empty_prefixes"], [
+                f"s3://trove-dev-backups-example/databases/trove-db-{GENERATION}",
+                f"s3://trove-dev-backups-example/databases/keycloak-db-{GENERATION}"])
+            listings = [call for call in calls if call[1:3] in (["s3api", "list-object-versions"],
+                                                                ["s3api", "list-multipart-uploads"])]
+            self.assertEqual(len(listings), 4)
+            self.assertTrue(all("--expected-bucket-owner" in call and "111122223333" in call for call in listings))
+            result, _, _ = self.run_reset(*NEW_GENERATION, "--record", str(record), fake=fake)
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_new_generation_refuses_used_targets_and_unapplied_infrastructure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            record = self.inventory_record(directory)
+            for occupied in (f"trove-dev-backups-example/databases/trove-db-{GENERATION}",
+                             f"trove-dev-backups-example/databases/keycloak-db-{GENERATION}"):
+                with self.subTest(occupied=occupied):
+                    fake = generation_state(occupied=[occupied])
+                    result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+                    self.assertIn("not empty", result.stderr)
+                    self.assertFalse([call for call in calls if call[1] == "delete" or "rm" in call])
+            for defect in ("archive", "fenced", "disposable"):
+                with self.subTest(defect=defect):
+                    fake = generation_state()
+                    if defect == "archive":
+                        fake["outputs"]["archive_generation"] = None
+                    elif defect == "fenced":
+                        fake["outputs"]["runtime_access_fenced"] = True
+                    else:
+                        fake["outputs"]["recovery_policy"] = {"mode": "disposable", "window_days": None}
+                    result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse([call for call in calls if call[1] == "delete" or "rm" in call])
+
+    def test_new_generation_refuses_databases_that_already_carry_the_new_names(self):
+        # The cluster stage was applied before the reset: its sync moved the running databases to the new names.
+        with tempfile.TemporaryDirectory() as directory:
+            record = self.inventory_record(directory)
+            fake = generation_state()
+            fake["cluster"]["spec"]["plugins"][0]["parameters"]["serverName"] = f"trove-db-{GENERATION}"
+            fake["keycloak_cluster"]["spec"]["plugins"][0]["parameters"]["serverName"] = f"keycloak-db-{GENERATION}"
+            result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+            self.assertIn("already archives under the new archive generation", result.stderr)
+            self.assertFalse([call for call in calls if call[1] == "delete" or "rm" in call or "delete-volume" in call])
+            self.assertEqual(after["cluster"], fake["cluster"])
+
+    def test_new_generation_arguments_are_complete(self):
+        for extra in ((*NEW_GENERATION, "--no-backups"), ("--record", "x.json"),
+                      (*NEW_GENERATION, "--yes", "--record", "x.json"), (*NEW_GENERATION, "--yes"),
+                      (*NEW_GENERATION, "--inventory", "x.json"),
+                      ("--new-generation", GENERATION.upper())):
+            with self.subTest(extra=extra):
+                result, calls, _ = self.run_reset(*extra, fake=generation_state(),
+                                                  buckets=("trove-dev-artifacts-example", None if "--no-backups" in extra
+                                                           else "trove-dev-backups-example"))
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(calls, [])
+
+    def test_new_generation_pauses_sync_deletes_then_finishes_after_the_cluster_stage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            record = self.inventory_record(directory)
+            # The infrastructure stage is applied; the cluster stage is not, so both databases keep their names.
+            fake = generation_state()
+            fake["apps"]["root-aws"]["spec"]["source"].pop("kustomize")
+            result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            changes = [" ".join(call[:4]) for call in calls if call[1] in ("patch", "delete", "create") or
+                       call[1:3] in (["ec2", "delete-volume"], ["s3", "rm"])]
+            self.assertEqual(changes, [
+                "kubectl patch application root-aws", "kubectl patch application infrastructure",
+                "kubectl patch application apps",
+                "kubectl delete clusters.postgresql.cnpg.io/trove-db --namespace",
+                "kubectl delete persistentvolumeclaims --namespace",
+                "aws ec2 delete-volume --volume-id", "kubectl delete persistentvolume pvc-1",
+                "aws ec2 delete-volume --volume-id", "kubectl delete persistentvolume pvc-2",
+                "aws s3 rm s3://trove-dev-artifacts-example",
+                "kubectl patch application root-aws"])
+            self.assertNotIn("automated", after["apps"]["root-aws"]["spec"]["syncPolicy"])
+            self.assertIn("Apply the cluster stage", result.stdout)
+            # Nothing in the backup bucket is deleted, and the Keycloak database stays.
+            self.assertFalse([call for call in calls if call[0] == "aws" and
+                              "trove-dev-backups-example" in " ".join(call) and call[2] not in ("list-object-versions", "list-multipart-uploads", "list-objects-v2")])
+            self.assertNotIn("keycloak", json.dumps([call for call in calls if call[1] == "delete"]))
+            # The finish run refuses until the cluster stage carries the new names, then resumes sync and backs up.
+            result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=after)
+            self.assertIn("Apply the cluster stage", result.stderr)
+            after["apps"]["root-aws"]["spec"]["source"]["kustomize"] = generation_state()["apps"]["root-aws"]["spec"]["source"]["kustomize"]
+            # A closed site has no server configuration.
+            result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=after | {"configmap": None})
+            self.assertIn("Run the cluster stage without activation evidence first", result.stderr)
+            self.assertFalse([call for call in calls if call[1] in ("patch", "delete", "create")])
+            result, calls, final = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=after)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse([call for call in calls if call[1] == "delete" or "rm" in call])
+            self.assertEqual(final["apps"]["root-aws"]["spec"]["syncPolicy"]["automated"],
+                             {"prune": True, "selfHeal": True, "enabled": True})
+            self.assertEqual(json.loads(record.read_text())["deleted"]["revision"], REVISION)
+            self.assertEqual([(item["kind"], item["spec"]["cluster"]["name"], item["metadata"]["name"]) for item in final["created"]],
+                             [("Backup", "trove-db", "trove-db-12345678-0"), ("Backup", "keycloak-db", "keycloak-db-12345678-1")])
+            self.assertIn("reconcile next", result.stdout)
+            # A repeated finish keeps the backups and starts another only for a failed one.
+            final["backup_lists"]["backups.postgresql.cnpg.io"]["items"][0]["status"] = {"phase": "failed"}
+            final["backup_lists"]["backups.postgresql.cnpg.io"]["items"][1]["status"] = {"phase": "completed"}
+            result, _, final = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=final)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([item["spec"]["cluster"]["name"] for item in final["created"]], ["trove-db", "keycloak-db", "trove-db"])
+
+    def test_new_generation_rerun_after_a_failed_bucket_deletion_completes_before_finish(self):
+        with tempfile.TemporaryDirectory() as directory:
+            record = self.inventory_record(directory)
+            fake = generation_state(rm_fails=True)
+            fake["apps"]["root-aws"]["spec"]["source"].pop("kustomize")
+            result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIsNone(after["cluster"])
+            self.assertNotIn("deleted", json.loads(record.read_text()))
+            # The rerun is still the delete phase: it empties the bucket, sets the revision and records the deletion.
+            result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=after)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([call[3] for call in calls if call[1:3] == ["s3", "rm"]], ["s3://trove-dev-artifacts-example"])
+            self.assertTrue([call for call in calls if call[1] == "patch" and REVISION in call[-1]])
+            self.assertEqual(json.loads(record.read_text())["deleted"]["revision"], REVISION)
+            self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+            # A new database before the recorded deletion is refused, never deleted.
+            marker = json.loads(record.read_text())
+            del marker["deleted"]
+            record.write_text(json.dumps(marker))
+            after["cluster"] = {"metadata": {"name": "trove-db", "uid": "uid-new"}, "spec": {}}
+            result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=after)
+            self.assertIn("before the reset recorded its deletion", result.stderr)
+            self.assertFalse([call for call in calls if call[1] == "delete" or "rm" in call])
+
+    def test_a_volume_without_a_claim_uid_is_named(self):
+        fake = generation_state(applied=False)
+        fake["volumes"][0]["spec"]["claimRef"].pop("uid")
+        result, _, _ = self.run_reset(*NEW_GENERATION, fake=fake)
+        self.assertIn("Reset volume pvc-1 names the claim trove-db-1 without a UID", result.stderr)
+
+    def test_new_generation_finish_checks_the_recorded_deletion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            record = self.inventory_record(directory)
+            fake = generation_state()
+            for deleted, cluster_uid, message in (
+                    ({"revision": "1" * 40, "artifact_bucket": "trove-dev-artifacts-example"}, "uid-new", "another candidate"),
+                    ({"revision": REVISION, "artifact_bucket": "trove-dev-artifacts-other"}, "uid-new", "another candidate"),
+                    ({"revision": REVISION, "artifact_bucket": "trove-dev-artifacts-example"}, "uid-trove-db", "still exists")):
+                with self.subTest(deleted=deleted, cluster_uid=cluster_uid):
+                    value = json.loads(record.read_text())
+                    record.write_text(json.dumps({**value, "deleted": deleted}))
+                    fake["cluster"]["metadata"]["uid"] = cluster_uid
+                    result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("recorded deletion", result.stderr)
+                    self.assertFalse([call for call in calls if call[1] in ("delete", "patch", "create") or "rm" in call])
+
+    def test_new_generation_names_volumes_kept_by_earlier_restores(self):
+        with tempfile.TemporaryDirectory() as directory:
+            record = self.inventory_record(directory)
+            fake = generation_state()
+            fake["apps"]["root-aws"]["spec"]["source"].pop("kustomize")
+            # An earlier restore replaced trove-db-1; its volume still names the earlier claim incarnation.
+            fake["volumes"].append(volume("pvc-earlier", "trove-db-1", "vol-0eeeeeeeeeeeeeeee"))
+            fake["volumes"][-1]["spec"]["claimRef"]["uid"] = "uid-earlier-claim"
+            fake["volume_claims"] = {"vol-0eeeeeeeeeeeeeeee": "trove-db-1"}
+            result, calls, _ = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+            self.assertIn("names an earlier incarnation of the claim trove-db-1", result.stderr)
+            self.assertIn("pvc-earlier", result.stderr)
+
+    def test_a_restore_sync_hold_counts_as_paused(self):
+        fake = generation_state()
+        fake["apps"]["root-aws"]["spec"]["syncPolicy"]["automated"] = {"prune": True, "selfHeal": True, "enabled": False}
+        fake["apps"]["root-aws"]["spec"]["source"].pop("kustomize")
+        with tempfile.TemporaryDirectory() as directory:
+            record = self.inventory_record(directory, fake=generation_state(applied=False))
+            result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse([call for call in calls if call[1] == "patch" and call[3] == "root-aws" and "json" in call])
+        self.assertEqual(after["apps"]["root-aws"]["spec"]["syncPolicy"]["automated"]["enabled"], False)
+
+    def test_new_generation_waits_for_outstanding_backups(self):
+        with tempfile.TemporaryDirectory() as directory:
+            record = self.inventory_record(directory)
+            fake = generation_state()
+            fake["backup_lists"]["backups.postgresql.cnpg.io"]["items"] = [{"status": {"phase": "running"}}]
+            result, calls, after = self.run_reset("--yes", *NEW_GENERATION, "--inventory", str(record), fake=fake)
+            self.assertIn("outstanding database backup", result.stderr)
+            self.assertEqual(after, fake)
+
 
 if __name__ == "__main__":
     unittest.main()

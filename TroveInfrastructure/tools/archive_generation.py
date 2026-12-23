@@ -2,20 +2,21 @@
 # SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 # SPDX-License-Identifier: MIT
 
-"""Names and immutable applied binding for the two Barman archives."""
+"""Names, applied binding and health of the two Barman archives."""
 
 import re
 
 
-DATABASES = ("trove-db", "keycloak-db")
+# The PostgreSQL database that each Cluster holds.
+DATABASES = {"trove-db": "trove", "keycloak-db": "keycloak"}
 GENERATION_PATTERN = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-TRANSITION_REQUIRED = ("A new archive generation requires independently verified retained recovery, a stopped and fenced "
-                       "runtime, empty target prefixes and a reviewed persistent generation transition.")
+TRANSITION_REQUIRED = "Apply the descriptor's archive generation to the infrastructure before the cluster configuration."
 
 
 def names(generation):
-    if generation is not None and (type(generation) is not str or not re.fullmatch(GENERATION_PATTERN, generation)):
-        raise ValueError("Archive generation must be a canonical lowercase UUID.")
+    if generation is not None and (type(generation) is not str or not re.fullmatch(GENERATION_PATTERN, generation) or
+                                   not generation.strip("0-")):
+        raise ValueError("Archive generation must be a canonical lowercase UUID other than the all-zero one.")
     return {database: database if generation is None else f"{database}-{generation}" for database in DATABASES}
 
 
@@ -27,18 +28,18 @@ def plugins(generation, database):
     return [{"name": "barman-cloud.cloudnative-pg.io", "isWALArchiver": True, "parameters": parameters}]
 
 
-def validate(generation, environment, policy):
+def validate(generation, policy):
+    """Bounded recovery always names its generation, which the server compares with its database; disposable never does."""
     names(generation)
-    if generation is not None and (environment != "dev" or type(policy) is not dict or set(policy) != {"mode", "window_days"} or policy.get("mode") != "bounded"
-                                   or type(policy.get("window_days")) is not int or policy["window_days"] <= 0):
-        raise ValueError("A named archive generation requires bounded dev recovery.")
+    bounded = (type(policy) is dict and set(policy) == {"mode", "window_days"} and policy["mode"] == "bounded" and
+               type(policy["window_days"]) is int and policy["window_days"] > 0)
+    if bounded != (generation is not None):
+        raise ValueError("Bounded recovery requires a named archive generation, and only bounded recovery has one.")
 
 
-def require_applied(generation, outputs, environment):
-    validate(generation, environment, outputs.get("recovery_policy", {}))
-    applied = outputs.get("archive_generation")
-    validate(applied, environment, outputs.get("recovery_policy", {}))
-    if generation != applied:
+def require_applied(generation, outputs):
+    validate(generation, outputs.get("recovery_policy", {}))
+    if generation != outputs.get("archive_generation"):
         raise ValueError(TRANSITION_REQUIRED)
 
 
@@ -55,17 +56,99 @@ def site_generation(values):
     return generation
 
 
-def require_existing_root(generation, site, root_exists):
+def require_existing_root(site):
+    """The applied site values may move to a new generation. The reset or restore checks that its prefixes are empty."""
     if site is not None:
         if type(site) is not dict or type(site.get("input")) is not dict or type(site.get("output")) is not dict:
             raise ValueError("Unknown applied site archive generation marker.")
-        previous = site_generation(site["input"])
-        if site_generation(site["output"]) != previous or previous != generation:
-            raise ValueError("Existing cluster archive generation cannot be changed in place.")
-    elif generation is not None:
-        raise ValueError(TRANSITION_REQUIRED)
-    if generation is not None and not root_exists:
-        # A stopped-runtime freshness observation is not a persistent transition
-        # receipt. The ordered recovery bootstrap must establish that receipt
-        # and the new root together before this ordinary setup can continue.
-        raise ValueError(TRANSITION_REQUIRED)
+        if site_generation(site["output"]) != site_generation(site["input"]):
+            raise ValueError("Unknown applied site archive generation marker.")
+
+
+# A failure that no later success follows means that WAL is waiting on the volume. The age of the last archived WAL
+# says nothing: a database without writes archives none.
+ARCHIVING_QUERY = "SELECT last_failed_time IS NULL OR coalesce(last_archived_time >= last_failed_time, false) FROM pg_stat_archiver"
+
+
+def query_arguments(cluster, database, query):
+    """kubectl arguments that run a query as the local superuser in the cluster's primary."""
+    name = cluster["metadata"]["name"]
+    primary = cluster.get("status", {}).get("currentPrimary")
+    if type(primary) is not str or not re.fullmatch(rf"{name}-[0-9]+", primary):
+        raise ValueError(f"The database {name} has no known primary.")
+    return ("exec", "--namespace", "trove", f"pod/{primary}", "-c", "postgres", "--", "psql", "--no-psqlrc", "--tuples-only",
+            "--no-align", "--set", "ON_ERROR_STOP=1", "--dbname", database, "--command", query)
+
+
+def require_archiving(cluster, answer):
+    """The Cluster reports continuous archiving, and the answer to ARCHIVING_QUERY shows no unresolved failure."""
+    reported = [condition.get("status") for condition in cluster.get("status", {}).get("conditions", [])
+                if condition.get("type") == "ContinuousArchiving"]
+    if reported != ["True"] or answer.strip() != "t":
+        raise ValueError(f"The database {cluster['metadata']['name']} does not archive its WAL.")
+
+
+SITE = ("account", "environment", "region", "hostname")
+SYSTEM_IDENTIFIER_PATTERN = r"[1-9][0-9]{17,19}"
+
+
+def database_identity(cluster):
+    """The Kubernetes object and the PostgreSQL system that it runs. A recreated database changes both."""
+    identity = {"uid": cluster["metadata"]["uid"], "system_identifier": cluster.get("status", {}).get("systemID")}
+    if type(identity["system_identifier"]) is not str or not re.fullmatch(SYSTEM_IDENTIFIER_PATTERN, identity["system_identifier"]):
+        raise ValueError(f"The database {cluster['metadata']['name']} reports no PostgreSQL system identifier.")
+    return identity
+
+
+def recovery_position(value):
+    """The recovered_to of a restored database: where its recovery ended and how that compares with its archive.
+
+    `verified` means that the archive held nothing later, `accepted` that the operator accepted the later files as lost.
+    The digest covers the sorted object names of all of them.
+    """
+    if type(value) is not dict or set(value) != {"timeline", "lsn", "last_transaction", "archive_end", "later_files"}:
+        return False
+    files = value["later_files"]
+    return (type(value["timeline"]) is int and value["timeline"] > 0 and
+            type(value["lsn"]) is str and re.fullmatch(r"[0-9A-F]{1,8}/[0-9A-F]{1,8}", value["lsn"]) is not None and
+            (value["last_transaction"] is None or type(value["last_transaction"]) is str) and
+            (value["archive_end"] == "verified" and files is None or value["archive_end"] == "accepted" and
+             type(files) is dict and set(files) == {"count", "first", "last", "sha256"} and
+             type(files["count"]) is int and files["count"] > 0 and
+             all(type(files[key]) is str and files[key] for key in ("first", "last")) and
+             type(files["sha256"]) is str and re.fullmatch(r"[0-9a-f]{64}", files["sha256"]) is not None))
+
+
+def require_data_authority(record, site, generation, mode, clusters):
+    """The record that `recover_aws_environment.py verify` wrote describes the live databases of this site.
+
+    An empty database has no recovery point and no reconcile result. In the other mode the reconcile result is
+    required, and a restored database names the archive and the position that it was recovered to.
+    """
+    def exact(value, names):
+        if type(value) is not dict or set(value) != set(names):
+            raise ValueError("The data authority record has missing or unknown fields.")
+
+    exact(record, {"schema_version", *SITE, "archive_generation", "mode", "databases", "reconciled"})
+    if (type(record["schema_version"]) is not int or record["schema_version"] != 1 or
+            any(record[name] != site[name] for name in SITE) or mode not in ("fresh-empty", "retained-restored") or
+            record["mode"] != mode):
+        raise ValueError("The data authority record belongs to another site or mode.")
+    if record["archive_generation"] != generation or generation is None and mode != "fresh-empty":
+        raise ValueError("The data authority record belongs to another archive generation.")
+    exact(record["databases"], DATABASES)
+    for name, database in record["databases"].items():
+        exact(database, {"uid", "system_identifier", "recovered_from", "recovered_to"})
+        recovery = (database["recovered_from"], database["recovered_to"])
+        if recovery != (None, None) and (mode == "fresh-empty" or type(recovery[0]) is not str or not recovery[0] or
+                                         not recovery_position(recovery[1])):
+            raise ValueError(f"The data authority record has an invalid recovery point of {name}.")
+        if name not in clusters or {key: database[key] for key in ("uid", "system_identifier")} != database_identity(clusters[name]):
+            raise ValueError(f"The live {name} is not the database that the data authority record describes.")
+    if mode == "fresh-empty":
+        if record["reconciled"] is not None:
+            raise ValueError("An empty database has no reconcile result.")
+        return
+    exact(record["reconciled"], {"erased_jobs", "settled_reservations"})
+    if any(type(value) is not int or value < 0 for value in record["reconciled"].values()):
+        raise ValueError("The data authority record has an invalid reconcile result.")

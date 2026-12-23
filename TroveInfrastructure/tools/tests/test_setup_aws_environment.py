@@ -13,6 +13,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -89,7 +90,8 @@ def descriptor(candidate_path):
                             "trust_roots": evidence_file(directory, "roots.pem"), "first_use_job": "first-use-example"},
             "candidate_sha256": operator.sha(candidate_path.read_bytes()),
             "cost": {"daily_usd": 10, "monthly_usd": 305, "monthly_budget_usd": 500, "basis": "Reviewed estimate"},
-            "site": {"overlay": "aws-dev", "staging_certificate": False, "identity_provider": None},
+            "site": {"overlay": "aws-dev", "staging_certificate": False, "identity_provider": None,
+                     "archive_generation": "20000000-0000-4000-8000-000000000002"},
             "external_credentials": {"sources": {}}}
 
 
@@ -248,7 +250,7 @@ class FakeCommands:
             return {"InstanceInformationList": [{"InstanceId": "i-test", "PingStatus": "Online"}]}
         raise AssertionError(args)
 
-    def verified_tofu(self, root, action, path, *args, receipt_sha256=None):
+    def verified_tofu(self, root, action, path, *args, receipt_sha256=None, open_public_access=False):
         self.verified_calls.append((root, action))
         receipt = path.with_suffix(".tfplan.trove-receipt")
         if action == "plan":
@@ -418,7 +420,8 @@ class SetupTests(unittest.TestCase):
         self.data["certificate"].update(current_version=CERT_VERSION, leaf_sha256=CERT_FINGERPRINT)
         self.data["activation_evidence"] = evidence_file(self.root, "activation.json", {
             "schema_version": 1, "account": ACCOUNT, "environment": "dev", "region": REGION, "hostname": HOST,
-            "authorization": "activate-consumers", "candidate_sha256": self.data["candidate_sha256"],
+            "authorization": "activate-consumers", "archive_generation": self.data["site"]["archive_generation"],
+            "candidate_sha256": self.data["candidate_sha256"],
             "custody_evidence_sha256": self.data["custody_evidence"]["sha256"],
             "certificate": {"arn": CERT_ARN, "generation": self.data["certificate"]["generation"],
                             "version": CERT_VERSION, "leaf_sha256": CERT_FINGERPRINT,
@@ -562,6 +565,13 @@ class SetupTests(unittest.TestCase):
                 str(self.environment.work / "data-aws"), *(("--approved-receipt-sha256", "a" * 64) if action == "apply" else ()),
                 "--operator", action, "--configuration", str(operator.INFRA / "terraform/aws-cluster"),
                 "--plan-file", str(saved), *(("plan", f"-out={saved}") if action == "plan" else ())))
+
+    def test_only_a_cluster_stage_with_activation_evidence_authorizes_public_access(self):
+        commands = operator.Commands(self.environment)
+        with patch.object(commands, "run") as run:
+            for authorized in (False, True):
+                commands.verified_tofu("aws-cluster", "plan", self.record / "saved.tfplan", open_public_access=authorized)
+                self.assertEqual("--open-public-access" in run.call_args.args, authorized)
 
     def test_bootstrap_approval_rejects_reissued_receipt_for_same_plan(self):
         self.c.current_plan = plan(change(["create"], "helm_release.argocd"), initial_change(create=True))
@@ -1154,6 +1164,11 @@ class SetupTests(unittest.TestCase):
         with patch.object(operator.sys.stdin, "isatty", return_value=True), \
                 patch.object(operator, "invoke_stage", side_effect=invoke), patch.object(operator, "approve_interactively", side_effect=approve):
             operator.interactive_run(self.environment, "argocd")
+            # Without activation evidence the site stays internal, so the later stages wait.
+            self.assertEqual([call for call in calls if call[0] == "plan"][-1], ("plan", "cluster"))
+            calls.clear()
+            self.environment.activation_record = {}
+            operator.interactive_run(self.environment, "argocd")
         expected = ["argocd", "cluster-closed", "candidate-staging", "certificate-registration", "certificate-issuance",
                     "certificate-first-use", "certificate-ready", "cluster", "github"]
         self.assertEqual(calls, [item for name in expected for item in
@@ -1280,13 +1295,45 @@ class SetupTests(unittest.TestCase):
                 self.setup.apply("credentials", self.record, self.approval())
         self.assertTrue(all(not self.setup.custody_paths(name)[0].exists() for name in operator.write_aws_secrets.KEYRINGS))
 
+    def test_a_reset_of_an_initialized_environment_activates_reconciled_data(self):
+        self.ready_activation()
+        path = self.root / "activation.json"
+        activation = json.loads(path.read_bytes())
+        activation["data_authority"]["mode"] = "retained-restored"
+        self.data["activation_evidence"] = evidence_file(self.root, "activation.json", activation)
+        self.descriptor.write_bytes(operator.encode(self.data))
+        self.assertEqual(self.data["credential_mode"], "initialize")
+        self.assertIsNotNone(operator.Environment(self.descriptor).activation_record)
+
+    def test_documented_descriptor_is_valid(self):
+        guide = (Path(__file__).resolve().parents[2] / "AWS.md").read_text()
+        section = guide.split("\n## Operator Environment Setup\n", 1)[1]
+        documented = json.loads(section.split("```json\n", 1)[1].split("```", 1)[0])
+
+        def fill(value, reviewed):
+            """Replaces only the uppercase placeholders with the values of this test's descriptor."""
+            if isinstance(value, dict):
+                return {key: fill(item, reviewed.get(key, {})) for key, item in value.items()}
+            return reviewed if isinstance(value, str) and re.fullmatch(r"[A-Z][A-Z0-9_/]+", value) else value
+
+        # The custody record binds the host name.
+        self.data = fill(documented, self.data) | {name: self.data[name] for name in ("dns_zone", "hostname")}
+        self.configure()
+        self.assertEqual(self.environment.data["recovery_policy"], documented["recovery_policy"])
+        del self.data["site"]["archive_generation"]
+        with self.assertRaisesRegex(operator.Stop, "requires a named archive generation"):
+            self.configure()
+
     def test_archive_generation_descriptor_pins_both_roots(self):
         generation = "12345678-1234-4234-8234-123456789abc"
-        self.assertIsNone(self.environment.variables("aws")["archive_generation"])
-        self.data["site"]["archive_generation"] = generation
+        # A first setup with fresh custody names its generation.
+        self.assertEqual(self.data["credential_mode"], "initialize")
+        self.assertEqual(self.environment.variables("aws")["archive_generation"], self.data["site"]["archive_generation"])
+        del self.data["site"]["archive_generation"]
         self.descriptor.write_bytes(operator.encode(self.data))
-        with self.assertRaisesRegex(operator.Stop, "retained credential and certificate custody"):
+        with self.assertRaisesRegex(operator.Stop, "requires a named archive generation"):
             operator.Environment(self.descriptor)
+        self.data["site"]["archive_generation"] = generation
         self.data["credential_mode"] = "adopt"
         retained = {name: str(index + 1) * 32 for index, name in enumerate(operator.write_aws_secrets.KEYRINGS)}
         self.data["custody_evidence"] = custody_evidence(self.root, "adopt", retained)
@@ -1297,16 +1344,22 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(environment.variables("aws")["archive_generation"], generation)
         for stage in ("argocd", "cluster-closed", "certificate-issuance", "cluster"):
             self.assertEqual(environment.variables("aws-cluster", stage)["archive_generation"], generation)
-        for mode in ("fresh-empty", "retained-restored"):
+        for mode, named in (("fresh-empty", generation), ("retained-restored", "22345678-1234-4234-8234-123456789abc"),
+                            ("retained-restored", generation)):
             self.data["activation_evidence"] = evidence_file(self.root, "activation.json", {
                 "schema_version": 1, "account": ACCOUNT, "environment": "dev", "region": REGION, "hostname": HOST,
-                "authorization": "activate-consumers", "candidate_sha256": self.data["candidate_sha256"],
+                "authorization": "activate-consumers", "archive_generation": named,
+                "candidate_sha256": self.data["candidate_sha256"],
                 "custody_evidence_sha256": self.data["custody_evidence"]["sha256"],
                 "certificate": {"arn": CERT_ARN, "generation": self.data["certificate"]["generation"],
                                 "version": CERT_VERSION, "leaf_sha256": CERT_FINGERPRINT,
                                 "cluster_uid": CLUSTER_UID, "serving_secret_uid": SERVING_UID},
                 "data_authority": {"mode": mode, "proof": evidence_file(self.root, "data-proof.json")}})
             self.descriptor.write_bytes(operator.encode(self.data))
+            if named != generation:
+                with self.assertRaisesRegex(operator.Stop, "Activation record differs"):
+                    operator.Environment(self.descriptor)
+                continue
             if mode == "retained-restored":
                 self.assertEqual(operator.Environment(self.descriptor).activation_record["data_authority"]["mode"], mode)
                 continue
@@ -1324,6 +1377,23 @@ class SetupTests(unittest.TestCase):
         with self.assertRaises(operator.Stop):
             operator.Environment(self.descriptor)
 
+    def test_recovery_bootstrap_names_restored_databases_and_another_generation(self):
+        site, source = self.data["site"], "12345678-1234-4234-8234-123456789abc"
+        for bootstrap in ({"clusters": ["trove-db"]}, {"clusters": ["trove-db", "keycloak-db"], "source_archive_generation": source}):
+            site["recovery_bootstrap"] = bootstrap
+            self.descriptor.write_bytes(operator.encode(self.data))
+            environment = operator.Environment(self.descriptor)
+            self.assertEqual(environment.variables("aws-cluster", "cluster")["recovery_bootstrap"], bootstrap)
+            self.assertNotIn("recovery_bootstrap", environment.variables("aws"))
+        for bootstrap in ({}, {"clusters": []}, {"clusters": ["other-db"]}, {"clusters": ["trove-db", "trove-db"]},
+                          {"clusters": ["trove-db"], "source_archive_generation": site["archive_generation"]},
+                          {"clusters": ["trove-db"], "source_archive_generation": source.upper()},
+                          {"clusters": ["trove-db"], "target": "x"}):
+            site["recovery_bootstrap"] = bootstrap
+            self.descriptor.write_bytes(operator.encode(self.data))
+            with self.subTest(bootstrap=bootstrap), self.assertRaises(operator.Stop):
+                operator.Environment(self.descriptor)
+
     def test_closed_issuance_and_activation_variables_are_distinct(self):
         self.assertEqual(self.environment.variables("aws")["certificate_secret_arn"], CERT_ARN)
         closed = self.environment.variables("aws-cluster", "cluster-closed")
@@ -1336,6 +1406,89 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(issued["certificate_serving_ready"])
         self.assertEqual(active["certificate_candidate"], issued["certificate_candidate"])
         self.assertTrue(active["certificate_serving_ready"])
+        # Only activation evidence opens public access.
+        self.assertFalse(active["public_access"])
+        self.ready_activation()
+        for stage in operator.CLUSTER_STAGES:
+            self.assertEqual(self.environment.variables("aws-cluster", stage)["public_access"], stage == "cluster")
+            self.assertEqual(self.setup.opens(stage), stage == "cluster")
+
+    def test_keycloak_starts_only_after_the_databases_were_verified(self):
+        self.gate.stop()
+        kubeconfig = self.setup.kubeconfig(self.c.values)
+        reviewed = AssertionError("the databases are known")
+
+        def cluster_stage(gate="closed"):
+            """The message that stops the stage, or None when it goes on to the live root."""
+            with patch.object(operator.Setup, "runtime_check", return_value={"consumer_gate": gate}), \
+                    patch.object(self.setup, "outputs", return_value=self.c.values), \
+                    patch.object(self.setup, "kubeconfig", return_value=kubeconfig), \
+                    patch.object(self.setup, "live_root", side_effect=reviewed):
+                try:
+                    self.setup.prerequisites("cluster")
+                except operator.Stop as error:
+                    return str(error)
+                except AssertionError as error:
+                    self.assertIs(error, reviewed)
+
+        self.assertIn("recover_aws_environment.py verify", cluster_stage())
+        self.assertIsNone(cluster_stage("internal"))
+        generation = self.data["site"].get("archive_generation")
+        authority = {"account": ACCOUNT, "environment": "dev", "region": REGION, "hostname": HOST,
+                     "archive_generation": generation, "mode": "fresh-empty"}
+        reset = {"kind": "new-generation", "account": ACCOUNT, "environment": "dev", "region": REGION,
+                 "archive_generation": generation, "deleted": {"revision": REVISION}}
+        for record, valid in ((authority, True), (authority | {"mode": "retained-restored"}, True), (reset, True),
+                              (authority | {"mode": None}, False), (authority | {"hostname": "other.example.test"}, False),
+                              (authority | {"archive_generation": "another"}, False), (reset | {"deleted": None}, False),
+                              (reset | {"account": "999999999999"}, False)):
+            with self.subTest(record=record):
+                self.data["database_evidence"] = evidence_file(self.root, "databases.json", record)
+                self.descriptor.write_bytes(operator.encode(self.data))
+                self.environment = self.setup.e = operator.Environment(self.descriptor)
+                if valid:
+                    self.assertIsNone(cluster_stage())
+                else:
+                    self.assertIn("another site or archive generation", cluster_stage())
+        # A restored database is not new.
+        del self.environment.evidence_files["databases"]
+        with patch.dict(self.environment.data["site"], recovery_bootstrap={"clusters": ["trove-db", "keycloak-db"]}):
+            self.assertIsNone(cluster_stage())
+
+    def test_the_cluster_stage_passes_through_the_internal_gate(self):
+        self.gate.stop()
+        hook = self.root / "observer.py"
+        hook.touch()
+        kubeconfig = self.setup.kubeconfig(self.c.values)
+
+        def accepted(phase):
+            gates = []
+            for gate in ("closed", "internal", "ready"):
+                answer = {"schema_version": 2, "account": ACCOUNT, "environment": "dev", "region": REGION, "hostname": HOST,
+                          "stage": "cluster", "phase": phase, "candidate_sha256": self.data["candidate_sha256"], "evidence": {
+                              "states": self.setup.state_objects(), "certificate": self.setup.certificate_state(),
+                              "runtime_lifecycle": self.data["runtime_lifecycle"], "cluster_uid": CLUSTER_UID, "root_uid": "root-uid",
+                              "consumer_gate": gate, "custody_evidence_sha256": self.data["custody_evidence"]["sha256"]}}
+                if self.environment.data["recovery_policy"]["mode"] == "bounded":
+                    answer["evidence"]["barman_sha256"] = "a" * 64
+                if self.environment.activation_record is not None:
+                    answer["evidence"]["activation_evidence_sha256"] = self.data["activation_evidence"]["sha256"]
+                run = self.c.run
+                with patch.object(operator, "RUNTIME_CHECK", hook), patch.object(self.setup, "live_root", return_value={"metadata": {"uid": "root-uid"}}), \
+                        patch.object(self.c, "run", side_effect=lambda *args, **kwargs: operator.encode(answer) if str(hook) in args and
+                                     "--phase" in args else run(*args, **kwargs)):
+                    try:
+                        self.setup.runtime_check("cluster", kubeconfig, phase=phase)
+                        gates.append(gate)
+                    except operator.Stop as error:
+                        self.assertIn("consumer gate", str(error))
+            return gates
+
+        self.assertEqual((accepted("prepare"), accepted("verify")), (["closed", "internal"], ["internal"]))
+        self.ready_activation()
+        self.assertEqual((accepted("prepare"), accepted("verify")), (["internal", "ready"], ["ready"]))
+        with patch.dict(self.environment.data, recovery_policy={"mode": "disposable", "window_days": None}):
+            self.assertEqual((accepted("prepare"), accepted("verify")), (["closed", "internal", "ready"], ["ready"]))
 
     def test_publisher_generation_and_live_identity_must_match_applied_outputs(self):
         self.assertEqual(self.environment.variables("aws", "infrastructure")["certificate_publisher_generation"],

@@ -54,7 +54,7 @@ ROOTS = {"infrastructure": "aws", "refresh": "aws", "argocd": "aws-cluster", "cl
 STATE_KEYS = {"aws": "aws/terraform.tfstate", "aws-cluster": "aws-cluster/terraform.tfstate"}
 SITE_FIELDS = {
     "overlay", "staging_certificate", "identity_provider", "team_invitation_domains", "initial_teams",
-    "inference_provider", "directory", "archive_generation",
+    "inference_provider", "directory", "archive_generation", "recovery_bootstrap",
 }
 EXTERNAL_KINDS = {"identity": "identity_provider", "inference": "inference_provider", "directory": "directory"}
 PROVIDERS = {
@@ -196,7 +196,7 @@ class Environment:
                            "hostname", "github_repository", "api_access", "api_allowed_cidrs", "configuration_revision",
                            "credential_mode",
                            "candidate", "candidate_sha256", "cost", "site", "external_credentials", "runtime_lifecycle", "certificate",
-                           "custody_evidence", "recovery_policy"}, {"github_protection", "oidc_discovery", "activation_evidence"})
+                           "custody_evidence", "recovery_policy"}, {"github_protection", "oidc_discovery", "activation_evidence", "database_evidence"})
         d = self.data
         require(type(d["schema_version"]) is int and d["schema_version"] == 1, "Unsupported descriptor version.")
         require(matches(d["account"], r"[0-9]{12}") and matches(d["environment"], r"[a-z][a-z0-9]{1,15}") and
@@ -248,6 +248,8 @@ class Environment:
         self.add_evidence("custody", d["custody_evidence"])
         if d.get("activation_evidence"):
             self.add_evidence("activation", d["activation_evidence"])
+        if d.get("database_evidence"):
+            self.add_evidence("databases", d["database_evidence"])
         certificate = d["certificate"]
         fields(certificate, {"store_arn", "generation", "source", "trust_roots"},
                {"current_version", "leaf_sha256", "first_use_job", "first_use_job_uid", "server_platform_record",
@@ -283,12 +285,17 @@ class Environment:
         site = d["site"]
         fields(site, {"overlay", "staging_certificate", "identity_provider"}, SITE_FIELDS)
         try:
-            archive_generation.validate(site.get("archive_generation"), d["environment"], policy)
+            archive_generation.validate(site.get("archive_generation"), policy)
         except ValueError as error:
             raise Stop(str(error)) from None
-        if site.get("archive_generation") is not None:
-            require(d["credential_mode"] == "adopt" and certificate["source"] == "retained",
-                    "Named archive generations require retained credential and certificate custody.")
+        bootstrap = site.get("recovery_bootstrap")
+        if bootstrap is not None:
+            fields(bootstrap, {"clusters"}, {"clusters", "source_archive_generation"})
+            source, clusters = bootstrap.get("source_archive_generation"), bootstrap["clusters"]
+            require(site.get("archive_generation") is not None and source != site["archive_generation"] and
+                    (source is None or matches(source, archive_generation.GENERATION_PATTERN)) and
+                    clusters in (["trove-db"], ["keycloak-db"], ["trove-db", "keycloak-db"]),
+                    "A recovery bootstrap names trove-db, keycloak-db or both, and another archive generation than the site's.")
         require(site["overlay"] in ("aws", "aws-dev") and site["staging_certificate"] is False and
                 d["environment"] != "tlsrehearsal", "Use the trusted issuer for setup; TLS rehearsal has a separate procedure.")
         require(d["environment"] == "dev" or site["identity_provider"] is not None, "Institutional SSO is required.")
@@ -423,13 +430,14 @@ class Environment:
         if "activation" in self.evidence_files:
             path, _ = self.evidence("activation")
             activation = read_object(path.read_bytes())
-            fields(activation, {"schema_version", *site, "authorization", "candidate_sha256", "custody_evidence_sha256",
-                                "certificate", "data_authority"})
+            fields(activation, {"schema_version", *site, "authorization", "archive_generation", "candidate_sha256",
+                                "custody_evidence_sha256", "certificate", "data_authority"})
             require(type(activation["schema_version"]) is int and activation["schema_version"] == 1 and
                     all(activation[key] == value for key, value in site.items()) and
                     activation["authorization"] == "activate-consumers" and
+                    activation["archive_generation"] == self.data["site"].get("archive_generation") and
                     activation["candidate_sha256"] == self.data["candidate_sha256"] and
-                    activation["custody_evidence_sha256"] == custody_digest, "Activation record differs from the site, candidate or custody.")
+                    activation["custody_evidence_sha256"] == custody_digest, "Activation record differs from the site, archive generation, candidate or custody.")
             pin = activation["certificate"]
             fields(pin, {"arn", "generation", "version", "leaf_sha256", "cluster_uid", "serving_secret_uid"})
             require(pin["arn"] == self.certificate["store_arn"] and pin["generation"] == self.certificate["generation"] and
@@ -439,10 +447,26 @@ class Environment:
                         for key in ("cluster_uid", "serving_secret_uid")), "Activation must pin the verified certificate and both target UIDs.")
             authority = activation["data_authority"]
             fields(authority, {"mode", "proof"})
-            require(authority["mode"] == ("fresh-empty" if mode == "initialize" else "retained-restored"),
+            # A reset or restore of an initialized environment keeps its custody mode; retained custody has no first setup.
+            require(authority["mode"] in (("fresh-empty", "retained-restored") if mode == "initialize" else ("retained-restored",)),
                     "Activation data authority differs from custody mode.")
             self.add_evidence("data_authority_proof", authority["proof"])
             self.activation_record = activation
+
+    def require_known_databases(self):
+        """Keycloak creates its tables when it starts. After that nothing can prove that the databases were new."""
+        if self.activation_record is not None or self.data["site"].get("recovery_bootstrap") is not None:
+            return
+        require("databases" in self.evidence_files,
+                "Before Keycloak starts, run recover_aws_environment.py verify, which proves that the databases are empty. "
+                "Add its record as database_evidence to the descriptor. After a reset, add the reset's inventory record.")
+        record = read_object(self.evidence("databases")[0].read_bytes())
+        reset = record.get("kind") == "new-generation"
+        names = ("account", "environment", "region") if reset else ("account", "environment", "region", "hostname")
+        require(all(record.get(name) == self.data[name] for name in names) and
+                record.get("archive_generation") == self.data["site"].get("archive_generation") and
+                (record.get("deleted") if reset else record.get("mode") in ("fresh-empty", "retained-restored")),
+                "The database evidence belongs to another site or archive generation, or shows no completed verification or reset.")
 
     def certificate_candidate(self):
         return {"revision": self.revision, "server_digest": self.digests["server"], "web_digest": self.digests["web"],
@@ -479,7 +503,8 @@ class Environment:
                     initial_revision=self.revision, kubernetes_api_url="https://127.0.0.1:8443" if self.private_api else None,
                     certificate_generation=self.certificate["generation"] if stage in ("certificate-issuance", "cluster") else None,
                     certificate_candidate=self.certificate_candidate() if stage in ("certificate-issuance", "cluster") else None,
-                    certificate_serving_ready=stage == "cluster", **({"archive_generation": None} | d["site"]))
+                    certificate_serving_ready=stage == "cluster", public_access=stage == "cluster" and self.activation_record is not None,
+                    **({"archive_generation": None} | d["site"]))
 
     def binding(self):
         require(self.path.read_bytes() == self.descriptor_bytes and self.candidate_path.read_bytes() == self.candidate_bytes and
@@ -646,7 +671,7 @@ class Commands:
             # still needs explicit termination and verification.
             pass
 
-    def verified_tofu(self, root, action, plan, *args, receipt_sha256=None):
+    def verified_tofu(self, root, action, plan, *args, receipt_sha256=None, open_public_access=False):
         # Invoke exactly the operator verifier used by tofu-operator.sh, in the
         # same already authenticated provisioning session and backend directory.
         env = dict(self.env, TF_DATA_DIR=str(self.environment.work / f"data-{root}"))
@@ -654,6 +679,8 @@ class Commands:
             "--mode", "cluster", "--infrastructure-data-dir", str(self.environment.work / "data-aws")]
         if action == "apply":
             options.extend(["--approved-receipt-sha256", receipt_sha256])
+        if open_public_access:
+            options.append("--open-public-access")
         return self.run(sys.executable, "-I", "-B", str(RUNTIME_PLAN), *options,
                         "--operator", action, "--configuration", str(INFRA / "terraform" / root),
                         "--plan-file", str(plan), *args, env=env)
@@ -1487,7 +1514,8 @@ class Setup:
         if stage in ("credentials", *CLOSED_STAGES, "cluster", "deployment"):
             required.add("custody_evidence_sha256")
         if stage in ("cluster", "deployment"):
-            required.add("activation_evidence_sha256")
+            if stage == "deployment" or self.e.activation_record is not None:
+                required.add("activation_evidence_sha256")
             if self.e.data["recovery_policy"]["mode"] == "bounded":
                 required.add("barman_sha256")
                 require(matches(evidence.get("barman_sha256"), r"[0-9a-f]{64}"), "Missing Barman observation digest.")
@@ -1524,9 +1552,15 @@ class Setup:
             if "root_uid" in evidence:
                 root = self.live_root(kubeconfig)
                 require(evidence["root_uid"] == (root["metadata"]["uid"] if root else None), "Runtime check root UID changed.")
-            gates = {"ready"} if stage == "deployment" or stage == "cluster" and phase == "verify" else (
-                {"closed", "ready"} if stage == "cluster" else {"closed"})
-            require(evidence["consumer_gate"] in gates, "The consumer gate is not in the required state.")
+            gates = {"ready"} if stage == "deployment" else {"closed"}
+            if stage == "cluster":
+                # Without activation evidence the consumers open internally, where the databases are reconciled and verified.
+                public = self.e.activation_record is not None
+                disposable = self.e.data["recovery_policy"]["mode"] == "disposable"
+                gates = ({"ready"} if public else {"internal"}) if phase == "verify" else (
+                    {"internal"} | ({"ready"} if public else set()) | ({"closed"} if disposable or not public else set()))
+            require(evidence["consumer_gate"] in gates, "The consumer gate is not in the required state. The first cluster stage "
+                    "runs without activation evidence and opens no public access; the next one requires the evidence.")
             if stage == "certificate-issuance":
                 registration = self.certificate_registration(kubeconfig)
                 require(registration == evidence["certificate"], "Certificate registration changed during issuance verification.")
@@ -1718,7 +1752,7 @@ class Setup:
                 all(state["tags"].get(key) == value for key, value in expected.items()) and
                 bootstrap in (("ready",) if ready else ("empty", "ready")),
                 "The independent generation, both live UIDs and confirmed bootstrap intent must match.")
-        if ready:
+        if ready and self.e.activation_record is not None:
             self.e.evidence("activation")
             pin = self.e.activation_record["certificate"]
             require(pin["cluster_uid"] == uid and pin["serving_secret_uid"] == serving_uid and
@@ -1952,6 +1986,8 @@ class Setup:
         kubeconfig = self.kubeconfig(values)
         if stage in CLUSTER_STAGES:
             self.runtime_evidence = self.runtime_check(stage, kubeconfig)
+            if stage == "cluster" and self.runtime_evidence["consumer_gate"] == "closed":
+                self.e.require_known_databases()
         if stage in (*CLOSED_STAGES, "cluster", "deployment"):
             if stage not in ("cluster-closed", "candidate-staging"):
                 self.candidate_matches(self.live_root(kubeconfig))
@@ -1970,6 +2006,9 @@ class Setup:
             require(all(value["current"] for value in self.credential_versions(names).values()),
                     "Required credentials are missing; complete provider sync.")
         return kubeconfig
+
+    def opens(self, stage):
+        return stage == "cluster" and self.e.activation_record is not None
 
     def setup_check(self, stage):
         # The helpers' default mode reports only names, missing settings and match status.
@@ -1998,14 +2037,15 @@ class Setup:
             arguments = ("plan", "-input=false", "-lock-timeout=60s", "-no-color",
                          f"-var-file={variables}", f"-out={plan}", *options)
             self.runtime_verifier_available()
-            self.c.verified_tofu(root, "plan", plan, *arguments)
+            self.c.verified_tofu(root, "plan", plan, *arguments, open_public_access=self.opens(stage))
             receipt = plan.with_suffix(".tfplan.trove-receipt").read_bytes()
             metadata["receipt_sha256"] = sha(receipt)
             raw = self.c.tofu(root, "show", "-json", str(plan))
             document = read_object(raw)
             live = self.live_root(before) if stage in ("cluster-closed", "certificate-issuance", "cluster") else None
             certificate_inputs = {key: self.e.variables(root, stage)[key]
-                                  for key in ("certificate_generation", "certificate_candidate", "certificate_serving_ready")} if root == "aws-cluster" else None
+                                  for key in ("certificate_generation", "certificate_candidate", "certificate_serving_ready",
+                                              "public_access")} if root == "aws-cluster" else None
             metadata["changes"] = safe_plan(document, stage, revision=self.e.revision, live_root=live,
                                           certificate_inputs=certificate_inputs)
             if stage == "argocd":
@@ -2118,7 +2158,8 @@ class Setup:
             document = read_object(raw)
             live = self.live_root(before) if stage in ("cluster-closed", "certificate-issuance", "cluster") else None
             certificate_inputs = {key: self.e.variables(root, stage)[key]
-                                  for key in ("certificate_generation", "certificate_candidate", "certificate_serving_ready")} if root == "aws-cluster" else None
+                                  for key in ("certificate_generation", "certificate_candidate", "certificate_serving_ready",
+                                              "public_access")} if root == "aws-cluster" else None
             require(safe_plan(document, stage, revision=self.e.revision, live_root=live, certificate_inputs=certificate_inputs) == metadata["changes"],
                     "Saved plan actions changed.")
             if root == "aws":
@@ -2162,7 +2203,7 @@ class Setup:
             if stage == "infrastructure":
                 require(self.reviewed_archive(document, record, restore=True) == metadata["archive_sha256"],
                         "Reviewed archive changed immediately before apply.")
-            self.c.verified_tofu(root, "apply", plan, receipt_sha256=metadata["receipt_sha256"])
+            self.c.verified_tofu(root, "apply", plan, receipt_sha256=metadata["receipt_sha256"], open_public_access=self.opens(stage))
             if stage in ("infrastructure", "refresh"):
                 self.outputs(refreshed=stage == "refresh")
             elif stage in ("argocd", "cluster-closed", "certificate-issuance", "cluster"):
@@ -2298,6 +2339,10 @@ def interactive_run(environment, from_stage=None, resume_intent=None):
             for name in later:
                 if name in pending:
                     stage(name, apply=name != "deployment")
+                    if name == "cluster" and environment.activation_record is None:
+                        print("The consumers run without public access. Reconcile and verify the databases, add the activation "
+                              "evidence, then use run --from-stage cluster.")
+                        return
     print("Setup stages completed. The candidate deployment plan is ready for the separate promotion procedure.")
 
 

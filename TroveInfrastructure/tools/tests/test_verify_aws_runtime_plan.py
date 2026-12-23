@@ -31,6 +31,7 @@ ARCHIVE_HASH = base64.b64encode(hashlib.sha256(ARCHIVE_BYTES).digest()).decode()
 ACCOUNT = "111122223333"
 REGION = "us-west-2"
 POLICY = {"mode": "bounded", "window_days": 14}
+GENERATION = "20000000-0000-4000-8000-000000000002"
 PROVISIONING = f"arn:aws:iam::{ACCOUNT}:role/trove-dev-deployer"
 DESIRED_POLICY = {"mode": "disposable", "window_days": None}
 RUNTIME_OUTPUTS = {"hostname": "dev.trove.example.org", "hosted_zone_id": "Z0123456789EXAMPLE", "cluster_name": "trove-dev"}
@@ -70,8 +71,17 @@ def set_flag(plan, name, value, previous):
         plan["prior_state"]["values"]["outputs"][name]["value"] = value
 
 
+def set_policy(plan, policy):
+    """Plan another recovery policy, with the archive generation that only bounded recovery has."""
+    for name, value in (("recovery_policy", policy), ("archive_generation", GENERATION if policy["mode"] == "bounded" else None)):
+        plan["variables"][name]["value"] = value
+        plan["planned_values"]["outputs"][name]["value"] = value
+        plan["output_changes"][name]["after"] = value
+
+
 def removal_plan():
-    outputs = {"runtime_enabled": False, "runtime_access_fenced": True, "recovery_policy": POLICY}
+    outputs = {"runtime_enabled": False, "runtime_access_fenced": True, "recovery_policy": POLICY,
+               "archive_generation": GENERATION}
     resources = []
     changes = []
     for address in sorted(validator.PERSISTENT_INSTANCES):
@@ -86,7 +96,7 @@ def removal_plan():
             {"address": validator.BACKUP_BUCKET, "mode": "managed", "expressions": {"force_destroy": {"constant_value": False}}},
         ]}},
         "variables": {name: {"value": value} for name, value in outputs.items()} | {"environment": {"value": "dev"}, "api_access": {"value": "development"}, "region": {"value": REGION}},
-        "output_changes": {name: {"before": POLICY if name == "recovery_policy" else True, "after": value, "after_unknown": False} for name, value in outputs.items()},
+        "output_changes": {name: {"before": True if type(value) is bool else value, "after": value, "after_unknown": False} for name, value in outputs.items()},
         "planned_values": {"outputs": {name: {"value": value} for name, value in outputs.items()} | {"account_id": {"value": ACCOUNT}, "region": {"value": REGION}},
                            "root_module": {"resources": resources}},
         "resource_changes": changes,
@@ -155,7 +165,8 @@ def setup_plan():
     plan.pop("prior_state")
     open_backup_policy(plan)
     open_artifact_policy(plan)
-    plan["output_changes"]["recovery_policy"]["before"] = None
+    for name in ("recovery_policy", "archive_generation"):
+        plan["output_changes"][name]["before"] = None
     for name in RUNTIME_OUTPUTS:
         plan["output_changes"].pop(name)
     for resource in plan["resource_changes"]:
@@ -212,6 +223,7 @@ def existing_setup_plan():
     set_flag(plan, "runtime_enabled", True, True)
     set_flag(plan, "runtime_access_fenced", False, False)
     plan["output_changes"]["recovery_policy"]["before"] = POLICY
+    plan["output_changes"]["archive_generation"]["before"] = GENERATION
     for resource in plan["resource_changes"]:
         change = resource["change"]
         change.update(actions=["no-op"], before=change["after"])
@@ -1030,6 +1042,7 @@ class RuntimePlanTests(unittest.TestCase):
                 validator.verify_runtime_plan(plan, setup=True)
         plan = setup_plan()
         plan["output_changes"]["recovery_policy"]["before"] = POLICY
+        plan["output_changes"]["archive_generation"]["before"] = GENERATION
         with self.assertRaisesRegex(ValueError, "legacy reconciliation"):
             validator.verify_runtime_plan(plan, setup=True)
         plan = setup_plan()
@@ -1162,14 +1175,15 @@ class RuntimePlanTests(unittest.TestCase):
             validator.verify_runtime_plan(plan)
 
     def test_reopening_allows_only_exact_access_and_bucket_policy_changes(self):
-        with self.assertRaisesRegex(ValueError, "No recovery proof verifier is configured"):
+        with self.assertRaisesRegex(ValueError, "requires the saved-plan operator"):
             validator.verify_runtime_plan(reopening_plan())
+        validator.verify_runtime_plan(reopening_plan(), operator=True)
         for address in ("aws_s3_bucket_lifecycle_configuration.backups", "aws_secretsmanager_secret.inference_provider_key", "aws_eks_cluster.this"):
             plan = reopening_plan()
             change = next(resource["change"] for resource in plan["resource_changes"] if resource["address"] == address)
             change["actions"] = ["update"]
             with self.subTest(address=address), self.assertRaises(ValueError):
-                validator.verify_runtime_plan(plan)
+                validator.verify_runtime_plan(plan, operator=True)
         for name in ("artifacts", "backups"):
             for defect in ("empty", "broader", "wrong_prior", "replace", "missing"):
                 plan = reopening_plan()
@@ -1192,7 +1206,7 @@ class RuntimePlanTests(unittest.TestCase):
                     resources = plan["planned_values"]["root_module"]["resources"]
                     resources[:] = [resource for resource in resources if resource["address"] != address]
                 with self.subTest(bucket=name, defect=defect), self.assertRaises(ValueError):
-                    validator.verify_runtime_plan(plan)
+                    validator.verify_runtime_plan(plan, operator=True)
         for address, attribute, value in (("aws_route53_record.hostname", "records", ["192.0.2.3"]),
                                           ("aws_route53_record.hostname", "name", "wrong.example.org"),
                                           ("aws_eks_access_entry.deploy_function", "kubernetes_groups", ["system:masters"]),
@@ -1200,11 +1214,11 @@ class RuntimePlanTests(unittest.TestCase):
             plan = reopening_plan()
             resource_values(plan, address)[attribute] = value
             with self.subTest(address=address, attribute=attribute), self.assertRaisesRegex(ValueError, "Reopening may only restore"):
-                validator.verify_runtime_plan(plan)
+                validator.verify_runtime_plan(plan, operator=True)
         plan = reopening_plan()
         plan["resource_changes"] = [resource for resource in plan["resource_changes"] if resource["address"] != "aws_route53_record.hostname"]
         with self.assertRaisesRegex(ValueError, "both intended access resources"):
-            validator.verify_runtime_plan(plan)
+            validator.verify_runtime_plan(plan, operator=True)
 
     def test_open_runtime_and_initial_fence_reject_destructive_runtime_changes(self):
         for actions in (["delete"], ["delete", "create"], ["create", "delete"], ["forget"]):
@@ -1224,10 +1238,7 @@ class RuntimePlanTests(unittest.TestCase):
 
     def test_recovery_policy_changes_require_separate_open_policy_plan(self):
         def change_policy(plan):
-            policy = {"mode": "disposable", "window_days": None}
-            plan["variables"]["recovery_policy"]["value"] = policy
-            plan["planned_values"]["outputs"]["recovery_policy"]["value"] = policy
-            plan["output_changes"]["recovery_policy"]["after"] = policy
+            set_policy(plan, {"mode": "disposable", "window_days": None})
 
         for factory in (refresh_plan, removal_plan, restoration_plan, initial_fence_plan, reopening_plan):
             plan = factory()
@@ -2160,9 +2171,7 @@ fi
             self.assertFalse(receipt.exists())
 
             plan = protected_fixture()[0]
-            plan["variables"]["recovery_policy"]["value"] = DESIRED_POLICY
-            plan["planned_values"]["outputs"]["recovery_policy"]["value"] = DESIRED_POLICY
-            plan["output_changes"]["recovery_policy"]["after"] = DESIRED_POLICY
+            set_policy(plan, DESIRED_POLICY)
             plan_file.write_text(json.dumps(plan))
             omitted_policy = {"mode": "disposable"}
             desired = ["--policy-change", "--desired-policy", json.dumps(omitted_policy)]
@@ -2223,7 +2232,8 @@ fi
             cluster_env = env | {"INFRA_STATE": str(state_file), "BACKUP_READS": str(backup_reads)}
             command = ["bash", str(account / "tofu-operator.sh"), str(cluster)]
             receipt = cluster / "fixture.tfplan.trove-receipt"
-            outputs = applied_outputs | {key: item["value"] for key, item in protected["outputs"].items()}
+            outputs = applied_outputs | {key: item["value"] for key, item in protected["outputs"].items()} | {
+                "archive_generation": GENERATION}
 
             def state(serial, values, resources=None):
                 state_file.write_text(json.dumps({"version": 4, "lineage": "fixture-lineage", "serial": serial,
@@ -2236,7 +2246,8 @@ fi
                 managed = {"address": "helm_release.argocd", "mode": "managed", "values": {"id": "fixture"}}
                 return {"errored": False, "variables": {"region": {"value": REGION},
                             "state_bucket": {"value": backend_config["bucket"]},
-                            "infrastructure_state_key": {"value": backend_config["key"]}, "inference_provider": {"value": None}},
+                            "infrastructure_state_key": {"value": backend_config["key"]}, "inference_provider": {"value": None},
+                            "archive_generation": {"value": GENERATION}},
                         "planned_values": {"root_module": {"resources": [remote] if teardown else [remote, managed]}},
                         "prior_state": {"values": {"root_module": {"resources": [remote, managed] if teardown else [remote]}}},
                         "resource_changes": [remote | {"change": {"actions": ["no-op"]}},
@@ -2275,6 +2286,15 @@ fi
             self.assertEqual(calls.read_text().splitlines().count("apply"), 1)
 
             command = ["bash", str(account / "tofu-operator.sh"), str(cluster)]
+            # Closing is an option of cluster plans and applies only.
+            calls.write_text("")
+            run(["--close-public-access", "output"], expected=1, environment=cluster_env)
+            result = subprocess.run([*command[:-1], str(config), "--close-public-access", "plan", "-out=fixture.tfplan"],
+                                    env=cluster_env, capture_output=True, text=True)
+            self.assertEqual((result.returncode, calls.read_text()), (1, ""))
+            plan_file.write_text(json.dumps(cluster_plan(outputs)))
+            run(["--close-public-access", *plan_args], environment=cluster_env)
+            run(["--close-public-access", *apply], environment=cluster_env)
             helm = "-target=helm_release.argocd"
             revision = "-target=terraform_data.initial_revision"
             infrastructure_peer = ["--infrastructure-data-dir", infrastructure_data]

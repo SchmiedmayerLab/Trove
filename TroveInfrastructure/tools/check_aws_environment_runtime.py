@@ -197,13 +197,23 @@ def custody(operator, stage, phase):
     return e.evidence("custody")[1]
 
 
-def activation(e):
+def activation(operator, path, ready):
+    """The live databases are the ones that the reviewed data authority record describes."""
+    e = operator.e
     require(e.activation_record is not None, "Reviewed activation is missing.")
-    e.evidence("data_authority_proof")
-    # No live collector shows that an initialized environment is empty. A file
-    # digest or an assertion cannot substitute.
-    require(e.activation_record["data_authority"]["mode"] == "retained-restored",
-            "Activation requires an independent live fresh-empty data and authorization inventory verifier.")
+    # recover_aws_environment.py verify writes the record after it checked the databases. A lost and recreated
+    # database has another UID and system identifier, so an earlier record does not activate it.
+    proof, _ = e.evidence("data_authority_proof")
+    # Disposable databases are proven empty before the first activation. A later reset replaces them without a restore.
+    if ready and e.data["recovery_policy"]["mode"] == "disposable":
+        return
+    clusters = inventory(operator, path, "postgresql.cnpg.io/v1", "Cluster", "clusters", explicit_types=True)
+    try:
+        setup.archive_generation.require_data_authority(
+            read_object(proof.read_bytes()), {key: e.data[key] for key in SITE}, e.data["site"].get("archive_generation"),
+            e.activation_record["data_authority"]["mode"], clusters)
+    except ValueError as error:
+        raise setup.Stop(str(error)) from None
 
 
 def check_config(e, path, cluster):
@@ -248,7 +258,7 @@ def inventory(operator, path, api, kind, plural, namespace="trove", *, explicit_
 def archive_generation_binding(e, outputs):
     generation = e.data["site"].get("archive_generation")
     try:
-        setup.archive_generation.require_applied(generation, outputs, e.name)
+        setup.archive_generation.require_applied(generation, outputs)
     except ValueError as error:
         raise setup.Stop(str(error)) from None
     return generation
@@ -295,6 +305,12 @@ def barman_evidence(operator, path, infrastructure):
                     meta.get("namespace") == "trove" and meta.get("name") == name and matches(meta.get("uid"), UID) and
                     setup.text_value(meta.get("resourceVersion")) and not meta.get("deletionTimestamp") and
                     meta.get("annotations", {}).get(annotation) == role, "Unexpected database backup service account.")
+            try:
+                setup.archive_generation.require_archiving(cluster, operator.c.run(
+                    "kubectl", "--kubeconfig", str(path), *setup.archive_generation.query_arguments(
+                        cluster, setup.archive_generation.DATABASES[name], setup.archive_generation.ARCHIVING_QUERY)).decode())
+            except ValueError as error:
+                raise setup.Stop(str(error)) from None
             observed[name] = [cluster["metadata"]["uid"], spec["plugins"], template[annotation]]
             observed[name + "-account"] = [meta["uid"], meta["annotations"][annotation]]
         require(len({entry[0] for entry in observed.values()}) == 5 and all(
@@ -322,15 +338,14 @@ def applications(operator, state, apps, stage, phase):
     saved = resource(state, "kubernetes_manifest", "root")
     marker = resource(state, "terraform_data", "certificate_activation", 0)
     try:
-        setup.archive_generation.require_existing_root(e.data["site"].get("archive_generation"),
-                                                       resource(state, "terraform_data", "site_values"), root is not None and saved is not None)
+        setup.archive_generation.require_existing_root(resource(state, "terraform_data", "site_values"))
     except ValueError as error:
         raise setup.Stop(str(error)) from None
     if root is None:
         require((stage == "argocd" or stage == "cluster-closed" and phase == "prepare")
                 and not apps and saved is None and marker is None and (not initial or initial["input"] == e.revision),
                 "Root absence is valid only before the first closed root.")
-        return False, False, False
+        return False, False, "closed"
 
     require(saved and marker and setup.encode(marker["input"]) == setup.encode(marker["output"]),
             "Missing or inconsistent applied root or activation marker.")
@@ -343,6 +358,7 @@ def applications(operator, state, apps, stage, phase):
         "Applied certificate activation differs from this candidate.")
     require((not ready or stage in ACTIVATION) and (ready or stage != "deployment"
             and (stage != "cluster" or phase == "prepare")), "Unexpected applied consumer gate.")
+    public = ready and resource(state, "terraform_data", "site_values")["input"]["public_access"] == "true"
     expected = stage in ("certificate-first-use", "certificate-ready", *ACTIVATION)
     if stage == "certificate-issuance":
         expected = phase == "verify" or issuing
@@ -393,6 +409,7 @@ def applications(operator, state, apps, stage, phase):
             components = src["kustomize"]["components"]
             require(setup.text_list(components) and "../components/certificate-publication" in components and
                     ("../components/consumers-closed" in components) is not ready and
+                    ("../components/consumers-internal" in components) is (ready and not public) and
                     ("../components/certificate-issuance" in components) is issuing and
                     "../components/staging-certificate" not in components and
                     src["kustomize"]["images"] == [image(e) if staged else INACTIVE_IMAGE],
@@ -409,9 +426,9 @@ def applications(operator, state, apps, stage, phase):
                 chart["repoURL"] == "https://traefik.github.io/charts" and gateway["project"] == "trove" and
                 gateway["destination"] == {"server": "https://kubernetes.default.svc", "namespace": "trove"} and
                 values["repoURL"] == set_aws_revision.REPOSITORY and (not staged or values["targetRevision"] == e.revision)
-                and settings["deployment"]["enabled"] is ready and settings["service"]["enabled"] is ready,
+                and settings["deployment"]["enabled"] is public and settings["service"]["enabled"] is public,
                 "Gateway settings disagree with the consumer gate.")
-    return staged, issuing, ready
+    return staged, issuing, "ready" if public else "internal" if ready else "closed"
 
 
 def owner(item, kind, name, uid):
@@ -529,18 +546,25 @@ def current_replicaset(deployment, replicasets, pods, selected):
     return rs
 
 
-def consumers(e, get, routes, jobs, pods, crons, ready):
+def consumers(e, get, routes, jobs, pods, crons, gate):
     deployments = get("apps/v1", "Deployment", "deployments")
     services = get("v1", "Service", "services")
     ingress = get("networking.k8s.io/v1", "Ingress", "ingresses")
     require(not ingress, "Unexpected Kubernetes ingress.")
-    if ready:
+    if gate == "internal":
+        require(not routes and "traefik" not in deployments and "keycloak" in deployments and
+                all(service["spec"]["type"] == "ClusterIP" and not service["spec"].get("externalIPs") for service in services.values()),
+                "A public route remains, or Keycloak is missing.")
+        require(deployments["trove-server"]["spec"]["replicas"] == 0 and crons["trove-artifact-cleanup"]["spec"]["suspend"] is True,
+                "The server or the artifact cleanup runs before the databases are verified.")
+        return {}, {}
+    if gate == "ready":
         host = f"Host(`{e.data['hostname']}`)"
         require(set(routes) == {"auth-ingress", "trove-ingress", "http-redirect"} and
                 all(routes[name]["spec"]["tls"]["secretName"] == SERVING and
                     [rule["match"] for rule in routes[name]["spec"]["routes"]] == expected
                     for name, expected in (("auth-ingress", [host + " && PathPrefix(`/auth`)"]),
-                                           ("trove-ingress", [host, host + " && PathPrefix(`/api`)"]))) and
+                                           ("trove-ingress", [host, host + " && PathPrefix(`/api`) && !PathPrefix(`/api/v0/health/ready`)"]))) and
                 services["traefik"]["spec"]["type"] == "LoadBalancer"
                 and services["traefik"]["status"]["loadBalancer"]["ingress"], "Gateway is not ready.")
         replicasets = get("apps/v1", "ReplicaSet", "replicasets")
@@ -868,7 +892,7 @@ def cluster_evidence(operator, path, state, store, stage, phase, *, infrastructu
         helm = resource(state, "helm_release", "argocd")
         require(helm and helm["name"] == helm["namespace"] == "argocd" and helm["status"] == "deployed",
                 "Argo CD Helm bootstrap is incomplete.")
-    staged, issuing, ready = applications(operator, state, apps, stage, phase)
+    staged, issuing, gate = applications(operator, state, apps, stage, phase)
     if operator.e.data["recovery_policy"]["mode"] == "bounded":
         generation = operator.e.data["site"].get("archive_generation")
         for name, cluster in custom("postgresql.cnpg.io/v1", "Cluster", "clusters").items():
@@ -896,10 +920,10 @@ def cluster_evidence(operator, path, state, store, stage, phase, *, infrastructu
         crons = get("batch/v1", "CronJob", "cronjobs")
         jobs = get("batch/v1", "Job", "jobs")
         pods = get("v1", "Pod", "pods")
-        published = publication(operator.e, stage, phase, staged, issuing, ready, crons, jobs, pods,
+        published = publication(operator.e, stage, phase, staged, issuing, gate != "closed", crons, jobs, pods,
                                 role_arn=operator.publisher["arn"], closed_root={"root-aws", "infrastructure"} <= apps.keys(),
                                 first_use_job_uid=first_use_job_uid)
-        selected, controllers = consumers(operator.e, get, routes, jobs, pods, crons, ready)
+        selected, controllers = consumers(operator.e, get, routes, jobs, pods, crons, gate)
         if published:
             pod, job = published
             selected["first-use"] = [pod]
@@ -927,7 +951,7 @@ def cluster_evidence(operator, path, state, store, stage, phase, *, infrastructu
     if selected:
         require(node_platforms(get, selected) == nodes and setup.encode(workloads()) == snapshot,
                 "Node, Pod or controller changed during runtime verification.")
-    result = {"cluster_uid": uid, "consumer_gate": "ready" if ready else "closed"}
+    result = {"cluster_uid": uid, "consumer_gate": gate}
     if stage in ACTIVATION and operator.e.data["recovery_policy"]["mode"] == "bounded":
         result["barman_sha256"] = barman_evidence(operator, path, infrastructure)
     if migration is not None:
@@ -962,7 +986,6 @@ def observe(operator, stage, phase, kubeconfig=None, *, first_use_job_uid=None):
     store = certificate_store(operator, stage, phase)
     evidence = {"states": states, "runtime_lifecycle": None, "certificate": store}
     if states["aws"] is None:
-        require(e.data["site"].get("archive_generation") is None, setup.archive_generation.TRANSITION_REQUIRED)
         require(stage == "infrastructure" and phase == "prepare" and states["aws-cluster"] is None,
                 "Missing applied lifecycle or orphaned cluster state.")
         clusters = c.aws("eks", "list-clusters")
@@ -976,7 +999,9 @@ def observe(operator, stage, phase, kubeconfig=None, *, first_use_job_uid=None):
                 setup.encode(values["recovery_policy"]) == setup.encode(e.data["recovery_policy"]),
                 "Applied runtime lifecycle or recovery policy differs.")
         evidence["runtime_lifecycle"] = lifecycle
-        archive_generation_binding(e, values)
+        # The infrastructure stage itself records a new generation; every other stage finds it applied.
+        if not (stage == "infrastructure" and phase == "prepare"):
+            archive_generation_binding(e, values)
         require(values["account_id"] == e.account and values["region"] == e.region and
                 values["hostname"] == e.data["hostname"] and values["hosted_zone_id"] == e.data["hosted_zone_id"]
                 and values["cluster_name"] == e.cluster and values["tags"]["Environment"] == e.name
@@ -1003,15 +1028,15 @@ def observe(operator, stage, phase, kubeconfig=None, *, first_use_job_uid=None):
                         "Registered or legacy deployment without cluster state.")
                 # A missing state object is not evidence of an unused EKS cluster.
                 inspection = "argocd"
-            cluster_evidence(operator, path, child, store, inspection, "prepare", infrastructure=state, explicit_stage=False)
+            found = cluster_evidence(operator, path, child, store, inspection, "prepare", infrastructure=state, explicit_stage=False)
             check_config(e, path, cluster)
             if active:
                 custody(operator, stage, phase)
-                activation(e)
+                activation(operator, path, found["consumer_gate"] == "ready")
         if stage in ("credentials", *setup.CLOSED_STAGES, *ACTIVATION):
             evidence["custody_evidence_sha256"] = custody(operator, stage, phase)
-        if stage in ACTIVATION:
-            activation(e)
+        if stage == "deployment" or stage == "cluster" and e.activation_record is not None:
+            activation(operator, kubeconfig, evidence["consumer_gate"] == "ready")
             evidence["activation_evidence_sha256"] = e.evidence("activation")[1]
     require(operator.state_objects() == states and operator.certificate_state() == store,
             "State identity or certificate changed during inspection.")

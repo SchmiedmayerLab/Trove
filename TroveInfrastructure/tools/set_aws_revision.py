@@ -194,6 +194,17 @@ def uses_spec(application: dict) -> bool:
     return operation_source(application) == without_empty(application["spec"]["source"])
 
 
+class Held(RuntimeError):
+    """A restore holds automated sync of root-aws off until it opens the environment."""
+
+
+def require_not_held(application: dict) -> None:
+    automated = (application.get("spec", {}).get("syncPolicy") or {}).get("automated") or {}
+    if automated.get("enabled") is False:
+        raise Held("Automated sync of root-aws is held off by a restore until it opens; "
+                   "no revision is deployed and no sync is started.")
+
+
 def restart(application: dict) -> dict:
     """The merge patch that starts a sync of the spec's source after a failed one, as argocd app sync does."""
     policy = application["spec"].get("syncPolicy") or {}
@@ -240,6 +251,7 @@ def wait_for_operation(root, revision: str, wait_seconds: float) -> None:
                 print(f"Argo CD started a sync of {revision} with these digests and validator identity.")
                 return
             if phase in ("Failed", "Error") and not restarted:
+                require_not_held(application)
                 try:
                     root.patch(restart(application))
                 except Conflict:
@@ -257,7 +269,9 @@ def wait_for_operation(root, revision: str, wait_seconds: float) -> None:
 def deploy(root, revision: str, digests: dict[str, str], validator_identity: str, wait_seconds: float) -> str | None:
     """Patch the revision and annotations, end a stale operation and wait for the new one; return the previous revision."""
     body = patch(revision, digests, validator_identity)
-    previous = root.get()["spec"]["source"].get("targetRevision")
+    current = root.get()
+    require_not_held(current)
+    previous = current["spec"]["source"].get("targetRevision")
     root.patch(body)
     print(f"root-aws revision: {previous} -> {revision}")
     if terminate_stale_operation(root):
