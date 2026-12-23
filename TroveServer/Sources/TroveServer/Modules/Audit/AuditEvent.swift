@@ -98,6 +98,7 @@ struct AuditEvent: Sendable {
         case studyDataDisclosure = "study.data.disclosure"
         case studyRecordingDisclosure = "study.recording.disclosure"
         case studyOmissionsDisclosure = "study.omissions.disclosure"
+        case studyEnrollmentsDisclosure = "study.enrollments.disclosure"
         case collectionOmissionAccepted = "collection.omission.accepted"
         case inferenceConnectionCheckIntent = "inference.connection.check.intent"
         case inferenceConnectionCreated = "inference.connection.created"
@@ -130,6 +131,16 @@ struct AuditEvent: Sendable {
         case providerPageStaged = "provider.page.staged"
         case providerPageAccepted = "provider.page.accepted"
         case providerStatusDisclosure = "provider.status.disclosure"
+        case teamCreated = "team.created"
+        case teamSettingsChanged = "team.settings.changed"
+        case teamMemberAdded = "team.member.added"
+        case teamMemberRoleChanged = "team.member.role.changed"
+        case teamMemberRemoved = "team.member.removed"
+        case teamInvitationCreated = "team.invitation.created"
+        case teamInvitationRevoked = "team.invitation.revoked"
+        case teamInvitationAccepted = "team.invitation.accepted"
+        case studyAccessGranted = "study.access.granted"
+        case studyAccessRevoked = "study.access.revoked"
 
         var scopeKind: Scope.Kind {
             switch self {
@@ -138,6 +149,8 @@ struct AuditEvent: Sendable {
             case .inferenceConnectionCheckIntent, .inferenceConnectionCreated, .inferenceConnectionDisabled, .inferencePolicyApproved,
                  .inferencePolicyRevoked, .inferenceCredentialActivated, .inferenceCredentialSelectionChanged: .group
             case .integrationCredentialCreated, .integrationCredentialRevoked, .integrationCredentialActivated: .group
+            case .teamCreated, .teamSettingsChanged, .teamMemberAdded, .teamMemberRoleChanged, .teamMemberRemoved,
+                 .teamInvitationCreated, .teamInvitationRevoked, .teamInvitationAccepted: .group
             case .inferencePlatformDefaultChanged, .inferenceDefaultEligibilityChanged,
                  .platformIntegrationCredentialCreated, .platformIntegrationCredentialRevoked, .platformIntegrationCredentialActivated,
                  .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked: .platform
@@ -160,9 +173,10 @@ struct AuditEvent: Sendable {
                  .studyPublished, .studyPublicationDisclosure, .studyDraftDeleted, .studyBundleDisclosure, .artifactDiscardScheduled,
                  .exportCreated, .exportPreparationRequested, .exportExecuted, .exportDisclosure,
                  .studyDataGranted, .studyAuditDisclosure, .studyDataDisclosure, .studyRecordingDisclosure, .studyOmissionsDisclosure,
-                 .studyDraftCreated, .studyDraftEdited, .studyDraftValidated,
+                 .studyEnrollmentsDisclosure, .studyDraftCreated, .studyDraftEdited, .studyDraftValidated,
                  .studyDraftDisclosure, .delegationCreated, .delegationRevoked, .delegationDisclosure,
-                 .studyLanguageApproved, .studyLanguageApprovalRevoked, .accountAttributeDisclosed: .study
+                 .studyLanguageApproved, .studyLanguageApprovalRevoked, .accountAttributeDisclosed,
+                 .studyAccessGranted, .studyAccessRevoked: .study
             }
         }
 
@@ -177,6 +191,9 @@ struct AuditEvent: Sendable {
                  .integrationCredentialCreated, .integrationCredentialRevoked, .integrationCredentialActivated,
                  .platformIntegrationCredentialCreated, .platformIntegrationCredentialRevoked, .platformIntegrationCredentialActivated,
                  .integrationCredentialAssigned, .integrationCredentialAssignmentRevoked: false
+            case .teamCreated, .teamSettingsChanged, .teamMemberAdded, .teamMemberRoleChanged, .teamMemberRemoved,
+                 .teamInvitationCreated, .teamInvitationRevoked, .teamInvitationAccepted,
+                 .studyAccessGranted, .studyAccessRevoked: false
             case .providerStatusDisclosure, .providerRegistrationDisclosure: true
             case .providerRegistrationChanged, .providerLinkStarted, .providerLinkDispatched, .providerLinkCompleted, .providerConnectionDisconnected,
                  .providerRefreshDispatched, .providerCredentialRotated, .providerCredentialUncertain, .providerCredentialRetired,
@@ -186,7 +203,7 @@ struct AuditEvent: Sendable {
                  .collectionPlanDisclosure, .studyBundleDisclosure,
                  .exportDisclosure, .clinicalEventReceiptDisclosure, .studyAuditDisclosure, .studyDataDisclosure, .studyRecordingDisclosure,
                  .studyDraftDisclosure,
-                 .studyOmissionsDisclosure, .accountAttributeDisclosed,
+                 .studyOmissionsDisclosure, .studyEnrollmentsDisclosure, .accountAttributeDisclosed,
                  .delegationDisclosure, .studyPublicationDisclosure, .sourceIdentityDisclosure: true
             case .tasksAssigned, .tasksInvalidated, .taskSessionStarted, .taskCompletionAccepted, .taskExcused, .taskFailed,
                  .studyLifecycleChanged, .studyDataRefused,
@@ -260,6 +277,8 @@ struct AuditEvent: Sendable {
         let targetVersionLimit = switch action {
         case .inferenceCredentialSelectionChanged: 700
         case .inferencePlatformDefaultChanged: 242
+        // The previous and new name and icon of a team as JSON: two names of 100 scalars, escaped, and two icons.
+        case .teamSettingsChanged: 2048
         default: 128
         }
         let actors = [context.actor] + (context.initiator.map { [$0] } ?? [])

@@ -45,11 +45,26 @@ extension StudyPatch {
 }
 
 extension Components.Schemas.StudyListItem {
-    init(_ model: Study) throws {
+    init(_ model: Study, grants: Set<AuthContext.StudyGrant>) throws {
         self.init(
             id: try model.requireId().uuidString,
-            title: model.details.source.title
+            title: model.details.source.title,
+            // Catalog order keeps the response stable.
+            grants: AuthContext.StudyGrant.allCases.filter(grants.contains).map(Components.Schemas.StudyGrant.init)
         )
+    }
+}
+
+
+extension Components.Schemas.StudyGrant {
+    init(_ grant: AuthContext.StudyGrant) {
+        switch grant {
+        case .dataReader: self = .dataReader
+        case .dataExporter: self = .dataExporter
+        case .auditReader: self = .auditReader
+        case .studyEditor: self = .studyEditor
+        case .principalInvestigator: self = .principalInvestigator
+        }
     }
 }
 

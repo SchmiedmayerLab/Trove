@@ -49,8 +49,8 @@ struct GroupIntegrationTests {
 
                 let groups = try response.content.decode([Components.Schemas.GroupResponse].self)
                 #expect(groups.count == 2)
-                let names = Set(groups.map(\.name))
-                #expect(names == ["Group A", "Group B"])
+                let roles = Dictionary(uniqueKeysWithValues: groups.map { ($0.name, $0.role) })
+                #expect(roles == ["Group A": .researcher, "Group B": .admin])
             }
         }
     }
@@ -69,7 +69,19 @@ struct GroupIntegrationTests {
                 let result = try response.content.decode(Components.Schemas.GroupResponse.self)
                 #expect(result.id == groupId.uuidString)
                 #expect(result.name == "Test Group")
+                #expect(result.role == .researcher)
             }
+        }
+    }
+
+    @Test
+    func roleIsTheStoredMembershipRole() async throws {
+        try await TestApp.withApp(token: .researcher(groups: ["/Test Group/researcher"])) { app, token in
+            let group = try await GroupFixtures.createGroup(on: app.db).requireId()
+            try await TeamFixtures.changeRole(in: group, to: .admin, on: app.db)
+            let response = try await app.sendRequest(.GET, "\(apiBasePath)/groups/\(group)") { $0.bearerAuth(token) }
+            #expect(response.status == .ok)
+            #expect(try response.content.decode(Components.Schemas.GroupResponse.self).role == .admin)
         }
     }
 

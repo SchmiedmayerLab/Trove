@@ -356,13 +356,12 @@ class Checkpoint:
         existing = {user["username"] for realm in (researchers, participants) for user in realm["users"]}
         require(len(set(participant_usernames)) == len(participant_usernames)
                 and not (existing | {"audit-reader@example.com"}).intersection(participant_usernames), "Duplicate synthetic participant")
-        # Only this owned verification realm receives a dedicated reader. The
-        # repository's ordinary administrator fixture remains without audit access.
+        # Only this owned verification realm receives a dedicated reader; `prepare_studies` grants it audit access to
+        # one study. The team administrator reads every study's audit record without a grant.
         require("audit-reader@example.com" not in existing, "Duplicate synthetic audit reader")
         reader = copy.deepcopy(next(user for user in researchers["users"] if user["username"] == "leland@example.com"))
         reader.pop("id", None)
-        reader.update(username="audit-reader@example.com", email="audit-reader@example.com",
-                      groups=["/Schmiedmayer Lab/admin", "/Schmiedmayer Lab/researcher", "/Schmiedmayer Lab/audit-reader"])
+        reader.update(username="audit-reader@example.com", email="audit-reader@example.com")
         researchers["users"].append(reader)
         template = next(user for user in participants["users"] if user["username"] == "alice@example.com")
         for username in participant_usernames:
@@ -398,7 +397,7 @@ class Checkpoint:
                         KEYCLOAK_PARTICIPANT_REALM="trove", KEYCLOAK_PARTICIPANT_ISSUER=self.kc_url + "/realms/trove",
                         KEYCLOAK_API_AUDIENCE="trove-api", KEYCLOAK_CLIENT_ID="trove-server",
                         KEYCLOAK_CLIENT_SECRET="synthetic-process-restart-server-secret",
-                        KEYCLOAK_RESEARCHER_ROLE="trove-researcher", KEYCLOAK_PARTICIPANT_ROLE="trove-participant")
+                        KEYCLOAK_PARTICIPANT_ROLE="trove-participant", KEYCLOAK_PLATFORM_ADMIN_ROLE="trove-platform-admin")
 
     def prepare_validator(self):
         worker, relay = self.validator_container, self.name + "-relay"
@@ -489,8 +488,14 @@ class Checkpoint:
         require(receipt["presentation"] == reviewed["presentation"], "Receipt does not match reviewed presentation")
         return receipt
 
+    def seed(self, *arguments):
+        """Give a researcher of the realm a team membership, and optionally study access, through the server command."""
+        self.run([str(self.evidence / "TroveServer"), "seed-team-membership", "--team", "Schmiedmayer Lab", *arguments],
+                 env=self.env, log="seed.log")
+
     def prepare_studies(self):
         """Create the same synthetic participant and two consented studies through REST."""
+        self.seed("--account", "leland@example.com", "--role", "admin")
         researcher, participant = self.token("leland@example.com"), self.token("alice@example.com")
         self.api_json("/participant/profile", participant, "POST", {
             "firstName": "Alice", "lastName": "Participant", "gender": "preferNotToState", "dateOfBirth": "1990-01-01",
@@ -511,6 +516,7 @@ class Checkpoint:
             studies.append(study)
             enrollments.append(enrollment)
             consents.append(self.consent(enrollment, participant))
+        self.seed("--account", "audit-reader@example.com", "--role", "researcher", "--study", studies[0], "--grants", "audit-reader")
         return researcher, participant, studies, enrollments, consents
 
     def exercise(self):
@@ -627,9 +633,9 @@ class Checkpoint:
             require(actual == PDF, "Retained consent PDF changed across process restart")
         restored_audit = self.check_study_audit(studies, researcher, participant)
         require(prior_audit.issubset(restored_audit), "Scoped audit history did not survive backend replacement")
-        self.summary["studyAuditReader"] = {"explicitCapabilityRequired": True, "administratorDenied": True,
+        self.summary["studyAuditReader"] = {"memberWithoutGrantDenied": True, "administratorReads": True,
             "participantDenied": True, "foreignCursorDenied": True, "retainedAcrossRestart": len(prior_audit),
-            "scopedDisclosureIntents": 2}
+            "scopedDisclosureIntents": 4}
         self.summary["participantIdentityRecovery"] = {
             "sameSyntheticRecordAcrossInstallationsAndRestart": True, "independentInstallationRevocation": True,
             "recoveryResponsesNotCacheable": True, "keyringRetainedOutsideEvidence": True,
@@ -670,12 +676,15 @@ class Checkpoint:
     def check_study_audit(self, studies, researcher, participant):
         study, other = (str(uuid.UUID(value)) for value in studies)
         path = f"/studies/{study}/audit-events?limit=100"
-        for token in (researcher, participant):
-            request(self.api + path, token=token, expected=403)
+        reader = self.token("audit-reader@example.com")
+        request(self.api + path, token=participant, expected=403)
+        # A member without a grant on the study is refused; the team administrator reads it without one.
+        request(self.api + f"/studies/{other}/audit-events?limit=1", token=reader, expected=403)
+        administrator = self.api_json(path, researcher)
+        require(str(uuid.UUID(administrator["studyId"])) == study, "Administrator audit page has the wrong study")
         expected = self.sql(f"""SELECT a.id FROM audit_events a JOIN studies s ON s.id=a.study_id AND s.group_id=a.group_id
             WHERE a.scope_kind='study' AND a.study_id='{study}' ORDER BY a.occurred_at DESC, a.id DESC LIMIT 100;""").splitlines()
         require(bool(expected) and len(expected) < 100, "Unexpected synthetic audit fixture size")
-        reader = self.token("audit-reader@example.com")
         page = self.api_json(path, reader)
         require(str(uuid.UUID(page["studyId"])) == study and page.get("nextBefore") is None,
                 "Audit page has the wrong study or unexpected truncation")

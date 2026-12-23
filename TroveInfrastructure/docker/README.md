@@ -132,11 +132,21 @@ Researchers sign in to the realm `trove-researchers` and participants to the rea
 Both realms hold local accounts here; there is no institutional identity provider.
 All passwords: `password123`
 
-| Email              | Realm               | Role        |
-| ------------------ | ------------------- | ----------- |
-| leland@example.com | `trove-researchers` | admin       |
-| jane@example.com   | `trove-researchers` | researcher  |
-| alice@example.com  | `trove`             | participant |
+| Email              | Realm               | Role                   |
+| ------------------ | ------------------- | ---------------------- |
+| admin@example.com  | `trove-researchers` | platform administrator |
+| leland@example.com | `trove-researchers` | team administrator     |
+| jane@example.com   | `trove-researchers` | team researcher        |
+| alice@example.com  | `trove`             | participant            |
+
+The service `server-seed` adds leland@example.com and jane@example.com to the team "Schmiedmayer Lab" with the server's development-only command `seed-team-membership`.
+As team administrator, leland@example.com reads the audit record of every study of the team and edits and publishes its studies. Neither account reads or exports study data without a grant, and jane@example.com edits a study only with a grant. Grant study access with the same command (`data-reader`, `data-exporter`, `audit-reader`, `study-editor` or `principal-investigator`):
+
+```sh
+docker compose run --rm --no-deps server-seed "./TroveServer seed-team-membership --team 'Schmiedmayer Lab' --account jane@example.com --role researcher --study <study-id> --grants data-reader,audit-reader"
+```
+
+admin@example.com holds the realm role `trove-platform-admin` and belongs to no team. It lists, creates and renames every team, without access to their studies or data.
 
 ## Keycloak Admin
 

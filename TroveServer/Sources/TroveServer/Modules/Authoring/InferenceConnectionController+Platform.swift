@@ -165,12 +165,12 @@ extension Controller {
     }
 
     private func platformInferenceOperation<Value>(
-        _ operation: (InferenceConnectionService, PlatformInferenceAccess) async throws -> Value
+        _ operation: (InferenceConnectionService, PlatformAdministrationAccess) async throws -> Value
     ) async throws -> Value {
         _ = try AuthContext.requireCurrent()
         guard inferenceConnections?.platformAdminRole != nil else { throw ServerError.forbidden }
         return try await inferenceOperation(platform: true) { runtime in
-            let access = try await runtime.service.authorization.preparePlatformInference(role: runtime.platformAdminRole)
+            let access = try await runtime.service.authorization.preparePlatformAdministration(role: runtime.platformAdminRole)
             return try await operation(runtime.service, access)
         }
     }
@@ -181,6 +181,7 @@ extension Controller {
             let service = runtime.service
             let access = try await service.authorization.prepareInferenceConnectionAccess(.manageCredentials, groupID: groupID)
             let routes = try await service.database.transaction { transaction in
+                try await TeamRows.useReadCommitted(on: transaction)
                 _ = try await service.authorization.authorizeInferenceConnection(
                     access, permission: .manageCredentials, groupID: groupID, on: transaction
                 )

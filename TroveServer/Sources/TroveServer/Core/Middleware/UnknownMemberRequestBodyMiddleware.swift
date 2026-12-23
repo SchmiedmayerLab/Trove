@@ -51,7 +51,7 @@ struct UnknownMemberRequestBodyMiddleware: ServerMiddleware {
         // Only researchers, directly or through a delegated draft editor, reach these operations; refuse others
         // before buffering their body.
         let context = try AuthContext.requireCurrent()
-        guard context.roles.contains(context.researcherRole) else { throw ServerError.forbidden }
+        guard context.isTeamMember else { throw ServerError.forbidden }
         let bytes: Data
         do {
             bytes = try await BoundedRequestBody.collect(body, upTo: Self.limit)

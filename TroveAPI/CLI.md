@@ -14,9 +14,9 @@ validating a multilingual questionnaire component, validating a draft into a
 publication candidate, explicitly publishing that candidate, and granting and
 revoking scoped draft access for a registered client.
 Researchers with clinical data access can also retrieve study measurement pages,
-participant status pages and omitted-record summaries and download authorized
-recordings. Principal investigators with clinical data access can create and
-download frozen study exports.
+participant status pages and omitted-record summaries. Researchers with the
+`data-exporter` grant and principal investigators can also download authorized
+recordings and create and download frozen study exports.
 It does not provide participant access.
 
 Build with `swift build --package-path TroveAPI --product trove`. Use `trove --help`
@@ -107,6 +107,9 @@ API and for the identity provider.
 A delegation lets the registered public client `trove-draft-editor` work on one
 study draft as you, for at most 24 hours. Grants are managed with an interactive
 researcher sign-in; a delegated client cannot create, list or revoke them.
+Creating one requires the `study-editor` or `principal-investigator` grant on the
+study or the administrator role in its team, and the delegation acts with your current
+grants. You revoke your own delegations also after losing that access.
 
 ```sh
 trove delegation create --server <url> --study <study-id> --client trove-draft-editor --preset editStudyDraft --expires-in-minutes 60
@@ -145,9 +148,9 @@ accept `--delegation`.
 ## Study Data
 
 `trove study data <study-id>` uses the same connection and credential options.
-It requires interactive researcher authority, membership in the study's group,
-and that group's explicit `data-reader` capability. Draft delegation and
-administrator membership alone do not authorize clinical data.
+It requires the caller's `data-reader`, `data-exporter` or `principal-investigator`
+grant on the study, held through an active membership in the study's team. Draft
+delegation and team administration alone do not authorize clinical data.
 
 The command returns one `StudyDataPage` JSON document. `--limit` selects 1–100
 outputs (default 20); `--before <nextBefore>` continues the returned page in the
@@ -168,7 +171,7 @@ may require restarting. Failed requests produce no page on standard output.
 ## Omitted Records
 
 `trove study omissions <study-id>` uses the same connection, credentials and
-`data-reader` requirement as `trove study data`. It returns one
+grant requirement as `trove study data`. It returns one
 `StudyOmissionPage` JSON document: `total` omitted source records, `counts` by
 stream, kind and reason code, and up to `--limit` entries (1–100, default 50),
 newest first. `--before <nextBefore>` continues with older entries.
@@ -182,7 +185,7 @@ fields. Entries of a withdrawn enrollment are excluded, like its data.
 ## Participant Status
 
 `trove study participants <study-id>` uses the same connection, credentials and
-`data-reader` requirement as `trove study data`. It returns one
+grant requirement as `trove study data`. It returns one
 `StudyParticipantStatusPage` JSON document with up to `--limit` enrollments
 (1–25, default 10) in enrollment ID order; `--after <nextAfter>` continues the
 same study. Each page is calculated live at `computedAt` and audited.
@@ -205,8 +208,8 @@ no details.
 connection and credential options. Take both IDs from the `DocumentReference`
 attachment URL in the derived study Bundle. Use `--history` if that URL selects
 `versions=history`; the default selects current versions. The grant ID is not a
-credential. The server independently verifies current researcher and study access
-for every download and audits the release.
+credential. The download requires the `data-exporter` or `principal-investigator`
+grant on the study. The server verifies it for every download and audits the release.
 
 The output contains the original bytes described by the attachment, including
 when the server stores a compressed representation. The CLI requests identity HTTP
@@ -234,6 +237,10 @@ directories fail before networking. Recording downloads produce no standard
 output. Save recordings only in an approved study-data location.
 
 ## Reviewed Writes
+
+Edits, component writes and validation require the `study-editor` or
+`principal-investigator` grant on the study or the administrator role in its team.
+Every member of the study's team reads the draft.
 
 1. Run `trove study get <study-id>` with the connection and credential options.
 2. Prepare a `StudyPatchInput` JSON file and retain the returned `draftRevision`.
@@ -325,16 +332,17 @@ describes the evaluation rules.
 
 ## Language Approvals
 
-Publication requires an administrator's approval of each administration language
-of each questionnaire, for the exact stored resource.
+Publication requires an approval of each administration language of each
+questionnaire, for the exact stored resource.
 `trove study approve-language <study-id> --component <component-id> --sha256 <digest> --language <language>`
 approves one language. `--sha256` names the digest of the resource you reviewed,
 as `trove study validate` reports it for the questionnaire; the server refuses an
 approval when the stored resource has a different digest. The command prints the
 `QuestionnaireLanguageApproval`, also when the same approval is already in force.
 `trove study revoke-language-approval <study-id> --component <component-id> --approval <approval-id>`
-revokes one. Both use interactive administrator authority and do not change the
-draft revision. Validate the draft again before publishing. Admit a translation
+revokes one. Both require interactive authority with the `study-editor` or
+`principal-investigator` grant on the study, or the administrator role in its team,
+and do not change the draft revision. Validate the draft again before publishing. Admit a translation
 language through `trove questionnaire import` or the questionnaire form before
 approving it.
 
@@ -414,7 +422,7 @@ stops local waiting. Use the cancel command to request server-side cancellation.
 | Participant status | `study participants` | One page of enrollment status, default 10, at most 25, continued with `--after`. |
 | Omitted records | `study omissions` | One page, default 50 entries, with counts by stream, kind and reason. |
 | Study task assignments | `study tasks` | One page of current questionnaire assignments, default 50. |
-| Study audit history | `study audit` | One page, default 50 events. Requires study group administration and audit-reader access. |
+| Study audit history | `study audit` | One page, default 50 events. Requires the caller's `audit-reader` or `principal-investigator` grant on the study, or the administrator role in its team. |
 | Recording | `study recording` | One file at an explicitly selected destination. |
 | Study lifecycle | `study lifecycle/transition` | Current state with its state tag, transitions, and a state change bound to that tag. |
 | Frozen study export | `export create/execute/get/page/download` | Captured membership, member index pages and a verified archive. |
@@ -469,7 +477,9 @@ trove inference create --group "$group" --route "$route" --label "$label" \
 
 The remaining connection commands take the connection UUID and `--group`.
 Use `trove inference get` to read the current route generation, revision and evidence digest.
-Review the registered policy before approving it.
+Review the registered policy before approving it. Approving and revoking require the
+administrator role in the team or the `study-editor` or `principal-investigator` grant
+on a study of the team; the other connection commands require the administrator role.
 The principals file is a JSON array of exact `issuer` and `subject` pairs.
 
 ```bash
@@ -513,8 +523,9 @@ diagnostic. Commands that accept token input require no interactive prompts.
 
 Run `trove study validate <study-id> --revision <draft-revision>`. Review the
 returned candidate ID, revision, archive digest, questionnaire evidence, validator
-identity, execution capability, expiry and any advisories. Then an authorized
-administrator can run
+identity, execution capability, expiry and any advisories. Then a researcher with the
+`study-editor` or `principal-investigator` grant on the study, or the administrator
+role in its team, can run
 `trove study publish <study-id> --validation <candidate-id> --revision <draft-revision>`.
 
 Publication never implicitly validates or selects the latest draft. Retain the
@@ -527,14 +538,14 @@ after an ambiguous transport failure, inspect server state before repeating them
 `trove study lifecycle <study-id>` prints the study's recruitment, execution and archive state with its `stateTag`, and its transitions newest first.
 Pass the returned `nextBefore` to `--before` for older transitions.
 `trove study transition <study-id> <command> --state-tag <tag> --reason <text> --command-id <uuid>` applies `pause`, `resume`, `closeRecruitment`, `closeDataCollection` or `archive` to the state you read; `--policy-reference` names the approval or protocol section it follows.
-The command uses interactive administrator authority and prints the transition with the resulting state.
+The command requires interactive authority with the `study-editor` or `principal-investigator` grant on the study, or the administrator role in its team, and prints the transition with the resulting state.
 Choose a new `--command-id` for each command and pass the same one to retry an uncertain result.
 Read the state again after a change.
 Closing data collection and archiving cannot be undone.
 
 ## Frozen Study Exports
 
-Export operations require an interactive researcher with a study-group role and both the `data-reader` and `principal-investigator` capabilities in that group.
+Export operations require the caller's `data-exporter` or `principal-investigator` grant on the study.
 Supply the normal connection options to each command.
 
 ```sh

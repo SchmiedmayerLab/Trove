@@ -66,8 +66,7 @@ struct SourceBindingHTTPTests {
                 subject: Self.subject,
                 email: "owner@example.test",
                 roles: [TestApp.participantRole],
-                groups: [],
-                researcherRole: TestApp.researcherRole,
+                realm: .participant,
                 participantRole: TestApp.participantRole
             )
             let source = try await AuthContext.$current.withValue(owner) {

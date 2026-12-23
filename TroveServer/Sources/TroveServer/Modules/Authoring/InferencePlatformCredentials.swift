@@ -97,18 +97,18 @@ extension InferenceConnectionService {
         guard try await InferenceRouteRegistration.matches(reviewed.id, route, on: sql) else { throw Failure.policyChanged }
     }
 
-    func preparePlatformCredentialAccess(context: AuthContext) async throws -> PlatformInferenceAccess {
-        try await authorization.preparePlatformInference(role: platformCredentialRole, context: context)
+    func preparePlatformCredentialAccess(context: AuthContext) async throws -> PlatformAdministrationAccess {
+        try await authorization.preparePlatformAdministration(role: authorization.platformAdminRole, context: context)
     }
 
     private func refreshPlatformCredentialAuthority(
-        _ access: PlatformInferenceAccess
+        _ access: PlatformAdministrationAccess
     ) async throws -> IntegrationCredentialRepository.PlatformAuthority {
-        let refreshed = try await authorization.refreshPlatformInference(access, role: platformCredentialRole)
+        let refreshed = try await authorization.refreshPlatformAdministration(access, role: authorization.platformAdminRole)
         return refreshed.currentActor
     }
 
-    func listPlatformCredentials(page: CredentialPage, access: PlatformInferenceAccess) async throws -> [PlatformCredentialMetadata] {
+    func listPlatformCredentials(page: CredentialPage, access: PlatformAdministrationAccess) async throws -> [PlatformCredentialMetadata] {
         _ = try access.currentActor()
         guard let sql = database as? any SQLDatabase else { throw Failure.unavailable }
         let cursor = try page.cursor(column: "credential.id")
@@ -131,7 +131,7 @@ extension InferenceConnectionService {
     }
 
     func listPlatformAssignments(
-        credentialID: UUID, page: CredentialPage, access: PlatformInferenceAccess
+        credentialID: UUID, page: CredentialPage, access: PlatformAdministrationAccess
     ) async throws -> [PlatformAssignmentMetadata] {
         _ = try access.currentActor()
         guard let sql = database as? any SQLDatabase else { throw Failure.unavailable }
@@ -153,7 +153,7 @@ extension InferenceConnectionService {
     }
 
     func changePlatformCredential(
-        _ change: PlatformCredentialChange, route reviewed: ReviewedCredentialRoute, access: PlatformInferenceAccess
+        _ change: PlatformCredentialChange, route reviewed: ReviewedCredentialRoute, access: PlatformAdministrationAccess
     ) async throws {
         guard !database.inTransaction else { throw Failure.unavailable }
         _ = try access.currentActor()
@@ -162,6 +162,7 @@ extension InferenceConnectionService {
             try await refreshPlatformCredentialAuthority(access)
         }
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             switch change {
             case let .register(id, label):
                 guard try credentialRoute(matching: reviewed).platformCredentialVault != nil else { throw Failure.policyChanged }
@@ -189,7 +190,7 @@ extension InferenceConnectionService {
     }
 
     private func preparePlatformRotation(
-        _ request: PlatformCredentialRotationRequest, access: PlatformInferenceAccess
+        _ request: PlatformCredentialRotationRequest, access: PlatformAdministrationAccess
     ) throws -> (PlatformCredentialRotation, PlatformCredentialRotation.Binding) {
         _ = try access.currentActor()
         let reviewed = request.route
@@ -205,7 +206,7 @@ extension InferenceConnectionService {
     }
 
     func rotatePlatformCredential(
-        _ request: PlatformCredentialRotationRequest, credential: Data, access: PlatformInferenceAccess
+        _ request: PlatformCredentialRotationRequest, credential: Data, access: PlatformAdministrationAccess
     ) async throws -> UUID {
         let (rotation, binding) = try preparePlatformRotation(request, access: access)
         return try await rotation.rotate(credential, binding: binding, expectedVersionID: request.expectedVersionID) { bytes in
@@ -216,7 +217,7 @@ extension InferenceConnectionService {
     }
 
     func activateConfirmedPlatformCredential(
-        _ request: PlatformCredentialRotationRequest, access: PlatformInferenceAccess
+        _ request: PlatformCredentialRotationRequest, access: PlatformAdministrationAccess
     ) async throws {
         let (rotation, binding) = try preparePlatformRotation(request, access: access)
         _ = try await rotation.activateConfirmed(binding, expectedVersionID: request.expectedVersionID)

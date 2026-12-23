@@ -369,6 +369,7 @@ extension DatabaseRuntimePrivilegesTests {
         try await sql.raw("GRANT SELECT, INSERT, UPDATE ON public.study_lifecycles TO \(ident: role)").run()
         try await sql.raw("GRANT SELECT, INSERT ON public.study_lifecycle_transitions TO \(ident: role)").run()
         try await grantLanguageApprovals(role: role, on: sql)
+        try await grantTeams(role: role, on: sql)
         try await grantTaskOccurrences(role: role, on: sql)
         try await sql.raw("GRANT UPDATE (source_id) ON public.task_observation_derivations TO \(ident: role)").run()
         try await sql.raw("""

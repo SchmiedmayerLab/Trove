@@ -356,7 +356,9 @@ public enum Operations {
             }
         }
     }
-    /// List all groups (synced from Keycloak)
+    /// List the caller's groups
+    ///
+    /// Lists the teams of the caller's active Trove memberships, with the caller's role in each. A researcher without a membership receives an empty list.
     ///
     /// - Remark: HTTP `GET /groups`.
     /// - Remark: Generated from `#/paths//groups/get`.
@@ -412,7 +414,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// List of groups
+            /// The caller's groups
             ///
             /// - Remark: Generated from `#/paths//groups/get/responses/200`.
             ///
@@ -615,7 +617,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// The group
+            /// The group, with the caller's role
             ///
             /// - Remark: Generated from `#/paths//groups/{groupId}/get/responses/200`.
             ///
@@ -767,6 +769,1378 @@ public enum Operations {
             }
         }
     }
+    /// Change a team's name or icon
+    ///
+    /// Administrators of the team and platform administrators change the icon. Only platform administrators rename a team; a request with a name from anyone else returns 403. A name that another team has, also in another Unicode normalization form, returns 409. A field equal to the stored value changes nothing. Each change writes the audit event `team.settings.changed`.
+    ///
+    /// - Remark: HTTP `PATCH /groups/{groupId}`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/patch(updateTeam)`.
+    public enum UpdateTeam {
+        public static let id: Swift.String = "updateTeam"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/PATCH/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/PATCH/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                public init(groupId: Components.Parameters.GroupId) {
+                    self.groupId = groupId
+                }
+            }
+            public var path: Operations.UpdateTeam.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/PATCH/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.UpdateTeam.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.UpdateTeam.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.UpdateTeam.Input.Headers
+            /// - Remark: Generated from `#/paths/groups/{groupId}/PATCH/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/PATCH/requestBody/content/application\/json`.
+                case json(Components.Schemas.TeamUpdate)
+            }
+            public var body: Operations.UpdateTeam.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.UpdateTeam.Input.Path,
+                headers: Operations.UpdateTeam.Input.Headers = .init(),
+                body: Operations.UpdateTeam.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/PATCH/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/PATCH/responses/200/content/application\/json`.
+                    case json(Components.Schemas.Team)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.Team {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.UpdateTeam.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.UpdateTeam.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// The team after the change
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/patch(updateTeam)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.UpdateTeam.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.UpdateTeam.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/patch(updateTeam)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// List the active members of a team
+    ///
+    /// Requires an administrator of the team, the principal investigator of a study of the team, or a platform administrator; others receive 403 before any member is read. Lists active memberships in ascending order of the time they were added, with the person as recorded at the member's last sign-in.
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/members`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/members/get(listTeamMembers)`.
+    public enum ListTeamMembers {
+        public static let id: Swift.String = "listTeamMembers"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/members/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/members/GET/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                public init(groupId: Components.Parameters.GroupId) {
+                    self.groupId = groupId
+                }
+            }
+            public var path: Operations.ListTeamMembers.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/members/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// Exclusive cursor returned by the preceding page.
+                ///
+                /// - Remark: Generated from `#/paths/groups/{groupId}/members/GET/query/after`.
+                public var after: Swift.String?
+                /// Maximum number of members to return. Defaults to 50.
+                ///
+                /// - Remark: Generated from `#/paths/groups/{groupId}/members/GET/query/limit`.
+                public var limit: Swift.Int?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - after: Exclusive cursor returned by the preceding page.
+                ///   - limit: Maximum number of members to return. Defaults to 50.
+                public init(
+                    after: Swift.String? = nil,
+                    limit: Swift.Int? = nil
+                ) {
+                    self.after = after
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.ListTeamMembers.Input.Query
+            /// - Remark: Generated from `#/paths/groups/{groupId}/members/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListTeamMembers.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListTeamMembers.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ListTeamMembers.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - query:
+            ///   - headers:
+            public init(
+                path: Operations.ListTeamMembers.Input.Path,
+                query: Operations.ListTeamMembers.Input.Query = .init(),
+                headers: Operations.ListTeamMembers.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.query = query
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/members/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/members/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.TeamMemberPage)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.TeamMemberPage {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ListTeamMembers.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ListTeamMembers.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// A page of active members
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/members/get(listTeamMembers)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ListTeamMembers.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ListTeamMembers.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/members/get(listTeamMembers)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Change the role of a team member
+    ///
+    /// Requires an administrator of the team or a platform administrator. The member's next request uses the new role. A team keeps at least one administrator: demoting its last active administrator returns 409, also for a platform administrator, who restores a team without an administrator by promoting a member. A platform administrator who is not an administrator of the team cannot change their own membership's role (403). Setting the current role changes nothing. A removed membership returns 409. A demotion from administrator revokes, in the same transaction, the team's pending invitations that the member created and that have not expired, each with `team.invitation.revoked`. Writes the audit event `team.member.role.changed`.
+    ///
+    /// - Remark: HTTP `PATCH /groups/{groupId}/members/{membershipId}`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/patch(setTeamMemberRole)`.
+    public enum SetTeamMemberRole {
+        public static let id: Swift.String = "setTeamMemberRole"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/members/{membershipId}/PATCH/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/members/{membershipId}/PATCH/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// - Remark: Generated from `#/paths/groups/{groupId}/members/{membershipId}/PATCH/path/membershipId`.
+                public var membershipId: Components.Parameters.MembershipId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                ///   - membershipId:
+                public init(
+                    groupId: Components.Parameters.GroupId,
+                    membershipId: Components.Parameters.MembershipId
+                ) {
+                    self.groupId = groupId
+                    self.membershipId = membershipId
+                }
+            }
+            public var path: Operations.SetTeamMemberRole.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/members/{membershipId}/PATCH/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.SetTeamMemberRole.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.SetTeamMemberRole.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.SetTeamMemberRole.Input.Headers
+            /// - Remark: Generated from `#/paths/groups/{groupId}/members/{membershipId}/PATCH/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/members/{membershipId}/PATCH/requestBody/content/application\/json`.
+                case json(Components.Schemas.TeamMemberRoleInput)
+            }
+            public var body: Operations.SetTeamMemberRole.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.SetTeamMemberRole.Input.Path,
+                headers: Operations.SetTeamMemberRole.Input.Headers = .init(),
+                body: Operations.SetTeamMemberRole.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/members/{membershipId}/PATCH/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/members/{membershipId}/PATCH/responses/200/content/application\/json`.
+                    case json(Components.Schemas.TeamMember)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.TeamMember {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.SetTeamMemberRole.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.SetTeamMemberRole.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// The membership with its role
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/patch(setTeamMemberRole)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.SetTeamMemberRole.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.SetTeamMemberRole.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/patch(setTeamMemberRole)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Remove a team member
+    ///
+    /// Requires an administrator of the team or a platform administrator. The member's next request no longer has the membership. In the same transaction the membership's study grants are revoked, each with the audit event `study.access.revoked` in its study, and the team's pending invitations for the identity recorded at the member's last sign-in and those that the member created, each when it has not expired, are revoked with `team.invitation.revoked`. Removing the last active administrator returns 409 under the same rule as a role change. Writes the audit event `team.member.removed`. A retry returns the original removal.
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/members/{membershipId}/remove`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/remove/post(removeTeamMember)`.
+    public enum RemoveTeamMember {
+        public static let id: Swift.String = "removeTeamMember"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/members/{membershipId}/remove/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/members/{membershipId}/remove/POST/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// - Remark: Generated from `#/paths/groups/{groupId}/members/{membershipId}/remove/POST/path/membershipId`.
+                public var membershipId: Components.Parameters.MembershipId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                ///   - membershipId:
+                public init(
+                    groupId: Components.Parameters.GroupId,
+                    membershipId: Components.Parameters.MembershipId
+                ) {
+                    self.groupId = groupId
+                    self.membershipId = membershipId
+                }
+            }
+            public var path: Operations.RemoveTeamMember.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/members/{membershipId}/remove/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RemoveTeamMember.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RemoveTeamMember.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.RemoveTeamMember.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.RemoveTeamMember.Input.Path,
+                headers: Operations.RemoveTeamMember.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/members/{membershipId}/remove/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/members/{membershipId}/remove/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.TeamMember)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.TeamMember {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.RemoveTeamMember.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.RemoveTeamMember.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// The removed membership
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/remove/post(removeTeamMember)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.RemoveTeamMember.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.RemoveTeamMember.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/remove/post(removeTeamMember)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// List the invitations of a team
+    ///
+    /// Requires an administrator of the team or a platform administrator; others receive 403 before any invitation is read. Lists the team's pending invitations, or with `state=all` every invitation, newest first.
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/invitations`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/invitations/get(listTeamInvitations)`.
+    public enum ListTeamInvitations {
+        public static let id: Swift.String = "listTeamInvitations"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/GET/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                public init(groupId: Components.Parameters.GroupId) {
+                    self.groupId = groupId
+                }
+            }
+            public var path: Operations.ListTeamInvitations.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/GET/query/state`.
+                @frozen public enum StatePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case pending = "pending"
+                    case all = "all"
+                }
+                /// `pending` (default) or `all`.
+                ///
+                /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/GET/query/state`.
+                public var state: Operations.ListTeamInvitations.Input.Query.StatePayload?
+                /// Exclusive cursor returned by the preceding page.
+                ///
+                /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/GET/query/before`.
+                public var before: Swift.String?
+                /// Maximum number of invitations to return. Defaults to 50.
+                ///
+                /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/GET/query/limit`.
+                public var limit: Swift.Int?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - state: `pending` (default) or `all`.
+                ///   - before: Exclusive cursor returned by the preceding page.
+                ///   - limit: Maximum number of invitations to return. Defaults to 50.
+                public init(
+                    state: Operations.ListTeamInvitations.Input.Query.StatePayload? = nil,
+                    before: Swift.String? = nil,
+                    limit: Swift.Int? = nil
+                ) {
+                    self.state = state
+                    self.before = before
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.ListTeamInvitations.Input.Query
+            /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListTeamInvitations.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListTeamInvitations.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ListTeamInvitations.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - query:
+            ///   - headers:
+            public init(
+                path: Operations.ListTeamInvitations.Input.Path,
+                query: Operations.ListTeamInvitations.Input.Query = .init(),
+                headers: Operations.ListTeamInvitations.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.query = query
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.TeamInvitationPage)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.TeamInvitationPage {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ListTeamInvitations.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ListTeamInvitations.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// A page of invitations
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/invitations/get(listTeamInvitations)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ListTeamInvitations.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ListTeamInvitations.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/invitations/get(listTeamInvitations)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Invite a person to a team
+    ///
+    /// Requires an administrator of the team or a platform administrator. The invitation names one identity of the kind that `GET /team-invitations/policy` reports, with a team role. Inviting the identity of the caller's own token returns 403, and acceptance ignores an invitation that the invited person created. The server stores the value in ASCII lowercase without surrounding white space and refuses a value that is not ASCII. A value with `@` needs a domain of the policy's allowed domains; when the deployment allows none, it must be the identity of a person who has signed in before. An invitation expires after 14 days unless the request sets an earlier time, and at most after 30 days. A second pending invitation for the identity in the team, or an identity whose recorded person is a member of the team, returns 409. Writes the audit event `team.invitation.created`.
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/invitations`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/invitations/post(createTeamInvitation)`.
+    public enum CreateTeamInvitation {
+        public static let id: Swift.String = "createTeamInvitation"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/POST/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                public init(groupId: Components.Parameters.GroupId) {
+                    self.groupId = groupId
+                }
+            }
+            public var path: Operations.CreateTeamInvitation.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CreateTeamInvitation.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CreateTeamInvitation.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.CreateTeamInvitation.Input.Headers
+            /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.TeamInvitationInput)
+            }
+            public var body: Operations.CreateTeamInvitation.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.CreateTeamInvitation.Input.Path,
+                headers: Operations.CreateTeamInvitation.Input.Headers = .init(),
+                body: Operations.CreateTeamInvitation.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Created: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/POST/responses/201/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/POST/responses/201/content/application\/json`.
+                    case json(Components.Schemas.TeamInvitation)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.TeamInvitation {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.CreateTeamInvitation.Output.Created.Body
+                /// Creates a new `Created`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.CreateTeamInvitation.Output.Created.Body) {
+                    self.body = body
+                }
+            }
+            /// The pending invitation
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/invitations/post(createTeamInvitation)/responses/201`.
+            ///
+            /// HTTP response code: `201 created`.
+            case created(Operations.CreateTeamInvitation.Output.Created)
+            /// The associated value of the enum case if `self` is `.created`.
+            ///
+            /// - Throws: An error if `self` is not `.created`.
+            /// - SeeAlso: `.created`.
+            public var created: Operations.CreateTeamInvitation.Output.Created {
+                get throws {
+                    switch self {
+                    case let .created(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "created",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/invitations/post(createTeamInvitation)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Revoke a team invitation
+    ///
+    /// Requires an administrator of the team or a platform administrator. A revoked invitation grants nothing. A retry returns the original revocation, and an expired invitation is returned unchanged. Revoking an accepted invitation returns 409; remove the member instead. Writes the audit event `team.invitation.revoked`.
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/invitations/{invitationId}/revoke`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/invitations/{invitationId}/revoke/post(revokeTeamInvitation)`.
+    public enum RevokeTeamInvitation {
+        public static let id: Swift.String = "revokeTeamInvitation"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/{invitationId}/revoke/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/{invitationId}/revoke/POST/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/{invitationId}/revoke/POST/path/invitationId`.
+                public var invitationId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                ///   - invitationId:
+                public init(
+                    groupId: Components.Parameters.GroupId,
+                    invitationId: Swift.String
+                ) {
+                    self.groupId = groupId
+                    self.invitationId = invitationId
+                }
+            }
+            public var path: Operations.RevokeTeamInvitation.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/{invitationId}/revoke/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RevokeTeamInvitation.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RevokeTeamInvitation.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.RevokeTeamInvitation.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.RevokeTeamInvitation.Input.Path,
+                headers: Operations.RevokeTeamInvitation.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/{invitationId}/revoke/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/invitations/{invitationId}/revoke/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.TeamInvitation)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.TeamInvitation {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.RevokeTeamInvitation.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.RevokeTeamInvitation.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// The revoked invitation
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/invitations/{invitationId}/revoke/post(revokeTeamInvitation)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.RevokeTeamInvitation.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.RevokeTeamInvitation.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/invitations/{invitationId}/revoke/post(revokeTeamInvitation)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Complete the invitation form with people who signed in before
+    ///
+    /// Requires an administrator of the team or a platform administrator; others receive 403 before any person is read. Returns at most ten people of the deployment's identity kind whose identity or email address starts with the query, or whose name contains it, ignoring case, most recently signed in first. People are recorded when they call `POST /team-invitations/accept` and removed 365 days after their last call.
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/invitation-candidates`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/invitation-candidates/get(listTeamInvitationCandidates)`.
+    public enum ListTeamInvitationCandidates {
+        public static let id: Swift.String = "listTeamInvitationCandidates"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/groups/{groupId}/invitation-candidates/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/invitation-candidates/GET/path/groupId`.
+                public var groupId: Components.Parameters.GroupId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - groupId:
+                public init(groupId: Components.Parameters.GroupId) {
+                    self.groupId = groupId
+                }
+            }
+            public var path: Operations.ListTeamInvitationCandidates.Input.Path
+            /// - Remark: Generated from `#/paths/groups/{groupId}/invitation-candidates/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// 2 to 100 ASCII characters.
+                ///
+                /// - Remark: Generated from `#/paths/groups/{groupId}/invitation-candidates/GET/query/query`.
+                public var query: Swift.String
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - query: 2 to 100 ASCII characters.
+                public init(query: Swift.String) {
+                    self.query = query
+                }
+            }
+            public var query: Operations.ListTeamInvitationCandidates.Input.Query
+            /// - Remark: Generated from `#/paths/groups/{groupId}/invitation-candidates/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListTeamInvitationCandidates.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListTeamInvitationCandidates.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ListTeamInvitationCandidates.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - query:
+            ///   - headers:
+            public init(
+                path: Operations.ListTeamInvitationCandidates.Input.Path,
+                query: Operations.ListTeamInvitationCandidates.Input.Query,
+                headers: Operations.ListTeamInvitationCandidates.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.query = query
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/groups/{groupId}/invitation-candidates/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/groups/{groupId}/invitation-candidates/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.TeamInvitationCandidates)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.TeamInvitationCandidates {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ListTeamInvitationCandidates.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ListTeamInvitationCandidates.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// Matching people
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/invitation-candidates/get(listTeamInvitationCandidates)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ListTeamInvitationCandidates.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ListTeamInvitationCandidates.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//groups/{groupId}/invitation-candidates/get(listTeamInvitationCandidates)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
     /// List all studies in a group
     ///
     /// - Remark: HTTP `GET /groups/{groupId}/studies`.
@@ -841,7 +2215,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// List of studies with ID and title
+            /// List of studies with ID, title and the caller's study grants
             ///
             /// - Remark: Generated from `#/paths//groups/{groupId}/studies/get/responses/200`.
             ///
@@ -1419,6 +2793,8 @@ public enum Operations {
         }
     }
     /// Partially update a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `PATCH /studies/{studyId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/patch`.
@@ -2204,7 +3580,7 @@ public enum Operations {
     }
     /// Pause, resume, close or archive a published study
     ///
-    /// Requires publish permission for the study; delegated editors cannot change its lifecycle. The command applies to the state the If-Match tag names and records the transition, its reason and the actor's audit event together. Pausing stops new enrollment and task work; resuming restarts both, and work that fell due while the study was paused is neither assigned nor kept. Closing recruitment stops new enrollment. Closing data collection is final: it ends recruitment, task work, revision adoption and the admission of collected records, which are refused with 410 afterwards. Only a study whose data collection is closed can be archived; an archived study accepts no draft change, publication or further transition. A retry with the same Idempotency-Key and command returns the original transition with 200.
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team, with interactive authority; delegated clients cannot change its lifecycle. The command applies to the state the If-Match tag names and records the transition, its reason and the actor's audit event together. Pausing stops new enrollment and task work; resuming restarts both, and work that fell due while the study was paused is neither assigned nor kept. Closing recruitment stops new enrollment. Closing data collection is final: it ends recruitment, task work, revision adoption and the admission of collected records, which are refused with 410 afterwards. Only a study whose data collection is closed can be archived; an archived study accepts no draft change, publication or further transition. A retry with the same Idempotency-Key and command returns the original transition with 200.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/lifecycle-transitions`.
@@ -2379,6 +3755,538 @@ public enum Operations {
             /// Operation denied or unavailable; no protected change or disclosure was accepted.
             ///
             /// - Remark: Generated from `#/paths//studies/{studyId}/lifecycle-transitions/post(transitionStudyLifecycle)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// List the active access grants of a study
+    ///
+    /// Requires an administrator of the study's team or the study's principal investigator. The platform administrator role grants no access here.
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/access-grants`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/get(listStudyAccessGrants)`.
+    public enum ListStudyAccessGrants {
+        public static let id: Swift.String = "listStudyAccessGrants"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/GET/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/GET/path/studyId`.
+                public var studyId: Components.Parameters.StudyId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - studyId:
+                public init(studyId: Components.Parameters.StudyId) {
+                    self.studyId = studyId
+                }
+            }
+            public var path: Operations.ListStudyAccessGrants.Input.Path
+            /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListStudyAccessGrants.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListStudyAccessGrants.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ListStudyAccessGrants.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.ListStudyAccessGrants.Input.Path,
+                headers: Operations.ListStudyAccessGrants.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.StudyAccessGrantList)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.StudyAccessGrantList {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ListStudyAccessGrants.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ListStudyAccessGrants.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// The active grants in the order they were granted
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/get(listStudyAccessGrants)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ListStudyAccessGrants.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ListStudyAccessGrants.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/get(listStudyAccessGrants)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Grant study access to a member of the study's team
+    ///
+    /// An administrator of the study's team grants `data-reader`, `data-exporter`, `audit-reader`, `study-editor` and `principal-investigator`. The study's principal investigator grants `data-reader`, `data-exporter`, `audit-reader` and `study-editor`. Both may grant to themselves. The membership must be an active membership of the study's team; a removed membership returns 409. A study has one principal investigator: naming another revokes the current grant in the same transaction. Writes `study.access.granted`, and `study.access.revoked` for a replaced principal investigator, in the study's scope. Returns 200 with the existing grant when the member already holds it.
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/access-grants`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/post(grantStudyAccess)`.
+    public enum GrantStudyAccess {
+        public static let id: Swift.String = "grantStudyAccess"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/POST/path/studyId`.
+                public var studyId: Components.Parameters.StudyId
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - studyId:
+                public init(studyId: Components.Parameters.StudyId) {
+                    self.studyId = studyId
+                }
+            }
+            public var path: Operations.GrantStudyAccess.Input.Path
+            /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.GrantStudyAccess.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.GrantStudyAccess.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.GrantStudyAccess.Input.Headers
+            /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.StudyAccessGrantInput)
+            }
+            public var body: Operations.GrantStudyAccess.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            ///   - body:
+            public init(
+                path: Operations.GrantStudyAccess.Input.Path,
+                headers: Operations.GrantStudyAccess.Input.Headers = .init(),
+                body: Operations.GrantStudyAccess.Input.Body
+            ) {
+                self.path = path
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.StudyAccessGrant)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.StudyAccessGrant {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.GrantStudyAccess.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.GrantStudyAccess.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// The member already holds the grant
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/post(grantStudyAccess)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.GrantStudyAccess.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.GrantStudyAccess.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct Created: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/POST/responses/201/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/POST/responses/201/content/application\/json`.
+                    case json(Components.Schemas.StudyAccessGrant)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.StudyAccessGrant {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.GrantStudyAccess.Output.Created.Body
+                /// Creates a new `Created`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.GrantStudyAccess.Output.Created.Body) {
+                    self.body = body
+                }
+            }
+            /// The new grant
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/post(grantStudyAccess)/responses/201`.
+            ///
+            /// HTTP response code: `201 created`.
+            case created(Operations.GrantStudyAccess.Output.Created)
+            /// The associated value of the enum case if `self` is `.created`.
+            ///
+            /// - Throws: An error if `self` is not `.created`.
+            /// - SeeAlso: `.created`.
+            public var created: Operations.GrantStudyAccess.Output.Created {
+                get throws {
+                    switch self {
+                    case let .created(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "created",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/post(grantStudyAccess)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Revoke a study access grant
+    ///
+    /// An administrator of the study's team revokes every grant; the study's principal investigator revokes `data-reader`, `data-exporter`, `audit-reader` and `study-editor`. The member's next request no longer has the grant. Writes `study.access.revoked` in the study's scope. A retry returns the original revocation.
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/access-grants/{accessGrantId}/revoke`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/{accessGrantId}/revoke/post(revokeStudyAccess)`.
+    public enum RevokeStudyAccess {
+        public static let id: Swift.String = "revokeStudyAccess"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/{accessGrantId}/revoke/POST/path`.
+            public struct Path: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/{accessGrantId}/revoke/POST/path/studyId`.
+                public var studyId: Components.Parameters.StudyId
+                /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/{accessGrantId}/revoke/POST/path/accessGrantId`.
+                public var accessGrantId: Swift.String
+                /// Creates a new `Path`.
+                ///
+                /// - Parameters:
+                ///   - studyId:
+                ///   - accessGrantId:
+                public init(
+                    studyId: Components.Parameters.StudyId,
+                    accessGrantId: Swift.String
+                ) {
+                    self.studyId = studyId
+                    self.accessGrantId = accessGrantId
+                }
+            }
+            public var path: Operations.RevokeStudyAccess.Input.Path
+            /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/{accessGrantId}/revoke/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RevokeStudyAccess.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.RevokeStudyAccess.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.RevokeStudyAccess.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - path:
+            ///   - headers:
+            public init(
+                path: Operations.RevokeStudyAccess.Input.Path,
+                headers: Operations.RevokeStudyAccess.Input.Headers = .init()
+            ) {
+                self.path = path
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/{accessGrantId}/revoke/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/studies/{studyId}/access-grants/{accessGrantId}/revoke/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.StudyAccessGrant)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.StudyAccessGrant {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.RevokeStudyAccess.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.RevokeStudyAccess.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// The revoked grant
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/{accessGrantId}/revoke/post(revokeStudyAccess)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.RevokeStudyAccess.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.RevokeStudyAccess.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/{accessGrantId}/revoke/post(revokeStudyAccess)/responses/default`.
             ///
             /// HTTP response code: `default`.
             case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
@@ -2612,7 +4520,7 @@ public enum Operations {
     }
     /// Grant a registered client scoped draft access
     ///
-    /// The grantor is the authenticated researcher. This first version binds the delegated OAuth client to that same subject and never grants publication, participant data, credentials or onward delegation. Grant metadata is not a credential. Expiry must be within the next 24 hours.
+    /// The grantor is the authenticated researcher, who needs the study-editor or principal-investigator grant on the study or the administrator role in the study's team. Delegated work rechecks the grantor's current authority. This first version binds the delegated OAuth client to that same subject and never grants publication, participant data, credentials or onward delegation. Grant metadata is not a credential. Expiry must be within the next 24 hours.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/delegations`.
@@ -2777,7 +4685,7 @@ public enum Operations {
     }
     /// Revoke a study grant
     ///
-    /// Revocation and protected draft operations use the same database ordering boundary. Later operations are denied. A retry returns the original revocation time. This does not retract data already delivered.
+    /// Requires the grantor, who revokes it also after losing edit access to the study, or the administrator role in the study's team. Revocation and protected draft operations use the same database ordering boundary. Later operations are denied. A retry returns the original revocation time. This does not retract data already delivered.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/delegations/{delegationId}/revoke`.
@@ -2940,7 +4848,7 @@ public enum Operations {
     }
     /// Capture the membership of a frozen study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A repeated requestId with the same versions and normalized scope returns the same export. Reusing the ID with different versions or scope returns 409.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A repeated requestId with the same versions and normalized scope returns the same export. Reusing the ID with different versions or scope returns 409.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports`.
@@ -3128,7 +5036,7 @@ public enum Operations {
     }
     /// Read the manifest of a study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}`.
@@ -3314,7 +5222,7 @@ public enum Operations {
     }
     /// Prepare the archive of a captured study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. Executing a ready export returns its manifest without writing again. With background preparation the server commits the request and returns before archive creation. Read the export manifest for preparation status. The worker rechecks the requester's current authority on each attempt and before making the archive available.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. Executing a ready export returns its manifest without writing again. With background preparation the server commits the request and returns before archive creation. Read the export manifest for preparation status. The worker rechecks the requester's current authority on each attempt and before making the archive available.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/execution`.
@@ -3518,7 +5426,7 @@ public enum Operations {
     }
     /// Page the line index of a ready study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A queued export receives 409.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}/records`.
@@ -3727,7 +5635,7 @@ public enum Operations {
     }
     /// Download the tar archive of a ready study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409. The download streams a stored tar archive with typed NDJSON, study definitions, a codebook, and a manifest of file checksums. Each stored segment is verified before it is streamed.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A queued export receives 409. The download streams a stored tar archive with typed NDJSON, study definitions, a codebook, and a manifest of file checksums. Each stored segment is verified before it is streamed.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}/download`.
@@ -4028,6 +5936,8 @@ public enum Operations {
         }
     }
     /// Create a one-use browser archive grant
+    ///
+    /// Requires the caller's data-exporter or principal-investigator grant on the study, checked again before the final archive bytes are released.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/post(createStudyExportBrowserDownload)`.
@@ -4858,7 +6768,7 @@ public enum Operations {
     }
     /// Read an authorized page of derived study data
     ///
-    /// Requires interactive researcher identity, researcher or admin membership, and explicit data-reader membership in the study's group. Admin and audit-reader membership alone do not authorize clinical data access. Selects each granted point output once, with current versions by default. History includes superseded versions with isCurrent false; neither mode includes withdrawn or retracted data. Enrollment end alone preserves history. Each record is a derived FHIR collection Bundle with exact clinical numeric tokens, study-specific subject/context and derivation Provenance. It is not the original custody Bundle. Original profile names describe source lineage, not conformance claims for derived resources. Records are Base64 encoded to prevent JSON clients from rounding FHIR numeric values. The server holds the current-authority fence through committed disclosure intent. A page contains up to 100 records and 1024 outputs, without splitting a record. The configured response budget defaults to 24 MiB and cannot exceed 96 MiB of encoded response data; a byte-capacity failure returns no partial page. Request fewer records to reduce page size. before is an opaque cursor scoped to this study and version view, not an authorization token. Changed eligibility can require restarting from the first page. Newly attributed historical data also requires a fresh first page. This is a live view, not a frozen dataset snapshot. Observation mode selects Observation resources. A source or coding filter also enables Observation mode. Primary coding matches the exact system and code. A component code does not select its parent panel. Start from the first page when changing the filters. Device unit identifiers are withheld from a record unless every grant of this study for the record comes from a publication that receives them; the derivation Provenance then names the withholding policy.
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study, held through an active membership in the study's team. No team role grants data access by itself. Selects each granted point output once, with current versions by default. History includes superseded versions with isCurrent false; neither mode includes withdrawn or retracted data. Enrollment end alone preserves history. Each record is a derived FHIR collection Bundle with exact clinical numeric tokens, study-specific subject/context and derivation Provenance. It is not the original custody Bundle. Original profile names describe source lineage, not conformance claims for derived resources. Records are Base64 encoded to prevent JSON clients from rounding FHIR numeric values. The server holds the current-authority fence through committed disclosure intent. A page contains up to 100 records and 1024 outputs, without splitting a record. The configured response budget defaults to 24 MiB and cannot exceed 96 MiB of encoded response data; a byte-capacity failure returns no partial page. Request fewer records to reduce page size. before is an opaque cursor scoped to this study and version view, not an authorization token. Changed eligibility can require restarting from the first page. Newly attributed historical data also requires a fresh first page. This is a live view, not a frozen dataset snapshot. Observation mode selects Observation resources. A source or coding filter also enables Observation mode. Primary coding matches the exact system and code. A component code does not select its parent panel. Start from the first page when changing the filters. Device unit identifiers are withheld from a record unless every grant of this study for the record comes from a publication that receives them; the derivation Provenance then names the withholding policy.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/data`.
@@ -5091,7 +7001,7 @@ public enum Operations {
     }
     /// Download an authorized recording's original source bytes
     ///
-    /// Requires the same interactive researcher membership and explicit data-reader capability as study data pages. The grant identifier is an exact study grant from export Provenance, not an authorization token. Current and history selection exclude withdrawn and retracted data. The server checks authority before storage access and again after preparing the complete verified file, then commits disclosure intent before returning any bytes. The response is the original decoded source bytes in binary transport, matching its FHIR hash and size even when the stored transport representation is compressed. X-Recording-Content-Type preserves the validated original attachment media type. Transfer expiry does not expire retained clinical custody. Storage, integrity or configured capacity failures return no partial successful response and can be retried. A native, provider or FHIR collection recording returns 403 unless every grant of this study for the record comes from a publication that receives device unit identifiers.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study; data-reader does not download recordings. The grant identifier is an exact study grant from export Provenance, not an authorization token. Current and history selection exclude withdrawn and retracted data. The server checks authority before storage access and again after preparing the complete verified file, then commits disclosure intent before returning any bytes. The response is the original decoded source bytes in binary transport, matching its FHIR hash and size even when the stored transport representation is compressed. X-Recording-Content-Type preserves the validated original attachment media type. Transfer expiry does not expire retained clinical custody. Storage, integrity or configured capacity failures return no partial successful response and can be retried. A native, provider or FHIR collection recording returns 403 unless every grant of this study for the record comes from a publication that receives device unit identifiers.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/data/recordings/{grantId}`.
@@ -5307,7 +7217,7 @@ public enum Operations {
     }
     /// Read the source records omitted from a study's data
     ///
-    /// Requires the same interactive researcher membership and explicit data-reader capability as study data pages. An omission states that collection refused a source record it could not convert, or kept a record while a converter could not carry some of its fields. It names the source record, its stream, its measured interval and the registered reasons, never the record's clinical content. The summary counts every omission of the study by stream, kind and reason; the page lists up to 100 entries, newest first. Omissions of a withdrawn enrollment are excluded, like its data. Withdrawals, retractions and capacity refusals are not omissions and do not appear here. The server commits disclosure intent before returning the page. before is an opaque cursor scoped to this study.
+    /// Requires the same grant on the study as study data pages. An omission states that collection refused a source record it could not convert, or kept a record while a converter could not carry some of its fields. It names the source record, its stream, its measured interval and the registered reasons, never the record's clinical content. The summary counts every omission of the study by stream, kind and reason; the page lists up to 100 entries, newest first. Omissions of a withdrawn enrollment are excluded, like its data. Withdrawals, retractions and capacity refusals are not omissions and do not appear here. The server commits disclosure intent before returning the page. before is an opaque cursor scoped to this study.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/data/omissions`.
@@ -5509,7 +7419,7 @@ public enum Operations {
     }
     /// Read a bounded page of study audit history
     ///
-    /// Requires researcher identity plus both admin and audit-reader membership in the study's group. Administration alone does not grant audit access. Includes only that study's group-scoped history, never participant/source history. Ordered by occurredAt and id descending. A cursor is an existing event ID in the same scope, not an authorization token. Each page requires committed disclosure intent before release; identifiers remain governed study data. New records require a fresh first page; this is not a frozen export snapshot.
+    /// Requires the caller's audit-reader or principal-investigator grant on the study, held through an active membership in the study's team, or the administrator role in that team. Includes only that study's group-scoped history, never participant/source history. Ordered by occurredAt and id descending. A cursor is an existing event ID in the same scope, not an authorization token. Each page requires committed disclosure intent before release; identifiers remain governed study data. New records require a fresh first page; this is not a frozen export snapshot.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/audit-events`.
@@ -5807,7 +7717,7 @@ public enum Operations {
     }
     /// Validate an exact study draft for publication
     ///
-    /// Captures the complete draft, validates every multilingual Questionnaire against the pinned Grove FHIR IG and execution capabilities, checks the readiness facts, the administration languages of each Questionnaire and the route of each collection requirement, and stages the exact publication archive. Findings that prevent publication are returned as blockers, other findings as advisories. Each administration language must be the base language or a translation language of the resource, every displayed string must carry a translation into it, and a study administrator must have approved it for the exact resource. A required collection requirement whose route is unavailable blocks publication; an optional one is reported as unavailable and published as unavailable. Only a `valid` result creates a candidate: its ID identifies a single immutable candidate and is also its future publication ID. An `invalid`, `incomplete` or `unavailable` result has no candidate and cannot be published. Candidates expire within one hour, or earlier when Questionnaire eligibility ends. This operation does not publish. Changes during validation reject the result without accepting a candidate. Provider registration and publication preparation failures, such as invalid consent response controls, remain problem responses.
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team. Captures the complete draft, validates every multilingual Questionnaire against the pinned Grove FHIR IG and execution capabilities, checks the readiness facts, the administration languages of each Questionnaire and the route of each collection requirement, and stages the exact publication archive. Findings that prevent publication are returned as blockers, other findings as advisories. Each administration language must be the base language or a translation language of the resource, every displayed string must carry a translation into it, and a language approval must be in force for the exact resource. A required collection requirement whose route is unavailable blocks publication; an optional one is reported as unavailable and published as unavailable. Only a `valid` result creates a candidate: its ID identifies a single immutable candidate and is also its future publication ID. An `invalid`, `incomplete` or `unavailable` result has no candidate and cannot be published. Candidates expire within one hour, or earlier when Questionnaire eligibility ends. This operation does not publish. Changes during validation reject the result without accepting a candidate. Provider registration and publication preparation failures, such as invalid consent response controls, remain problem responses.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/draft/validations`.
@@ -6055,7 +7965,7 @@ public enum Operations {
     }
     /// Publish a study
     ///
-    /// Accepts only the immutable candidate selected by validationId and its original If-Match draft revision. Requires fresh interactive administrator authority; delegated clients cannot publish. First acceptance checks current draft, candidate lifetime, validator identity, capabilities, the language approvals the candidate recorded and next publication revision. It retains the previously validated archive without rebuilding it. An exact authorized retry returns the same publication even if the draft later changes or the candidate expires. A different If-Match never aliases an accepted request. An unavailable validator blocks new validation; an unexpired proof with unchanged pins remains usable without a second validator request. All candidates, including studies without Questionnaires, require a configured pinned validator identity.
+    /// Accepts only the immutable candidate selected by validationId and its original If-Match draft revision. Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team, with fresh interactive authority; delegated clients cannot publish. First acceptance checks current draft, candidate lifetime, validator identity, capabilities, the language approvals the candidate recorded and next publication revision. It retains the previously validated archive without rebuilding it. An exact authorized retry returns the same publication even if the draft later changes or the candidate expires. A different If-Match never aliases an accepted request. An unavailable validator blocks new validation; an unexpired proof with unchanged pins remains usable without a second validator request. All candidates, including studies without Questionnaires, require a configured pinned validator identity.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/publish`.
@@ -6548,6 +8458,8 @@ public enum Operations {
     }
     /// List invitation codes for a study
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `GET /studies/{studyId}/invitation-codes`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/invitation-codes/get`.
     public enum GetStudiesStudyIdInvitationCodes {
@@ -6750,6 +8662,8 @@ public enum Operations {
         }
     }
     /// Generate new invitation codes for a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/invitation-codes`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/invitation-codes/post`.
@@ -6986,6 +8900,8 @@ public enum Operations {
     }
     /// Delete an invitation code
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `DELETE /studies/{studyId}/invitation-codes/{codeId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/invitation-codes/{codeId}/delete`.
     public enum DeleteStudiesStudyIdInvitationCodesCodeId {
@@ -7197,6 +9113,8 @@ public enum Operations {
     }
     /// List enrollments for a study
     ///
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. No team role implies it.
+    ///
     /// - Remark: HTTP `GET /studies/{studyId}/enrollments`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/enrollments/get`.
     public enum GetStudiesStudyIdEnrollments {
@@ -7400,7 +9318,7 @@ public enum Operations {
     }
     /// Read participant status for study operations
     ///
-    /// Requires interactive researcher membership and data-reader access in the study group. Ordered by enrollment ID. Pass nextAfter as after on the same study. Each page is a live, audited projection of task counts and collection delivery for the study. It reports only outputs, omissions and assignments of this study, and states no adherence judgment about collection.
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. Ordered by enrollment ID. Pass nextAfter as after on the same study. Each page is a live, audited projection of task counts and collection delivery for the study. It reports only outputs, omissions and assignments of this study, and states no adherence judgment about collection.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/participants`.
@@ -7815,6 +9733,8 @@ public enum Operations {
     }
     /// Remove a component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `DELETE /studies/{studyId}/components/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/delete`.
     public enum DeleteStudiesStudyIdComponentsComponentId {
@@ -8063,7 +9983,7 @@ public enum Operations {
     }
     /// Validate a questionnaire component's stored resource
     ///
-    /// Validates the exact stored Questionnaire against the pinned Grove FHIR IG with the official FHIR Validator, the IG's Questionnaire rules, and the execution capabilities of the supported study client. Returns every finding with its severity, rule, element path and, for a translation, its language. Only `valid` means that no finding is an error and no check was reported as skipped. The result is not stored, does not change the draft and is not publication evidence; publication requires draft validation. Other component types return 422.
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team. Validates the exact stored Questionnaire against the pinned Grove FHIR IG with the official FHIR Validator, the IG's Questionnaire rules, and the execution capabilities of the supported study client. Returns every finding with its severity, rule, element path and, for a translation, its language. Only `valid` means that no finding is an error and no check was reported as skipped. The result is not stored, does not change the draft and is not publication evidence; publication requires draft validation. Other component types return 422.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/validations`.
@@ -8608,7 +10528,7 @@ public enum Operations {
     }
     /// Approve one administration language of a questionnaire's exact resource
     ///
-    /// Records that a study administrator approved the stored Questionnaire with the given SHA-256 for administration in one language. Requires interactive administrator authority; delegated clients cannot approve. The digest must be the digest of the stored resource, and the language must be the resource's base language or one of its translation languages. An approval applies only to that exact resource: any edit changes the digest, and publication then requires a new approval for every administration language. Approving does not change the draft revision; validate the draft again before publishing. Repeating an approval that is in force returns it unchanged with status 200.
+    /// Records that the caller approved the stored Questionnaire with the given SHA-256 for administration in one language. Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team, with interactive authority; delegated clients cannot approve. The digest must be the digest of the stored resource, and the language must be the resource's base language or one of its translation languages. An approval applies only to that exact resource: any edit changes the digest, and publication then requires a new approval for every administration language. Approving does not change the draft revision; validate the draft again before publishing. Repeating an approval that is in force returns it unchanged with status 200.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/language-approvals`.
@@ -8831,7 +10751,7 @@ public enum Operations {
     }
     /// Revoke a questionnaire language approval
     ///
-    /// Ends an approval that is in force. Requires interactive administrator authority. A revoked approval no longer permits publication; a candidate validated with it cannot be published. Publications already accepted keep the approval evidence they recorded. Revoking a revoked approval returns it unchanged.
+    /// Ends an approval that is in force. Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team, with interactive authority. A revoked approval no longer permits publication; a candidate validated with it cannot be published. Publications already accepted keep the approval evidence they recorded. Revoking a revoked approval returns it unchanged.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/language-approvals/{approvalId}/revoke`.
@@ -8998,6 +10918,8 @@ public enum Operations {
         }
     }
     /// Add an informational component to a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/informational`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/informational/post`.
@@ -9514,6 +11436,8 @@ public enum Operations {
     }
     /// Replace an informational component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/informational/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/informational/{componentId}/put`.
     public enum PutStudiesStudyIdComponentsInformationalComponentId {
@@ -9815,6 +11739,8 @@ public enum Operations {
         }
     }
     /// Add a questionnaire component to a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/questionnaire`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/questionnaire/post`.
@@ -10331,6 +12257,8 @@ public enum Operations {
     }
     /// Replace a questionnaire component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/questionnaire/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/questionnaire/{componentId}/put`.
     public enum PutStudiesStudyIdComponentsQuestionnaireComponentId {
@@ -10646,6 +12574,8 @@ public enum Operations {
         }
     }
     /// Add a health data component to a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/health-data`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/health-data/post`.
@@ -11161,6 +13091,8 @@ public enum Operations {
         }
     }
     /// Replace a health data component
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/health-data/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/health-data/{componentId}/put`.
@@ -11683,6 +13615,8 @@ public enum Operations {
         }
     }
     /// Add a schedule to a component
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/schedules`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/post`.
@@ -12234,6 +14168,8 @@ public enum Operations {
     }
     /// Replace a schedule
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/{componentId}/schedules/{scheduleId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/{scheduleId}/put`.
     public enum PutStudiesStudyIdComponentsComponentIdSchedulesScheduleId {
@@ -12563,6 +14499,8 @@ public enum Operations {
         }
     }
     /// Remove a schedule
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `DELETE /studies/{studyId}/components/{componentId}/schedules/{scheduleId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/{scheduleId}/delete`.
@@ -19401,7 +21339,7 @@ public enum Operations {
     }
     /// Read current materialized questionnaire assignments for a study
     ///
-    /// Requires interactive researcher membership and data-reader access in the study group. Returns assignments for active enrollments, ordered by occurrence ID. Each page reflects current assignments. Pass nextAfter as after on the same study.
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. Returns assignments for active enrollments, ordered by occurrence ID. Each page reflects current assignments. Pass nextAfter as after on the same study.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/tasks`.
@@ -19603,7 +21541,7 @@ public enum Operations {
     }
     /// Excuse an open or missed questionnaire assignment
     ///
-    /// Requires interactive researcher membership and data-reader access in the study group. Cancels the occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the participant's task stream. A completed, failed or already cancelled occurrence cannot be excused.
+    /// Requires the caller's study-editor or principal-investigator grant on the study. Neither a team role nor a data grant implies it; finding the task and its version needs a data grant. Cancels the occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the participant's task stream. A completed, failed or already cancelled occurrence cannot be excused.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/tasks/{taskId}/excusal`.
@@ -24644,7 +26582,7 @@ public enum Operations {
     }
     /// Read the current account attribute under this enrollment's accepted scope
     ///
-    /// Date of birth also requires deployment authorization for the study.
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. Date of birth also requires deployment authorization for the study.
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/enrollments/{enrollmentId}/account-attributes/{attribute}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/enrollments/{enrollmentId}/account-attributes/{attribute}/get(getStudyAccountAttribute)`.
@@ -24952,6 +26890,8 @@ public enum Operations {
         }
     }
     /// Admit a bounded source document at a reviewed study revision
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/post(createAuthoringJob)`.
@@ -25303,6 +27243,8 @@ public enum Operations {
     }
     /// Cancel the job and discard its source and extraction
     ///
+    /// Requires the job's owner, who cancels it also after losing edit access to the study.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/cancel`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/cancel/post(cancelAuthoringJob)`.
     public enum CancelAuthoringJob {
@@ -25472,6 +27414,8 @@ public enum Operations {
         }
     }
     /// Extract source passages for review
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/extraction`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/extraction/post(extractAuthoringJob)`.
@@ -25643,6 +27587,8 @@ public enum Operations {
     }
     /// Review an immutable proposed questionnaire against extracted passages and synthetic responses
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/candidate`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/candidate/post(createAuthoringCandidate)`.
     public enum CreateAuthoringCandidate {
@@ -25767,6 +27713,594 @@ public enum Operations {
             /// Operation denied or unavailable; no protected change or disclosure was accepted.
             ///
             /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/candidate/post(createAuthoringCandidate)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Get the identity that team invitations name
+    ///
+    /// Requires a researcher. Reports whether invitations name account names or email addresses, and the domains that an invited value with `@` may name.
+    ///
+    /// - Remark: HTTP `GET /team-invitations/policy`.
+    /// - Remark: Generated from `#/paths//team-invitations/policy/get(getTeamInvitationPolicy)`.
+    public enum GetTeamInvitationPolicy {
+        public static let id: Swift.String = "getTeamInvitationPolicy"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/team-invitations/policy/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.GetTeamInvitationPolicy.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.GetTeamInvitationPolicy.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.GetTeamInvitationPolicy.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            public init(headers: Operations.GetTeamInvitationPolicy.Input.Headers = .init()) {
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/team-invitations/policy/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/team-invitations/policy/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.TeamInvitationPolicy)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.TeamInvitationPolicy {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.GetTeamInvitationPolicy.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.GetTeamInvitationPolicy.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// The invitation policy of the deployment
+            ///
+            /// - Remark: Generated from `#/paths//team-invitations/policy/get(getTeamInvitationPolicy)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.GetTeamInvitationPolicy.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.GetTeamInvitationPolicy.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//team-invitations/policy/get(getTeamInvitationPolicy)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Accept the caller's pending team invitations
+    ///
+    /// Requires an interactive, undelegated token of a researcher. Clients call it after sign-in. The caller's identity is the configured account name claim, or an email address whose `email_verified` claim is true; a caller without one is neither recorded nor accepts anything. Otherwise the call records the caller's identity, verified email address and name, then accepts up to 100 pending invitations for the identity that another person created after the caller's last removal from the team. An acceptance adds a membership bound to the caller's account, or raises the role of the caller's membership to the invited role; it never lowers a role. Writes `team.invitation.accepted` with the inviting administrator as initiator and the role in effect as its version, and for a raised role also `team.member.role.changed`. A second call accepts nothing more.
+    ///
+    /// - Remark: HTTP `POST /team-invitations/accept`.
+    /// - Remark: Generated from `#/paths//team-invitations/accept/post(acceptTeamInvitations)`.
+    public enum AcceptTeamInvitations {
+        public static let id: Swift.String = "acceptTeamInvitations"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/team-invitations/accept/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AcceptTeamInvitations.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AcceptTeamInvitations.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.AcceptTeamInvitations.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            public init(headers: Operations.AcceptTeamInvitations.Input.Headers = .init()) {
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/team-invitations/accept/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/team-invitations/accept/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.TeamInvitationAcceptance)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.TeamInvitationAcceptance {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AcceptTeamInvitations.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AcceptTeamInvitations.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// The caller's identity and the invitations accepted by this call
+            ///
+            /// - Remark: Generated from `#/paths//team-invitations/accept/post(acceptTeamInvitations)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.AcceptTeamInvitations.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.AcceptTeamInvitations.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//team-invitations/accept/post(acceptTeamInvitations)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// List all teams
+    ///
+    /// Requires a platform administrator. Lists all teams in ascending team ID order, including teams the caller does not belong to. Platform administration grants no access to a team's studies or data.
+    ///
+    /// - Remark: HTTP `GET /platform/teams`.
+    /// - Remark: Generated from `#/paths//platform/teams/get(listPlatformTeams)`.
+    public enum ListPlatformTeams {
+        public static let id: Swift.String = "listPlatformTeams"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/platform/teams/GET/query`.
+            public struct Query: Sendable, Hashable {
+                /// Exclusive cursor returned by the preceding page.
+                ///
+                /// - Remark: Generated from `#/paths/platform/teams/GET/query/afterGroupId`.
+                public var afterGroupId: Swift.String?
+                /// Maximum number of teams to return. Defaults to 50.
+                ///
+                /// - Remark: Generated from `#/paths/platform/teams/GET/query/limit`.
+                public var limit: Swift.Int?
+                /// Creates a new `Query`.
+                ///
+                /// - Parameters:
+                ///   - afterGroupId: Exclusive cursor returned by the preceding page.
+                ///   - limit: Maximum number of teams to return. Defaults to 50.
+                public init(
+                    afterGroupId: Swift.String? = nil,
+                    limit: Swift.Int? = nil
+                ) {
+                    self.afterGroupId = afterGroupId
+                    self.limit = limit
+                }
+            }
+            public var query: Operations.ListPlatformTeams.Input.Query
+            /// - Remark: Generated from `#/paths/platform/teams/GET/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListPlatformTeams.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.ListPlatformTeams.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.ListPlatformTeams.Input.Headers
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - query:
+            ///   - headers:
+            public init(
+                query: Operations.ListPlatformTeams.Input.Query = .init(),
+                headers: Operations.ListPlatformTeams.Input.Headers = .init()
+            ) {
+                self.query = query
+                self.headers = headers
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/teams/GET/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/platform/teams/GET/responses/200/content/application\/json`.
+                    case json(Components.Schemas.PlatformTeamPage)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.PlatformTeamPage {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.ListPlatformTeams.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.ListPlatformTeams.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// A page of teams
+            ///
+            /// - Remark: Generated from `#/paths//platform/teams/get(listPlatformTeams)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.ListPlatformTeams.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.ListPlatformTeams.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//platform/teams/get(listPlatformTeams)/responses/default`.
+            ///
+            /// HTTP response code: `default`.
+            case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
+            /// The associated value of the enum case if `self` is `.`default``.
+            ///
+            /// - Throws: An error if `self` is not `.`default``.
+            /// - SeeAlso: `.`default``.
+            public var `default`: Components.Responses.OperationFailure {
+                get throws {
+                    switch self {
+                    case let .`default`(_, response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "default",
+                            response: self
+                        )
+                    }
+                }
+            }
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case applicationProblemJson
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                case "application/problem+json":
+                    self = .applicationProblemJson
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                case .applicationProblemJson:
+                    return "application/problem+json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json,
+                    .applicationProblemJson
+                ]
+            }
+        }
+    }
+    /// Create a team
+    ///
+    /// Requires a platform administrator. Creates a team without members. A name that another team has, also in another Unicode normalization form, returns 409. Writes the audit event `team.created`.
+    ///
+    /// - Remark: HTTP `POST /platform/teams`.
+    /// - Remark: Generated from `#/paths//platform/teams/post(createTeam)`.
+    public enum CreateTeam {
+        public static let id: Swift.String = "createTeam"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/platform/teams/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CreateTeam.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.CreateTeam.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.CreateTeam.Input.Headers
+            /// - Remark: Generated from `#/paths/platform/teams/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/teams/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.TeamInput)
+            }
+            public var body: Operations.CreateTeam.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            ///   - body:
+            public init(
+                headers: Operations.CreateTeam.Input.Headers = .init(),
+                body: Operations.CreateTeam.Input.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Created: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/platform/teams/POST/responses/201/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/platform/teams/POST/responses/201/content/application\/json`.
+                    case json(Components.Schemas.Team)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.Team {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.CreateTeam.Output.Created.Body
+                /// Creates a new `Created`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.CreateTeam.Output.Created.Body) {
+                    self.body = body
+                }
+            }
+            /// The created team
+            ///
+            /// - Remark: Generated from `#/paths//platform/teams/post(createTeam)/responses/201`.
+            ///
+            /// HTTP response code: `201 created`.
+            case created(Operations.CreateTeam.Output.Created)
+            /// The associated value of the enum case if `self` is `.created`.
+            ///
+            /// - Throws: An error if `self` is not `.created`.
+            /// - SeeAlso: `.created`.
+            public var created: Operations.CreateTeam.Output.Created {
+                get throws {
+                    switch self {
+                    case let .created(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "created",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Operation denied or unavailable; no protected change or disclosure was accepted.
+            ///
+            /// - Remark: Generated from `#/paths//platform/teams/post(createTeam)/responses/default`.
             ///
             /// HTTP response code: `default`.
             case `default`(statusCode: Swift.Int, Components.Responses.OperationFailure)
@@ -29310,7 +31844,7 @@ public enum Operations {
     }
     /// Approve the reviewed route policy for questionnaire authoring
     ///
-    /// Requires an interactive researcher with current separate policy approval permission for the named group. Draft delegation grants no inference connection authority. The connection must belong to the group and be enabled. The server binds the exact principals, start time and expiry to the current registered route revision and evidence. If the reviewed revision or digest has changed, or an unexpired, unrevoked approval already exists, returns 409. Expiry, revocation or changes to the registered route revision or evidence end eligibility under the approval.
+    /// Requires an interactive researcher who administers the named team or holds the study-editor or principal-investigator grant on a study of that team. Draft delegation grants no inference connection authority. The connection must belong to the group and be enabled. The server binds the exact principals, start time and expiry to the current registered route revision and evidence. If the reviewed revision or digest has changed, or an unexpired, unrevoked approval already exists, returns 409. Expiry, revocation or changes to the registered route revision or evidence end eligibility under the approval.
     ///
     ///
     /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/policy-approvals`.
@@ -29508,7 +32042,7 @@ public enum Operations {
     }
     /// Revoke an inference connection policy approval
     ///
-    /// Requires an interactive researcher with current policy approval permission for the named group. Draft delegation grants no inference connection authority. The approval must belong to the named connection in that group. Revocation blocks new admissions and queued dispatches under the approval.
+    /// Requires an interactive researcher who administers the named team or holds the study-editor or principal-investigator grant on a study of that team. Draft delegation grants no inference connection authority. The approval must belong to the named connection in that group. Revocation blocks new admissions and queued dispatches under the approval.
     ///
     ///
     /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke`.

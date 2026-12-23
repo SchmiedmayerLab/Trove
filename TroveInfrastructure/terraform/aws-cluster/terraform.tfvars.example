@@ -35,3 +35,6 @@ initial_revision = "0123456789abcdef0123456789abcdef01234567"
 #   identity_claim    = "preferred_username"
 #   administrators    = ["ACCOUNT_NAME"]
 # }
+
+# Email domains that team invitations may name; see AWS.md, Team Invitations.
+# team_invitation_domains = ["example.edu"]

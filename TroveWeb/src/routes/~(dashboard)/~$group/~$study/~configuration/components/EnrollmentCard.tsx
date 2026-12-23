@@ -10,9 +10,11 @@ import { useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import { CriteriaDisplay } from "@/components/interfaces/CriteriaTreeBuilder";
 import { KeyValueCard } from "@/components/interfaces/KeyValueCard";
+import { StudyEditOnly } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { EditButtonLink } from "@/components/ui/EditButton";
 import type { StudyResponse } from "@/lib/api/generated/types.gen";
 import { invitationCodeListQueryOptions } from "@/lib/queries/invitationCode";
+import { useStudyEditAccess } from "@/lib/studyEditAccess";
 import { enrollmentPeriodSummary } from "../lib/enrollmentPeriod";
 
 const enrollmentModeLabel: Record<
@@ -39,9 +41,11 @@ export const EnrollmentCard = ({ study, isLoading }: EnrollmentCardProps) => {
   });
   const requiresCodes =
     study?.enrollmentConditions === "requiresInvitationCode";
+  // Invitation codes need edit access; without it the summary leaves them out.
+  const editAccess = useStudyEditAccess(params.group, params.study);
   const { data: codes } = useQuery({
     ...invitationCodeListQueryOptions({ studyId: params.study }),
-    enabled: requiresCodes,
+    enabled: requiresCodes && editAccess === true,
   });
 
   return (
@@ -49,14 +53,16 @@ export const EnrollmentCard = ({ study, isLoading }: EnrollmentCardProps) => {
       title="Enrollment"
       description="Choose who can enroll in your study and manage invitation codes."
       actions={
-        <EditButtonLink
-          aria-label="Edit enrollment settings"
-          data-testid="edit-enrollment"
-          from="/"
-          to="/$group/$study/configuration/enrollment"
-          params={params}
-          className="h-8 text-sm"
-        />
+        <StudyEditOnly>
+          <EditButtonLink
+            aria-label="Edit enrollment settings"
+            data-testid="edit-enrollment"
+            from="/"
+            to="/$group/$study/configuration/enrollment"
+            params={params}
+            className="h-8 text-sm"
+          />
+        </StudyEditOnly>
       }
       isLoading={isLoading}
       items={[

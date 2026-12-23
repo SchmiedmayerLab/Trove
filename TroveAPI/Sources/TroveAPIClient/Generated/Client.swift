@@ -231,7 +231,9 @@ public struct Client: APIProtocol {
             }
         )
     }
-    /// List all groups (synced from Keycloak)
+    /// List the caller's groups
+    ///
+    /// Lists the teams of the caller's active Trove memberships, with the caller's role in each. A researcher without a membership receives an empty list.
     ///
     /// - Remark: HTTP `GET /groups`.
     /// - Remark: Generated from `#/paths//groups/get`.
@@ -502,6 +504,726 @@ public struct Client: APIProtocol {
                             headerFields: response.headerFields,
                             body: responseBody
                         )
+                    )
+                }
+            }
+        )
+    }
+    /// Change a team's name or icon
+    ///
+    /// Administrators of the team and platform administrators change the icon. Only platform administrators rename a team; a request with a name from anyone else returns 403. A name that another team has, also in another Unicode normalization form, returns 409. A field equal to the stored value changes nothing. Each change writes the audit event `team.settings.changed`.
+    ///
+    /// - Remark: HTTP `PATCH /groups/{groupId}`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/patch(updateTeam)`.
+    public func updateTeam(_ input: Operations.UpdateTeam.Input) async throws -> Operations.UpdateTeam.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.UpdateTeam.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}",
+                    parameters: [
+                        input.path.groupId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .patch
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.UpdateTeam.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.Team.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// List the active members of a team
+    ///
+    /// Requires an administrator of the team, the principal investigator of a study of the team, or a platform administrator; others receive 403 before any member is read. Lists active memberships in ascending order of the time they were added, with the person as recorded at the member's last sign-in.
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/members`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/members/get(listTeamMembers)`.
+    public func listTeamMembers(_ input: Operations.ListTeamMembers.Input) async throws -> Operations.ListTeamMembers.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.ListTeamMembers.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}/members",
+                    parameters: [
+                        input.path.groupId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "after",
+                    value: input.query.after
+                )
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "limit",
+                    value: input.query.limit
+                )
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.ListTeamMembers.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.TeamMemberPage.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Change the role of a team member
+    ///
+    /// Requires an administrator of the team or a platform administrator. The member's next request uses the new role. A team keeps at least one administrator: demoting its last active administrator returns 409, also for a platform administrator, who restores a team without an administrator by promoting a member. A platform administrator who is not an administrator of the team cannot change their own membership's role (403). Setting the current role changes nothing. A removed membership returns 409. A demotion from administrator revokes, in the same transaction, the team's pending invitations that the member created and that have not expired, each with `team.invitation.revoked`. Writes the audit event `team.member.role.changed`.
+    ///
+    /// - Remark: HTTP `PATCH /groups/{groupId}/members/{membershipId}`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/patch(setTeamMemberRole)`.
+    public func setTeamMemberRole(_ input: Operations.SetTeamMemberRole.Input) async throws -> Operations.SetTeamMemberRole.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.SetTeamMemberRole.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}/members/{}",
+                    parameters: [
+                        input.path.groupId,
+                        input.path.membershipId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .patch
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.SetTeamMemberRole.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.TeamMember.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Remove a team member
+    ///
+    /// Requires an administrator of the team or a platform administrator. The member's next request no longer has the membership. In the same transaction the membership's study grants are revoked, each with the audit event `study.access.revoked` in its study, and the team's pending invitations for the identity recorded at the member's last sign-in and those that the member created, each when it has not expired, are revoked with `team.invitation.revoked`. Removing the last active administrator returns 409 under the same rule as a role change. Writes the audit event `team.member.removed`. A retry returns the original removal.
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/members/{membershipId}/remove`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/remove/post(removeTeamMember)`.
+    public func removeTeamMember(_ input: Operations.RemoveTeamMember.Input) async throws -> Operations.RemoveTeamMember.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.RemoveTeamMember.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}/members/{}/remove",
+                    parameters: [
+                        input.path.groupId,
+                        input.path.membershipId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.RemoveTeamMember.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.TeamMember.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// List the invitations of a team
+    ///
+    /// Requires an administrator of the team or a platform administrator; others receive 403 before any invitation is read. Lists the team's pending invitations, or with `state=all` every invitation, newest first.
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/invitations`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/invitations/get(listTeamInvitations)`.
+    public func listTeamInvitations(_ input: Operations.ListTeamInvitations.Input) async throws -> Operations.ListTeamInvitations.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.ListTeamInvitations.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}/invitations",
+                    parameters: [
+                        input.path.groupId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "state",
+                    value: input.query.state
+                )
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "before",
+                    value: input.query.before
+                )
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "limit",
+                    value: input.query.limit
+                )
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.ListTeamInvitations.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.TeamInvitationPage.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Invite a person to a team
+    ///
+    /// Requires an administrator of the team or a platform administrator. The invitation names one identity of the kind that `GET /team-invitations/policy` reports, with a team role. Inviting the identity of the caller's own token returns 403, and acceptance ignores an invitation that the invited person created. The server stores the value in ASCII lowercase without surrounding white space and refuses a value that is not ASCII. A value with `@` needs a domain of the policy's allowed domains; when the deployment allows none, it must be the identity of a person who has signed in before. An invitation expires after 14 days unless the request sets an earlier time, and at most after 30 days. A second pending invitation for the identity in the team, or an identity whose recorded person is a member of the team, returns 409. Writes the audit event `team.invitation.created`.
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/invitations`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/invitations/post(createTeamInvitation)`.
+    public func createTeamInvitation(_ input: Operations.CreateTeamInvitation.Input) async throws -> Operations.CreateTeamInvitation.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.CreateTeamInvitation.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}/invitations",
+                    parameters: [
+                        input.path.groupId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 201:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.CreateTeamInvitation.Output.Created.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.TeamInvitation.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .created(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Revoke a team invitation
+    ///
+    /// Requires an administrator of the team or a platform administrator. A revoked invitation grants nothing. A retry returns the original revocation, and an expired invitation is returned unchanged. Revoking an accepted invitation returns 409; remove the member instead. Writes the audit event `team.invitation.revoked`.
+    ///
+    /// - Remark: HTTP `POST /groups/{groupId}/invitations/{invitationId}/revoke`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/invitations/{invitationId}/revoke/post(revokeTeamInvitation)`.
+    public func revokeTeamInvitation(_ input: Operations.RevokeTeamInvitation.Input) async throws -> Operations.RevokeTeamInvitation.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.RevokeTeamInvitation.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}/invitations/{}/revoke",
+                    parameters: [
+                        input.path.groupId,
+                        input.path.invitationId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.RevokeTeamInvitation.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.TeamInvitation.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Complete the invitation form with people who signed in before
+    ///
+    /// Requires an administrator of the team or a platform administrator; others receive 403 before any person is read. Returns at most ten people of the deployment's identity kind whose identity or email address starts with the query, or whose name contains it, ignoring case, most recently signed in first. People are recorded when they call `POST /team-invitations/accept` and removed 365 days after their last call.
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/invitation-candidates`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/invitation-candidates/get(listTeamInvitationCandidates)`.
+    public func listTeamInvitationCandidates(_ input: Operations.ListTeamInvitationCandidates.Input) async throws -> Operations.ListTeamInvitationCandidates.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.ListTeamInvitationCandidates.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}/invitation-candidates",
+                    parameters: [
+                        input.path.groupId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "query",
+                    value: input.query.query
+                )
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.ListTeamInvitationCandidates.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.TeamInvitationCandidates.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
                     )
                 }
             }
@@ -928,6 +1650,8 @@ public struct Client: APIProtocol {
         )
     }
     /// Partially update a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `PATCH /studies/{studyId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/patch`.
@@ -1442,7 +2166,7 @@ public struct Client: APIProtocol {
     }
     /// Pause, resume, close or archive a published study
     ///
-    /// Requires publish permission for the study; delegated editors cannot change its lifecycle. The command applies to the state the If-Match tag names and records the transition, its reason and the actor's audit event together. Pausing stops new enrollment and task work; resuming restarts both, and work that fell due while the study was paused is neither assigned nor kept. Closing recruitment stops new enrollment. Closing data collection is final: it ends recruitment, task work, revision adoption and the admission of collected records, which are refused with 410 afterwards. Only a study whose data collection is closed can be archived; an archived study accepts no draft change, publication or further transition. A retry with the same Idempotency-Key and command returns the original transition with 200.
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team, with interactive authority; delegated clients cannot change its lifecycle. The command applies to the state the If-Match tag names and records the transition, its reason and the actor's audit event together. Pausing stops new enrollment and task work; resuming restarts both, and work that fell due while the study was paused is neither assigned nor kept. Closing recruitment stops new enrollment. Closing data collection is final: it ends recruitment, task work, revision adoption and the admission of collected records, which are refused with 410 afterwards. Only a study whose data collection is closed can be archived; an archived study accepts no draft change, publication or further transition. A retry with the same Idempotency-Key and command returns the original transition with 200.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/lifecycle-transitions`.
@@ -1534,6 +2258,281 @@ public struct Client: APIProtocol {
                         preconditionFailure("bestContentType chose an invalid content type.")
                     }
                     return .created(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// List the active access grants of a study
+    ///
+    /// Requires an administrator of the study's team or the study's principal investigator. The platform administrator role grants no access here.
+    ///
+    /// - Remark: HTTP `GET /studies/{studyId}/access-grants`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/get(listStudyAccessGrants)`.
+    public func listStudyAccessGrants(_ input: Operations.ListStudyAccessGrants.Input) async throws -> Operations.ListStudyAccessGrants.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.ListStudyAccessGrants.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/studies/{}/access-grants",
+                    parameters: [
+                        input.path.studyId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.ListStudyAccessGrants.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.StudyAccessGrantList.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Grant study access to a member of the study's team
+    ///
+    /// An administrator of the study's team grants `data-reader`, `data-exporter`, `audit-reader`, `study-editor` and `principal-investigator`. The study's principal investigator grants `data-reader`, `data-exporter`, `audit-reader` and `study-editor`. Both may grant to themselves. The membership must be an active membership of the study's team; a removed membership returns 409. A study has one principal investigator: naming another revokes the current grant in the same transaction. Writes `study.access.granted`, and `study.access.revoked` for a replaced principal investigator, in the study's scope. Returns 200 with the existing grant when the member already holds it.
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/access-grants`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/post(grantStudyAccess)`.
+    public func grantStudyAccess(_ input: Operations.GrantStudyAccess.Input) async throws -> Operations.GrantStudyAccess.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.GrantStudyAccess.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/studies/{}/access-grants",
+                    parameters: [
+                        input.path.studyId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.GrantStudyAccess.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.StudyAccessGrant.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                case 201:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.GrantStudyAccess.Output.Created.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.StudyAccessGrant.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .created(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Revoke a study access grant
+    ///
+    /// An administrator of the study's team revokes every grant; the study's principal investigator revokes `data-reader`, `data-exporter`, `audit-reader` and `study-editor`. The member's next request no longer has the grant. Writes `study.access.revoked` in the study's scope. A retry returns the original revocation.
+    ///
+    /// - Remark: HTTP `POST /studies/{studyId}/access-grants/{accessGrantId}/revoke`.
+    /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/{accessGrantId}/revoke/post(revokeStudyAccess)`.
+    public func revokeStudyAccess(_ input: Operations.RevokeStudyAccess.Input) async throws -> Operations.RevokeStudyAccess.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.RevokeStudyAccess.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/studies/{}/access-grants/{}/revoke",
+                    parameters: [
+                        input.path.studyId,
+                        input.path.accessGrantId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.RevokeStudyAccess.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.StudyAccessGrant.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
                 default:
                     let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
                     let body: Components.Responses.OperationFailure.Body
@@ -1660,7 +2659,7 @@ public struct Client: APIProtocol {
     }
     /// Grant a registered client scoped draft access
     ///
-    /// The grantor is the authenticated researcher. This first version binds the delegated OAuth client to that same subject and never grants publication, participant data, credentials or onward delegation. Grant metadata is not a credential. Expiry must be within the next 24 hours.
+    /// The grantor is the authenticated researcher, who needs the study-editor or principal-investigator grant on the study or the administrator role in the study's team. Delegated work rechecks the grantor's current authority. This first version binds the delegated OAuth client to that same subject and never grants publication, participant data, credentials or onward delegation. Grant metadata is not a credential. Expiry must be within the next 24 hours.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/delegations`.
@@ -1751,7 +2750,7 @@ public struct Client: APIProtocol {
     }
     /// Revoke a study grant
     ///
-    /// Revocation and protected draft operations use the same database ordering boundary. Later operations are denied. A retry returns the original revocation time. This does not retract data already delivered.
+    /// Requires the grantor, who revokes it also after losing edit access to the study, or the administrator role in the study's team. Revocation and protected draft operations use the same database ordering boundary. Later operations are denied. A retry returns the original revocation time. This does not retract data already delivered.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/delegations/{delegationId}/revoke`.
@@ -1834,7 +2833,7 @@ public struct Client: APIProtocol {
     }
     /// Capture the membership of a frozen study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A repeated requestId with the same versions and normalized scope returns the same export. Reusing the ID with different versions or scope returns 409.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A repeated requestId with the same versions and normalized scope returns the same export. Reusing the ID with different versions or scope returns 409.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports`.
@@ -1933,7 +2932,7 @@ public struct Client: APIProtocol {
     }
     /// Read the manifest of a study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}`.
@@ -2024,7 +3023,7 @@ public struct Client: APIProtocol {
     }
     /// Prepare the archive of a captured study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. Executing a ready export returns its manifest without writing again. With background preparation the server commits the request and returns before archive creation. Read the export manifest for preparation status. The worker rechecks the requester's current authority on each attempt and before making the archive available.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. Executing a ready export returns its manifest without writing again. With background preparation the server commits the request and returns before archive creation. Read the export manifest for preparation status. The worker rechecks the requester's current authority on each attempt and before making the archive available.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/execution`.
@@ -2122,7 +3121,7 @@ public struct Client: APIProtocol {
     }
     /// Page the line index of a ready study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A queued export receives 409.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}/records`.
@@ -2227,7 +3226,7 @@ public struct Client: APIProtocol {
     }
     /// Download the tar archive of a ready study export
     ///
-    /// Requires interactive researcher membership with the data-reader and principal-investigator subgroups of the study group. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result or a revoked role denies the whole export. A queued export receives 409. The download streams a stored tar archive with typed NDJSON, study definitions, a codebook, and a manifest of file checksums. Each stored segment is verified before it is streamed.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study. Every member is rechecked under the participant and enrollment locks, and a withdrawn enrollment, a retracted record, a changed accepted result, a revoked grant or an ended membership denies the whole export. A queued export receives 409. The download streams a stored tar archive with typed NDJSON, study definitions, a codebook, and a manifest of file checksums. Each stored segment is verified before it is streamed.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/exports/{exportId}/download`.
@@ -2377,6 +3376,8 @@ public struct Client: APIProtocol {
         )
     }
     /// Create a one-use browser archive grant
+    ///
+    /// Requires the caller's data-exporter or principal-investigator grant on the study, checked again before the final archive bytes are released.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/exports/{exportId}/browser-downloads`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/exports/{exportId}/browser-downloads/post(createStudyExportBrowserDownload)`.
@@ -2788,7 +3789,7 @@ public struct Client: APIProtocol {
     }
     /// Read an authorized page of derived study data
     ///
-    /// Requires interactive researcher identity, researcher or admin membership, and explicit data-reader membership in the study's group. Admin and audit-reader membership alone do not authorize clinical data access. Selects each granted point output once, with current versions by default. History includes superseded versions with isCurrent false; neither mode includes withdrawn or retracted data. Enrollment end alone preserves history. Each record is a derived FHIR collection Bundle with exact clinical numeric tokens, study-specific subject/context and derivation Provenance. It is not the original custody Bundle. Original profile names describe source lineage, not conformance claims for derived resources. Records are Base64 encoded to prevent JSON clients from rounding FHIR numeric values. The server holds the current-authority fence through committed disclosure intent. A page contains up to 100 records and 1024 outputs, without splitting a record. The configured response budget defaults to 24 MiB and cannot exceed 96 MiB of encoded response data; a byte-capacity failure returns no partial page. Request fewer records to reduce page size. before is an opaque cursor scoped to this study and version view, not an authorization token. Changed eligibility can require restarting from the first page. Newly attributed historical data also requires a fresh first page. This is a live view, not a frozen dataset snapshot. Observation mode selects Observation resources. A source or coding filter also enables Observation mode. Primary coding matches the exact system and code. A component code does not select its parent panel. Start from the first page when changing the filters. Device unit identifiers are withheld from a record unless every grant of this study for the record comes from a publication that receives them; the derivation Provenance then names the withholding policy.
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study, held through an active membership in the study's team. No team role grants data access by itself. Selects each granted point output once, with current versions by default. History includes superseded versions with isCurrent false; neither mode includes withdrawn or retracted data. Enrollment end alone preserves history. Each record is a derived FHIR collection Bundle with exact clinical numeric tokens, study-specific subject/context and derivation Provenance. It is not the original custody Bundle. Original profile names describe source lineage, not conformance claims for derived resources. Records are Base64 encoded to prevent JSON clients from rounding FHIR numeric values. The server holds the current-authority fence through committed disclosure intent. A page contains up to 100 records and 1024 outputs, without splitting a record. The configured response budget defaults to 24 MiB and cannot exceed 96 MiB of encoded response data; a byte-capacity failure returns no partial page. Request fewer records to reduce page size. before is an opaque cursor scoped to this study and version view, not an authorization token. Changed eligibility can require restarting from the first page. Newly attributed historical data also requires a fresh first page. This is a live view, not a frozen dataset snapshot. Observation mode selects Observation resources. A source or coding filter also enables Observation mode. Primary coding matches the exact system and code. A component code does not select its parent panel. Start from the first page when changing the filters. Device unit identifiers are withheld from a record unless every grant of this study for the record comes from a publication that receives them; the derivation Provenance then names the withholding policy.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/data`.
@@ -2927,7 +3928,7 @@ public struct Client: APIProtocol {
     }
     /// Download an authorized recording's original source bytes
     ///
-    /// Requires the same interactive researcher membership and explicit data-reader capability as study data pages. The grant identifier is an exact study grant from export Provenance, not an authorization token. Current and history selection exclude withdrawn and retracted data. The server checks authority before storage access and again after preparing the complete verified file, then commits disclosure intent before returning any bytes. The response is the original decoded source bytes in binary transport, matching its FHIR hash and size even when the stored transport representation is compressed. X-Recording-Content-Type preserves the validated original attachment media type. Transfer expiry does not expire retained clinical custody. Storage, integrity or configured capacity failures return no partial successful response and can be retried. A native, provider or FHIR collection recording returns 403 unless every grant of this study for the record comes from a publication that receives device unit identifiers.
+    /// Requires the caller's data-exporter or principal-investigator grant on the study; data-reader does not download recordings. The grant identifier is an exact study grant from export Provenance, not an authorization token. Current and history selection exclude withdrawn and retracted data. The server checks authority before storage access and again after preparing the complete verified file, then commits disclosure intent before returning any bytes. The response is the original decoded source bytes in binary transport, matching its FHIR hash and size even when the stored transport representation is compressed. X-Recording-Content-Type preserves the validated original attachment media type. Transfer expiry does not expire retained clinical custody. Storage, integrity or configured capacity failures return no partial successful response and can be retried. A native, provider or FHIR collection recording returns 403 unless every grant of this study for the record comes from a publication that receives device unit identifiers.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/data/recordings/{grantId}`.
@@ -3037,7 +4038,7 @@ public struct Client: APIProtocol {
     }
     /// Read the source records omitted from a study's data
     ///
-    /// Requires the same interactive researcher membership and explicit data-reader capability as study data pages. An omission states that collection refused a source record it could not convert, or kept a record while a converter could not carry some of its fields. It names the source record, its stream, its measured interval and the registered reasons, never the record's clinical content. The summary counts every omission of the study by stream, kind and reason; the page lists up to 100 entries, newest first. Omissions of a withdrawn enrollment are excluded, like its data. Withdrawals, retractions and capacity refusals are not omissions and do not appear here. The server commits disclosure intent before returning the page. before is an opaque cursor scoped to this study.
+    /// Requires the same grant on the study as study data pages. An omission states that collection refused a source record it could not convert, or kept a record while a converter could not carry some of its fields. It names the source record, its stream, its measured interval and the registered reasons, never the record's clinical content. The summary counts every omission of the study by stream, kind and reason; the page lists up to 100 entries, newest first. Omissions of a withdrawn enrollment are excluded, like its data. Withdrawals, retractions and capacity refusals are not omissions and do not appear here. The server commits disclosure intent before returning the page. before is an opaque cursor scoped to this study.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/data/omissions`.
@@ -3141,7 +4142,7 @@ public struct Client: APIProtocol {
     }
     /// Read a bounded page of study audit history
     ///
-    /// Requires researcher identity plus both admin and audit-reader membership in the study's group. Administration alone does not grant audit access. Includes only that study's group-scoped history, never participant/source history. Ordered by occurredAt and id descending. A cursor is an existing event ID in the same scope, not an authorization token. Each page requires committed disclosure intent before release; identifiers remain governed study data. New records require a fresh first page; this is not a frozen export snapshot.
+    /// Requires the caller's audit-reader or principal-investigator grant on the study, held through an active membership in the study's team, or the administrator role in that team. Includes only that study's group-scoped history, never participant/source history. Ordered by occurredAt and id descending. A cursor is an existing event ID in the same scope, not an authorization token. Each page requires committed disclosure intent before release; identifiers remain governed study data. New records require a fresh first page; this is not a frozen export snapshot.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/audit-events`.
@@ -3338,7 +4339,7 @@ public struct Client: APIProtocol {
     }
     /// Validate an exact study draft for publication
     ///
-    /// Captures the complete draft, validates every multilingual Questionnaire against the pinned Grove FHIR IG and execution capabilities, checks the readiness facts, the administration languages of each Questionnaire and the route of each collection requirement, and stages the exact publication archive. Findings that prevent publication are returned as blockers, other findings as advisories. Each administration language must be the base language or a translation language of the resource, every displayed string must carry a translation into it, and a study administrator must have approved it for the exact resource. A required collection requirement whose route is unavailable blocks publication; an optional one is reported as unavailable and published as unavailable. Only a `valid` result creates a candidate: its ID identifies a single immutable candidate and is also its future publication ID. An `invalid`, `incomplete` or `unavailable` result has no candidate and cannot be published. Candidates expire within one hour, or earlier when Questionnaire eligibility ends. This operation does not publish. Changes during validation reject the result without accepting a candidate. Provider registration and publication preparation failures, such as invalid consent response controls, remain problem responses.
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team. Captures the complete draft, validates every multilingual Questionnaire against the pinned Grove FHIR IG and execution capabilities, checks the readiness facts, the administration languages of each Questionnaire and the route of each collection requirement, and stages the exact publication archive. Findings that prevent publication are returned as blockers, other findings as advisories. Each administration language must be the base language or a translation language of the resource, every displayed string must carry a translation into it, and a language approval must be in force for the exact resource. A required collection requirement whose route is unavailable blocks publication; an optional one is reported as unavailable and published as unavailable. Only a `valid` result creates a candidate: its ID identifies a single immutable candidate and is also its future publication ID. An `invalid`, `incomplete` or `unavailable` result has no candidate and cannot be published. Candidates expire within one hour, or earlier when Questionnaire eligibility ends. This operation does not publish. Changes during validation reject the result without accepting a candidate. Provider registration and publication preparation failures, such as invalid consent response controls, remain problem responses.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/draft/validations`.
@@ -3474,7 +4475,7 @@ public struct Client: APIProtocol {
     }
     /// Publish a study
     ///
-    /// Accepts only the immutable candidate selected by validationId and its original If-Match draft revision. Requires fresh interactive administrator authority; delegated clients cannot publish. First acceptance checks current draft, candidate lifetime, validator identity, capabilities, the language approvals the candidate recorded and next publication revision. It retains the previously validated archive without rebuilding it. An exact authorized retry returns the same publication even if the draft later changes or the candidate expires. A different If-Match never aliases an accepted request. An unavailable validator blocks new validation; an unexpired proof with unchanged pins remains usable without a second validator request. All candidates, including studies without Questionnaires, require a configured pinned validator identity.
+    /// Accepts only the immutable candidate selected by validationId and its original If-Match draft revision. Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team, with fresh interactive authority; delegated clients cannot publish. First acceptance checks current draft, candidate lifetime, validator identity, capabilities, the language approvals the candidate recorded and next publication revision. It retains the previously validated archive without rebuilding it. An exact authorized retry returns the same publication even if the draft later changes or the candidate expires. A different If-Match never aliases an accepted request. An unavailable validator blocks new validation; an unexpired proof with unchanged pins remains usable without a second validator request. All candidates, including studies without Questionnaires, require a configured pinned validator identity.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/publish`.
@@ -3808,6 +4809,8 @@ public struct Client: APIProtocol {
     }
     /// List invitation codes for a study
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `GET /studies/{studyId}/invitation-codes`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/invitation-codes/get`.
     public func getStudiesStudyIdInvitationCodes(_ input: Operations.GetStudiesStudyIdInvitationCodes.Input) async throws -> Operations.GetStudiesStudyIdInvitationCodes.Output {
@@ -3935,6 +4938,8 @@ public struct Client: APIProtocol {
         )
     }
     /// Generate new invitation codes for a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/invitation-codes`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/invitation-codes/post`.
@@ -4095,6 +5100,8 @@ public struct Client: APIProtocol {
     }
     /// Delete an invitation code
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `DELETE /studies/{studyId}/invitation-codes/{codeId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/invitation-codes/{codeId}/delete`.
     public func deleteStudiesStudyIdInvitationCodesCodeId(_ input: Operations.DeleteStudiesStudyIdInvitationCodesCodeId.Input) async throws -> Operations.DeleteStudiesStudyIdInvitationCodesCodeId.Output {
@@ -4226,6 +5233,8 @@ public struct Client: APIProtocol {
     }
     /// List enrollments for a study
     ///
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. No team role implies it.
+    ///
     /// - Remark: HTTP `GET /studies/{studyId}/enrollments`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/enrollments/get`.
     public func getStudiesStudyIdEnrollments(_ input: Operations.GetStudiesStudyIdEnrollments.Input) async throws -> Operations.GetStudiesStudyIdEnrollments.Output {
@@ -4354,7 +5363,7 @@ public struct Client: APIProtocol {
     }
     /// Read participant status for study operations
     ///
-    /// Requires interactive researcher membership and data-reader access in the study group. Ordered by enrollment ID. Pass nextAfter as after on the same study. Each page is a live, audited projection of task counts and collection delivery for the study. It reports only outputs, omissions and assignments of this study, and states no adherence judgment about collection.
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. Ordered by enrollment ID. Pass nextAfter as after on the same study. Each page is a live, audited projection of task counts and collection delivery for the study. It reports only outputs, omissions and assignments of this study, and states no adherence judgment about collection.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/participants`.
@@ -4591,6 +5600,8 @@ public struct Client: APIProtocol {
     }
     /// Remove a component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `DELETE /studies/{studyId}/components/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/delete`.
     public func deleteStudiesStudyIdComponentsComponentId(_ input: Operations.DeleteStudiesStudyIdComponentsComponentId.Input) async throws -> Operations.DeleteStudiesStudyIdComponentsComponentId.Output {
@@ -4749,7 +5760,7 @@ public struct Client: APIProtocol {
     }
     /// Validate a questionnaire component's stored resource
     ///
-    /// Validates the exact stored Questionnaire against the pinned Grove FHIR IG with the official FHIR Validator, the IG's Questionnaire rules, and the execution capabilities of the supported study client. Returns every finding with its severity, rule, element path and, for a translation, its language. Only `valid` means that no finding is an error and no check was reported as skipped. The result is not stored, does not change the draft and is not publication evidence; publication requires draft validation. Other component types return 422.
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team. Validates the exact stored Questionnaire against the pinned Grove FHIR IG with the official FHIR Validator, the IG's Questionnaire rules, and the execution capabilities of the supported study client. Returns every finding with its severity, rule, element path and, for a translation, its language. Only `valid` means that no finding is an error and no check was reported as skipped. The result is not stored, does not change the draft and is not publication evidence; publication requires draft validation. Other component types return 422.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/validations`.
@@ -5036,7 +6047,7 @@ public struct Client: APIProtocol {
     }
     /// Approve one administration language of a questionnaire's exact resource
     ///
-    /// Records that a study administrator approved the stored Questionnaire with the given SHA-256 for administration in one language. Requires interactive administrator authority; delegated clients cannot approve. The digest must be the digest of the stored resource, and the language must be the resource's base language or one of its translation languages. An approval applies only to that exact resource: any edit changes the digest, and publication then requires a new approval for every administration language. Approving does not change the draft revision; validate the draft again before publishing. Repeating an approval that is in force returns it unchanged with status 200.
+    /// Records that the caller approved the stored Questionnaire with the given SHA-256 for administration in one language. Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team, with interactive authority; delegated clients cannot approve. The digest must be the digest of the stored resource, and the language must be the resource's base language or one of its translation languages. An approval applies only to that exact resource: any edit changes the digest, and publication then requires a new approval for every administration language. Approving does not change the draft revision; validate the draft again before publishing. Repeating an approval that is in force returns it unchanged with status 200.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/language-approvals`.
@@ -5150,7 +6161,7 @@ public struct Client: APIProtocol {
     }
     /// Revoke a questionnaire language approval
     ///
-    /// Ends an approval that is in force. Requires interactive administrator authority. A revoked approval no longer permits publication; a candidate validated with it cannot be published. Publications already accepted keep the approval evidence they recorded. Revoking a revoked approval returns it unchanged.
+    /// Ends an approval that is in force. Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team, with interactive authority. A revoked approval no longer permits publication; a candidate validated with it cannot be published. Publications already accepted keep the approval evidence they recorded. Revoking a revoked approval returns it unchanged.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/language-approvals/{approvalId}/revoke`.
@@ -5233,6 +6244,8 @@ public struct Client: APIProtocol {
         )
     }
     /// Add an informational component to a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/informational`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/informational/post`.
@@ -5576,6 +6589,8 @@ public struct Client: APIProtocol {
     }
     /// Replace an informational component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/informational/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/informational/{componentId}/put`.
     public func putStudiesStudyIdComponentsInformationalComponentId(_ input: Operations.PutStudiesStudyIdComponentsInformationalComponentId.Input) async throws -> Operations.PutStudiesStudyIdComponentsInformationalComponentId.Output {
@@ -5784,6 +6799,8 @@ public struct Client: APIProtocol {
         )
     }
     /// Add a questionnaire component to a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/questionnaire`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/questionnaire/post`.
@@ -6127,6 +7144,8 @@ public struct Client: APIProtocol {
     }
     /// Replace a questionnaire component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/questionnaire/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/questionnaire/{componentId}/put`.
     public func putStudiesStudyIdComponentsQuestionnaireComponentId(_ input: Operations.PutStudiesStudyIdComponentsQuestionnaireComponentId.Input) async throws -> Operations.PutStudiesStudyIdComponentsQuestionnaireComponentId.Output {
@@ -6345,6 +7364,8 @@ public struct Client: APIProtocol {
         )
     }
     /// Add a health data component to a study
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/health-data`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/health-data/post`.
@@ -6688,6 +7709,8 @@ public struct Client: APIProtocol {
     }
     /// Replace a health data component
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/health-data/{componentId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/health-data/{componentId}/put`.
     public func putStudiesStudyIdComponentsHealthDataComponentId(_ input: Operations.PutStudiesStudyIdComponentsHealthDataComponentId.Input) async throws -> Operations.PutStudiesStudyIdComponentsHealthDataComponentId.Output {
@@ -7030,6 +8053,8 @@ public struct Client: APIProtocol {
         )
     }
     /// Add a schedule to a component
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/components/{componentId}/schedules`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/post`.
@@ -7397,6 +8422,8 @@ public struct Client: APIProtocol {
     }
     /// Replace a schedule
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `PUT /studies/{studyId}/components/{componentId}/schedules/{scheduleId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/{scheduleId}/put`.
     public func putStudiesStudyIdComponentsComponentIdSchedulesScheduleId(_ input: Operations.PutStudiesStudyIdComponentsComponentIdSchedulesScheduleId.Input) async throws -> Operations.PutStudiesStudyIdComponentsComponentIdSchedulesScheduleId.Output {
@@ -7628,6 +8655,8 @@ public struct Client: APIProtocol {
         )
     }
     /// Remove a schedule
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `DELETE /studies/{studyId}/components/{componentId}/schedules/{scheduleId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/components/{componentId}/schedules/{scheduleId}/delete`.
@@ -12153,7 +13182,7 @@ public struct Client: APIProtocol {
     }
     /// Read current materialized questionnaire assignments for a study
     ///
-    /// Requires interactive researcher membership and data-reader access in the study group. Returns assignments for active enrollments, ordered by occurrence ID. Each page reflects current assignments. Pass nextAfter as after on the same study.
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. Returns assignments for active enrollments, ordered by occurrence ID. Each page reflects current assignments. Pass nextAfter as after on the same study.
     ///
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/tasks`.
@@ -12257,7 +13286,7 @@ public struct Client: APIProtocol {
     }
     /// Excuse an open or missed questionnaire assignment
     ///
-    /// Requires interactive researcher membership and data-reader access in the study group. Cancels the occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the participant's task stream. A completed, failed or already cancelled occurrence cannot be excused.
+    /// Requires the caller's study-editor or principal-investigator grant on the study. Neither a team role nor a data grant implies it; finding the task and its version needs a data grant. Cancels the occurrence with the status reason excused, so it cannot be completed afterwards, and keeps it in the participant's task stream. A completed, failed or already cancelled occurrence cannot be excused.
     ///
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/tasks/{taskId}/excusal`.
@@ -15277,7 +16306,7 @@ public struct Client: APIProtocol {
     }
     /// Read the current account attribute under this enrollment's accepted scope
     ///
-    /// Date of birth also requires deployment authorization for the study.
+    /// Requires the caller's data-reader, data-exporter or principal-investigator grant on the study. Date of birth also requires deployment authorization for the study.
     ///
     /// - Remark: HTTP `GET /studies/{studyId}/enrollments/{enrollmentId}/account-attributes/{attribute}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/enrollments/{enrollmentId}/account-attributes/{attribute}/get(getStudyAccountAttribute)`.
@@ -15483,6 +16512,8 @@ public struct Client: APIProtocol {
     }
     /// Admit a bounded source document at a reviewed study revision
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/post(createAuthoringJob)`.
     public func createAuthoringJob(_ input: Operations.CreateAuthoringJob.Input) async throws -> Operations.CreateAuthoringJob.Output {
@@ -15666,6 +16697,8 @@ public struct Client: APIProtocol {
     }
     /// Cancel the job and discard its source and extraction
     ///
+    /// Requires the job's owner, who cancels it also after losing edit access to the study.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/cancel`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/cancel/post(cancelAuthoringJob)`.
     public func cancelAuthoringJob(_ input: Operations.CancelAuthoringJob.Input) async throws -> Operations.CancelAuthoringJob.Output {
@@ -15750,6 +16783,8 @@ public struct Client: APIProtocol {
         )
     }
     /// Extract source passages for review
+    ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/extraction`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/extraction/post(extractAuthoringJob)`.
@@ -15836,6 +16871,8 @@ public struct Client: APIProtocol {
     }
     /// Review an immutable proposed questionnaire against extracted passages and synthetic responses
     ///
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    ///
     /// - Remark: HTTP `POST /studies/{studyId}/authoring-jobs/{jobId}/candidate`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/authoring-jobs/{jobId}/candidate/post(createAuthoringCandidate)`.
     public func createAuthoringCandidate(_ input: Operations.CreateAuthoringCandidate.Input) async throws -> Operations.CreateAuthoringCandidate.Output {
@@ -15899,6 +16936,345 @@ public struct Client: APIProtocol {
                         preconditionFailure("bestContentType chose an invalid content type.")
                     }
                     return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Get the identity that team invitations name
+    ///
+    /// Requires a researcher. Reports whether invitations name account names or email addresses, and the domains that an invited value with `@` may name.
+    ///
+    /// - Remark: HTTP `GET /team-invitations/policy`.
+    /// - Remark: Generated from `#/paths//team-invitations/policy/get(getTeamInvitationPolicy)`.
+    public func getTeamInvitationPolicy(_ input: Operations.GetTeamInvitationPolicy.Input) async throws -> Operations.GetTeamInvitationPolicy.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.GetTeamInvitationPolicy.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/team-invitations/policy",
+                    parameters: []
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.GetTeamInvitationPolicy.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.TeamInvitationPolicy.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Accept the caller's pending team invitations
+    ///
+    /// Requires an interactive, undelegated token of a researcher. Clients call it after sign-in. The caller's identity is the configured account name claim, or an email address whose `email_verified` claim is true; a caller without one is neither recorded nor accepts anything. Otherwise the call records the caller's identity, verified email address and name, then accepts up to 100 pending invitations for the identity that another person created after the caller's last removal from the team. An acceptance adds a membership bound to the caller's account, or raises the role of the caller's membership to the invited role; it never lowers a role. Writes `team.invitation.accepted` with the inviting administrator as initiator and the role in effect as its version, and for a raised role also `team.member.role.changed`. A second call accepts nothing more.
+    ///
+    /// - Remark: HTTP `POST /team-invitations/accept`.
+    /// - Remark: Generated from `#/paths//team-invitations/accept/post(acceptTeamInvitations)`.
+    public func acceptTeamInvitations(_ input: Operations.AcceptTeamInvitations.Input) async throws -> Operations.AcceptTeamInvitations.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.AcceptTeamInvitations.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/team-invitations/accept",
+                    parameters: []
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.AcceptTeamInvitations.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.TeamInvitationAcceptance.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// List all teams
+    ///
+    /// Requires a platform administrator. Lists all teams in ascending team ID order, including teams the caller does not belong to. Platform administration grants no access to a team's studies or data.
+    ///
+    /// - Remark: HTTP `GET /platform/teams`.
+    /// - Remark: Generated from `#/paths//platform/teams/get(listPlatformTeams)`.
+    public func listPlatformTeams(_ input: Operations.ListPlatformTeams.Input) async throws -> Operations.ListPlatformTeams.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.ListPlatformTeams.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/platform/teams",
+                    parameters: []
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "afterGroupId",
+                    value: input.query.afterGroupId
+                )
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "limit",
+                    value: input.query.limit
+                )
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.ListPlatformTeams.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.PlatformTeamPage.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Create a team
+    ///
+    /// Requires a platform administrator. Creates a team without members. A name that another team has, also in another Unicode normalization form, returns 409. Writes the audit event `team.created`.
+    ///
+    /// - Remark: HTTP `POST /platform/teams`.
+    /// - Remark: Generated from `#/paths//platform/teams/post(createTeam)`.
+    public func createTeam(_ input: Operations.CreateTeam.Input) async throws -> Operations.CreateTeam.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.CreateTeam.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/platform/teams",
+                    parameters: []
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .post
+                )
+                suppressMutabilityWarning(&request)
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                let body: OpenAPIRuntime.HTTPBody?
+                switch input.body {
+                case let .json(value):
+                    body = try converter.setRequiredRequestBodyAsJSON(
+                        value,
+                        headerFields: &request.headerFields,
+                        contentType: "application/json; charset=utf-8"
+                    )
+                }
+                return (request, body)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 201:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.CreateTeam.Output.Created.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.Team.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .created(.init(body: body))
                 default:
                     let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
                     let body: Components.Responses.OperationFailure.Body
@@ -17818,7 +19194,7 @@ public struct Client: APIProtocol {
     }
     /// Approve the reviewed route policy for questionnaire authoring
     ///
-    /// Requires an interactive researcher with current separate policy approval permission for the named group. Draft delegation grants no inference connection authority. The connection must belong to the group and be enabled. The server binds the exact principals, start time and expiry to the current registered route revision and evidence. If the reviewed revision or digest has changed, or an unexpired, unrevoked approval already exists, returns 409. Expiry, revocation or changes to the registered route revision or evidence end eligibility under the approval.
+    /// Requires an interactive researcher who administers the named team or holds the study-editor or principal-investigator grant on a study of that team. Draft delegation grants no inference connection authority. The connection must belong to the group and be enabled. The server binds the exact principals, start time and expiry to the current registered route revision and evidence. If the reviewed revision or digest has changed, or an unexpired, unrevoked approval already exists, returns 409. Expiry, revocation or changes to the registered route revision or evidence end eligibility under the approval.
     ///
     ///
     /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/policy-approvals`.
@@ -17926,7 +19302,7 @@ public struct Client: APIProtocol {
     }
     /// Revoke an inference connection policy approval
     ///
-    /// Requires an interactive researcher with current policy approval permission for the named group. Draft delegation grants no inference connection authority. The approval must belong to the named connection in that group. Revocation blocks new admissions and queued dispatches under the approval.
+    /// Requires an interactive researcher who administers the named team or holds the study-editor or principal-investigator grant on a study of that team. Draft delegation grants no inference connection authority. The approval must belong to the named connection in that group. Revocation blocks new admissions and queued dispatches under the approval.
     ///
     ///
     /// - Remark: HTTP `POST /groups/{groupId}/inference-connections/{connectionId}/policy-approvals/{approvalId}/revoke`.

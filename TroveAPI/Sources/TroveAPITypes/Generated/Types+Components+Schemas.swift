@@ -1283,6 +1283,7 @@ extension Components {
             case study_data_disclosure = "study.data.disclosure"
             case study_recording_disclosure = "study.recording.disclosure"
             case study_omissions_disclosure = "study.omissions.disclosure"
+            case study_enrollments_disclosure = "study.enrollments.disclosure"
             case authoring_job_created = "authoring.job.created"
             case authoring_job_extraction = "authoring.job.extraction"
             case authoring_job_candidate = "authoring.job.candidate"
@@ -1290,6 +1291,8 @@ extension Components {
             case authoring_job_completed = "authoring.job.completed"
             case authoring_job_cancelled = "authoring.job.cancelled"
             case authoring_job_disclosure = "authoring.job.disclosure"
+            case study_access_granted = "study.access.granted"
+            case study_access_revoked = "study.access.revoked"
         }
         /// - Remark: Generated from `#/components/schemas/AccountAttribute`.
         @frozen public enum AccountAttribute: String, Codable, Hashable, Sendable, CaseIterable {
@@ -6656,28 +6659,76 @@ extension Components {
         ///
         /// - Remark: Generated from `#/components/schemas/SampleTypesCollection`.
         public typealias SampleTypesCollection = [GroveHealthKit.SampleTypeProxy]
-        /// Group synced from Keycloak. Name is unique.
+        /// A team the caller belongs to, with the caller's role. Team names are unique.
         ///
         /// - Remark: Generated from `#/components/schemas/GroupResponse`.
         public struct GroupResponse: Codable, Hashable, Sendable {
-            /// Keycloak group ID
+            /// Team ID
             ///
             /// - Remark: Generated from `#/components/schemas/GroupResponse/id`.
             public var id: Swift.String
-            /// Unique group name (matches Keycloak group name)
+            /// Unique team name
             ///
             /// - Remark: Generated from `#/components/schemas/GroupResponse/name`.
             public var name: Swift.String
-            /// Icon identifier (e.g. SF Symbol name, stored as Keycloak group attribute)
+            /// Icon identifier (e.g. SF Symbol name)
             ///
             /// - Remark: Generated from `#/components/schemas/GroupResponse/icon`.
             public var icon: Swift.String
+            /// - Remark: Generated from `#/components/schemas/GroupResponse/role`.
+            public var role: Components.Schemas.TeamRole
             /// Creates a new `GroupResponse`.
             ///
             /// - Parameters:
-            ///   - id: Keycloak group ID
-            ///   - name: Unique group name (matches Keycloak group name)
-            ///   - icon: Icon identifier (e.g. SF Symbol name, stored as Keycloak group attribute)
+            ///   - id: Team ID
+            ///   - name: Unique team name
+            ///   - icon: Icon identifier (e.g. SF Symbol name)
+            ///   - role:
+            public init(
+                id: Swift.String,
+                name: Swift.String,
+                icon: Swift.String,
+                role: Components.Schemas.TeamRole
+            ) {
+                self.id = id
+                self.name = name
+                self.icon = icon
+                self.role = role
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case name
+                case icon
+                case role
+            }
+        }
+        /// The caller's role in a team, from the caller's active Trove membership. `admin` administers the team and its studies and reads their audit records; `researcher` reads the team's studies and needs a study grant for anything else. Neither role grants access to collected data; see StudyGrant.
+        ///
+        /// - Remark: Generated from `#/components/schemas/TeamRole`.
+        @frozen public enum TeamRole: String, Codable, Hashable, Sendable, CaseIterable {
+            case admin = "admin"
+            case researcher = "researcher"
+        }
+        /// A team, independent of the caller's membership.
+        ///
+        /// - Remark: Generated from `#/components/schemas/Team`.
+        public struct Team: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/Team/id`.
+            public var id: Swift.String
+            /// Unique team name.
+            ///
+            /// - Remark: Generated from `#/components/schemas/Team/name`.
+            public var name: Swift.String
+            /// Icon identifier stored by Trove.
+            ///
+            /// - Remark: Generated from `#/components/schemas/Team/icon`.
+            public var icon: Swift.String
+            /// Creates a new `Team`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - name: Unique team name.
+            ///   - icon: Icon identifier stored by Trove.
             public init(
                 id: Swift.String,
                 name: Swift.String,
@@ -6692,6 +6743,636 @@ extension Components {
                 case name
                 case icon
             }
+        }
+        /// A team name. The server removes surrounding white space and stores the name in Unicode NFC, where it has 1 to 100 Unicode scalars. The name contains no slash, no control or format characters, no default ignorable code points, no spaces other than U+0020 and no two spaces in a row.
+        ///
+        /// - Remark: Generated from `#/components/schemas/TeamName`.
+        public typealias TeamName = Swift.String
+        /// The name of an icon of the dashboard's icon set.
+        ///
+        /// - Remark: Generated from `#/components/schemas/TeamIcon`.
+        public typealias TeamIcon = Swift.String
+        /// - Remark: Generated from `#/components/schemas/TeamInput`.
+        public struct TeamInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamInput/name`.
+            public var name: Components.Schemas.TeamName
+            /// The team's icon; `tree-pine` when omitted.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TeamInput/icon`.
+            public var icon: Components.Schemas.TeamIcon?
+            /// Creates a new `TeamInput`.
+            ///
+            /// - Parameters:
+            ///   - name:
+            ///   - icon: The team's icon; `tree-pine` when omitted.
+            public init(
+                name: Components.Schemas.TeamName,
+                icon: Components.Schemas.TeamIcon? = nil
+            ) {
+                self.name = name
+                self.icon = icon
+            }
+            public enum CodingKeys: String, CodingKey {
+                case name
+                case icon
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.name = try container.decode(
+                    Components.Schemas.TeamName.self,
+                    forKey: .name
+                )
+                self.icon = try container.decodeIfPresent(
+                    Components.Schemas.TeamIcon.self,
+                    forKey: .icon
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "name",
+                    "icon"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamUpdate`.
+        public struct TeamUpdate: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamUpdate/name`.
+            public var name: Components.Schemas.TeamName?
+            /// - Remark: Generated from `#/components/schemas/TeamUpdate/icon`.
+            public var icon: Components.Schemas.TeamIcon?
+            /// Creates a new `TeamUpdate`.
+            ///
+            /// - Parameters:
+            ///   - name:
+            ///   - icon:
+            public init(
+                name: Components.Schemas.TeamName? = nil,
+                icon: Components.Schemas.TeamIcon? = nil
+            ) {
+                self.name = name
+                self.icon = icon
+            }
+            public enum CodingKeys: String, CodingKey {
+                case name
+                case icon
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.name = try container.decodeIfPresent(
+                    Components.Schemas.TeamName.self,
+                    forKey: .name
+                )
+                self.icon = try container.decodeIfPresent(
+                    Components.Schemas.TeamIcon.self,
+                    forKey: .icon
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "name",
+                    "icon"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PlatformTeamPage`.
+        public struct PlatformTeamPage: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PlatformTeamPage/teams`.
+            public var teams: [Components.Schemas.Team]
+            /// Exclusive cursor for the next page. Omitted on the last page.
+            ///
+            /// - Remark: Generated from `#/components/schemas/PlatformTeamPage/nextAfterGroupId`.
+            public var nextAfterGroupId: Swift.String?
+            /// Creates a new `PlatformTeamPage`.
+            ///
+            /// - Parameters:
+            ///   - teams:
+            ///   - nextAfterGroupId: Exclusive cursor for the next page. Omitted on the last page.
+            public init(
+                teams: [Components.Schemas.Team],
+                nextAfterGroupId: Swift.String? = nil
+            ) {
+                self.teams = teams
+                self.nextAfterGroupId = nextAfterGroupId
+            }
+            public enum CodingKeys: String, CodingKey {
+                case teams
+                case nextAfterGroupId
+            }
+        }
+        /// A person as recorded at their last sign-in. Fields that were not recorded are omitted.
+        ///
+        /// - Remark: Generated from `#/components/schemas/Person`.
+        public struct Person: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/Person/displayName`.
+            public var displayName: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/Person/identity`.
+            public var identity: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/Person/email`.
+            public var email: Swift.String?
+            /// Creates a new `Person`.
+            ///
+            /// - Parameters:
+            ///   - displayName:
+            ///   - identity:
+            ///   - email:
+            public init(
+                displayName: Swift.String? = nil,
+                identity: Swift.String? = nil,
+                email: Swift.String? = nil
+            ) {
+                self.displayName = displayName
+                self.identity = identity
+                self.email = email
+            }
+            public enum CodingKeys: String, CodingKey {
+                case displayName
+                case identity
+                case email
+            }
+        }
+        /// A team membership.
+        ///
+        /// - Remark: Generated from `#/components/schemas/TeamMember`.
+        public struct TeamMember: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamMember/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/TeamMember/groupId`.
+            public var groupId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/TeamMember/role`.
+            public var role: Components.Schemas.TeamRole
+            /// - Remark: Generated from `#/components/schemas/TeamMember/person`.
+            public var person: Components.Schemas.Person
+            /// - Remark: Generated from `#/components/schemas/TeamMember/addedAt`.
+            public var addedAt: Foundation.Date
+            /// The invitation whose acceptance added the membership.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TeamMember/invitationId`.
+            public var invitationId: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/TeamMember/removedAt`.
+            public var removedAt: Foundation.Date?
+            /// Creates a new `TeamMember`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - groupId:
+            ///   - role:
+            ///   - person:
+            ///   - addedAt:
+            ///   - invitationId: The invitation whose acceptance added the membership.
+            ///   - removedAt:
+            public init(
+                id: Swift.String,
+                groupId: Swift.String,
+                role: Components.Schemas.TeamRole,
+                person: Components.Schemas.Person,
+                addedAt: Foundation.Date,
+                invitationId: Swift.String? = nil,
+                removedAt: Foundation.Date? = nil
+            ) {
+                self.id = id
+                self.groupId = groupId
+                self.role = role
+                self.person = person
+                self.addedAt = addedAt
+                self.invitationId = invitationId
+                self.removedAt = removedAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case groupId
+                case role
+                case person
+                case addedAt
+                case invitationId
+                case removedAt
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamMemberPage`.
+        public struct TeamMemberPage: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamMemberPage/members`.
+            public var members: [Components.Schemas.TeamMember]
+            /// Exclusive cursor for the next page. Omitted on the last page.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TeamMemberPage/nextAfter`.
+            public var nextAfter: Swift.String?
+            /// Creates a new `TeamMemberPage`.
+            ///
+            /// - Parameters:
+            ///   - members:
+            ///   - nextAfter: Exclusive cursor for the next page. Omitted on the last page.
+            public init(
+                members: [Components.Schemas.TeamMember],
+                nextAfter: Swift.String? = nil
+            ) {
+                self.members = members
+                self.nextAfter = nextAfter
+            }
+            public enum CodingKeys: String, CodingKey {
+                case members
+                case nextAfter
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamMemberRoleInput`.
+        public struct TeamMemberRoleInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamMemberRoleInput/role`.
+            public var role: Components.Schemas.TeamRole
+            /// Creates a new `TeamMemberRoleInput`.
+            ///
+            /// - Parameters:
+            ///   - role:
+            public init(role: Components.Schemas.TeamRole) {
+                self.role = role
+            }
+            public enum CodingKeys: String, CodingKey {
+                case role
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.role = try container.decode(
+                    Components.Schemas.TeamRole.self,
+                    forKey: .role
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "role"
+                ])
+            }
+        }
+        /// `account` for account names of the identity provider, `email` for verified email addresses.
+        ///
+        /// - Remark: Generated from `#/components/schemas/TeamIdentityKind`.
+        @frozen public enum TeamIdentityKind: String, Codable, Hashable, Sendable, CaseIterable {
+            case account = "account"
+            case email = "email"
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamInvitationInput`.
+        public struct TeamInvitationInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationInput/identity`.
+            public var identity: Swift.String
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationInput/role`.
+            public var role: Components.Schemas.TeamRole
+            /// At most 30 days ahead; 14 days ahead when omitted.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationInput/expiresAt`.
+            public var expiresAt: Foundation.Date?
+            /// Creates a new `TeamInvitationInput`.
+            ///
+            /// - Parameters:
+            ///   - identity:
+            ///   - role:
+            ///   - expiresAt: At most 30 days ahead; 14 days ahead when omitted.
+            public init(
+                identity: Swift.String,
+                role: Components.Schemas.TeamRole,
+                expiresAt: Foundation.Date? = nil
+            ) {
+                self.identity = identity
+                self.role = role
+                self.expiresAt = expiresAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case identity
+                case role
+                case expiresAt
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.identity = try container.decode(
+                    Swift.String.self,
+                    forKey: .identity
+                )
+                self.role = try container.decode(
+                    Components.Schemas.TeamRole.self,
+                    forKey: .role
+                )
+                self.expiresAt = try container.decodeIfPresent(
+                    Foundation.Date.self,
+                    forKey: .expiresAt
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "identity",
+                    "role",
+                    "expiresAt"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamInvitationState`.
+        @frozen public enum TeamInvitationState: String, Codable, Hashable, Sendable, CaseIterable {
+            case pending = "pending"
+            case accepted = "accepted"
+            case revoked = "revoked"
+            case expired = "expired"
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamInvitation`.
+        public struct TeamInvitation: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/groupId`.
+            public var groupId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/identityKind`.
+            public var identityKind: Components.Schemas.TeamIdentityKind
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/identity`.
+            public var identity: Swift.String
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/role`.
+            public var role: Components.Schemas.TeamRole
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/state`.
+            public var state: Components.Schemas.TeamInvitationState
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/invitedBy`.
+            public var invitedBy: Components.Schemas.Person?
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/createdAt`.
+            public var createdAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/expiresAt`.
+            public var expiresAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/revokedAt`.
+            public var revokedAt: Foundation.Date?
+            /// - Remark: Generated from `#/components/schemas/TeamInvitation/acceptedAt`.
+            public var acceptedAt: Foundation.Date?
+            /// Creates a new `TeamInvitation`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - groupId:
+            ///   - identityKind:
+            ///   - identity:
+            ///   - role:
+            ///   - state:
+            ///   - invitedBy:
+            ///   - createdAt:
+            ///   - expiresAt:
+            ///   - revokedAt:
+            ///   - acceptedAt:
+            public init(
+                id: Swift.String,
+                groupId: Swift.String,
+                identityKind: Components.Schemas.TeamIdentityKind,
+                identity: Swift.String,
+                role: Components.Schemas.TeamRole,
+                state: Components.Schemas.TeamInvitationState,
+                invitedBy: Components.Schemas.Person? = nil,
+                createdAt: Foundation.Date,
+                expiresAt: Foundation.Date,
+                revokedAt: Foundation.Date? = nil,
+                acceptedAt: Foundation.Date? = nil
+            ) {
+                self.id = id
+                self.groupId = groupId
+                self.identityKind = identityKind
+                self.identity = identity
+                self.role = role
+                self.state = state
+                self.invitedBy = invitedBy
+                self.createdAt = createdAt
+                self.expiresAt = expiresAt
+                self.revokedAt = revokedAt
+                self.acceptedAt = acceptedAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case groupId
+                case identityKind
+                case identity
+                case role
+                case state
+                case invitedBy
+                case createdAt
+                case expiresAt
+                case revokedAt
+                case acceptedAt
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamInvitationPage`.
+        public struct TeamInvitationPage: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationPage/items`.
+            public var items: [Components.Schemas.TeamInvitation]
+            /// Exclusive cursor for the next page. Omitted on the last page.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationPage/nextBefore`.
+            public var nextBefore: Swift.String?
+            /// Creates a new `TeamInvitationPage`.
+            ///
+            /// - Parameters:
+            ///   - items:
+            ///   - nextBefore: Exclusive cursor for the next page. Omitted on the last page.
+            public init(
+                items: [Components.Schemas.TeamInvitation],
+                nextBefore: Swift.String? = nil
+            ) {
+                self.items = items
+                self.nextBefore = nextBefore
+            }
+            public enum CodingKeys: String, CodingKey {
+                case items
+                case nextBefore
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamInvitationPolicy`.
+        public struct TeamInvitationPolicy: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationPolicy/identityKind`.
+            public var identityKind: Components.Schemas.TeamIdentityKind
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationPolicy/allowedDomains`.
+            public var allowedDomains: [Swift.String]
+            /// Creates a new `TeamInvitationPolicy`.
+            ///
+            /// - Parameters:
+            ///   - identityKind:
+            ///   - allowedDomains:
+            public init(
+                identityKind: Components.Schemas.TeamIdentityKind,
+                allowedDomains: [Swift.String]
+            ) {
+                self.identityKind = identityKind
+                self.allowedDomains = allowedDomains
+            }
+            public enum CodingKeys: String, CodingKey {
+                case identityKind
+                case allowedDomains
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamInvitationCandidates`.
+        public struct TeamInvitationCandidates: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationCandidates/people`.
+            public var people: [Components.Schemas.Person]
+            /// Creates a new `TeamInvitationCandidates`.
+            ///
+            /// - Parameters:
+            ///   - people:
+            public init(people: [Components.Schemas.Person]) {
+                self.people = people
+            }
+            public enum CodingKeys: String, CodingKey {
+                case people
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance`.
+        public struct TeamInvitationAcceptance: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance/identityKind`.
+            public var identityKind: Components.Schemas.TeamIdentityKind
+            /// The caller's value that invitations must name; omitted when the token carries none.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance/identity`.
+            public var identity: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance/AcceptedPayload`.
+            public struct AcceptedPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance/AcceptedPayload/invitationId`.
+                public var invitationId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance/AcceptedPayload/groupId`.
+                public var groupId: Swift.String
+                /// The caller's role in the team after the acceptance, which can be higher than the invited role.
+                ///
+                /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance/AcceptedPayload/role`.
+                public var role: Components.Schemas.TeamRole
+                /// Creates a new `AcceptedPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - invitationId:
+                ///   - groupId:
+                ///   - role: The caller's role in the team after the acceptance, which can be higher than the invited role.
+                public init(
+                    invitationId: Swift.String,
+                    groupId: Swift.String,
+                    role: Components.Schemas.TeamRole
+                ) {
+                    self.invitationId = invitationId
+                    self.groupId = groupId
+                    self.role = role
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case invitationId
+                    case groupId
+                    case role
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance/accepted`.
+            public typealias AcceptedPayload = [Components.Schemas.TeamInvitationAcceptance.AcceptedPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance/accepted`.
+            public var accepted: Components.Schemas.TeamInvitationAcceptance.AcceptedPayload
+            /// Creates a new `TeamInvitationAcceptance`.
+            ///
+            /// - Parameters:
+            ///   - identityKind:
+            ///   - identity: The caller's value that invitations must name; omitted when the token carries none.
+            ///   - accepted:
+            public init(
+                identityKind: Components.Schemas.TeamIdentityKind,
+                identity: Swift.String? = nil,
+                accepted: Components.Schemas.TeamInvitationAcceptance.AcceptedPayload
+            ) {
+                self.identityKind = identityKind
+                self.identity = identity
+                self.accepted = accepted
+            }
+            public enum CodingKeys: String, CodingKey {
+                case identityKind
+                case identity
+                case accepted
+            }
+        }
+        /// Access to one study held by one membership of the study's team.
+        ///
+        /// - Remark: Generated from `#/components/schemas/StudyAccessGrant`.
+        public struct StudyAccessGrant: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrant/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrant/studyId`.
+            public var studyId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrant/membershipId`.
+            public var membershipId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrant/kind`.
+            public var kind: Components.Schemas.StudyGrant
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrant/grantedAt`.
+            public var grantedAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrant/revokedAt`.
+            public var revokedAt: Foundation.Date?
+            /// Creates a new `StudyAccessGrant`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - studyId:
+            ///   - membershipId:
+            ///   - kind:
+            ///   - grantedAt:
+            ///   - revokedAt:
+            public init(
+                id: Swift.String,
+                studyId: Swift.String,
+                membershipId: Swift.String,
+                kind: Components.Schemas.StudyGrant,
+                grantedAt: Foundation.Date,
+                revokedAt: Foundation.Date? = nil
+            ) {
+                self.id = id
+                self.studyId = studyId
+                self.membershipId = membershipId
+                self.kind = kind
+                self.grantedAt = grantedAt
+                self.revokedAt = revokedAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case studyId
+                case membershipId
+                case kind
+                case grantedAt
+                case revokedAt
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StudyAccessGrantInput`.
+        public struct StudyAccessGrantInput: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrantInput/membershipId`.
+            public var membershipId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrantInput/kind`.
+            public var kind: Components.Schemas.StudyGrant
+            /// Creates a new `StudyAccessGrantInput`.
+            ///
+            /// - Parameters:
+            ///   - membershipId:
+            ///   - kind:
+            public init(
+                membershipId: Swift.String,
+                kind: Components.Schemas.StudyGrant
+            ) {
+                self.membershipId = membershipId
+                self.kind = kind
+            }
+            public enum CodingKeys: String, CodingKey {
+                case membershipId
+                case kind
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.membershipId = try container.decode(
+                    Swift.String.self,
+                    forKey: .membershipId
+                )
+                self.kind = try container.decode(
+                    Components.Schemas.StudyGrant.self,
+                    forKey: .kind
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "membershipId",
+                    "kind"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/StudyAccessGrantList`.
+        public struct StudyAccessGrantList: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/StudyAccessGrantList/grants`.
+            public var grants: [Components.Schemas.StudyAccessGrant]
+            /// Creates a new `StudyAccessGrantList`.
+            ///
+            /// - Parameters:
+            ///   - grants:
+            public init(grants: [Components.Schemas.StudyAccessGrant]) {
+                self.grants = grants
+            }
+            public enum CodingKeys: String, CodingKey {
+                case grants
+            }
+        }
+        /// Access to one study, granted to a member of the study's team and ended when that membership ends. `data-reader` inspects the data collected in the study, including its enrollment list: it receives every data page, each audited as a disclosure, but no original recording files or frozen export archives. `data-exporter` inspects, downloads and exports it. `audit-reader` reads the study's audit record. `study-editor` edits, validates and publishes the study definition, approves the administration languages of its questionnaires, changes its lifecycle, manages its invitation codes and excuses participants from tasks. It also approves and revokes the policy of the inference connections of the study's team. `principal-investigator` names the study's principal investigator, who holds every permission of the other kinds and grants `data-reader`, `data-exporter`, `audit-reader` and `study-editor` within the study. Administrators of the study's team read its audit record and, without a grant, do everything a study-editor does except excuse participants from tasks; they inspect data and excuse participants only with a grant.
+        ///
+        /// - Remark: Generated from `#/components/schemas/StudyGrant`.
+        @frozen public enum StudyGrant: String, Codable, Hashable, Sendable, CaseIterable {
+            case dataReader = "data-reader"
+            case dataExporter = "data-exporter"
+            case auditReader = "audit-reader"
+            case studyEditor = "study-editor"
+            case principalInvestigator = "principal-investigator"
         }
         /// Study detail fields in one language. Request bodies that add members are rejected; stored and response data may carry members a later version adds.
         ///
@@ -7301,21 +7982,29 @@ extension Components {
             ///
             /// - Remark: Generated from `#/components/schemas/StudyListItem/title`.
             public var title: Swift.String
+            /// The caller's grants on this study.
+            ///
+            /// - Remark: Generated from `#/components/schemas/StudyListItem/grants`.
+            public var grants: [Components.Schemas.StudyGrant]
             /// Creates a new `StudyListItem`.
             ///
             /// - Parameters:
             ///   - id:
             ///   - title: Study title in the details' source language
+            ///   - grants: The caller's grants on this study.
             public init(
                 id: Swift.String,
-                title: Swift.String
+                title: Swift.String,
+                grants: [Components.Schemas.StudyGrant]
             ) {
                 self.id = id
                 self.title = title
+                self.grants = grants
             }
             public enum CodingKeys: String, CodingKey {
                 case id
                 case title
+                case grants
             }
         }
         /// Request body for creating a new study

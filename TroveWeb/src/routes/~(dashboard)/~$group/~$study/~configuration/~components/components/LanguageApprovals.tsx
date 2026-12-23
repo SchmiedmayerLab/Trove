@@ -4,10 +4,10 @@
 import { Button } from "@schmiedmayerlab/grove-design-system";
 import { useQuery } from "@tanstack/react-query";
 import type { QuestionnaireComponentResponse } from "@/lib/api/generated/types.gen";
-import { useAuth } from "@/lib/auth/AuthProvider";
 import { useApproveLanguage, useRevokeLanguage } from "@/lib/queries/component";
 import { groupRetrieveQueryOptions } from "@/lib/queries/group";
 import { studyListQueryOptions } from "@/lib/queries/study";
+import { canEditStudy } from "@/lib/studyEditAccess";
 
 export const LanguageApprovals = ({
   studyId,
@@ -20,13 +20,14 @@ export const LanguageApprovals = ({
   component: QuestionnaireComponentResponse;
   dirty: boolean;
 }) => {
-  const { user } = useAuth();
   const { data: group } = useQuery(groupRetrieveQueryOptions({ groupId }));
   const { data: studies } = useQuery(studyListQueryOptions({ groupId }));
-  const administrator =
-    group?.id === groupId &&
-    user?.groupMemberships[group.name] === "admin" &&
-    studies?.some((study) => study.id === studyId);
+  // Team administrators and holders of an editing grant approve and revoke.
+  const editor = canEditStudy(
+    group,
+    studies?.find((study) => study.id === studyId),
+    groupId,
+  );
   const approve = useApproveLanguage();
   const revoke = useRevokeLanguage();
   const path = { studyId, componentId: component.id };
@@ -69,7 +70,7 @@ export const LanguageApprovals = ({
             <span>
               {language}: {approval ? "Approved" : "Awaiting approval"}
             </span>
-            {administrator && (approval !== undefined || canApprove) && (
+            {editor && (approval !== undefined || canApprove) && (
               <Button
                 type="button"
                 size="sm"

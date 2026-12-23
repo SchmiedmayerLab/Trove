@@ -25,8 +25,7 @@ extension AccountAttributeTests {
             subject: "other-owner",
             email: email,
             roles: [TestApp.participantRole],
-            groups: [],
-            researcherRole: TestApp.researcherRole,
+            realm: .participant,
             participantRole: TestApp.participantRole
         )
     }
@@ -61,13 +60,13 @@ extension AccountAttributeTests {
             let study = fixture.studyIDs[0]
             let service = app.grove[StudyService.self]
             let prior = try await StudyLifecycle.current(studyID: study, on: app.db, lock: nil, requireStored: true)
+            try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "lifecycle-admin")
             let lifecycleActor = AuthContext(
                 issuer: TestApp.researcherIssuer,
                 subject: "lifecycle-admin",
                 email: "admin@example.test",
-                roles: [TestApp.researcherRole],
-                groups: ["/Test Group/admin"],
-                researcherRole: TestApp.researcherRole,
+                roles: [],
+                realm: .researcher,
                 participantRole: TestApp.participantRole,
                 executingClientID: KeycloakClientPolicy.defaultDashboardClientID
             )
@@ -95,32 +94,27 @@ extension AccountAttributeTests {
     }
 
     @Test
-    func disclosureRequiresByteExactOwningTeamPaths() async throws {
+    func disclosureRequiresTheDataReaderGrantOfAnActiveMember() async throws {
         try await TestApp.withApp { app, _ in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
             try await Self.acceptScope(fixture: fixture, on: app)
-            let studyID = fixture.studyIDs[0]
-            let study = try #require(try await Study.find(studyID, on: app.db))
-            let team = try #require(try await Group.find(study.$group.id, on: app.db))
-            let exact = "Caf\u{00E9}"
-            let alternate = "Cafe\u{0301}"
-            #expect(exact == alternate)
-            #expect(!exact.utf8.elementsEqual(alternate.utf8))
-            team.name = exact
-            try await team.save(on: app.db)
-
+            let team = try #require(try await Study.find(fixture.studyIDs[0], on: app.db)).$group.id
             let sql = try #require(app.db as? any SQLDatabase)
-            for paths in [[alternate, exact], [exact, alternate], [alternate, alternate]] {
-                let actor = Self.accountAttributeReader(membership: paths[0], dataReader: paths[1])
-                // The original comparison accepts these canonically equivalent claims.
-                try actor.checkDataAccess(groupName: exact)
+            // Membership alone, and administration alone, grant no data access.
+            for paths in [["/Test Group/researcher"], ["/Test Group/admin", "/Test Group/audit-reader"]] {
+                try await TeamFixtures.synchronize(subject: Self.reader.subject, paths: paths, on: app.db)
                 await #expect {
-                    try await Self.discloseBloodType(fixture: fixture, app: app, as: actor)
+                    try await Self.discloseBloodType(fixture: fixture, app: app, as: Self.reader)
                 } throws: { ($0 as? ServerError)?.status.code == 403 }
             }
             try await Self.expectNoReceipt(on: sql)
-            let authorized = Self.accountAttributeReader(membership: exact, dataReader: exact)
-            #expect(try await Self.discloseBloodType(fixture: fixture, app: app, as: authorized).value == "2")
+            try await TeamFixtures.synchronize(subject: Self.reader.subject, paths: ["/Test Group/researcher", "/Test Group/data-reader"], on: app.db)
+            #expect(try await Self.discloseBloodType(fixture: fixture, app: app, as: Self.reader).value == "2")
+            // Removing the member ends the grant.
+            try await TeamFixtures.removeMembership(from: team, on: app.db, of: Self.reader.subject)
+            await #expect {
+                try await Self.discloseBloodType(fixture: fixture, app: app, as: Self.reader)
+            } throws: { ($0 as? ServerError)?.status.code == 403 }
         }
     }
 

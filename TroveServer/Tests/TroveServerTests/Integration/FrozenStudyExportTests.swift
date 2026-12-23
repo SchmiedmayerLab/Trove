@@ -237,10 +237,11 @@ struct FrozenStudyExportTests {
 
     @Test(arguments: [
         ["/Test Group/admin", "/Test Group/data-reader"],
-        ["/Test Group/researcher", "/Test Group/principal-investigator"],
-        ["/Test Group/researcher", "/Test Group/data-reader", "/Other Group/principal-investigator"]
+        ["/Test Group/researcher", "/Test Group/data-reader", "/Test Group/audit-reader"],
+        ["/Test Group/researcher", "/Test Group/data-reader", "/Other Group/principal-investigator"],
+        ["/Test Group/researcher", "/Other Group/data-exporter"]
     ])
-    func clinicalAccessAndInvestigatorApprovalAreStudyScoped(groups: [String]) async throws {
+    func exportGrantsAreStudyScoped(groups: [String]) async throws {
         try await TestApp.withApp(token: .researcher(groups: groups)) { app, bearer in
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
             let response = try await Self.create(study: fixture.studyIDs[0], request: UUID(), app: app, bearer: bearer)
@@ -494,6 +495,6 @@ extension FrozenStudyExportTests {
 
 extension FrozenStudyExportTests {
     static let live = GrantorAuthorityProvider { actor in
-        .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: groups)
+        .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [])
     }
 }

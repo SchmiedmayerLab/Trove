@@ -150,12 +150,16 @@ public func configure(_ app: Application) async throws {
     app.asyncCommands.use(CleanupArtifactsCommand(auditConfiguration: auditConfiguration), as: "cleanup-artifacts")
     app.asyncCommands.use(TaskObservationDrainCommand(auditConfiguration: auditConfiguration), as: TaskObservationDrainCommand.name)
     app.asyncCommands.use(ReverseRetractionCommand(auditConfiguration: auditConfiguration), as: "reverse-retraction")
+    if Environment.appEnvironment == .development {
+        app.asyncCommands.use(SeedTeamMembershipCommand(auditConfiguration: auditConfiguration), as: SeedTeamMembershipCommand.name)
+    }
     let logger = app.logger
     let usesEphemeralServices = usesEphemeralUITestServices(app)
     let sourceKeyring = try configuredSourceIdentityKeyring(app, ephemeral: usesEphemeralServices)
     let keycloakConfig: KeycloakConfiguration? = app.environment.isServing ? .init() : nil
     // Validate the trusted token boundary before connecting services or accepting traffic.
     let tokenPolicy = try keycloakConfig?.tokenPolicy
+    _ = try keycloakConfig?.platformAdminRole
     let keycloak = try keycloakConfig.map { try KeycloakClient(application: app, config: $0) }
     logger.info("Starting server configuration (\(Environment.appEnvironment))...")
 
@@ -170,13 +174,12 @@ public func configure(_ app: Application) async throws {
         throw ServerError.internalServerError("Token verification is not configured")
     }
 
-    try await AccountAttributeRetentionLifecycle.configure(for: app)
+    try await configureRetention(for: app)
     configureDevelopmentCORS(for: app)
     try await configureObjectStorage(for: app, ephemeral: usesEphemeralServices, keycloak: keycloak, sourceKeyring: sourceKeyring)
-
-    logger.info("Fetching groups from Keycloak")
-    let groups = try await keycloak.fetchGroups()
-    try await app.grove[GroupService.self].syncGroups(from: groups)
+    if usesEphemeralServices {
+        try await seedUITestTeam(app, keycloak: keycloak, audit: auditConfiguration)
+    }
 
     // Each realm signs with its own keys; a key of one realm never verifies a token of the other.
     let researcherKeys = try await KeycloakSigningKeys(initialJWKS: keycloak.fetchJWKS(of: .researcher)) {
@@ -198,6 +201,18 @@ public func configure(_ app: Application) async throws {
     logger.info("Server configuration complete.")
 }
 
+/// Retention of account attribute observations and of the people recorded at sign-in.
+private func configureRetention(for app: Application) async throws {
+    try await AccountAttributeRetentionLifecycle.configure(for: app)
+    app.lifecycle.use(ResearcherIdentityRetentionLifecycle())
+}
+
+/// The live role read and the role of platform administrators that tests supply in place of Keycloak.
+struct PlatformAdministrationStandIn: Sendable {
+    let authority: GrantorAuthorityProvider
+    let role: String
+}
+
 /// Configures services and repositories.
 func configureServices(
     for app: Application,
@@ -205,6 +220,8 @@ func configureServices(
     validator: FHIRValidationClient,
     sourceKeyring: SourceIdentityKeyring,
     grantorAuthority: GrantorAuthorityProvider = .unavailable,
+    platformAdministration: PlatformAdministrationStandIn? = nil,
+    teamInvitations: TeamInvitationSettings? = nil,
     keycloak: KeycloakClient? = nil,
     clientPolicy: KeycloakClientPolicy = .production,
     recordingLimits: RecordingTransferService.Limits = .standard,
@@ -226,8 +243,7 @@ func configureServices(
     let storage = ObjectStorageService(provider: storageProvider)
     let recordings = RecordingTransferService(database: app.db(.psql), storage: storage, limits: recordingLimits)
     let downloads = try RecordingDownloadService(storage: storage, maximumByteCount: recordingDownloadByteLimit)
-    let authorization = keycloak.map { AuthorizationService(grantorAuthority: $0.authorityProvider, platformAuthority: $0.platformAuthorityProvider) }
-        ?? AuthorizationService(grantorAuthority: grantorAuthority)
+    let (authorization, invites) = try (configuredAuthorization(keycloak, grantorAuthority, platformAdministration), teamInvitations ?? .configured())
     let studies = StudyRepository(database: app.db(.psql))
     let studyService = try configuredStudyService(
         for: app, extractor: authoringExtractor, validator: validator, studies: studies, collectionCapacity: collectionCapacity
@@ -245,6 +261,7 @@ func configureServices(
     await app.grove.configure {
         reconciliation
         accountAttributes
+        invites
         taskAssignment
         providers
         storage
@@ -272,6 +289,24 @@ func configureServices(
 
         repositories(for: app, studies: studies)
     }
+}
+
+/// Live authority comes from Keycloak. Without it, tests supply the account read and the platform administration.
+private func configuredAuthorization(
+    _ keycloak: KeycloakClient?, _ grantorAuthority: GrantorAuthorityProvider, _ platformAdministration: PlatformAdministrationStandIn?
+) throws -> AuthorizationService {
+    guard let keycloak else {
+        return AuthorizationService(
+            grantorAuthority: grantorAuthority,
+            platformAuthority: platformAdministration?.authority ?? .unavailable,
+            platformAdminRole: platformAdministration?.role
+        )
+    }
+    return AuthorizationService(
+        grantorAuthority: keycloak.authorityProvider,
+        platformAuthority: keycloak.platformAuthorityProvider,
+        platformAdminRole: try keycloak.config.platformAdminRole
+    )
 }
 
 private func configuredStudyService(
@@ -308,7 +343,6 @@ private func configureStudyExportWorker(
     let loop = StudyExportWorkerLoop(
         studies: app.grove[StudyService.self],
         identity: .init(
-            researcherRole: keycloak.researcherRole,
             participantRole: keycloak.participantRole,
             clientPolicy: keycloak.clientPolicy,
             auditConfiguration: auditConfiguration
@@ -336,18 +370,18 @@ private func configureAuthenticatedRoutes(
         researcherKeys: signingKeys.researcher,
         participantKeys: signingKeys.participant,
         tokenPolicy: tokenPolicy,
-        researcherRole: keycloak.config.researcherRole,
         participantRole: keycloak.config.participantRole,
+        isTeamMember: { [database = app.db(.psql)] actor in try await TeamAuthority.isMember(actor, on: database) },
         logger: app.logger,
         auditConfiguration: audit,
-        clientPolicy: keycloak.config.clientPolicy
+        clientPolicy: keycloak.config.clientPolicy,
+        identityClaim: app.grove[TeamInvitationSettings.self].identityClaim
     )
     try configureRoutes(
         for: app,
         middlewares: [ErrorMiddleware(logger: app.logger), auth],
         browserDownloads: .init(
             identity: .init(
-                researcherRole: keycloak.config.researcherRole,
                 participantRole: keycloak.config.participantRole,
                 clientPolicy: keycloak.config.clientPolicy,
                 auditConfiguration: audit
@@ -414,6 +448,19 @@ struct ObjectStorageLifecycle: Vapor.LifecycleHandler {
     }
 }
 
+
+/// The ephemeral UI-test database starts empty in this process, so the server gives the account named by
+/// `TROVE_UI_TEST_TEAM_ADMIN` the administrator role of the team `TROVE_UI_TEST_TEAM` itself. Like the seed command, it
+/// runs only in the development environment.
+private func seedUITestTeam(_ app: Application, keycloak: KeycloakClient, audit: AuditConfiguration) async throws {
+    guard Environment.appEnvironment == .development,
+          let team = Environment.get("TROVE_UI_TEST_TEAM"), let account = Environment.get("TROVE_UI_TEST_TEAM_ADMIN") else {
+        return
+    }
+    let member = try await keycloak.researcherAccount(named: account)
+    _ = try await TeamMembershipSeed(database: app.db, auditContext: .developmentSeed(configuration: audit))
+        .seed(team: team, member: member, role: .admin)
+}
 
 private func configuredSourceIdentityKeyring(_ app: Application, ephemeral: Bool) throws -> SourceIdentityKeyring? {
     guard app.environment.isServing else {

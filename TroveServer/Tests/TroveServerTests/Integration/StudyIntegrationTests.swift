@@ -16,6 +16,21 @@ import VaporTesting
 
 @Suite(.serialized)
 struct StudyIntegrationTests { // swiftlint:disable:this type_body_length
+    private static let listedGrants: [([String], [Components.Schemas.StudyGrant])] = [
+        (["/Lab/researcher"], []),
+        (["/Lab/admin"], []),
+        (["/Lab/researcher", "/Lab/data-reader", "/Lab/principal-investigator"], [.dataReader, .principalInvestigator]),
+        (["/Lab/researcher", "/Lab/audit-reader"], [.auditReader]),
+        (["/Lab/admin", "/Lab/audit-reader", "/Lab/data-reader"], [.dataReader, .auditReader]),
+        (["/Lab/researcher", "/Lab/data-exporter"], [.dataExporter]),
+        (
+            ["/Lab/researcher", "/Lab/principal-investigator", "/Lab/study-editor", "/Lab/audit-reader", "/Lab/data-exporter", "/Lab/data-reader"],
+            [.dataReader, .dataExporter, .auditReader, .studyEditor, .principalInvestigator]
+        ),
+        // Grants of another team grant nothing here.
+        (["/Lab/admin", "/Other/data-reader", "/Other/audit-reader"], [])
+    ]
+
     @Test
     func createStudy() async throws {
         try await TestApp.withApp { app, token in
@@ -274,7 +289,21 @@ struct StudyIntegrationTests { // swiftlint:disable:this type_body_length
 
                 let studies = try response.content.decode([Components.Schemas.StudyListItem].self)
                 #expect(studies.count == 1)
+                #expect(studies.first?.grants.isEmpty == true)
             }
+        }
+    }
+
+    /// The listed grants are the caller's stored grants on the study, in catalog order; the team role grants none.
+    @Test(arguments: listedGrants)
+    func listedStudyGrantsAreTheStoredGrants(groups: [String], expected: [Components.Schemas.StudyGrant]) async throws {
+        try await TestApp.withApp(token: .researcher(groups: groups)) { app, token in
+            let group = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
+            try await StudyFixtures.createStudy(on: app.db, groupId: group, title: "Study A")
+            let response = try await app.sendRequest(.GET, "\(apiBasePath)/groups/\(group)/studies") { $0.bearerAuth(token) }
+            #expect(response.status == .ok)
+            let studies = try response.content.decode([Components.Schemas.StudyListItem].self)
+            #expect(studies.map(\.grants) == [expected])
         }
     }
 

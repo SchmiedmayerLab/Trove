@@ -122,6 +122,7 @@ extension StudyService {
         }
         guard !repository.database.inTransaction else { throw AuditError.disclosureInsideTransaction }
         return try await TaskClock.transaction(on: repository.database) { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
             let projection = StudyParticipantStatusProjection(database: transaction, sql: sql, studyID: studyID)
             // Task admission locks the enrollment before the study. Recheck study access in that same order.

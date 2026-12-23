@@ -25,8 +25,8 @@ data:
   KEYCLOAK_PARTICIPANT_ISSUER: https://DOMAIN_PLACEHOLDER/auth/realms/trove
   KEYCLOAK_API_AUDIENCE: trove-api
   KEYCLOAK_CLIENT_ID: trove-server
-  KEYCLOAK_RESEARCHER_ROLE: trove-researcher
   KEYCLOAK_PARTICIPANT_ROLE: trove-participant
+  KEYCLOAK_PLATFORM_ADMIN_ROLE: trove-platform-admin
   APP_ENVIRONMENT: production
   TROVE_STUDY_CANONICAL_BASE: https://DOMAIN_PLACEHOLDER/fhir
   PGSSLMODE: verify-full

@@ -21,7 +21,7 @@ enum TestApp {
     enum Token: Sendable {
         /// No token — unauthenticated request.
         case none
-        /// Researcher token with the given Keycloak group paths.
+        /// Researcher token; the group paths state the test researcher's memberships and study grants (see `TeamFixtures`).
         case researcher(groups: [String] = ["/Test Group/admin"])
         /// Participant token with the given subject (identity provider ID).
         case participant(subject: String, email: String = "test@example.com")
@@ -35,7 +35,6 @@ enum TestApp {
     static let researcherIssuer = "https://identity.example.test/realms/trove-researchers"
     static let participantIssuer = "https://identity.example.test/realms/trove"
     static let apiAudience = "trove-api"
-    static let researcherRole = "trove-researcher"
     static let participantRole = "trove-participant"
     /// The definition namespace of test publications.
     @TaskLocal static var studyCanonicalBase: String? = "https://studies.trove.test/fhir"
@@ -57,6 +56,8 @@ enum TestApp {
         storageProvider: any ObjectStorageProvider = InMemoryObjectStorageProvider(),
         validator: FHIRValidationClient? = nil,
         grantorAuthority: GrantorAuthorityProvider = .unavailable,
+        platformAdministration: PlatformAdministrationStandIn? = nil,
+        teamInvitations: TeamInvitationSettings? = nil,
         authoringExtractor: AuthoringExtractor? = nil,
         recordingDownloadByteLimit: String? = nil,
         collectionCapacity: CollectionCapacityConfiguration = .standard,
@@ -74,9 +75,7 @@ enum TestApp {
         _ test: @escaping @Sendable (Application, String?) async throws -> Void
     ) async throws {
         let app = try await makeApplication()
-        if let logger {
-            app.logger = logger
-        }
+        app.logger = logger ?? app.logger
 
         do {
             let keys = try await configureTesting(
@@ -84,6 +83,8 @@ enum TestApp {
                 storageProvider: storageProvider,
                 validator: validator,
                 grantorAuthority: grantorAuthority,
+                platformAdministration: platformAdministration,
+                teamInvitations: teamInvitations,
                 authoringExtractor: authoringExtractor,
                 recordingDownloadByteLimit: recordingDownloadByteLimit,
                 collectionCapacity: collectionCapacity,
@@ -98,17 +99,22 @@ enum TestApp {
                 inferenceConnections: inferenceConnections,
                 sourceRevision: sourceRevision
             )
-            let token: String? = switch tokenConfig {
-            case .none:
-                nil
-            case .researcher(let groups):
-                try await signToken(keys: keys, subject: "researcher-test-user", roles: [researcherRole], groups: groups)
-            case let .participant(subject, email):
-                try await signToken(
-                    keys: keys, realm: .participant, subject: subject, email: email, roles: [participantRole], groups: [], clientID: "trove-app"
-                )
+            let tokens = TeamFixtures.registered(for: keys) ?? TeamFixtures.TokenPaths(database: app.db)
+            let token: String? = try await TeamFixtures.$tokens.withValue(tokens) {
+                switch tokenConfig {
+                case .none:
+                    nil
+                case .researcher(let groups):
+                    try await signToken(keys: keys, subject: TeamFixtures.researcherSubject, roles: [], groups: groups)
+                case let .participant(subject, email):
+                    try await signToken(
+                        keys: keys, realm: .participant, subject: subject, email: email, roles: [participantRole], clientID: "trove-app"
+                    )
+                }
             }
-            try await test(app, token)
+            try await TeamFixtures.$tokens.withValue(tokens) {
+                try await test(app, token)
+            }
         } catch {
             do {
                 try await TestDatabase.shutdown(app)
@@ -155,6 +161,8 @@ enum TestApp {
         storageProvider: any ObjectStorageProvider = InMemoryObjectStorageProvider(),
         validator: FHIRValidationClient? = nil,
         grantorAuthority: GrantorAuthorityProvider = .unavailable,
+        platformAdministration: PlatformAdministrationStandIn? = nil,
+        teamInvitations: TeamInvitationSettings? = nil,
         authoringExtractor: AuthoringExtractor? = nil,
         recordingDownloadByteLimit: String? = nil,
         collectionCapacity: CollectionCapacityConfiguration = .standard,
@@ -183,6 +191,9 @@ enum TestApp {
             validator: validator ?? FHIRValidationClient(application: app),
             sourceKeyring: TestApp.sourceKeyring(),
             grantorAuthority: grantorAuthority,
+            platformAdministration: platformAdministration,
+            // Tests never read the invitation settings from the environment or a local `.env` file.
+            teamInvitations: teamInvitations ?? TeamInvitationSettings(),
             recordingDownloadByteLimit: recordingDownloadByteLimit,
             collectionCapacity: collectionCapacity,
             studyCanonicalBase: studyCanonicalBase,
@@ -200,7 +211,8 @@ enum TestApp {
             browserDownloads: browserDownloads,
             clientPolicy: clientPolicy,
             inferenceConnections: inferenceRuntime,
-            sourceRevision: sourceRevision
+            sourceRevision: sourceRevision,
+            identityClaim: app.grove[TeamInvitationSettings.self].identityClaim
         )
     }
 
@@ -209,7 +221,8 @@ enum TestApp {
         browserDownloads: StudyExportBrowserDownloads.Configuration = .init(),
         clientPolicy: KeycloakClientPolicy = .production,
         inferenceConnections: InferenceConnectionHTTPRuntime? = nil,
-        sourceRevision: SourceRevision? = nil
+        sourceRevision: SourceRevision? = nil,
+        identityClaim: String? = nil
     ) async throws -> JWTKeyCollection {
         let keys = JWTKeyCollection()
         await keys.add(hmac: HMACKey(from: testSecret), digestAlgorithm: .sha256, kid: "test-key")
@@ -222,11 +235,12 @@ enum TestApp {
                 researcherKeys: FixedTokenKeys(collection: keys, identifiers: ["test-key", "rotated-test-key"]),
                 participantKeys: FixedTokenKeys(collection: keys, identifiers: ["test-key", "rotated-test-key"]),
                 tokenPolicy: try tokenPolicy(algorithm: "HS256"),
-                researcherRole: researcherRole,
                 participantRole: participantRole,
+                isTeamMember: { [database = app.db] actor in try await TeamAuthority.isMember(actor, on: database) },
                 logger: app.logger,
                 auditConfiguration: try .init(applicationRevision: "test-revision"),
-                clientPolicy: clientPolicy
+                clientPolicy: clientPolicy,
+                identityClaim: identityClaim
             )
         ]
 
@@ -247,6 +261,7 @@ enum TestApp {
             )
         }
 
+        TeamFixtures.register(TeamFixtures.TokenPaths(database: app.db), for: keys)
         return keys
     }
 
@@ -255,6 +270,16 @@ enum TestApp {
             researcherIssuer: researcherIssuer, participantIssuer: participantIssuer, apiAudience: apiAudience, algorithm: algorithm
         )
     }
+}
+
+
+extension TestApp {
+    /// Claims of a researcher token about the person.
+    struct TokenPerson: Sendable {
+        var claims: [String: String] = [:]
+        var emailVerified = false
+        var name: String?
+    }
 
     static func signToken(
         keys: JWTKeyCollection,
@@ -262,11 +287,16 @@ enum TestApp {
         subject: String = "test-user",
         email: String = "test@example.com", // swiftlint:disable:this function_default_parameter_at_end
         roles: [String],
-        groups: [String],
+        groups: [String] = [],
         expiration: Date = Date().addingTimeInterval(3600),
         clientID: String? = "trove-web",
-        sessionID: String? = UUID().uuidString
+        sessionID: String? = UUID().uuidString,
+        person: TokenPerson = .init()
     ) async throws -> String {
+        // The token carries no groups; the test application stores the subject's memberships and grants instead.
+        if realm == .researcher, !groups.isEmpty, let tokens = TeamFixtures.tokens ?? TeamFixtures.registered(for: keys) {
+            try await tokens.assign(groups, to: .init(issuer: researcherIssuer, subject: subject))
+        }
         let payload = KeycloakJWTPayload(
             iss: .init(value: realm == .researcher ? researcherIssuer : participantIssuer),
             aud: .init(value: [apiAudience]),
@@ -275,9 +305,11 @@ enum TestApp {
             nbf: nil,
             email: email,
             roles: roles,
-            groups: groups,
             azp: clientID,
-            sid: sessionID
+            sid: sessionID,
+            emailVerified: person.emailVerified,
+            name: person.name,
+            stringClaims: person.claims
         )
         return try await keys.sign(payload, kid: "test-key")
     }

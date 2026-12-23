@@ -114,12 +114,12 @@ audit records and clinical data. **S3-compatible object storage** holds immutabl
 bundles, collected recordings and signed consent PDFs. Withdrawal from one study does not
 change another study's data.
 
-Keycloak is the sole authority for identities, roles, and group membership; all three applications authenticate against it over OpenID Connect and the server validates tokens against its JWKS.
+Keycloak holds the accounts. All three applications authenticate against it over OpenID Connect, and the server validates tokens against its JWKS. The server holds teams, team memberships and study access in its database.
 
 ## Local Development
 
 Use [Docker Compose](TroveInfrastructure/docker/README.md) to run images built from your checkout, or to run only PostgreSQL, Keycloak, and object storage while you develop the server or dashboard directly.
-The [Compose smoke test](TroveInfrastructure/docker/smoke-test.sh) checks service health, realm import, and authenticated group synchronization.
+The [Compose smoke test](TroveInfrastructure/docker/smoke-test.sh) checks service health, realm import, and that the seeded researcher's team is listed.
 
 Use [kind](TroveInfrastructure/README.md#local-kubernetes) to exercise the Kubernetes manifests and Argo CD setup locally.
 Run `make dev` from `TroveInfrastructure` to start the cluster and `make dev-status` to check synchronization.

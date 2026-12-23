@@ -6,14 +6,13 @@
 // SPDX-License-Identifier: MIT
 //
 
-import { Button } from "@schmiedmayerlab/grove-design-system";
 import {
   createFileRoute,
   redirect,
   type ErrorComponentProps,
 } from "@tanstack/react-router";
 import { ListPlus } from "lucide-react";
-import { NewStudyDialog } from "@/components/interfaces/NewStudyDialog";
+import { TeamStudyCreation } from "@/components/interfaces/TeamStudyCreation";
 import { ErrorLayout } from "@/components/layouts/ErrorLayout";
 import { MinimalDashboardLayout } from "@/components/layouts/MinimalDashboardLayout";
 import { Card } from "@/components/ui/Card";
@@ -46,9 +45,7 @@ const GroupRoute = () => {
                 </h1>
                 <p>Create and launch your first study today.</p>
               </div>
-              <NewStudyDialog groupId={params.group}>
-                <Button>Create study</Button>
-              </NewStudyDialog>
+              <TeamStudyCreation groupId={params.group} />
             </div>
           </div>
         </Card>

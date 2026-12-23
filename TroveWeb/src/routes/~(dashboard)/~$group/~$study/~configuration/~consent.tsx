@@ -9,11 +9,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useHotkeys } from "react-hotkeys-hook";
 import { NavigationBlocker } from "@/components/interfaces/NavigationBlocker";
+import { StudyEditableView } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { Card } from "@/components/ui/Card";
 import { SaveButton } from "@/components/ui/SaveButton";
 import type { ConsentContent } from "@/lib/api/generated/types.gen";
 import { useLocale } from "@/lib/locale";
 import { useUpdateStudyMutation } from "@/lib/queries/study";
+import { useStudyReadOnly } from "@/lib/studyReadOnly";
 import { ConsentForm } from "./components/ConsentForm";
 import { ConsentLayout } from "./components/ConsentLayout";
 import { useConsentForm } from "./lib/useConsentForm";
@@ -50,11 +52,12 @@ const ConsentRouteComponent = () => {
     );
   });
 
+  const readOnly = useStudyReadOnly();
   useHotkeys(
     "meta+enter",
     () => void handleSubmit(),
-    { enableOnFormTags: ["input", "textarea"] },
-    [form],
+    { enableOnFormTags: ["input", "textarea"], enabled: !readOnly },
+    [form, readOnly],
   );
 
   return (
@@ -83,5 +86,9 @@ const ConsentRouteComponent = () => {
 export const Route = createFileRoute(
   "/(dashboard)/$group/$study/configuration/consent",
 )({
-  component: ConsentRouteComponent,
+  component: () => (
+    <StudyEditableView>
+      <ConsentRouteComponent />
+    </StudyEditableView>
+  ),
 });

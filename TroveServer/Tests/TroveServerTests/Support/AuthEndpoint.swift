@@ -13,11 +13,18 @@ import Vapor
 
 enum AuthEndpointRole: Sendable {
     case researcher(minRole: AuthContext.GroupRole, requiresGroupAccess: Bool)
-    /// Independent capability, not another rank in the researcher/admin hierarchy.
+    /// The study's audit record: the audit-reader or principal-investigator grant, or the administrator role in the
+    /// study's team.
     case auditReader
+    /// The study's collected data: the data-reader, data-exporter or principal-investigator grant.
     case dataReader
-    /// Study exports need both the data-reader and the principal-investigator capability.
-    case investigator
+    /// Study exports and their downloads: the data-exporter or principal-investigator grant.
+    case exporter
+    /// Editing, validating and publishing the study definition and managing its invitation codes: the study-editor or
+    /// principal-investigator grant, or the administrator role in the study's team.
+    case studyEditor
+    /// Excusing a participant from a task: the study-editor or principal-investigator grant.
+    case taskExcusal
     case participant
     case authenticated
 }
@@ -28,7 +35,7 @@ struct AuthEndpoint: Sendable {
     let path: String
     let body: Data?
     let contentType: HTTPMediaType?
-    let role: AuthEndpointRole
+    var role: AuthEndpointRole
     let successStatus: HTTPStatus
     var ifMatch: String?
 
@@ -49,7 +56,7 @@ struct AuthEndpoint: Sendable {
     var requiresGroupAccess: Bool {
         switch role {
         case .researcher(_, let required): required
-        case .auditReader, .dataReader, .investigator: true
+        case .auditReader, .dataReader, .exporter, .studyEditor, .taskExcusal: true
         case .participant, .authenticated: false
         }
     }
@@ -57,8 +64,8 @@ struct AuthEndpoint: Sendable {
     var minRole: AuthContext.GroupRole {
         switch role {
         case .researcher(let role, _): role
-        case .auditReader: .admin
-        case .participant, .dataReader, .investigator, .authenticated: .researcher
+        case .auditReader, .studyEditor: .admin
+        case .participant, .dataReader, .exporter, .taskExcusal, .authenticated: .researcher
         }
     }
 
@@ -76,8 +83,22 @@ struct AuthEndpoint: Sendable {
         return false
     }
 
-    var requiresInvestigator: Bool {
-        if case .investigator = role {
+    var requiresExporter: Bool {
+        if case .exporter = role {
+            return true
+        }
+        return false
+    }
+
+    var requiresStudyEditing: Bool {
+        if case .studyEditor = role {
+            return true
+        }
+        return false
+    }
+
+    var requiresTaskExcusal: Bool {
+        if case .taskExcusal = role {
             return true
         }
         return false

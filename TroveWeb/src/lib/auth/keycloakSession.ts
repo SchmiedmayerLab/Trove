@@ -4,7 +4,6 @@
 import type Keycloak from "keycloak-js";
 import { apiSessionSignal, setAccessTokenProvider } from "../api/client";
 import { closeStudyExportBrowserDownloadSession } from "../api/generated/sdk.gen";
-import { parseGroupMemberships, type GroupRole } from "./groupMemberships";
 
 const signOutTimeoutMs = 10_000;
 const renewalTimeoutMs = 10_000;
@@ -12,7 +11,6 @@ const renewalTimeoutMs = 10_000;
 export interface AuthUser {
   name: string;
   email: string;
-  groupMemberships: Record<string, GroupRole>;
 }
 
 export type SessionKeycloak = Pick<
@@ -58,7 +56,6 @@ const snapshot = (keycloak: SessionKeycloak) => {
     new TextEncoder().encode(token.sid).length > 255
   )
     return null;
-  const groups = strings(token.groups);
   const audience = strings(
     typeof token.aud === "string" ? [token.aud] : token.aud,
   );
@@ -71,7 +68,7 @@ const snapshot = (keycloak: SessionKeycloak) => {
   const roles = strings(realmRoles);
   // The API authorizes with the top-level roles claim. Older sessions can omit it.
   const apiRoles = token.roles === undefined ? undefined : strings(token.roles);
-  if (!groups || !audience?.length || !roles || apiRoles === null) return null;
+  if (!audience?.length || !roles || apiRoles === null) return null;
   const fullName = [token.given_name, token.family_name]
     .filter(
       (part: unknown): part is string =>
@@ -85,7 +82,6 @@ const snapshot = (keycloak: SessionKeycloak) => {
   const user: AuthUser = {
     name: fullName || preferredName || "User",
     email: typeof token.email === "string" ? token.email : "",
-    groupMemberships: parseGroupMemberships(groups),
   };
   return {
     accessToken: keycloak.token,
@@ -98,7 +94,6 @@ const snapshot = (keycloak: SessionKeycloak) => {
       audience,
       roles,
       apiRoles,
-      groups,
     ]),
     user,
   };

@@ -30,8 +30,8 @@ const OnboardingRoute = () => {
             You're not in a group
           </h1>
           <p>
-            Groups are synced from your identity provider. Contact your
-            organization's administrator to get started.
+            Your account is not a member of a group. Ask the operator of this
+            deployment for access.
           </p>
         </div>
         <Button variant="outline" onClick={logout}>

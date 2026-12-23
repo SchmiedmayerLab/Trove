@@ -25,7 +25,7 @@ struct FrozenTaskExportTests {
     private static let groups = ["/Test Group/researcher", "/Test Group/data-reader", "/Test Group/principal-investigator"]
 
     static func exporter() async throws -> String {
-        try await Fixture.token(subject: "researcher-test-user", roles: [TestApp.researcherRole], groups: groups)
+        try await Fixture.token(subject: "researcher-test-user", roles: [], groups: groups)
     }
 
     static func create(_ study: UUID, app: Application, bearer: String, request: UUID = UUID()) async throws -> String {
@@ -238,7 +238,7 @@ struct FrozenTaskExportTests {
     }
 
     @Test
-    func revokedInvestigatorOrReaderRoleDeniesEveryRead() async throws {
+    func revokedExportGrantsDenyEveryRead() async throws {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
             let assignment = try await Fixture.assign(app: app, researcher: researcher)
             let exporter = try await Self.exporter()
@@ -246,9 +246,13 @@ struct FrozenTaskExportTests {
             _ = try await Self.execute(path, app: app, bearer: exporter)
             let sql = try #require(app.db as? any SQLDatabase)
             let disclosures = try await sql.raw("SELECT id FROM audit_events WHERE action = 'study.export.disclosure'").all().count
-            for groups in [["/Test Group/researcher", "/Test Group/data-reader"], ["/Test Group/researcher", "/Test Group/principal-investigator"]] {
-                let revoked = try await Fixture.token(subject: "researcher-test-user", roles: [TestApp.researcherRole], groups: groups)
-                try await Self.checkDenied(path, study: assignment.study, request: UUID(), app: app, bearer: revoked)
+            // The same token loses access when its export grants are revoked, whatever else it keeps.
+            let remaining = [
+                ["/Test Group/researcher", "/Test Group/data-reader"], ["/Test Group/researcher", "/Test Group/audit-reader"], ["/Test Group/admin"]
+            ]
+            for groups in remaining {
+                try await TeamFixtures.synchronize(subject: TeamFixtures.researcherSubject, paths: groups, on: app.db)
+                try await Self.checkDenied(path, study: assignment.study, request: UUID(), app: app, bearer: exporter)
             }
             #expect(try await sql.raw("SELECT id FROM audit_events WHERE action = 'study.export.disclosure'").all().count == disclosures)
         }
@@ -293,14 +297,14 @@ extension FrozenTaskExportTests {
         }
     }
 
-    static func exportActor(groups: [String] = FrozenTaskExportTests.groups) -> AuthContext {
+    /// The researcher of the test token, or another identity that holds only the grants assigned to it.
+    static func exportActor(subject: String = TeamFixtures.researcherSubject) -> AuthContext {
         AuthContext(
-            issuer: ClinicalEventStoreTests.participant.issuer,
-            subject: "researcher-test-user",
+            issuer: TestApp.researcherIssuer,
+            subject: subject,
             email: "investigator@example.org",
-            roles: [TestApp.researcherRole],
-            groups: groups,
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole
         )
     }
@@ -453,8 +457,9 @@ extension FrozenTaskExportTests {
             #expect(manifest?.sha256 == published.sha256)
             #expect(try await audit.all().count == before + 1)
 
+            try await TeamFixtures.assign(["/Test Group/researcher"], to: "member-without-grants")
             await #expect(throws: (any Error).self) {
-                try await AuthContext.$current.withValue(Self.exportActor(groups: ["/Test Group/researcher"])) {
+                try await AuthContext.$current.withValue(Self.exportActor(subject: "member-without-grants")) {
                     _ = try await service.recoverStudyExport(studyID: assignment.study, lease: .init(jobID: job, attemptID: attempt))
                 }
             }

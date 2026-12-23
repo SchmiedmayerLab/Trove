@@ -46,6 +46,12 @@ final class StudyService: Module, @unchecked Sendable {
         try await authorizationService.checkResearcherHasGroupAccess(groupId, role: .admin)
         let context = try AuthContext.checkIsResearcher().auditContext
         return try await repository.database.transaction { transaction in
+            // Like other team writers, lock the team row first, so a concurrent removal or demotion is seen.
+            try await TeamRows.useReadCommitted(on: transaction)
+            guard try await TeamRows.lock(groupId, on: transaction) != nil else {
+                throw ServerError.notFound(resource: "Group", identifier: groupId.uuidString)
+            }
+            try await self.authorizationService.requireTeamRole(.admin, in: groupId, of: context.actor, on: transaction)
             try await study.save(on: transaction)
             try await AuditRepository.recordMutation(AuditEvent(
                 context: context,
@@ -57,9 +63,12 @@ final class StudyService: Module, @unchecked Sendable {
         }
     }
 
-    func listStudies(groupId: UUID) async throws -> [Study] {
+    /// The group's studies with the caller's grants on each.
+    func listStudies(groupId: UUID) async throws -> [(study: Study, grants: Set<AuthContext.StudyGrant>)] {
         try await authorizationService.checkResearcherHasGroupAccess(groupId, role: .researcher)
-        return try await repository.listAll(groupId: groupId)
+        let actor = try AuthContext.requireCurrent().auditContext.actor
+        let grants = try await TeamAuthority.studyGrants(of: actor, group: groupId, study: nil, on: repository.database)
+        return try await repository.listAll(groupId: groupId).map { study in try (study, grants[study.requireId()] ?? []) }
     }
 
     func patchStudy(id: UUID, expectedRevision: UUID, patch: StudyPatch) async throws -> Study {
@@ -73,7 +82,13 @@ final class StudyService: Module, @unchecked Sendable {
         let authorized = try await authorizationService.checkResearcherHasStudyAccess(id, role: .admin)
         let actor = try AuthContext.checkIsResearcher()
         try await repository.database.transaction { transaction in
+            // The team row, then the study row, in the order of the writers of members and study grants.
+            try await TeamRows.useReadCommitted(on: transaction)
+            guard try await TeamRows.lock(authorized.$group.id, on: transaction) != nil else {
+                throw ServerError.notFound(resource: "Study", identifier: id.uuidString)
+            }
             _ = try await self.repository.lockDraft(id: id, expectedRevision: expectedRevision, on: transaction)
+            try await self.authorizationService.requireTeamRole(.admin, in: authorized.$group.id, of: actor.auditContext.actor, on: transaction)
             guard let study = try await self.repository.deleteUnusedDraft(
                 id: id, expectedGroupID: authorized.$group.id, on: transaction
             ) else {

@@ -105,7 +105,7 @@ const InferenceRoutesPage = () => {
 
   return (
     <div className="min-w-0">
-      <header className="bg-bg-secondary border-border-secondary [&_button]:text-text flex min-h-(--header-height) items-center justify-between gap-2 border-b px-4">
+      <header className="bg-bg-secondary border-border-secondary [&_button]:text-text sticky top-0 z-10 flex min-h-(--header-height) items-center justify-between gap-2 border-b px-4">
         <Link
           to="/"
           preload={false}

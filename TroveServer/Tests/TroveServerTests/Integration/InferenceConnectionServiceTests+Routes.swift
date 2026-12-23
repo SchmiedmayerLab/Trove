@@ -20,6 +20,7 @@ extension InferenceConnectionServiceTests {
         try await TestApp.withApp { app, _ in
             let database = app.db
             let group = try await GroupFixtures.createGroup(on: database, id: Fixture.teamID, name: "Inference").requireId()
+            try await InferenceConnectionServiceTests.grantActors(on: database)
             let sql = try #require(database as? any SQLDatabase)
             let digest = String(repeating: "a", count: 64)
             for routeID in [configured, unconfigured] {
@@ -58,6 +59,7 @@ extension InferenceConnectionServiceTests {
         let authentication = try CredentialEncryption(currentKeyID: "fixture", keys: ["fixture": SymmetricKey(size: .bits256)])
         try await TestApp.withApp { app, _ in
             let group = try await GroupFixtures.createGroup(on: app.db, id: Fixture.teamID, name: "Inference").requireId()
+            try await InferenceConnectionServiceTests.grantActors(on: app.db)
             let service = try await Self.service(fixture, database: app.db, ownerGroupID: UUID())
             let target = InferenceConnectionService.CredentialTarget.create(routeID: "registered", label: "Study authoring")
             try await AuthContext.$current.withValue(Self.actor()) {

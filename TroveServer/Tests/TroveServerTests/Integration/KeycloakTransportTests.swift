@@ -103,54 +103,34 @@ struct KeycloakTransportTests {
         }
     }
 
-    @Test(arguments: [true, false])
-    func authorityPaginationRequiresACompleteResult(terminates: Bool) async throws {
-        let teamID = UUID()
+    @Test(arguments: [false, true])
+    func accountReadsRequestRolesOnlyWhenAsked(includeRoles: Bool) async throws {
+        let roleReads = Mutex(0)
         try await withServer(configure: { app in
             app.post("realms", "fixture", "protocol", "openid-connect", "token") { _ in
-                Response(
-                    status: .ok,
-                    headers: ["Content-Type": "application/json"],
-                    body: .init(string: "{\"access_token\":\"synthetic-token\"}")
-                )
+                Response(status: .ok, body: .init(string: "{\"access_token\":\"synthetic-token\"}"))
             }
             app.get("admin", "realms", "fixture", "users", "grantor") { _ in
                 Response(status: .ok, body: .init(string: "{\"id\":\"grantor\",\"enabled\":true}"))
             }
             app.get("admin", "realms", "fixture", "users", "grantor", "role-mappings", "realm", "composite") { _ in
-                Response(status: .ok, body: .init(string: "[{\"name\":\"trove-researcher\"}]"))
-            }
-            app.get("admin", "realms", "fixture", "groups") { request in
-                #expect(try !request.query.get(Bool.self, at: "populateHierarchy"))
-                let body = try JSONEncoder().encode([["id": teamID.uuidString, "name": "Test Group"]])
-                return Response(status: .ok, headers: ["Content-Type": "application/json"], body: .init(data: body))
-            }
-            app.get("admin", "realms", "fixture", "users", "grantor", "groups") { request in
-                let first = try request.query.get(Int.self, at: "first")
-                let paths = terminates && first == 100 ? ["/Test Group/admin"] : (0..<100).map { "/Group\(first + $0)/researcher" }
-                #expect(try request.query.get(Bool.self, at: "briefRepresentation"))
-                let body = try JSONEncoder().encode(paths.map { ["path": $0, "parentId": teamID.uuidString] })
-                return Response(status: .ok, body: .init(data: body))
+                roleReads.withLock { $0 += 1 }
+                return Response(status: .ok, body: .init(string: "[{\"name\":\"trove-platform-admin\"}]"))
             }
         }) { client in
-            if terminates {
-                let teams = try await client.fetchGroups()
-                #expect(teams.map(\.id) == [teamID])
-                let authority = try await client.fetchAuthority(for: .init(issuer: TestApp.researcherIssuer, subject: "grantor"))
-                #expect(authority.groups.count == 101)
-                #expect(authority.groups.last == "/Test Group/admin")
-                #expect(authority.groupMemberships.last?.parentID == teamID)
-            } else {
-                await #expect(throws: ServerError.self) {
-                    try await client.fetchAuthority(for: .init(issuer: TestApp.researcherIssuer, subject: "grantor"))
-                }
-            }
+            let authority = try await client.fetchAuthority(
+                for: .init(issuer: TestApp.researcherIssuer, subject: "grantor"),
+                includeRoles: includeRoles
+            )
+            #expect(authority.enabled)
+            #expect(authority.roles == (includeRoles ? ["trove-platform-admin"] : []))
+            #expect(roleReads.withLock { $0 } == (includeRoles ? 1 : 0))
         }
     }
 
     @Test(arguments: [
-        (true, "Failed to authenticate with Keycloak (HTTP 401)"),
-        (false, "Failed to fetch groups from Keycloak (HTTP 503)")
+        (true, "Failed to verify current Keycloak authority (HTTP 401)"),
+        (false, "Failed to verify current Keycloak authority (HTTP 503)")
     ])
     func identityErrorResponsesDoNotExposeBodies(tokenFails: Bool, expectedDescription: String) async throws {
         let secretMarker = "synthetic-sensitive-identity-diagnostic"
@@ -159,22 +139,46 @@ struct KeycloakTransportTests {
                 if tokenFails {
                     return Response(status: .unauthorized, body: .init(string: secretMarker))
                 }
-                return Response(
-                    status: .ok,
-                    headers: ["Content-Type": "application/json"],
-                    body: .init(string: "{\"access_token\":\"synthetic-access-token\"}")
-                )
+                return Response(status: .ok, body: .init(string: "{\"access_token\":\"synthetic-access-token\"}"))
             }
-            app.get("admin", "realms", "fixture", "groups") { _ in
+            app.get("admin", "realms", "fixture", "users", "grantor") { _ in
                 Response(status: .serviceUnavailable, body: .init(string: secretMarker))
             }
         }) { client in
             do {
-                _ = try await client.fetchGroups()
+                _ = try await client.fetchAuthority(for: .init(issuer: TestApp.researcherIssuer, subject: "grantor"))
                 Issue.record("Failed identity request unexpectedly succeeded")
             } catch let error as KeycloakError {
                 #expect(error.description == expectedDescription)
                 #expect(!String(reflecting: error).contains(secretMarker))
+            }
+        }
+    }
+
+    @Test
+    func researcherAccountsAreFoundByTheirExactUserName() async throws {
+        try await withServer(configure: { app in
+            app.post("realms", "fixture", "protocol", "openid-connect", "token") { _ in
+                Response(status: .ok, body: .init(string: "{\"access_token\":\"synthetic-token\"}"))
+            }
+            app.get("admin", "realms", "fixture", "users") { request in
+                #expect(try request.query.get(Bool.self, at: "exact"))
+                let user = { (id: String, name: String) in "{\"id\":\"\(id)\",\"username\":\"\(name)\",\"enabled\":\(name != "disabled")}" }
+                let users = switch try request.query.get(String.self, at: "username") {
+                case "leland@example.com": [user("subject-1", "leland@example.com")]
+                // Matches that differ from the requested name, several matches or a disabled account identify no account.
+                case "jane": [user("subject-2", "jane.doe")]
+                case "twice": [user("subject-3", "twice"), user("subject-4", "twice")]
+                case "disabled": [user("subject-5", "disabled")]
+                default: [String]()
+                }
+                return Response(status: .ok, body: .init(string: "[\(users.joined(separator: ","))]"))
+            }
+        }) { client in
+            let account = try await client.researcherAccount(named: "Leland@example.com")
+            #expect(account == .init(issuer: TestApp.researcherIssuer, subject: "subject-1"))
+            for name in ["jane", "twice", "disabled", "nobody"] {
+                await #expect(throws: ServerError.self) { try await client.researcherAccount(named: name) }
             }
         }
     }
@@ -199,7 +203,6 @@ struct KeycloakTransportTests {
                 url: "http://127.0.0.1:\(port)",
                 clientId: "fixture-server",
                 clientSecret: "synthetic-client-secret",
-                researcherRole: TestApp.researcherRole,
                 participantRole: TestApp.participantRole
             )
             try await test(KeycloakClient(application: app, config: config))

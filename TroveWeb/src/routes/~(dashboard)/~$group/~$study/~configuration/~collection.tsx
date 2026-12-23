@@ -4,9 +4,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useHotkeys } from "react-hotkeys-hook";
 import { NavigationBlocker } from "@/components/interfaces/NavigationBlocker";
+import { StudyEditableView } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { RouteHeader, RouteHeaderBackLink } from "@/components/ui/RouteHeader";
 import { SaveButton } from "@/components/ui/SaveButton";
 import { useUpdateStudyMutation } from "@/lib/queries/study";
+import { useStudyReadOnly } from "@/lib/studyReadOnly";
 import { CollectionForm } from "./components/CollectionForm";
 import { useCollectionForm } from "./lib/useCollectionForm";
 
@@ -38,11 +40,12 @@ const CollectionRoute = () => {
       },
     );
   });
+  const readOnly = useStudyReadOnly();
   useHotkeys(
     "meta+enter",
     () => void handleSubmit(),
-    { enableOnFormTags: ["input"] },
-    [handleSubmit],
+    { enableOnFormTags: ["input"], enabled: !readOnly },
+    [handleSubmit, readOnly],
   );
   let content = (
     <CollectionForm
@@ -98,4 +101,10 @@ const CollectionRoute = () => {
 
 export const Route = createFileRoute(
   "/(dashboard)/$group/$study/configuration/collection",
-)({ component: CollectionRoute });
+)({
+  component: () => (
+    <StudyEditableView>
+      <CollectionRoute />
+    </StudyEditableView>
+  ),
+});

@@ -351,8 +351,7 @@ extension ParticipantTaskWatermarkTests {
             subject: subject,
             email: "second@example.test",
             roles: [TestApp.participantRole],
-            groups: [],
-            researcherRole: TestApp.researcherRole,
+            realm: .participant,
             participantRole: TestApp.participantRole
         )
         return try await AuthContext.$current.withValue(participant) {

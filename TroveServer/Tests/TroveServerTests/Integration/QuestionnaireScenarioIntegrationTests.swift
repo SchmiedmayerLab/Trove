@@ -39,9 +39,8 @@ struct QuestionnaireScenarioIntegrationTests {
             issuer: TestApp.researcherIssuer,
             subject: "grantor",
             email: "grantor@example.test",
-            roles: [TestApp.researcherRole],
-            groups: ["/Test Group/admin"],
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole,
             executingClientID: "trove-cli",
             clientAccess: .interactive,
@@ -51,7 +50,7 @@ struct QuestionnaireScenarioIntegrationTests {
 
     private static var authority: GrantorAuthorityProvider {
         .init { actor in
-            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: ["/Test Group/admin"])
+            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [])
         }
     }
 
@@ -105,6 +104,7 @@ struct QuestionnaireScenarioIntegrationTests {
         do {
             let keys = try await TestApp.configureTesting(app, grantorAuthority: authority)
             let group = try await GroupFixtures.createGroup(on: app.db)
+            try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "grantor")
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
             let component = try await Self.delegatedComponent(in: study, on: app, excessiveDepth: excessiveDepth)
             let grant = try await AuthContext.$current.withValue(Self.grantor) {
@@ -115,7 +115,7 @@ struct QuestionnaireScenarioIntegrationTests {
             let token = try await TestApp.signToken(
                 keys: keys,
                 subject: grant.grantor.subject,
-                roles: [TestApp.researcherRole],
+                roles: [],
                 groups: ["/Test Group/admin"],
                 clientID: "trove-draft-editor"
             )
@@ -144,6 +144,7 @@ struct QuestionnaireScenarioIntegrationTests {
     func evaluatesTheStoredResourceWithoutChangingTheDraft() async throws {
         try await TestApp.withApp { app, token in
             let group = try await GroupFixtures.createGroup(on: app.db)
+            try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "grantor")
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
             let stored = try await Self.storedFixture("nested-all-any.json", study: study, on: app)
             let (component, bytes, json) = (stored.component, stored.bytes, stored.json)
@@ -174,6 +175,7 @@ struct QuestionnaireScenarioIntegrationTests {
     func rejectsOtherComponentsDuplicateNamesAndExcessiveQuestionnaires() async throws {
         try await TestApp.withApp { app, token in
             let group = try await GroupFixtures.createGroup(on: app.db)
+            try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "grantor")
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
             let informational = try await ComponentFixtures.createInformationalComponent(on: app.db, studyId: try study.requireId())
             let questionnaire = try await ComponentFixtures.createQuestionnaireComponent(on: app.db, studyId: try study.requireId())
@@ -214,6 +216,7 @@ struct QuestionnaireScenarioIntegrationTests {
     func enforcesTheScenarioCountAtTheHTTPBoundary() async throws {
         try await TestApp.withApp { app, token in
             let group = try await GroupFixtures.createGroup(on: app.db)
+            try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "grantor")
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
             let component = try await ComponentFixtures.createQuestionnaireComponent(on: app.db, studyId: try study.requireId())
             let scenarios = (1...21).map { Components.Schemas.QuestionnaireScenario(name: "Scenario \($0)", item: []) }
@@ -231,6 +234,7 @@ struct QuestionnaireScenarioIntegrationTests {
     func rejectsAnOversizedBodyBeforeDecoding() async throws {
         try await TestApp.withApp { app, token in
             let group = try await GroupFixtures.createGroup(on: app.db)
+            try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "grantor")
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
             let questionnaire = try await ComponentFixtures.createQuestionnaireComponent(on: app.db, studyId: try study.requireId())
             let answer = Components.Schemas.QuestionnaireScenarioAnswer(valueString: String(repeating: "x", count: 10_000))
@@ -275,8 +279,7 @@ extension QuestionnaireScenarioIntegrationTests {
                 issuer: actor.issuer,
                 subject: actor.subject,
                 enabled: enabled,
-                roles: [TestApp.researcherRole],
-                groups: ["/Test Group/admin"]
+                roles: []
             )
         }
         let response = try await Self.delegatedEvaluation(
@@ -306,6 +309,7 @@ extension QuestionnaireScenarioIntegrationTests {
     func disclosureAuditRecordsTheCapturedRevisionAfterTheDraftChanges() async throws {
         try await TestApp.withApp { app, _ in
             let group = try await GroupFixtures.createGroup(on: app.db)
+            try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "grantor")
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
             let captured = study.draftRevision
             let studyID = try study.requireId()
@@ -330,6 +334,7 @@ extension QuestionnaireScenarioIntegrationTests {
     func repeatedAnswerEvidenceReturnsABoundedError() async throws {
         try await TestApp.withApp { app, token in
             let group = try await GroupFixtures.createGroup(on: app.db)
+            try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "grantor")
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
             let condition = ["question": "source", "operator": "=", "answerString": "yes"]
             var items: [[String: Any]] = [["linkId": "source", "type": "string"]]

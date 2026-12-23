@@ -74,18 +74,24 @@ extension ConsentService {
     }
 
     /// Cancels an open or missed occurrence with the reason excused. It serializes with completion on the enrollment lock.
+    /// Requires the study-editor or principal-investigator grant; no team role implies it.
     func excuseTask(studyID: UUID, task: String, tag: String) async throws -> TaskOccurrenceStore.Item {
         let actor = try AuthContext.checkIsResearcher()
-        _ = try await authorizationService.checkResearcherHasStudyDataAccess(studyID, actor: actor, on: repository.database)
+        _ = try await authorizationService.checkResearcherHoldsStudyGrant(
+            studyID, among: AuthContext.StudyGrant.studyEditing, actor: actor, on: repository.database
+        )
         let expected = try Self.expectedVersion(tag)
         guard !repository.database.inTransaction else { throw AuditError.disclosureInsideTransaction }
         let enrollmentID = try await enrollment(of: task, study: studyID)
         return try await TaskClock.transaction(on: repository.database) { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let enrollment = try await self.repository.lockEnrollment(id: enrollmentID, on: transaction)
             guard enrollment.$study.id == studyID, let study = try await Study.find(studyID, on: transaction) else {
                 throw ServerError.notFound("Task not found")
             }
-            try await self.authorizationService.checkResearcherHasStudyDataAccess(study, actor: actor, on: transaction)
+            try await self.authorizationService.checkResearcherHoldsStudyGrant(
+                study, among: AuthContext.StudyGrant.studyEditing, actor: actor, on: transaction
+            )
             // A withdrawn or closed enrollment's stream ends with its closure removals; it takes no later outcome.
             guard enrollment.taskClosureBase == nil, enrollment.withdrawnAt == nil, enrollment.endsAt.map({ TaskClock.now() < $0 }) ?? true else {
                 throw ServerError.conflict("The enrollment is closed")

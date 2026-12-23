@@ -311,7 +311,7 @@ extension AuthoringJobTests {
     @Test
     func revokedGrantCannotApplyAReviewedCandidate() async throws {
         let authority = GrantorAuthorityProvider { actor in
-            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: ["/Test Group/admin"])
+            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [])
         }
         let extractor = AuthoringExtractor { _, _ in .synthetic(try Self.passages()) }
         try await TestApp.withApp(validator: Self.validator, grantorAuthority: authority, authoringExtractor: extractor) { app, _ in
@@ -445,7 +445,7 @@ extension AuthoringJobTests {
             let keys = JWTKeyCollection()
             await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256)
             let delegatedToken = try await TestApp.signToken(
-                keys: keys, subject: owner.subject, roles: [TestApp.researcherRole], groups: [], clientID: grant.clientID
+                keys: keys, subject: owner.subject, roles: [], groups: [], clientID: grant.clientID
             )
             let requests = StudyRequests(app: app, token: delegatedToken, study: studyID, delegationID: grant.id)
 

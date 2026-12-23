@@ -71,6 +71,7 @@ struct FrozenArchiveRegenerationTests {
     func sealedClinicalCaptureRegeneratesArchiveAndIndex() async throws {
         let provider = InMemoryObjectStorageProvider()
         try await TestApp.withApp(storageProvider: provider, grantorAuthority: FrozenStudyExportTests.live) { app, _ in
+            try await TeamFixtures.assign(PublicationWorkflowFixtures.researcherPaths, to: TeamFixtures.researcherSubject)
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
             try await StudyDataFixture.accept(fixture, on: app)
             try await StudyDataFixture.accept(fixture, on: app, sequence: 51, recordID: "independent-regeneration")
@@ -116,6 +117,7 @@ extension FrozenArchiveRegenerationTests {
     @Test
     func renderTransactionObservesCancellation() async throws {
         try await TestApp.withApp(grantorAuthority: FrozenStudyExportTests.live) { app, _ in
+            try await TeamFixtures.assign(PublicationWorkflowFixtures.researcherPaths, to: TeamFixtures.researcherSubject)
             let fixture = try await ClinicalEventStoreTests.prepare(on: app)
             try await StudyDataFixture.accept(fixture, on: app)
             let study = fixture.studyIDs[0]

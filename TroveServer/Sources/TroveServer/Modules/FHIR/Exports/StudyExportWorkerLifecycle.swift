@@ -7,8 +7,9 @@ import Vapor
 
 
 actor StudyExportWorkerLoop {
+    /// Resolves the stored requester of queued or redeemed work without a token: the account must be enabled.
+    /// Study grants are checked where the work reads data.
     struct Identity: Sendable {
-        let researcherRole: String
         let participantRole: String
         let clientPolicy: KeycloakClientPolicy
         let auditConfiguration: AuditConfiguration
@@ -26,18 +27,13 @@ actor StudyExportWorkerLoop {
         ) async throws -> AuthContext {
             guard let clientID, (try? clientPolicy.access(for: clientID, in: .researcher)) == .interactive else { throw ServerError.forbidden }
             let current = try await authority.fetch(requester)
-            // The requester is an account of the researcher realm, whose roles follow the same rule as its tokens.
-            let roles = KeycloakRealm.researcher.honoredRoles(current.roles, participantRole: participantRole)
-            guard current.enabled, current.issuer.utf8.elementsEqual(requester.issuer.utf8),
-                  current.subject.utf8.elementsEqual(requester.subject.utf8),
-                  roles.contains(researcherRole) else { throw ServerError.forbidden }
+            guard current.isEnabledAccount(of: requester) else { throw ServerError.forbidden }
             return AuthContext(
-                issuer: current.issuer,
-                subject: current.subject,
+                issuer: requester.issuer,
+                subject: requester.subject,
                 email: "",
-                roles: roles,
-                groups: current.groups,
-                researcherRole: researcherRole,
+                roles: [],
+                realm: .researcher,
                 participantRole: participantRole,
                 auditConfiguration: auditConfiguration,
                 executingClientID: clientID,

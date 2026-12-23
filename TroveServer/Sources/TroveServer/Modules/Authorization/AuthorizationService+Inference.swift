@@ -18,6 +18,8 @@ struct InferenceConnectionAccess: Sendable {
         case approvePolicy
         case checkConnection
 
+        /// The team role each permission requires. A researcher who holds the study-editor or principal-investigator
+        /// grant on a study of the team also approves and revokes a connection's policy.
         var groupRole: AuthContext.GroupRole {
             self == .readMetadata ? .researcher : .admin
         }
@@ -32,14 +34,33 @@ struct InferenceConnectionAccess: Sendable {
 
 
 extension AuthorizationService {
-    /// Fetch live identity before taking a database lock or contacting the credential store.
+    /// Whether a member with `role` holds `permission`, reading the member's study grants on `database` for a policy
+    /// approval.
+    private static func permits(
+        _ permission: InferenceConnectionAccess.Permission,
+        role: AuthContext.GroupRole,
+        of actor: AuditActor,
+        in groupID: UUID,
+        on database: any Database
+    ) async throws -> Bool {
+        if role >= permission.groupRole {
+            return true
+        }
+        guard permission == .approvePolicy else {
+            return false
+        }
+        return try await TeamAuthority.studyGrants(of: actor, group: groupID, study: nil, on: database).values
+            .contains { !$0.isDisjoint(with: AuthContext.StudyGrant.studyEditing) }
+    }
+
+    /// Fetch live identity before taking a database lock or contacting the credential store. A caller without an
+    /// active team membership causes no read of the identity service; the transaction checks the team's role.
     func prepareInferenceConnectionAccess(
         _ permission: InferenceConnectionAccess.Permission, groupID: UUID
     ) async throws -> InferenceConnectionAccess {
         let preparedAt = Date()
         let context = try AuthContext.checkIsResearcher()
-        guard context.delegationID == nil, let expiry = context.tokenExpiresAt, expiry > preparedAt,
-              context.roles.contains(where: { $0.utf8.elementsEqual(context.researcherRole.utf8) }) else {
+        guard context.isTeamMember, context.delegationID == nil, let expiry = context.tokenExpiresAt, expiry > preparedAt else {
             throw ServerError.forbidden
         }
         let authority = try await grantorAuthority.fetch(context.auditContext.actor)
@@ -64,22 +85,14 @@ extension AuthorizationService {
         on transaction: any Database
     ) async throws -> AuditEvent.Context {
         guard transaction.inTransaction else { throw AuditError.transactionRequired }
-        guard access.groupID == groupID, access.permission == permission,
-              let group = try await Group.find(groupID, on: transaction) else { throw ServerError.forbidden }
+        guard access.groupID == groupID, access.permission == permission else { throw ServerError.forbidden }
         let now = Date()
         let context = access.context
         let age = now.timeIntervalSince(access.preparedAt)
         guard (0...30).contains(age), let expiry = context.tokenExpiresAt, expiry > now,
-              context.hasExactGroupRole(permission.groupRole, groupName: group.name),
-              permission != .approvePolicy || context.isExactPrincipalInvestigator(groupName: group.name) else {
-            throw ServerError.forbidden
-        }
-        let authority = access.authority
-        guard authority.enabled,
-              authority.issuer.utf8.elementsEqual(context.issuer.utf8), authority.subject.utf8.elementsEqual(context.subject.utf8),
-              authority.roles.contains(where: { $0.utf8.elementsEqual(context.researcherRole.utf8) }),
-              authority.hasLiveGroupRole(permission.groupRole, group: group),
-              permission != .approvePolicy || authority.isLivePrincipalInvestigator(group: group) else {
+              access.authority.isEnabledAccount(of: context.auditContext.actor),
+              let role = try await TeamAuthority.role(of: context.auditContext.actor, in: groupID, on: transaction),
+              try await Self.permits(permission, role: role, of: context.auditContext.actor, in: groupID, on: transaction) else {
             throw ServerError.forbidden
         }
         return context.auditContext

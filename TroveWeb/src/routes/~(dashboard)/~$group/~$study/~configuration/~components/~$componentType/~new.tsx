@@ -7,6 +7,7 @@
 //
 
 import { createFileRoute } from "@tanstack/react-router";
+import { StudyEditForm } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { normalizeComponentType } from "@/lib/api/types";
 import { useLocale } from "@/lib/locale";
 import {
@@ -172,5 +173,9 @@ export const Route = createFileRoute(
       { studyId: params.study, componentId: "" },
       normalizeComponentType(params.componentType),
     ),
-  component: NewComponentRoute,
+  component: () => (
+    <StudyEditForm>
+      <NewComponentRoute />
+    </StudyEditForm>
+  ),
 });

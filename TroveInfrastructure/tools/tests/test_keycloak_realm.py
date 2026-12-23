@@ -42,7 +42,7 @@ class KeycloakRealmCheckTests(unittest.TestCase):
                         keycloak_realm.pinned_image(manifest, "quay.io/keycloak/keycloak")
 
     def test_provider_settings_change_only_the_endpoints_of_the_rendered_settings(self):
-        rendered = json.loads((ROOT / "terraform/aws-cluster/tests/identity-provider-settings.json").read_text())
+        rendered = json.loads((ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json").read_text())
         settings, provider = keycloak_realm.provider_settings("http://localhost:1", "http://upstream:8080")
         self.assertEqual({key: value for key, value in settings.items() if key != "IDENTITY_PROVIDERS"},
                          {key: value for key, value in rendered.items() if key != "IDENTITY_PROVIDERS"})
@@ -69,15 +69,38 @@ class KeycloakRealmCheckTests(unittest.TestCase):
         # The secret and the passwords are set at run time, so the realm file holds none.
         self.assertNotIn("secret", client)
         self.assertFalse([user for user in realm["users"] if "credentials" in user])
-        mapper, = json.loads(settings["IDENTITY_PROVIDER_MAPPERS"])
+        username, mapper = json.loads(settings["IDENTITY_PROVIDER_MAPPERS"])
         self.assertEqual(mapper["config"]["role"], keycloak_realm.PLATFORM_ADMIN_ROLE)
         claim, = json.loads(mapper["config"]["claims"])
-        # Upstream Keycloak releases the username as preferred_username.
+        # The provider releases the account name as preferred_username, which becomes the Keycloak username.
         self.assertEqual(claim["key"], "preferred_username")
-        users = [user["username"] for user in realm["users"]]
-        self.assertEqual(users, [keycloak_realm.ADMINISTRATOR, keycloak_realm.OUTSIDER])
+        self.assertEqual(username["config"]["template"], "${CLAIM.preferred_username}")
+        users = {user["username"]: user for user in realm["users"]}
+        self.assertEqual(list(users), [keycloak_realm.ADMINISTRATOR, keycloak_realm.OUTSIDER, keycloak_realm.RESEARCHER,
+                                       keycloak_realm.UNVERIFIED, keycloak_realm.UNCLAIMED])
         self.assertTrue(re.fullmatch(claim["value"], keycloak_realm.ADMINISTRATOR))
-        self.assertFalse(re.fullmatch(claim["value"], keycloak_realm.OUTSIDER))
+        for name in (keycloak_realm.OUTSIDER, keycloak_realm.RESEARCHER, keycloak_realm.UNVERIFIED, keycloak_realm.RENAMED):
+            self.assertFalse(re.fullmatch(claim["value"], name))
+        # The new account name differs from the old one beyond case, and its case differs from its lowercase form.
+        self.assertNotEqual(keycloak_realm.RENAMED.lower(), keycloak_realm.RESEARCHER)
+        self.assertNotEqual(keycloak_realm.RENAMED.lower(), keycloak_realm.RENAMED)
+        # Three accounts have no names, which the upstream user profile does not require.
+        for name in (keycloak_realm.RESEARCHER, keycloak_realm.UNVERIFIED, keycloak_realm.UNCLAIMED):
+            self.assertFalse({"firstName", "lastName"} & set(users[name]))
+        profile, = realm["components"]["org.keycloak.userprofile.UserProfileProvider"]
+        attributes = json.loads(profile["config"]["kc.user.profile.config"][0])["attributes"]
+        self.assertEqual([item["name"] for item in attributes if "required" in item], ["email"])
+        # Only the unverified account releases email_verified, as false, and every account but the unclaimed one releases
+        # its username as preferred_username.
+        self.assertEqual([(item["config"]["user.attribute"], item["config"]["claim.name"], item["config"]["jsonType.label"])
+                          for item in client["protocolMappers"]],
+                         [(keycloak_realm.STATED_EMAIL_VERIFIED, "email_verified", "boolean"),
+                          (keycloak_realm.ACCOUNT_NAME, "preferred_username", "String")])
+        self.assertEqual({name: user["attributes"] for name, user in users.items()},
+                         {**{name: {keycloak_realm.ACCOUNT_NAME: [name]} for name in users if name != keycloak_realm.UNCLAIMED},
+                          keycloak_realm.UNVERIFIED: {keycloak_realm.ACCOUNT_NAME: [keycloak_realm.UNVERIFIED],
+                                                      keycloak_realm.STATED_EMAIL_VERIFIED: ["false"]},
+                          keycloak_realm.UNCLAIMED: {}})
 
     def test_api_claims_require_what_the_server_reads(self):
         claims = {"aud": ["trove-api", "account"], "sub": "s", "email": "e@example.org", "azp": "trove-web", "sid": "x"}

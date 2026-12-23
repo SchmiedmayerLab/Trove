@@ -15,7 +15,7 @@ import Grove
 /// permission rules can be audited in one place.
 ///
 /// Naming convention:
-/// - `checkIs<Role>` for realm-role predicates (researcher, participant).
+/// - `checkIs<Role>` for the population of the caller (researcher, participant).
 /// - `check<Role>Has<Resource>Access` for resource-aware checks. Role identifies the
 ///   actor; resource identifies what is being accessed.
 /// - All guards throw on failure. When a guard fetches a resource as part of the
@@ -27,13 +27,18 @@ final class AuthorizationService: Module, @unchecked Sendable {
     @Dependency(GroupRepository.self) var groupRepository
     let platformAuthority: GrantorAuthorityProvider
     let grantorAuthority: GrantorAuthorityProvider
+    /// The realm role of platform administrators, for teams and inference. Nil when none is configured, so that nobody
+    /// is a platform administrator; the server does not start without one.
+    let platformAdminRole: String?
 
     init(
         grantorAuthority: GrantorAuthorityProvider = .unavailable,
-        platformAuthority: GrantorAuthorityProvider = .unavailable
+        platformAuthority: GrantorAuthorityProvider = .unavailable,
+        platformAdminRole: String? = nil
     ) {
         self.platformAuthority = platformAuthority
         self.grantorAuthority = grantorAuthority
+        self.platformAdminRole = platformAdminRole
     }
 
     @discardableResult
@@ -46,16 +51,23 @@ final class AuthorizationService: Module, @unchecked Sendable {
         try AuthContext.checkIsParticipant()
     }
 
+    /// Requires the stored role of the caller's active membership in the team to be at least `role`.
     @discardableResult
     func checkResearcherHasGroupAccess(_ groupId: UUID, role: AuthContext.GroupRole) async throws -> Group {
-        try AuthContext.checkIsResearcher()
-
+        let actor = try AuthContext.checkIsResearcher().auditContext.actor
         guard let group = try await groupRepository.find(id: groupId) else {
             throw ServerError.notFound(resource: "Group", identifier: groupId.uuidString)
         }
-
-        try AuthContext.checkHasAccess(groupName: group.name, role: role)
+        try await requireTeamRole(role, in: groupId, of: actor, on: groupRepository.database)
         return group
+    }
+
+    /// Requires the researcher's active membership in the team, read on `database`, to hold at least `role`. An effect
+    /// passes its own transaction, so that a removal or role change that committed first is seen.
+    func requireTeamRole(_ role: AuthContext.GroupRole, in groupId: UUID, of actor: AuditActor, on database: any Database) async throws {
+        guard let memberRole = try await TeamAuthority.role(of: actor, in: groupId, on: database), memberRole >= role else {
+            throw ServerError.forbidden
+        }
     }
 
     @discardableResult
@@ -71,14 +83,37 @@ final class AuthorizationService: Module, @unchecked Sendable {
         return study
     }
 
-    /// Audit visibility is an explicit capability in addition to group administration.
+    /// Reading a study's audit record requires its audit-reader or principal-investigator grant, or the administrator role
+    /// in the study's team.
     func checkResearcherHasStudyAuditAccess(_ studyId: UUID) async throws -> Study {
-        try AuthContext.checkIsResearcher()
+        let actor = try AuthContext.checkIsResearcher().auditContext.actor
         guard let study = try await studyRepository.find(id: studyId) else {
             throw ServerError.notFound(resource: "Study", identifier: studyId.uuidString)
         }
-        let group = try await checkResearcherHasGroupAccess(study.$group.id, role: .admin)
-        try AuthContext.checkHasAuditAccess(groupName: group.name)
+        try await requireStudyAuditAccess(study, of: actor, on: studyRepository.database)
+        return study
+    }
+
+    /// Requires the researcher's administrator role in the study's team, or an audit-reader or principal-investigator grant
+    /// on the study, read on `database`.
+    func requireStudyAuditAccess(_ study: Study, of actor: AuditActor, on database: any Database) async throws {
+        if try await TeamAuthority.role(of: actor, in: study.$group.id, on: database) == .admin {
+            return
+        }
+        guard try await TeamAuthority.holdsStudyGrant(of: actor, among: AuthContext.StudyGrant.auditRecord, study: study, on: database) else {
+            throw ServerError.forbidden
+        }
+    }
+
+    /// Editing the study definition, publishing it and managing its invitation codes requires its study-editor or
+    /// principal-investigator grant, or the administrator role in the study's team.
+    @discardableResult
+    func checkResearcherHasStudyEditAccess(_ studyId: UUID) async throws -> Study {
+        let actor = try AuthContext.checkIsResearcher().auditContext.actor
+        guard let study = try await studyRepository.find(id: studyId) else {
+            throw ServerError.notFound(resource: "Study", identifier: studyId.uuidString)
+        }
+        try await Self.requireStudyEditAccess(study, of: actor, on: studyRepository.database)
         return study
     }
 
@@ -114,5 +149,19 @@ final class AuthorizationService: Module, @unchecked Sendable {
             throw ServerError.notFound(resource: "Participant", identifier: context.subject)
         }
         return try participant.requireId()
+    }
+}
+
+
+extension AuthorizationService {
+    /// Requires the researcher's administrator role in the study's team, or a study-editor or principal-investigator
+    /// grant on the study, read on `database`. An effect passes its own transaction.
+    static func requireStudyEditAccess(_ study: Study, of actor: AuditActor, on database: any Database) async throws {
+        if try await TeamAuthority.role(of: actor, in: study.$group.id, on: database) == .admin {
+            return
+        }
+        guard try await TeamAuthority.holdsStudyGrant(of: actor, among: AuthContext.StudyGrant.studyEditing, study: study, on: database) else {
+            throw ServerError.forbidden
+        }
     }
 }

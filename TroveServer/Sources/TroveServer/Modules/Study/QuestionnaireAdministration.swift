@@ -63,7 +63,7 @@ struct QuestionnaireAdministrationCheck: Sendable {
                     "language-approval-missing",
                     path: path,
                     message: "No approval of this exact questionnaire for administration in \(language) is in force.",
-                    nextAction: "A study administrator reviews the questionnaire in \(language) and approves it."
+                    nextAction: "A researcher with edit access to the study reviews the questionnaire in \(language) and approves it."
                 ))
             }
             diagnostics += finding.map { entry in

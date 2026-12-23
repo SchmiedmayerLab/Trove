@@ -8,6 +8,7 @@
 
 import { Button } from "@schmiedmayerlab/grove-design-system";
 import { Component } from "lucide-react";
+import { StudyEditOnly } from "@/components/interfaces/StudyEditAccess/StudyEditAccess";
 import { Card } from "@/components/ui/Card";
 import { FeaturedIconContainer } from "@/components/ui/FeaturedIconContainer";
 import { cn } from "@/utils/cn";
@@ -36,11 +37,13 @@ export const ComponentsCardEmpty = () => {
               Add your first component to begin building your study.
             </p>
           </div>
-          <NewComponentDialog>
-            <Button size="sm" className="!h-8 text-sm">
-              Create component
-            </Button>
-          </NewComponentDialog>
+          <StudyEditOnly>
+            <NewComponentDialog>
+              <Button size="sm" className="!h-8 text-sm">
+                Create component
+              </Button>
+            </NewComponentDialog>
+          </StudyEditOnly>
         </div>
       </div>
     </Card>

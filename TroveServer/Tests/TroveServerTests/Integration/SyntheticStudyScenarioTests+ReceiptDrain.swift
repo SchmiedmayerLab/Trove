@@ -51,7 +51,7 @@ extension SyntheticStudyScenarioTests {
             )
             let keys = try await TestApp.configureTransport(for: app)
             let researcher = try await TestApp.signToken(
-                keys: keys, subject: "researcher-test-user", roles: [TestApp.researcherRole], groups: ["/Test Group/admin"]
+                keys: keys, subject: "researcher-test-user", roles: [], groups: ["/Test Group/admin"]
             )
             value = try await operation(app, researcher)
             try await provider.shutdown()

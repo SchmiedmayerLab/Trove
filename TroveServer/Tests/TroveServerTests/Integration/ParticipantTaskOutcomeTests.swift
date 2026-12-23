@@ -268,13 +268,12 @@ struct ParticipantTaskOutcomeTests {
 
 
 extension ParticipantTaskOutcomeTests {
-    private static let dataReader = AuthContext(
+    private static let editor = AuthContext(
         issuer: TestApp.researcherIssuer,
         subject: "researcher-test-user",
         email: "test@example.test",
-        roles: [TestApp.researcherRole],
-        groups: ["/Test Group/researcher", "/Test Group/data-reader"],
-        researcherRole: TestApp.researcherRole,
+        roles: [],
+        realm: .researcher,
         participantRole: TestApp.participantRole
     )
 
@@ -320,7 +319,8 @@ extension ParticipantTaskOutcomeTests {
             let after = crossesEnd ? end : end.addingTimeInterval(-1)
             let clock = AdvancingTaskClock(before: end.addingTimeInterval(-60), after: after, earlierReads: 1)
             let service = app.grove[ConsentService.self]
-            let outcome = await AuthContext.$current.withValue(Self.dataReader) {
+            _ = try await Fixture.editor()
+            let outcome = await AuthContext.$current.withValue(Self.editor) {
                 await TaskClock.$now.withValue({ clock.read() }) {
                     await Fixture.attempt { try await service.excuseTask(studyID: assignment.study, task: task.id, tag: "\"\(task.version)\"") }
                 }
@@ -346,22 +346,23 @@ extension ParticipantTaskOutcomeTests {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
             let assignment = try await Fixture.assign(app: app, researcher: researcher)
             let task = assignment.task
-            let reader = try await Fixture.reader()
+            let editor = try await Fixture.editor()
             let session = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 try await Fixture.start(task, on: app)
             }
-            let outsider = try await Fixture.token(
-                subject: "researcher-test-user", roles: [TestApp.researcherRole], groups: ["/Test Group/researcher"]
-            )
+            let outsider = try await Fixture.token(subject: "member-without-data-access", roles: [], groups: ["/Test Group/researcher"])
             #expect(try await Self.excuse(task, study: assignment.study, version: task.version, bearer: outsider, on: app).status == .forbidden)
-            #expect(try await Self.excuse(task, study: UUID(), version: task.version, bearer: reader, on: app).status == .notFound)
-            let stale = try await Self.excuse(task, study: assignment.study, version: task.version + 1, bearer: reader, on: app)
+            // A data grant does not excuse.
+            let reader = try await Fixture.token(subject: "data-reader", roles: [], groups: ["/Test Group/researcher", "/Test Group/data-reader"])
+            #expect(try await Self.excuse(task, study: assignment.study, version: task.version, bearer: reader, on: app).status == .forbidden)
+            #expect(try await Self.excuse(task, study: UUID(), version: task.version, bearer: editor, on: app).status == .notFound)
+            let stale = try await Self.excuse(task, study: assignment.study, version: task.version + 1, bearer: editor, on: app)
             #expect(stale.status == .preconditionFailed)
-            let excused = try await Self.excuse(task, study: assignment.study, version: task.version, bearer: reader, on: app)
+            let excused = try await Self.excuse(task, study: assignment.study, version: task.version, bearer: editor, on: app)
             try #require(excused.status == .ok)
             let item = try Fixture.decode(TaskOccurrenceStore.Item.self, from: excused)
             #expect(item.state == .cancelled && item.statusReason == .excused && item.version > task.version && item.resultReferences.isEmpty)
-            let again = try await Self.excuse(task, study: assignment.study, version: item.version, bearer: reader, on: app)
+            let again = try await Self.excuse(task, study: assignment.study, version: item.version, bearer: editor, on: app)
             #expect(again.status == .conflict)
             let sql = try #require(app.db as? any SQLDatabase)
             let audits = try await sql.raw("SELECT id FROM audit_events WHERE action = 'task.excused'").all()
@@ -386,13 +387,13 @@ extension ParticipantTaskOutcomeTests {
         try await PublicationWorkflowFixtures.withApp(storageProvider: storage, validator: QuestionnaireWorkerReply.validator()) { app, researcher in
             let assignment = try await Fixture.assign(app: app, researcher: researcher)
             let task = assignment.task
-            let reader = try await Fixture.reader()
+            let editor = try await Fixture.editor()
             try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 let session = try await Fixture.start(task, on: app)
                 let bytes = try Fixture.response(for: session)
                 let excusal = ExcusalResult()
                 await storage.afterNextUpload {
-                    await excusal.set(try await Self.excuse(task, study: assignment.study, version: task.version, bearer: reader, on: app).status)
+                    await excusal.set(try await Self.excuse(task, study: assignment.study, version: task.version, bearer: editor, on: app).status)
                 }
                 #expect(await Fixture.refuses(.conflict) { try await Fixture.complete(task.id, session: session, bytes: bytes, on: app) })
                 #expect(await excusal.status == .ok)
@@ -410,14 +411,14 @@ extension ParticipantTaskOutcomeTests {
         try await PublicationWorkflowFixtures.withApp(validator: QuestionnaireWorkerReply.validator()) { app, researcher in
             let assignment = try await Fixture.assign(app: app, researcher: researcher)
             let task = assignment.task
-            let reader = try await Fixture.reader()
+            let editor = try await Fixture.editor()
             let receipt = try await AuthContext.$current.withValue(ClinicalEventStoreTests.participant) {
                 let session = try await Fixture.start(task, on: app)
                 return try await Fixture.complete(task.id, session: session, bytes: Fixture.response(for: session), on: app)
             }
             let item = try await Fixture.visible(task, on: app)
-            let stale = try await Self.excuse(task, study: assignment.study, version: task.version, bearer: reader, on: app)
-            let current = try await Self.excuse(task, study: assignment.study, version: item.version, bearer: reader, on: app)
+            let stale = try await Self.excuse(task, study: assignment.study, version: task.version, bearer: editor, on: app)
+            let current = try await Self.excuse(task, study: assignment.study, version: item.version, bearer: editor, on: app)
             #expect(stale.status == .preconditionFailed && current.status == .conflict)
             #expect(try await Fixture.count("task_excusals", on: app) == 0)
             #expect(item.state == .completed && item.resultReferences == [receipt.id])
@@ -430,8 +431,8 @@ extension ParticipantTaskOutcomeTests {
             let assignment = try await Fixture.assign(app: app, researcher: researcher)
             let task = assignment.task
             try await Fixture.failAudit(.taskExcused, on: app)
-            let reader = try await Fixture.reader()
-            let failed = try await Self.excuse(task, study: assignment.study, version: task.version, bearer: reader, on: app)
+            let editor = try await Fixture.editor()
+            let failed = try await Self.excuse(task, study: assignment.study, version: task.version, bearer: editor, on: app)
             #expect(failed.status.code >= 500)
             #expect(try await Fixture.count("task_excusals", on: app) == 0)
             #expect(try await Fixture.stored(task.id, on: app).version == task.version)

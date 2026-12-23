@@ -15,7 +15,8 @@ struct GetStudyOmissions: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "omissions",
         abstract: "Read the source records omitted from a study's data, with counts by stream and reason.",
-        discussion: "Requires interactive researcher and group data-reader access. An omission names a source record, its stream, "
+        discussion: "Requires a data grant on the study: data-reader, data-exporter or principal-investigator. "
+            + "An omission names a source record, its stream, "
             + "its measured interval and the registered reasons, never its clinical content. Entries are listed newest first."
     )
     @OptionGroup var connection: ConnectionOptions

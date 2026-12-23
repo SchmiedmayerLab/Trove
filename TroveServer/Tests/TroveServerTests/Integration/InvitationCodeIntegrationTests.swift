@@ -37,7 +37,7 @@ struct InvitationCodeIntegrationTests {
 
             // Reproduce the exact stale-read ordering without timing-dependent concurrent tasks.
             await #expect {
-                try await repository.delete(unused)
+                try await repository.delete(unused, on: repository.database)
             } throws: { error in
                 guard let error = error as? ServerError else {
                     return false

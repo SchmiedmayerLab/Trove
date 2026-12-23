@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+import shlex
 from secrets import token_bytes, token_urlsafe
 import subprocess
 import sys
@@ -79,7 +80,8 @@ def login_token(http, username, password, *, realm="trove-researchers", client="
 
 
 @contextmanager
-def reader_token(http):
+def reader_token(http, seed, grants):
+    """A temporary researcher account that the seed command gives a membership and the named study grants."""
     # Use the disposable realm's bootstrap fixture, leaving existing users and clients alone.
     env = dict(line.split("=", 1) for line in (ROOT / "TroveInfrastructure/docker/.env.example").read_text().splitlines()
                if line and not line.startswith("#") and "=" in line)
@@ -96,13 +98,12 @@ def reader_token(http):
         "username": username, "email": username, "enabled": True, "emailVerified": True,
         "firstName": "Synthetic", "lastName": "Reader",
         "credentials": [{"type": "password", "value": password, "temporary": False}],
-        "groups": [f"/{GROUP}/{role}" for role in ("admin", "audit-reader", "data-reader")],
     })
     user = realm + "/users/" + str(UUID(urlsplit(headers["Location"]).path.rsplit("/", 1)[-1]))
     try:
-        _, role = request(http, realm + "/roles/trove-researcher", token=admin)
-        request(http, user + "/role-mappings/realm", token=admin, method="POST",
-                body=[json.loads(role)], expected=204)
+        for study, kinds in grants.items():
+            subprocess.run([*seed, "--team", GROUP, "--account", username, "--role", "researcher",
+                            "--study", study, "--grants", ",".join(kinds)], check=True, timeout=120)
         yield login_token(http, username, password)
     finally:
         request(http, user, token=admin_token(), method="DELETE", expected=204)
@@ -270,6 +271,8 @@ def main():
     validation = parser.add_mutually_exclusive_group()
     validation.add_argument("--validator-assets", type=Path, help="Prepared validator assets for positive study data pagination")
     validation.add_argument("--without-validator", action="store_true", help="Use the native CI stack without a validator worker")
+    parser.add_argument("--seed-command", type=shlex.split, help="The stack's seed-team-membership command, for the "
+                        "audit and data reads of a reader that this check grants access")
     args = parser.parse_args()
     if args.stack != bool(args.validator_assets or args.without_validator):
         parser.error("--stack requires exactly one of --validator-assets or --without-validator")
@@ -396,12 +399,17 @@ def main():
             raise SystemExit("Replacing the questionnaire did not apply the explicit administration language change")
         collection_study, collection_revision, candidate = validate_publishable_study(cli, group, directory)
 
-        # This realm grants administration without clinical or audit-reader capability.
-        cli("study", "audit", study, "--limit", "1", expected=11, error={"code": "forbidden", "httpStatus": 403})
+        # The seeded administrator holds no study grant: it reads the team's audit records, but no data.
+        if json.loads(cli("study", "audit", study, "--limit", "1"))["studyId"] != study:
+            raise SystemExit("The team administrator did not read the study's audit record")
         cli("study", "data", collection_study, "--limit", "1", expected=11, error={"code": "forbidden", "httpStatus": 403})
         run(args.binary, ["study", "get", study, *connect], credential=b"invalid",
             expected=10, error={"code": "unauthenticated", "httpStatus": 401})
-        with reader_token(http) as reader:
+        if not args.seed_command:
+            print("SKIP: audit and study data reads require --seed-command to grant a reader study access")
+            return
+        grants = {study: ["audit-reader"], collection_study: ["data-reader"]}
+        with reader_token(http, args.seed_command, grants) as reader:
             check_audit(cli, api, study, reader, token)
             if args.validator_assets:
                 measurements = admit_measurements(cli, api, collection_study, collection_revision,

@@ -154,7 +154,8 @@ query does not prove permission denial or missing source data.
    restart, then restore sufficient capacity and drain. Compare receipt commitments,
    retained records and recording hashes before/after; record memory/storage peaks.
 9. **Verify authorized retrieval and downloads.** Retrieve through the web UI and
-   Swift CLI using a researcher with study-data capability. Compare recording
+   Swift CLI using a researcher with the `data-exporter` or `principal-investigator`
+   grant, which recording downloads require. Compare recording
    source bytes and FHIR attachment size/hash, including compressed storage.
    Test a foreign study, withdrawn grant, expired token and unavailable audit;
    no recording bytes may be released. A newly authorized study should reuse

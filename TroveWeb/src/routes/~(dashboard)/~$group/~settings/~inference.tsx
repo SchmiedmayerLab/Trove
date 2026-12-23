@@ -3,15 +3,13 @@
 
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { MinimalUserDropdown } from "@/components/interfaces/Header/MinimalUserDropdown";
-import { useAuth } from "@/lib/auth/AuthProvider";
 import { TeamInferenceSettings } from "./components/TeamInferenceSettings";
 
 const TeamInferencePage = () => {
   const { group } = Route.useParams();
-  const { user } = useAuth();
   return (
     <div className="min-w-0">
-      <header className="bg-bg-secondary border-border-secondary [&_button]:text-text! [&_button:hover]:bg-bg-secondary-hover! [&_.bg-background]:text-text! flex min-h-(--header-height) items-center justify-between gap-2 border-b px-4">
+      <header className="bg-bg-secondary border-border-secondary [&_button]:text-text! [&_button:hover]:bg-bg-secondary-hover! [&_.bg-background]:text-text! sticky top-0 z-10 flex min-h-(--header-height) items-center justify-between gap-2 border-b px-4">
         <Link
           to="/$group"
           params={{ group }}
@@ -26,13 +24,7 @@ const TeamInferencePage = () => {
         <h1 className="text-text text-xl font-medium">
           Team inference settings
         </h1>
-        {user && (
-          <TeamInferenceSettings
-            key={group}
-            groupId={group}
-            memberships={user.groupMemberships}
-          />
-        )}
+        <TeamInferenceSettings key={group} groupId={group} />
       </main>
     </div>
   );

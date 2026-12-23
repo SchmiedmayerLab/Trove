@@ -34,11 +34,17 @@ struct AuthoringJobTests {
     }
 
     static let liveAuthority = GrantorAuthorityProvider { actor in
-        .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: ["/Test Group/admin"])
+        .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [])
     }
+
+    /// The researchers of these tests administer the study's team.
+    static let researchers = ["owner", "grantor", "another", "other", TeamFixtures.researcherSubject]
 
     static func study(in app: Application) async throws -> Study {
         let group = try await GroupFixtures.createGroup(on: app.db)
+        for subject in researchers {
+            try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: subject)
+        }
         return try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
     }
 
@@ -47,9 +53,8 @@ struct AuthoringJobTests {
             issuer: TestApp.researcherIssuer,
             subject: subject,
             email: "researcher@example.test",
-            roles: [TestApp.researcherRole],
-            groups: ["/Test Group/admin"],
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole,
             executingClientID: "trove-cli",
             clientAccess: .interactive
@@ -71,9 +76,8 @@ struct AuthoringJobTests {
             issuer: owner.issuer,
             subject: owner.subject,
             email: "",
-            roles: [TestApp.researcherRole],
-            groups: [],
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole,
             executingClientID: "trove-draft-editor",
             clientAccess: .delegatedDraft,
@@ -176,7 +180,7 @@ struct AuthoringJobTests {
             return .synthetic([.init(location: "line:1", text: "Synthetic result")])
         }
         let authority = GrantorAuthorityProvider { actor in
-            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: ["/Test Group/admin"])
+            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [])
         }
         try await TestApp.withApp(grantorAuthority: authority, authoringExtractor: extractor) { app, _ in
             let study = try await Self.study(in: app)
@@ -328,5 +332,32 @@ extension DocumentExtraction {
 
     static func synthetic(_ passages: [Components.Schemas.AuthoringPassage]) -> Self {
         .extracted(passages, identity: syntheticIdentity)
+    }
+}
+
+
+extension AuthoringJobTests {
+    /// A study editor's job keeps its owner: after the grant ends, the owner no longer extracts it but still cancels it.
+    @Test
+    func theOwnerCancelsAJobAfterLosingEditAccess() async throws {
+        try await TestApp.withApp(grantorAuthority: Self.liveAuthority) { app, _ in
+            let group = try await GroupFixtures.createGroup(on: app.db)
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
+            let studyID = try study.requireId()
+            try await TeamFixtures.grant(["/Test Group/researcher", "/Test Group/study-editor"], on: app.db, to: "editor")
+            let service = app.grove[StudyService.self]
+            try await AuthContext.$current.withValue(Self.researcher("editor")) {
+                let job = try await service.createAuthoringJob(studyID: studyID, revision: study.draftRevision, input: Self.source("Question"))
+                let id = try job.id.requireId()
+                try await TeamFixtures.synchronize(subject: "editor", paths: ["/Test Group/researcher"], on: app.db)
+                await #expect(throws: ServerError.self) { try await service.extractAuthoringJob(studyID: studyID, id: id) }
+                let cancelled = try await service.readAuthoringJob(studyID: studyID, id: id, cancel: true)
+                #expect(cancelled.status == .cancelled)
+            }
+            let sql = try #require(app.db as? any SQLDatabase)
+            let actions = try await sql.raw("SELECT action FROM audit_events WHERE action LIKE 'authoring.job.%' ORDER BY occurred_at, id")
+                .all(decodingColumn: "action", as: String.self)
+            #expect(actions.last == "authoring.job.cancelled")
+        }
     }
 }

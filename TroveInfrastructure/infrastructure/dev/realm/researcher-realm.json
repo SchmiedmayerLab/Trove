@@ -15,31 +15,6 @@
   "bruteForceProtected": true,
   "groups": [
     {
-      "name": "Schmiedmayer Lab",
-      "subGroups": [
-        {
-          "name": "admin",
-          "subGroups": []
-        },
-        {
-          "name": "researcher",
-          "subGroups": []
-        },
-        {
-          "name": "audit-reader",
-          "subGroups": []
-        },
-        {
-          "name": "data-reader",
-          "subGroups": []
-        },
-        {
-          "name": "principal-investigator",
-          "subGroups": []
-        }
-      ]
-    },
-    {
       "name": "ArgoCDAdmins",
       "subGroups": []
     }
@@ -54,8 +29,8 @@
         "clientRole": false
       },
       {
-        "name": "trove-researcher",
-        "description": "Researchers authorized to manage studies",
+        "name": "trove-platform-admin",
+        "description": "Platform administrators of the deployment",
         "clientRole": false
       },
       {
@@ -155,6 +130,122 @@
           }
         }
       ]
+    },
+    {
+      "name": "trove-identity",
+      "description": "Subject, username, names, email address and its verification, and realm roles in Trove tokens",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "realm roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "consentRequired": false,
+          "config": {
+            "multivalued": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "roles",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "subject",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-sub-mapper",
+          "consentRequired": false,
+          "config": {
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "email",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "email",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "email",
+            "jsonType.label": "String",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "email verified",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-property-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "emailVerified",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "email_verified",
+            "jsonType.label": "boolean",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "username",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "username",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "preferred_username",
+            "jsonType.label": "String",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "given name",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "firstName",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "given_name",
+            "jsonType.label": "String",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "family name",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "lastName",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "claim.name": "family_name",
+            "jsonType.label": "String",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
+          "name": "full name",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-full-name-mapper",
+          "consentRequired": false,
+          "config": {
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
     }
   ],
   "clients": [
@@ -184,7 +275,7 @@
       "defaultClientScopes": [
         "profile",
         "email",
-        "groups",
+        "trove-identity",
         "trove-api"
       ],
       "optionalClientScopes": []
@@ -209,7 +300,7 @@
       "defaultClientScopes": [
         "profile",
         "email",
-        "groups",
+        "trove-identity",
         "trove-api"
       ],
       "optionalClientScopes": []
@@ -264,7 +355,7 @@
         "acr",
         "profile",
         "email",
-        "groups",
+        "trove-identity",
         "trove-api"
       ],
       "optionalClientScopes": [
@@ -304,7 +395,7 @@
         "acr",
         "profile",
         "email",
-        "groups",
+        "trove-identity",
         "kc-admin-api"
       ],
       "optionalClientScopes": [
@@ -314,13 +405,23 @@
       ]
     }
   ],
+  "requiredActions": [
+    {
+      "alias": "VERIFY_EMAIL",
+      "name": "Verify Email",
+      "providerId": "VERIFY_EMAIL",
+      "enabled": false,
+      "defaultAction": false,
+      "priority": 50
+    }
+  ],
   "components": {
     "org.keycloak.userprofile.UserProfileProvider": [
       {
         "providerId": "declarative-user-profile",
         "config": {
           "kc.user.profile.config": [
-            "{\"attributes\":[{\"name\":\"username\",\"displayName\":\"${username}\",\"validations\":{\"length\":{\"min\":3,\"max\":255},\"username-prohibited-characters\":{},\"up-username-not-idn-homograph\":{}},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]}},{\"name\":\"email\",\"displayName\":\"${email}\",\"validations\":{\"email\":{},\"length\":{\"max\":255}},\"required\":{\"roles\":[\"user\"]},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\"]}}],\"unmanagedAttributePolicy\":\"ADMIN_VIEW\"}"
+            "{\"attributes\":[{\"name\":\"username\",\"displayName\":\"${username}\",\"validations\":{\"length\":{\"min\":3,\"max\":255},\"username-prohibited-characters\":{},\"up-username-not-idn-homograph\":{}},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\"]}},{\"name\":\"email\",\"displayName\":\"${email}\",\"validations\":{\"email\":{},\"length\":{\"max\":255}},\"required\":{\"roles\":[\"user\"]},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\"]}}],\"unmanagedAttributePolicy\":\"ADMIN_VIEW\"}"
           ]
         }
       }
@@ -333,10 +434,25 @@
       "serviceAccountClientId": "trove-server",
       "clientRoles": {
         "realm-management": [
-          "query-groups",
           "view-users"
         ]
       }
+    },
+    {
+      "username": "admin@example.com",
+      "email": "admin@example.com",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "password123",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "trove-platform-admin"
+      ]
     },
     {
       "username": "leland@example.com",
@@ -351,11 +467,9 @@
         }
       ],
       "realmRoles": [
-        "trove-researcher",
         "ArgoCDAdmins"
       ],
       "groups": [
-        "/Schmiedmayer Lab/admin",
         "/ArgoCDAdmins"
       ]
     },
@@ -370,12 +484,6 @@
           "value": "password123",
           "temporary": false
         }
-      ],
-      "realmRoles": [
-        "trove-researcher"
-      ],
-      "groups": [
-        "/Schmiedmayer Lab/researcher"
       ]
     }
   ]

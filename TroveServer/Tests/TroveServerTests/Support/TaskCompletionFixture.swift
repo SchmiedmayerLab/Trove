@@ -45,7 +45,14 @@ enum TaskCompletionFixture {
 
     static func reader() async throws -> String {
         try await token(
-            subject: "researcher-test-user", roles: [TestApp.researcherRole], groups: ["/Test Group/researcher", "/Test Group/data-reader"]
+            subject: "researcher-test-user", roles: [], groups: ["/Test Group/researcher", "/Test Group/data-reader"]
+        )
+    }
+
+    /// Holds the study-editor grant, which excusing a task requires.
+    static func editor() async throws -> String {
+        try await token(
+            subject: "researcher-test-user", roles: [], groups: ["/Test Group/researcher", "/Test Group/study-editor"]
         )
     }
 

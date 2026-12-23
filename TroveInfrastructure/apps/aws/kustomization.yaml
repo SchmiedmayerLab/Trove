@@ -28,8 +28,6 @@ patches:
         KEYCLOAK_URL: https://trove.example.org/auth
         KEYCLOAK_RESEARCHER_ISSUER: https://trove.example.org/auth/realms/trove-researchers
         KEYCLOAK_PARTICIPANT_ISSUER: https://trove.example.org/auth/realms/trove
-        # Granted by the identity provider's administrators mapper or in the researcher realm.
-        INFERENCE_PLATFORM_ADMIN_ROLE: trove-platform-admin
         TROVE_STUDY_CANONICAL_BASE: https://trove.example.org/fhir
         S3_AUTH_MODE: aws-web-identity
         S3_REGION: us-west-2

@@ -120,6 +120,28 @@ esac
                 privileges.add(" ".join(granted.split()))
         self.assertEqual(privileges, {"SELECT, INSERT", "UPDATE (revoked_at, revoked_by_issuer, revoked_by_subject)"})
 
+    def test_team_and_study_grants_admit_only_named_updates(self):
+        source = (SCRIPT.parent / "grant-runtime.sql").read_text()
+        grants = {}
+        for granted, relations in re.findall(
+            r'^GRANT\s+([^;]+?)\s+ON\s+([^;]+?)\s+TO\s+:"runtime_name";', source, re.MULTILINE
+        ):
+            for table in re.findall(r"public\.(team_[a-z_]+|researcher_identities|study_grants)\b", relations):
+                grants.setdefault(table, set()).add(" ".join(granted.split()))
+        self.assertEqual(grants, {
+            "team_memberships": {
+                "SELECT, INSERT", "UPDATE (role, updated_at, removed_at, removed_by_issuer, removed_by_subject)",
+            },
+            "team_invitations": {
+                "SELECT, INSERT",
+                "UPDATE (revoked_at, revoked_by_issuer, revoked_by_subject, accepted_at, accepted_issuer, accepted_subject, membership_id)",
+            },
+            "researcher_identities": {
+                "SELECT, INSERT, DELETE", "UPDATE (identity_kind, identity, email, display_name, last_seen_at)",
+            },
+            "study_grants": {"SELECT, INSERT", "UPDATE (revoked_at, revoked_by_issuer, revoked_by_subject)"},
+        })
+
     def test_authoring_runtime_accepts_only_lifecycle_updates(self):
         source = (SCRIPT.parent / "grant-runtime.sql").read_text()
         privileges = set()

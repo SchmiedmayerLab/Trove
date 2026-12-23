@@ -216,14 +216,35 @@ describe("Dashboard entry", () => {
     expect(requested).toEqual([groupsPath, platformPath]);
   });
 
-  it("keeps onboarding for an authorized empty group list", async () => {
+  it("keeps onboarding for an empty group list without platform access", async () => {
     const { load, requested } = loadDashboard({
       [groupsPath]: { status: 200, body: [] },
+      [platformPath]: { status: 403, body: { title: "Platform forbidden" } },
     });
     await expect(load).rejects.toMatchObject({
       options: { to: "/onboarding" },
     });
-    expect(requested).toEqual([groupsPath]);
+    expect(requested).toEqual([groupsPath, platformPath]);
+  });
+
+  it("redirects a platform administrator without a group to inference", async () => {
+    const { load, requested } = loadDashboard({
+      [groupsPath]: { status: 200, body: [] },
+      [platformPath]: { status: 200, body: inventory },
+    });
+    await expect(load).rejects.toMatchObject({
+      options: { to: "/platform/inference" },
+    });
+    expect(requested).toEqual([groupsPath, platformPath]);
+  });
+
+  it("propagates a failed platform check for an empty group list", async () => {
+    const { load, requested } = loadDashboard({
+      [groupsPath]: { status: 200, body: [] },
+      [platformPath]: { status: 503, body: { title: "Platform unavailable" } },
+    });
+    await expect(load).rejects.toMatchObject({ status: 503 });
+    expect(requested).toEqual([groupsPath, platformPath]);
   });
 
   it.each([

@@ -19,7 +19,7 @@ import VaporTesting
 struct MultilingualQuestionnaireValidationTests {
     private static var authority: GrantorAuthorityProvider {
         .init { actor in
-            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: ["/Test Group/admin"])
+            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [])
         }
     }
 

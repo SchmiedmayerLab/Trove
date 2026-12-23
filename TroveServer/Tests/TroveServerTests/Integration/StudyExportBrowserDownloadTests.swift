@@ -19,7 +19,7 @@ struct StudyExportBrowserDownloadTests {
         case withdrawal, capturedRetraction, unrelatedRetraction
     }
 
-    private actor Sessions {
+    actor Sessions {
         private var active = true
         private var pause = false
         private var pending: CheckedContinuation<Void, Never>?
@@ -42,7 +42,7 @@ struct StudyExportBrowserDownloadTests {
         }
     }
 
-    private struct Transfer {
+    struct Transfer {
         let export: FrozenTaskExportTests.Export
         let form: Components.Schemas.StudyExportBrowserCapability
         let download: UUID
@@ -114,11 +114,10 @@ struct StudyExportBrowserDownloadTests {
         }
     }
 
-    private static func configuration(_ sessions: Sessions) throws -> StudyExportBrowserDownloads.Configuration {
+    static func configuration(_ sessions: Sessions) throws -> StudyExportBrowserDownloads.Configuration {
         try .init(
             idleSeconds: 12,
             identity: .init(
-                researcherRole: TestApp.researcherRole,
                 participantRole: TestApp.participantRole,
                 clientPolicy: .production,
                 auditConfiguration: .init(applicationRevision: "test-revision")
@@ -131,20 +130,20 @@ struct StudyExportBrowserDownloadTests {
         "replica-b/" + path
     }
 
-    private static func token(
+    static func token(
         session: UUID,
         subject: String = "researcher-test-user",
-        role: String? = TestApp.researcherRole,
+        hasStudyAccess: Bool = true,
         groups: [String] = ["/Test Group/researcher", "/Test Group/data-reader", "/Test Group/principal-investigator"]
     ) async throws -> String {
         let keys = JWTKeyCollection()
         await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256, kid: "test-key")
-        // A dashboard session of the researcher realm; without a role it has no study access.
+        // A dashboard session of the researcher realm; without a membership it has no study access.
         return try await TestApp.signToken(
             keys: keys,
             subject: subject,
-            roles: role.map { [$0] } ?? [],
-            groups: role == TestApp.researcherRole ? groups : [],
+            roles: [],
+            groups: hasStudyAccess ? groups : [],
             sessionID: session.uuidString
         )
     }
@@ -170,13 +169,13 @@ struct StudyExportBrowserDownloadTests {
         throw CancellationError()
     }
 
-    private static func makeExport(on app: Application, researcher: String?, owner: String) async throws -> FrozenTaskExportTests.Export {
+    static func makeExport(on app: Application, researcher: String?, owner: String) async throws -> FrozenTaskExportTests.Export {
         let assignment = try await TaskCompletionFixture.assign(app: app, researcher: researcher)
         let path = try await FrozenTaskExportTests.create(assignment.study, app: app, bearer: owner)
         return try await FrozenTaskExportTests.execute(path, app: app, bearer: owner)
     }
 
-    private static func mint(
+    static func mint(
         on app: Application, export: FrozenTaskExportTests.Export, owner: String?, second: Bool = false, mismatched: Bool = false
     ) async throws -> TestingHTTPResponse {
         let base = export.path + "/browser-downloads"
@@ -189,7 +188,7 @@ struct StudyExportBrowserDownloadTests {
         }
     }
 
-    private static func transfer(on app: Application, export: FrozenTaskExportTests.Export, owner: String) async throws -> Transfer {
+    static func transfer(on app: Application, export: FrozenTaskExportTests.Export, owner: String) async throws -> Transfer {
         let result = try await mint(on: app, export: export, owner: owner)
         try #require(result.status == .ok)
         #expect(result.headers.first(name: .cacheControl) == "no-store")
@@ -341,11 +340,15 @@ extension StudyExportBrowserDownloadTests {
         ) { app, researcher in
             let session = UUID()
             let owner = try await Self.token(session: session)
-            let withoutInvestigator = try await Self.token(session: session, groups: ["/Test Group/researcher", "/Test Group/data-reader"])
             let otherSession = try await Self.token(session: UUID())
             let export = try await Self.makeExport(on: app, researcher: researcher, owner: owner)
             #expect(try await Self.mint(on: app, export: export, owner: nil).status == .unauthorized)
-            #expect(try await Self.mint(on: app, export: export, owner: withoutInvestigator).status == .forbidden)
+            // Without the principal investigator grant the same session cannot mint a download.
+            let full = PublicationWorkflowFixtures.researcherPaths
+            let withoutApproval = full.filter { !$0.hasSuffix("/principal-investigator") }
+            try await TeamFixtures.synchronize(subject: TeamFixtures.researcherSubject, paths: withoutApproval, on: app.db)
+            #expect(try await Self.mint(on: app, export: export, owner: owner).status == .forbidden)
+            try await TeamFixtures.synchronize(subject: TeamFixtures.researcherSubject, paths: full, on: app.db)
             let sql = try #require(app.db as? any SQLDatabase)
             #expect(try await sql.raw("SELECT id FROM browser_export_transfers").all().isEmpty)
 
@@ -482,7 +485,7 @@ extension StudyExportBrowserDownloadTests {
     func closeRequiresInteractiveSessionWithoutStudyAccess() async throws {
         let sessions = Sessions()
         try await PublicationWorkflowFixtures.withApp(browserDownloads: Self.configuration(sessions)) { app, _ in
-            let owner = try await Self.token(session: UUID(), subject: "dashboard-user-without-study-access", role: nil)
+            let owner = try await Self.token(session: UUID(), subject: "dashboard-user-without-study-access", hasStudyAccess: false)
             let unauthenticated = try await app.sendRequest(.POST, apiBasePath + "/exports/browser-downloads/close-session")
             #expect(unauthenticated.status == .unauthorized)
             #expect(try await Self.close(on: app, owner: owner, second: true).status == .noContent)

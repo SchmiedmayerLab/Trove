@@ -15,28 +15,19 @@ struct InferenceConnectionServiceTests {
     final class Fixture: Sendable {
         static let teamID = UUID()
         private let startCount = Mutex(0)
-        private let ownerID: UUID
-        private let teamPath: String
+        let teamPath: String
         let revokeOnSecondSend: Bool
 
         var starts: Int { startCount.withLock { $0 } }
 
-        init(revokeOnSecondSend: Bool, ownerID: UUID = Fixture.teamID, teamPath: String = "/Inference") {
+        init(revokeOnSecondSend: Bool, teamPath: String = "/Inference") {
             self.revokeOnSecondSend = revokeOnSecondSend
-            self.ownerID = ownerID
             self.teamPath = teamPath
         }
 
+        /// The account is disabled after the second credential send when the fixture revokes.
         func fetch(_ actor: AuditActor) -> GrantorAuthority {
-            let revoked = revokeOnSecondSend && starts >= 2
-            return .init(
-                issuer: actor.issuer,
-                subject: actor.subject,
-                enabled: true,
-                roles: [TestApp.researcherRole],
-                groupMemberships: (revoked ? ["researcher"] : ["admin", "principal-investigator"])
-                    .map { .init(path: "\(teamPath)/\($0)", parentID: ownerID) }
-            )
+            .init(issuer: actor.issuer, subject: actor.subject, enabled: !(revokeOnSecondSend && starts >= 2))
         }
 
         func startCredential(resource: String) -> ManagedInferenceCredentialStore.PendingResponse {
@@ -200,6 +191,9 @@ struct InferenceConnectionServiceTests {
                     try await service.approvedCredential(groupID: group, connectionID: connection, on: $0) { _, _ in Self.actor().auditContext }
                 }
             }
+            // Only a team administrator approves a connection's policy.
+            let manager = Self.actor().auditContext.actor
+            try await TeamFixtures.changeRole(in: group, to: .researcher, on: app.db, of: manager.subject, issuer: manager.issuer)
             await #expect {
                 try await AuthContext.$current.withValue(Self.actor()) {
                     try await service.approvePolicy(
@@ -207,6 +201,7 @@ struct InferenceConnectionServiceTests {
                     )
                 }
             } throws: { ($0 as? ServerError)?.status == .forbidden }
+            try await TeamFixtures.changeRole(in: group, to: .admin, on: app.db, of: manager.subject, issuer: manager.issuer)
             try await Self.approveRevokeAndDisable(service, database: app.db, group: group, connection: connection, revision: revision)
             #expect(fixture.starts == 1)
         }
@@ -412,15 +407,22 @@ extension InferenceConnectionServiceTests {
         )
     }
 
+    /// Both test actors administer the team.
+    static func grantActors(on database: any Database, team: String = "/Inference") async throws {
+        for actor in [actor(), actor(investigator: true)] {
+            try await TeamFixtures.grant(["\(team)/admin"], on: database, to: actor.subject, issuer: actor.issuer)
+        }
+    }
+
     static func actor(investigator: Bool = false, expiresAt: Date = .distantFuture) -> AuthContext {
         .init(
             issuer: "https://identity.example/realm",
             subject: investigator ? "reviewer" : "manager",
             email: "",
-            roles: [TestApp.researcherRole],
-            groups: ["/Inference/admin"] + (investigator ? ["/Inference/principal-investigator"] : []),
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: "participant",
+            isTeamMember: true,
             tokenExpiresAt: expiresAt
         )
     }
@@ -433,6 +435,7 @@ extension InferenceConnectionServiceTests {
         platformCredentialVault: InferenceConnectionService.Route.PlatformCredentialVault? = nil
     ) async throws -> InferenceConnectionService {
         let sql = try #require(database as? any SQLDatabase)
+        try await grantActors(on: database, team: fixture.teamPath)
         let digest = String(repeating: "a", count: 64)
         try await sql.raw("""
             INSERT INTO inference_route_registrations (route_id, generation, route_revision, evidence_sha256, upstream_allowance_id)
@@ -469,9 +472,9 @@ extension InferenceConnectionServiceTests {
         let resource = try ManagedInferenceCredentialStore.Resource(projectNumber: 1, secretID: secretID)
         return InferenceConnectionService(
             database: database,
-            authorization: AuthorizationService(grantorAuthority: .init {
+            authorization: AuthorizationService(grantorAuthority: .init { actor in
                 try await beforeAuthority()
-                return fixture.fetch($0)
+                return fixture.fetch(actor)
             }),
             routes: [
                 Data(routeID.utf8): .init(

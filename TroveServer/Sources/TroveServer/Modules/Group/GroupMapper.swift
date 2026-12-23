@@ -11,11 +11,116 @@ import TroveAPIServer
 
 
 extension Components.Schemas.GroupResponse {
-    init(_ model: Group) throws {
+    init(_ model: Group, role: AuthContext.GroupRole) throws {
         self.init(
             id: try model.requireId().uuidString,
             name: model.name,
-            icon: model.icon
+            icon: model.icon,
+            role: .init(role)
+        )
+    }
+}
+
+
+extension Components.Schemas.Team {
+    init(_ model: Group) throws {
+        self.init(id: try model.requireId().uuidString, name: model.name, icon: model.icon)
+    }
+}
+
+
+extension Components.Schemas.TeamRole {
+    init(_ role: AuthContext.GroupRole) {
+        switch role {
+        case .admin: self = .admin
+        case .researcher: self = .researcher
+        }
+    }
+}
+
+
+extension AuthContext.GroupRole {
+    init(_ role: Components.Schemas.TeamRole) {
+        switch role {
+        case .admin: self = .admin
+        case .researcher: self = .researcher
+        }
+    }
+}
+
+
+extension AuthContext.StudyGrant {
+    init(_ grant: Components.Schemas.StudyGrant) {
+        switch grant {
+        case .dataReader: self = .dataReader
+        case .dataExporter: self = .dataExporter
+        case .auditReader: self = .auditReader
+        case .studyEditor: self = .studyEditor
+        case .principalInvestigator: self = .principalInvestigator
+        }
+    }
+}
+
+
+extension Components.Schemas.TeamMember {
+    init(_ record: TeamMemberRecord) {
+        self.init(
+            id: record.id.uuidString,
+            groupId: record.groupID.uuidString,
+            role: .init(record.role),
+            person: .init(displayName: record.person.displayName, identity: record.person.identity, email: record.person.email),
+            addedAt: record.addedAt,
+            invitationId: record.invitationID?.uuidString,
+            removedAt: record.removedAt
+        )
+    }
+}
+
+
+extension Components.Schemas.StudyAccessGrant {
+    init(_ record: StudyAccessGrantRecord) {
+        self.init(
+            id: record.id.uuidString,
+            studyId: record.studyID.uuidString,
+            membershipId: record.membershipID.uuidString,
+            kind: .init(record.kind),
+            grantedAt: record.grantedAt,
+            revokedAt: record.revokedAt
+        )
+    }
+}
+
+
+extension Components.Schemas.TeamIdentityKind {
+    init(_ kind: TeamInvitationSettings.Kind) {
+        switch kind {
+        case .account: self = .account
+        case .email: self = .email
+        }
+    }
+}
+
+
+extension Components.Schemas.TeamInvitation {
+    init(_ record: TeamInvitationRecord) {
+        let state: Components.Schemas.TeamInvitationState = switch record.state {
+        case .pending: .pending
+        case .accepted: .accepted
+        case .revoked: .revoked
+        case .expired: .expired
+        }
+        self.init(
+            id: record.id.uuidString,
+            groupId: record.groupID.uuidString,
+            identityKind: .init(record.kind),
+            identity: record.identity,
+            role: .init(record.role),
+            state: state,
+            invitedBy: record.inviter.map { .init(displayName: $0.displayName, identity: $0.identity, email: $0.email) },
+            createdAt: record.createdAt,
+            expiresAt: record.expiresAt,
+            revokedAt: record.revokedAt,
+            acceptedAt: record.acceptedAt
         )
     }
 }

@@ -57,8 +57,7 @@ extension AuthIntegrationTests {
                 issuer: actor.issuer,
                 subject: actor.subject,
                 enabled: true,
-                roles: [TestApp.researcherRole],
-                groups: ["/Test Group/admin", "/Test Group/data-reader", "/Test Group/principal-investigator"]
+                roles: []
             )
         }
     }
@@ -83,9 +82,9 @@ extension AuthIntegrationTests {
         )
     }
 
-    static func investigator(_ method: HTTPMethod, _ path: String, successStatus: HTTPStatus, body: Data? = nil) -> AuthEndpoint {
+    static func exporter(_ method: HTTPMethod, _ path: String, successStatus: HTTPStatus, body: Data? = nil) -> AuthEndpoint {
         AuthEndpoint(
-            method: method, path: path, body: body, contentType: body != nil ? .json : nil, role: .investigator, successStatus: successStatus
+            method: method, path: path, body: body, contentType: body != nil ? .json : nil, role: .exporter, successStatus: successStatus
         )
     }
 
@@ -104,6 +103,19 @@ extension AuthIntegrationTests {
             role: .participant,
             successStatus: successStatus
         )
+    }
+
+    /// The study-editor or principal-investigator grant, or the administrator role in the study's team.
+    static func editor(
+        _ method: HTTPMethod,
+        _ path: String,
+        body: Data? = nil,
+        draftRevision: UUID? = nil, // swiftlint:disable:this function_default_parameter_at_end
+        successStatus: HTTPStatus
+    ) -> AuthEndpoint {
+        var endpoint = researcher(method, path, body: body, draftRevision: draftRevision, successStatus: successStatus)
+        endpoint.role = .studyEditor
+        return endpoint
     }
 
     private static func dataRead(_ path: String, success: HTTPStatus = .ok) -> AuthEndpoint {
@@ -144,39 +156,32 @@ extension AuthIntegrationTests {
             // Studies
             researcher(.GET, "\(base)/studies/\(studyId)", successStatus: .ok),
             researcher(.GET, "\(base)/groups/\(groupId)/studies", successStatus: .ok),
-            researcher(.PATCH, "\(base)/studies/\(studyId)", body: jsonData(patchBody()), draftRevision: ids.draftRevision, successStatus: .ok),
+            editor(.PATCH, "\(base)/studies/\(studyId)", body: jsonData(patchBody()), draftRevision: ids.draftRevision, successStatus: .ok),
             researcher(.POST, "\(base)/groups/\(groupId)/studies", body: jsonData(studyBody()), minRole: .admin, successStatus: .created),
             researcher(.GET, "\(base)/studies/\(studyId)/collection-provider-capabilities", successStatus: .ok),
             // Invitation Codes
-            researcher(.GET, "\(base)/studies/\(studyId)/invitation-codes", successStatus: .ok),
-            researcher(.POST, "\(base)/studies/\(studyId)/invitation-codes", body: jsonData(["count": 1] as [String: Any]), successStatus: .created),
-            researcher(.DELETE, "\(base)/studies/\(studyId)/invitation-codes/\(dummyId)", successStatus: .notFound),
+            editor(.GET, "\(base)/studies/\(studyId)/invitation-codes", successStatus: .ok),
+            editor(.POST, "\(base)/studies/\(studyId)/invitation-codes", body: jsonData(["count": 1] as [String: Any]), successStatus: .created),
+            editor(.DELETE, "\(base)/studies/\(studyId)/invitation-codes/\(dummyId)", successStatus: .notFound),
             // Published Studies & Enrollments
-            researcher(
+            editor(
                 .POST,
                 "\(base)/studies/\(studyId)/publish",
                 body: jsonData(Components.Schemas.StudyPublicationInput(validationId: ids.validationID.uuidString)),
                 draftRevision: ids.draftRevision,
-                minRole: .admin,
                 successStatus: .created
             ),
-            researcher(.POST, "\(base)/studies/\(studyId)/draft/validations", draftRevision: ids.draftRevision, successStatus: .created),
-            // Language approvals need administrator authority; the synthetic digest names no stored resource.
-            researcher(
+            editor(.POST, "\(base)/studies/\(studyId)/draft/validations", draftRevision: ids.draftRevision, successStatus: .created),
+            // The synthetic digest names no stored resource.
+            editor(
                 .POST,
                 "\(base)/studies/\(studyId)/components/\(questionnaireId)/language-approvals",
                 body: jsonData(Components.Schemas.QuestionnaireLanguageApprovalInput(sha256: String(repeating: "0", count: 64), language: "en-US")),
-                minRole: .admin,
                 successStatus: .conflict
             ),
-            researcher(
-                .POST,
-                "\(base)/studies/\(studyId)/components/\(questionnaireId)/language-approvals/\(dummyId)/revoke",
-                minRole: .admin,
-                successStatus: .notFound
-            ),
+            editor(.POST, "\(base)/studies/\(studyId)/components/\(questionnaireId)/language-approvals/\(dummyId)/revoke", successStatus: .notFound),
             researcher(.GET, "\(base)/studies/\(studyId)/delegations", successStatus: .ok),
-            researcher(
+            editor(
                 .POST,
                 "\(base)/studies/\(studyId)/delegations",
                 body: jsonData(Components.Schemas.StudyDelegationInput(
@@ -187,11 +192,10 @@ extension AuthIntegrationTests {
             researcher(.POST, "\(base)/studies/\(studyId)/delegations/\(dummyId)/revoke", successStatus: .forbidden),
             researcher(.GET, "\(base)/studies/\(studyId)/published", successStatus: .ok),
             researcher(.GET, "\(base)/studies/\(studyId)/lifecycle-transitions", successStatus: .ok),
-            researcher(
+            editor(
                 .POST,
                 "\(base)/studies/\(studyId)/lifecycle-transitions",
                 body: jsonData(Components.Schemas.StudyLifecycleTransitionInput(command: .pause, reason: "Synthetic protocol pause")),
-                minRole: .admin,
                 successStatus: .created
             )
                 .with(ifMatch: StudyLifecycleTag.make(studyID: studyId, version: 1)),
@@ -203,7 +207,7 @@ extension AuthIntegrationTests {
                 role: .auditReader,
                 successStatus: .ok
             ),
-            researcher(.GET, "\(base)/studies/\(studyId)/enrollments", successStatus: .ok),
+            dataRead("\(base)/studies/\(studyId)/enrollments"),
             dataRead(
                 "\(base)/studies/\(studyId)/enrollments/\(dummyId)/account-attributes/bloodType", success: .notFound
             ),
@@ -214,24 +218,24 @@ extension AuthIntegrationTests {
                 path: "\(base)/studies/\(studyId)/tasks/\(dummyTask)/excusal",
                 body: nil,
                 contentType: nil,
-                role: .dataReader,
+                role: .taskExcusal,
                 successStatus: .notFound,
                 ifMatch: "\"1\""
             ),
             dataRead("\(base)/studies/\(studyId)/tasks"),
             dataRead("\(base)/studies/\(studyId)/participants"),
-            investigator(
+            exporter(
                 .POST, "\(base)/studies/\(studyId)/exports", successStatus: .ok, body: jsonData(["requestId": UUID().uuidString, "versions": "current"])
             ),
-            investigator(.GET, "\(base)/studies/\(studyId)/exports/\(dummyId)", successStatus: .notFound),
-            investigator(.POST, "\(base)/studies/\(studyId)/exports/\(dummyId)/execution", successStatus: .notFound),
-            investigator(.POST, "\(base)/studies/\(studyId)/exports/\(dummyId)/execution?background=false", successStatus: .notFound),
+            exporter(.GET, "\(base)/studies/\(studyId)/exports/\(dummyId)", successStatus: .notFound),
+            exporter(.POST, "\(base)/studies/\(studyId)/exports/\(dummyId)/execution", successStatus: .notFound),
+            exporter(.POST, "\(base)/studies/\(studyId)/exports/\(dummyId)/execution?background=false", successStatus: .notFound),
             AuthEndpoint(
                 method: .POST, path: "\(base)/exports/browser-downloads/close-session", body: nil, contentType: nil, role: .authenticated, successStatus: .noContent
             ),
-            investigator(.GET, "\(base)/studies/\(studyId)/exports/\(dummyId)/records", successStatus: .notFound),
-            investigator(.GET, "\(base)/studies/\(studyId)/exports/\(dummyId)/download", successStatus: .notFound),
-            dataRead("\(base)/studies/\(studyId)/data/recordings/\(dummyId)", success: .notFound),
+            exporter(.GET, "\(base)/studies/\(studyId)/exports/\(dummyId)/records", successStatus: .notFound),
+            exporter(.GET, "\(base)/studies/\(studyId)/exports/\(dummyId)/download", successStatus: .notFound),
+            exporter(.GET, "\(base)/studies/\(studyId)/data/recordings/\(dummyId)", successStatus: .notFound),
 
             // The positive administrator fixture has an accepted publication.
             researcher(.DELETE, "\(base)/studies/\(studyId)", draftRevision: ids.draftRevision, minRole: .admin, successStatus: .conflict),
@@ -241,14 +245,14 @@ extension AuthIntegrationTests {
             researcher(.GET, "\(base)/studies/\(studyId)/components/informational/\(informationalId)", successStatus: .ok),
             researcher(.GET, "\(base)/studies/\(studyId)/components/questionnaire/\(questionnaireId)", successStatus: .ok),
             researcher(.GET, "\(base)/studies/\(studyId)/components/health-data/\(healthDataId)", successStatus: .ok),
-            researcher(.POST, "\(base)/studies/\(studyId)/components/informational", body: informational, draftRevision: ids.draftRevision, successStatus: .created),
-            researcher(.POST, "\(base)/studies/\(studyId)/components/questionnaire", body: questionnaire, draftRevision: ids.draftRevision, successStatus: .created),
-            researcher(.POST, "\(base)/studies/\(studyId)/components/health-data", body: healthData, draftRevision: ids.draftRevision, successStatus: .created),
-            researcher(.PUT, "\(base)/studies/\(studyId)/components/informational/\(informationalId)", body: informational, draftRevision: ids.draftRevision, successStatus: .ok),
-            researcher(.PUT, "\(base)/studies/\(studyId)/components/questionnaire/\(questionnaireId)", body: questionnaire, draftRevision: ids.draftRevision, successStatus: .ok),
-            researcher(.PUT, "\(base)/studies/\(studyId)/components/health-data/\(healthDataId)", body: healthData, draftRevision: ids.draftRevision, successStatus: .ok),
+            editor(.POST, "\(base)/studies/\(studyId)/components/informational", body: informational, draftRevision: ids.draftRevision, successStatus: .created),
+            editor(.POST, "\(base)/studies/\(studyId)/components/questionnaire", body: questionnaire, draftRevision: ids.draftRevision, successStatus: .created),
+            editor(.POST, "\(base)/studies/\(studyId)/components/health-data", body: healthData, draftRevision: ids.draftRevision, successStatus: .created),
+            editor(.PUT, "\(base)/studies/\(studyId)/components/informational/\(informationalId)", body: informational, draftRevision: ids.draftRevision, successStatus: .ok),
+            editor(.PUT, "\(base)/studies/\(studyId)/components/questionnaire/\(questionnaireId)", body: questionnaire, draftRevision: ids.draftRevision, successStatus: .ok),
+            editor(.PUT, "\(base)/studies/\(studyId)/components/health-data/\(healthDataId)", body: healthData, draftRevision: ids.draftRevision, successStatus: .ok),
             // Component Schedules (use questionnaire — health-data doesn't support schedules)
-            researcher(.POST, "\(base)/studies/\(studyId)/components/\(questionnaireId)/validations", successStatus: .ok),
+            editor(.POST, "\(base)/studies/\(studyId)/components/\(questionnaireId)/validations", successStatus: .ok),
             researcher(
                 .POST,
                 "\(base)/studies/\(studyId)/components/\(questionnaireId)/scenarios",
@@ -263,12 +267,12 @@ extension AuthIntegrationTests {
                 successStatus: .ok
             ),
             researcher(.GET, "\(base)/studies/\(studyId)/components/\(questionnaireId)/schedules", successStatus: .ok),
-            researcher(.POST, "\(base)/studies/\(studyId)/components/\(questionnaireId)/schedules", body: scheduleBody, draftRevision: ids.draftRevision, successStatus: .created),
+            editor(.POST, "\(base)/studies/\(studyId)/components/\(questionnaireId)/schedules", body: scheduleBody, draftRevision: ids.draftRevision, successStatus: .created),
             researcher(.GET, "\(base)/studies/\(studyId)/components/\(questionnaireId)/schedules/\(scheduleId)", successStatus: .ok),
-            researcher(.PUT, "\(base)/studies/\(studyId)/components/\(questionnaireId)/schedules/\(scheduleId)", body: scheduleBody, draftRevision: ids.draftRevision, successStatus: .ok),
-            researcher(.DELETE, "\(base)/studies/\(studyId)/components/\(questionnaireId)/schedules/\(scheduleId)", draftRevision: ids.draftRevision, successStatus: .noContent),
+            editor(.PUT, "\(base)/studies/\(studyId)/components/\(questionnaireId)/schedules/\(scheduleId)", body: scheduleBody, draftRevision: ids.draftRevision, successStatus: .ok),
+            editor(.DELETE, "\(base)/studies/\(studyId)/components/\(questionnaireId)/schedules/\(scheduleId)", draftRevision: ids.draftRevision, successStatus: .noContent),
             // Components — destructive (after schedules, which depend on the component existing)
-            researcher(.DELETE, "\(base)/studies/\(studyId)/components/\(healthDataId)", draftRevision: ids.draftRevision, successStatus: .noContent),
+            editor(.DELETE, "\(base)/studies/\(studyId)/components/\(healthDataId)", draftRevision: ids.draftRevision, successStatus: .noContent),
 
             // Participant — profile & studies (fixture pre-created by participantAllowedActions)
             participant(.POST, "\(base)/participant/profile", successStatus: .conflict, body: jsonData(profileBody())),

@@ -26,13 +26,50 @@ struct AuthContext: Sendable {
         }
     }
 
+    /// Access to one study in addition to the team role.
+    enum StudyGrant: String, Sendable, CaseIterable {
+        /// Inspects the data collected in the study.
+        case dataReader = "data-reader"
+        /// Inspects, downloads and exports the data collected in the study.
+        case dataExporter = "data-exporter"
+        /// Reads the study's audit record.
+        case auditReader = "audit-reader"
+        /// Edits and publishes the study definition, manages its invitation codes and excuses participants from tasks.
+        case studyEditor = "study-editor"
+        /// The study's principal investigator: inspects, downloads and exports its data, reads its audit record, edits and
+        /// publishes the study like a study editor and grants the other kinds within the study.
+        case principalInvestigator = "principal-investigator"
+
+        /// Each of these grants lets a researcher inspect the study's collected data.
+        static let dataInspection: Set<Self> = [.dataReader, .dataExporter, .principalInvestigator]
+        /// Each of these grants lets a researcher download and export the study's collected data.
+        static let dataExport: Set<Self> = [.dataExporter, .principalInvestigator]
+        /// Each of these grants lets a researcher read the study's audit record. Administrators of the study's team read it
+        /// without a grant.
+        static let auditRecord: Set<Self> = [.auditReader, .principalInvestigator]
+        /// Each of these grants lets a researcher edit and publish the study definition, manage its invitation codes and
+        /// excuse participants from tasks. Administrators of the study's team edit and publish the study definition and
+        /// manage its invitation codes without a grant.
+        static let studyEditing: Set<Self> = [.studyEditor, .principalInvestigator]
+    }
+
+    /// What a researcher realm token says about the person, for team invitations and the people they complete.
+    struct PersonClaims: Sendable {
+        /// The value of the configured account name claim, when the deployment configures one.
+        var accountName: String?
+        var emailVerified = false
+        var displayName: String?
+    }
+
     @TaskLocal static var current: AuthContext?
 
     let issuer: String
     let subject: String
     let email: String
+    /// Realm roles of the token that its realm honors.
     let roles: [String]
-    let researcherRole: String
+    /// The realm that issued the token. Researchers sign in to the researcher realm only.
+    let realm: KeycloakRealm
     let participantRole: String
     let executingClientID: String?
     let clientAccess: KeycloakClientPolicy.Access
@@ -41,47 +78,48 @@ struct AuthContext: Sendable {
     let sessionID: String?
     /// Capture once at the trusted boundary and carry explicitly across database callbacks.
     let auditContext: AuditEvent.Context
+    /// Whether the researcher had an active Trove membership when the request began. It lets a request without one be
+    /// refused before its body is read; every access check reads the stored membership itself.
+    let isTeamMember: Bool
+    /// Claims of a researcher realm token about the person; empty for other tokens.
+    let person: PersonClaims
 
-    /// Original paths for authorization that requires byte-exact group identity.
-    private let groupPaths: [String]
-
-    /// Parsed JWT group paths (e.g., "/Schmiedmayer Lab/admin") as a membership map.
-    let groupMemberships: [String: GroupRole]
-    /// Independent governed-data capability; administration alone does not imply it.
-    let auditReaderGroups: Set<String>
-    /// Study export approval is separately granted and applies together with clinical data access.
-    let principalInvestigatorGroups: Set<String>
-    /// Clinical disclosure is separately granted; neither administration nor audit access implies it.
-    let dataReaderGroups: Set<String>
+    /// An interactive session of a researcher realm account. Its stored team roles and study grants decide what it may
+    /// access.
+    var isResearcher: Bool {
+        clientAccess == .interactive && realm == .researcher
+    }
 
     init(
         issuer: String,
         subject: String,
         email: String,
         roles: [String],
-        groups: [String],
-        researcherRole: String,
+        realm: KeycloakRealm,
         participantRole: String,
+        isTeamMember: Bool = false,
         auditConfiguration: AuditConfiguration? = nil,
         executingClientID: String? = nil,
         clientAccess: KeycloakClientPolicy.Access = .interactive,
         delegationID: UUID? = nil,
         tokenExpiresAt: Date? = nil,
         sessionID: String? = nil,
+        person: PersonClaims = .init(),
         correlationID: UUID = UUID()
     ) {
         self.issuer = issuer
         self.subject = subject
         self.email = email
         self.roles = roles
-        self.groupPaths = groups
-        self.researcherRole = researcherRole
+        self.realm = realm
         self.participantRole = participantRole
+        self.isTeamMember = realm == .researcher && isTeamMember
         self.executingClientID = executingClientID
         self.clientAccess = clientAccess
         self.delegationID = delegationID
         self.tokenExpiresAt = tokenExpiresAt
         self.sessionID = sessionID
+        self.person = realm == .researcher ? person : .init()
         self.auditContext = .init(
             actor: .init(issuer: issuer, subject: subject),
             executingClientID: executingClientID,
@@ -89,42 +127,12 @@ struct AuthContext: Sendable {
             correlationID: correlationID,
             applicationRevision: auditConfiguration?.applicationRevision
         )
-
-        var memberships: [String: GroupRole] = [:]
-        var auditReaders: Set<String> = []
-        var investigators: Set<String> = []
-        var dataReaders: Set<String> = []
-        for path in groups {
-            guard path.hasPrefix("/") else { continue }
-            // Empty segments are invalid claims, not alternate spellings of a group.
-            let parts = path.dropFirst().split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
-            guard parts.count == 2, !parts[0].isEmpty else { continue }
-            let groupName = String(parts[0])
-            if parts[1] == "audit-reader" {
-                auditReaders.insert(groupName)
-                continue
-            }
-            if parts[1] == "principal-investigator" {
-                investigators.insert(groupName)
-                continue
-            }
-            if parts[1] == "data-reader" {
-                dataReaders.insert(groupName)
-                continue
-            }
-            guard let role = GroupRole(rawValue: String(parts[1])) else { continue }
-            memberships[groupName] = max(memberships[groupName] ?? role, role)
-        }
-        self.groupMemberships = memberships
-        self.auditReaderGroups = auditReaders
-        self.principalInvestigatorGroups = investigators
-        self.dataReaderGroups = dataReaders
     }
 
     @discardableResult
     static func checkIsResearcher() throws -> AuthContext {
         let context = try requireCurrent()
-        guard context.clientAccess == .interactive, context.roles.contains(context.researcherRole) else {
+        guard context.isResearcher else {
             throw ServerError.forbidden
         }
         return context
@@ -133,28 +141,10 @@ struct AuthContext: Sendable {
     @discardableResult
     static func checkIsParticipant() throws -> AuthContext {
         let context = try requireCurrent()
-        guard context.clientAccess == .interactive, context.roles.contains(context.participantRole) else {
+        guard context.clientAccess == .interactive, context.realm == .participant, context.roles.contains(context.participantRole) else {
             throw ServerError.forbidden
         }
         return context
-    }
-
-    @discardableResult
-    static func checkHasAccess(groupName: String, role: GroupRole) throws -> AuthContext {
-        let context = try checkIsResearcher()
-        guard let memberRole = context.groupMemberships[groupName], memberRole >= role else {
-            throw ServerError.forbidden
-        }
-        return context
-    }
-
-    static func checkHasAuditAccess(groupName: String) throws {
-        let context = try checkHasAccess(groupName: groupName, role: .admin)
-        guard context.auditReaderGroups.contains(groupName) else { throw ServerError.forbidden }
-    }
-
-    static func checkHasDataAccess(groupName: String) throws {
-        try requireCurrent().checkDataAccess(groupName: groupName)
     }
 
     static func requireCurrent() throws -> AuthContext {
@@ -162,38 +152,5 @@ struct AuthContext: Sendable {
             throw ServerError.missingToken
         }
         return context
-    }
-
-    func hasExactGroupRole(_ role: GroupRole, groupName: String) -> Bool {
-        hasExactGroupPath(groupName: groupName, suffix: GroupRole.admin.rawValue)
-            || (role == .researcher && hasExactGroupPath(groupName: groupName, suffix: role.rawValue))
-    }
-
-    func isExactPrincipalInvestigator(groupName: String) -> Bool {
-        hasExactGroupPath(groupName: groupName, suffix: "principal-investigator")
-    }
-
-    private func hasExactGroupPath(groupName: String, suffix: String) -> Bool {
-        guard !groupName.isEmpty, !groupName.utf8.contains(UInt8(ascii: "/")) else {
-            return false
-        }
-        let expected = "/\(groupName)/\(suffix)"
-        return groupPaths.contains { $0.utf8.elementsEqual(expected.utf8) }
-    }
-
-    /// Database callbacks use the captured verified actor, not request-local task storage.
-    func checkExactDataAccess(groupName: String) throws {
-        guard clientAccess == .interactive, roles.contains(researcherRole),
-              hasExactGroupRole(.researcher, groupName: groupName),
-              hasExactGroupPath(groupName: groupName, suffix: "data-reader") else {
-            throw ServerError.forbidden
-        }
-    }
-
-    func checkDataAccess(groupName: String) throws {
-        guard clientAccess == .interactive, roles.contains(researcherRole),
-              groupMemberships[groupName] != nil, dataReaderGroups.contains(groupName) else {
-            throw ServerError.forbidden
-        }
     }
 }

@@ -14,7 +14,11 @@ import Vapor
 /// Development schema changes require recreating the database, not upgrading old rows.
 func configurePostgresMigrations(for app: Application, taskObservationFinalization: Bool) {
     app.migrations.add(CreateGroups())
+    // Team memberships and invitations, the people recorded at sign-in, and study grants to members.
+    app.migrations.add(CreateTeamMemberships())
+    app.migrations.add(CreateResearcherIdentities())
     app.migrations.add(CreateStudy())
+    app.migrations.add(CreateStudyGrants())
     app.migrations.add(CreateStudyDelegations())
     app.migrations.add(CreateAuthoringJobs())
     app.migrations.add(CreateComponents())

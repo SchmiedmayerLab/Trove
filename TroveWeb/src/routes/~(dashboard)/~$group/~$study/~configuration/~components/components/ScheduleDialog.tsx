@@ -35,6 +35,7 @@ import type {
   RepetitionPattern,
   StudyLifecycleEvent,
 } from "@/lib/api/generated/types.gen";
+import { useStudyReadOnly } from "@/lib/studyReadOnly";
 import { cn } from "@/utils/cn";
 import { enhanceField } from "@/utils/enhanceField";
 import { formatSchedule } from "../../lib/formatSchedule";
@@ -102,6 +103,7 @@ export const ScheduleDialog = () => {
     removeSchedule,
   } = useScheduleForm();
   const formValues = form.watch();
+  const readOnly = useStudyReadOnly();
 
   const scheduleDefinition = formValues.scheduleDefinition;
   const isOnce = scheduleDefinition.type === "once";
@@ -189,6 +191,15 @@ export const ScheduleDialog = () => {
       { shouldDirty: true },
     );
   };
+
+  // Without edit access the schedule is shown as text.
+  if (readOnly) {
+    return (
+      <p className="text-text-secondary text-sm">
+        {hasExistingSchedule ? formatSchedule(formValues) : "No schedule"}
+      </p>
+    );
+  }
 
   return (
     <>

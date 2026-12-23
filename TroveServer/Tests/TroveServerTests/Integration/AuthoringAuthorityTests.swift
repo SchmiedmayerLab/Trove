@@ -12,11 +12,17 @@ import VaporTesting
 
 extension AuthoringJobTests {
     private actor StudyMembership {
-        private var groups = ["/Test Group/researcher", "/Other Group/admin"]
+        private var team: (database: any Database, id: UUID)?
         private(set) var extractions = 0
 
-        func removeStudyGroup() {
-            groups = ["/Other Group/admin"]
+        func track(_ study: Study, on database: any Database) {
+            team = (database, study.$group.id)
+        }
+
+        /// Ends the owner's membership in the study's team.
+        func removeStudyGroup() async throws {
+            let team = try #require(team)
+            try await TeamFixtures.removeMembership(from: team.id, on: team.database, of: "owner")
         }
 
         func extracted() {
@@ -24,7 +30,7 @@ extension AuthoringJobTests {
         }
 
         func fetch(_ actor: AuditActor) -> GrantorAuthority {
-            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: groups)
+            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [])
         }
     }
 
@@ -142,6 +148,7 @@ extension AuthoringJobTests {
             validator: QuestionnaireWorkerReply.validator(), grantorAuthority: .init { await membership.fetch($0) }, authoringExtractor: extractor
         ) { app, _ in
             let study = try await Self.study(in: app)
+            await membership.track(study, on: app.db)
             let studyID = try study.requireId()
             let proposal = try await Self.addReviewTarget(studyID: studyID, on: app)
             let service = app.grove[StudyService.self]
@@ -153,7 +160,7 @@ extension AuthoringJobTests {
                 let reviewSHA256 = try #require(result.reviewSHA256)
                 let sql = try #require(app.db as? any SQLDatabase)
                 let audits = try await sql.raw("SELECT id FROM audit_events").all().count
-                await membership.removeStudyGroup()
+                try await membership.removeStudyGroup()
 
                 await #expect(throws: ServerError.self) { try await Self.startJob(study: study, on: service) }
                 await #expect(throws: ServerError.self) { try await service.extractAuthoringJob(studyID: studyID, id: queued) }
@@ -180,11 +187,12 @@ extension AuthoringJobTests {
         let membership = StudyMembership()
         let extractor = AuthoringExtractor { _, _ in
             await membership.extracted()
-            await membership.removeStudyGroup()
+            try await membership.removeStudyGroup()
             return .synthetic(try Self.passages())
         }
         try await TestApp.withApp(grantorAuthority: .init { await membership.fetch($0) }, authoringExtractor: extractor) { app, _ in
             let study = try await Self.study(in: app)
+            await membership.track(study, on: app.db)
             let studyID = try study.requireId()
             let service = app.grove[StudyService.self]
             try await AuthContext.$current.withValue(Self.researcher("owner")) {

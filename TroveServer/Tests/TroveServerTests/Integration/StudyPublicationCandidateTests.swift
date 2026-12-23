@@ -52,8 +52,7 @@ struct StudyPublicationCandidateTests {
                 issuer: actor.issuer,
                 subject: actor.subject,
                 enabled: true,
-                roles: [TestApp.researcherRole],
-                groups: ["/Test Group/admin"]
+                roles: []
             )
         }
     }

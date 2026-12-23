@@ -29,11 +29,13 @@ extension StudyService {
     /// Runs first in the render transaction; tests use it to cancel a render in progress.
     @TaskLocal static var renderTransactionBegan: @Sendable () async throws -> Void = {}
 
+    /// An export, its execution and every read and download of it require the study's data-exporter or
+    /// principal-investigator grant, read on `database`.
     private static func exportAuthority(_ study: Study, actor: AuthContext, on database: any Database) async throws {
-        guard let group = try await Group.find(study.$group.id, on: database),
-              actor.isExactPrincipalInvestigator(groupName: group.name) else { throw ServerError.forbidden }
-        try actor.checkExactDataAccess(groupName: group.name)
-        guard actor.tokenExpiresAt.map({ $0 > Date() }) ?? true else { throw ServerError.forbidden }
+        guard actor.isResearcher, actor.tokenExpiresAt.map({ $0 > Date() }) ?? true,
+              try await TeamAuthority.holdsStudyGrant(
+                of: actor.auditContext.actor, among: AuthContext.StudyGrant.dataExport, study: study, on: database
+              ) else { throw ServerError.forbidden }
     }
 
     // swiftlint:disable:next function_parameter_count
@@ -71,34 +73,19 @@ extension StudyService {
         }
     }
 
+    /// Confirms that the account is still enabled, then the export grants on the given database.
     func liveExportActor(_ study: Study, actor: AuthContext, on database: any Database) async throws -> AuthContext {
         let live = try await authorizationService.grantorAuthority.fetch(actor.auditContext.actor)
-        guard live.enabled, live.issuer.utf8.elementsEqual(actor.issuer.utf8), live.subject.utf8.elementsEqual(actor.subject.utf8),
-              live.roles.contains(actor.researcherRole) else { throw ServerError.forbidden }
-        let current = try AuthContext(
-            issuer: live.issuer,
-            subject: live.subject,
-            email: actor.email,
-            roles: live.roles,
-            groups: live.groups,
-            researcherRole: actor.researcherRole,
-            participantRole: actor.participantRole,
-            auditConfiguration: AuditConfiguration(applicationRevision: actor.auditContext.applicationRevision),
-            executingClientID: actor.executingClientID,
-            clientAccess: actor.clientAccess,
-            delegationID: actor.delegationID,
-            tokenExpiresAt: actor.tokenExpiresAt,
-            correlationID: actor.auditContext.correlationID
-        )
-        try await Self.exportAuthority(study, actor: current, on: database)
-        return current
+        guard live.isEnabledAccount(of: actor.auditContext.actor) else { throw ServerError.forbidden }
+        try await Self.exportAuthority(study, actor: actor, on: database)
+        return actor
     }
 
-    /// Capture may prefetch objects after checking live authority and before taking the capture locks.
+    /// Capture may prefetch objects after checking live authority and before taking the capture locks. The transaction
+    /// reads at read committed, so the export grant that it rechecks after waiting for a lock is the committed one.
     func exportTransaction<Value: Sendable>(
         studyID: UUID,
         checkLiveBeforeRead: Bool = false,
-        readCommitted: Bool = false,
         relaysCancellation: Bool = false,
         prefetch: (@Sendable (StudyArtifactScope) async throws -> TaskExportObjects)? = nil,
         operation: @escaping @Sendable (AuthContext, any Database, any SQLDatabase, TaskExportObjects) async throws -> Value
@@ -110,9 +97,9 @@ extension StudyService {
         let objects: TaskExportObjects
         if let prefetch {
             try Task.checkCancellation()
-            _ = try await repository.database.withConnection { database in
-                try await self.liveExportActor(study, actor: actor, on: database)
-            }
+            // Outside a transaction: the driver marks a pinned connection as being in one, which the grant check would
+            // then require to read at read committed.
+            _ = try await self.liveExportActor(study, actor: actor, on: repository.database)
             objects = try await prefetch(.init(studyID: studyID, groupID: study.$group.id))
             try Task.checkCancellation()
         } else {
@@ -120,9 +107,7 @@ extension StudyService {
         }
         let run: @Sendable (any Database) async throws -> Value = { database in
             guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
-            if readCommitted, sql.dialect.name == "postgresql" {
-                try await sql.raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").run()
-            }
+            try await TeamRows.useReadCommitted(on: database)
             if checkLiveBeforeRead {
                 _ = try await self.liveExportActor(study, actor: actor, on: database)
             }
@@ -141,7 +126,7 @@ extension StudyService {
         let scope = try ExportScope(input.scope)
         let versions: StudyDataQuery.Versions = input.versions == .history ? .history : .current
         let prefetch = creationPrefetch(studyID: studyID, request: request, scope: scope)
-        return try await exportTransaction(studyID: studyID, readCommitted: true, prefetch: prefetch) { actor, database, sql, objects in
+        return try await exportTransaction(studyID: studyID, prefetch: prefetch) { actor, database, sql, objects in
             if let id = try await Self.exportID(studyID: studyID, request: request, on: sql) {
                 return try await self.replayCapture(studyID: studyID, id: id, input: input, scope: scope, actor: actor, database: database)
             }

@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, type ComponentProps } from "react";
 import { Markdown } from "tiptap-markdown";
+import { useStudyReadOnly } from "@/lib/studyReadOnly";
 import { cn } from "@/utils/cn";
 
 interface ToggleProps extends Omit<
@@ -69,10 +70,13 @@ interface MarkdownEditorProps extends Omit<ComponentProps<"div">, "onChange"> {
 export const MarkdownEditor = ({
   value,
   onChange,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
   className,
   ...props
 }: MarkdownEditorProps) => {
+  // A study page shown without edit access keeps its rich text read-only.
+  const studyReadOnly = useStudyReadOnly();
+  const readOnly = readOnlyProp || studyReadOnly;
   const currentValueRef = useRef(value ?? "");
   const editor = useEditor({
     extensions: [

@@ -209,8 +209,7 @@ extension CollectionOmissionIdentityTests {
             subject: subject,
             email: "other-omission-owner@example.test",
             roles: [TestApp.participantRole],
-            groups: [],
-            researcherRole: TestApp.researcherRole,
+            realm: .participant,
             participantRole: TestApp.participantRole
         )
         await #expect {

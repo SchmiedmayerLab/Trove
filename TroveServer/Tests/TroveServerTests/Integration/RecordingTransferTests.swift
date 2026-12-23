@@ -275,8 +275,7 @@ extension RecordingTransferTests {
                 subject: "other-participant",
                 email: "other@example.invalid",
                 roles: original.roles,
-                groups: [],
-                researcherRole: original.researcherRole,
+                realm: original.realm,
                 participantRole: original.participantRole
             )
             await AuthContext.$current.withValue(other) {

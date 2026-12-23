@@ -14,35 +14,23 @@ import Grove
 final class GroupService: Module, @unchecked Sendable {
     @Dependency(GroupRepository.self) var repository
     @Dependency(AuthorizationService.self) var authorizationService
+    @Dependency(TeamInvitationSettings.self) var invitationSettings
 
-    func listGroups() async throws -> [Group] {
-        let context = try authorizationService.checkIsResearcher()
-        let accessibleNames = Array(context.groupMemberships.keys)
-        return try await repository.findByNames(accessibleNames)
-    }
-
-    func getGroup(id: UUID) async throws -> Group {
-        try await authorizationService.checkResearcherHasGroupAccess(id, role: .researcher)
-    }
-
-    /// Returns upstream team IDs whose requested names are held by another local row.
-    @discardableResult
-    func syncGroups(from keycloakGroups: [KeycloakGroup]) async throws -> [UUID] {
-        var pending = keycloakGroups
-        while !pending.isEmpty {
-            var deferred: [KeycloakGroup] = []
-            for group in pending where try await !repository.syncGroupIfNameAvailable(id: group.id, name: group.name) {
-                deferred.append(group)
-            }
-            // Another team's successful rename may have freed a name in this pass.
-            if deferred.count == pending.count {
-                repository.database.logger.warning(
-                    "Keycloak team names already belong to different local groups", metadata: ["count": "\(deferred.count)"]
-                )
-                return deferred.map(\.id)
-            }
-            pending = deferred
+    /// The teams of the caller's active memberships with the caller's role in each. Empty for a researcher without one.
+    func listGroups() async throws -> [(group: Group, role: AuthContext.GroupRole)] {
+        let actor = try authorizationService.checkIsResearcher().auditContext.actor
+        let roles = try await TeamAuthority.roles(of: actor, on: repository.database)
+        return try await repository.find(ids: Array(roles.keys)).compactMap { group in
+            try roles[group.requireId()].map { (group, $0) }
         }
-        return []
+    }
+
+    func getGroup(id: UUID) async throws -> (group: Group, role: AuthContext.GroupRole) {
+        let actor = try authorizationService.checkIsResearcher().auditContext.actor
+        guard let group = try await repository.find(id: id) else {
+            throw ServerError.notFound(resource: "Group", identifier: id.uuidString)
+        }
+        guard let role = try await TeamAuthority.role(of: actor, in: id, on: repository.database) else { throw ServerError.forbidden }
+        return (group, role)
     }
 }

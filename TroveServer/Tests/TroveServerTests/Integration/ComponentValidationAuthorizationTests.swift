@@ -20,9 +20,8 @@ struct ComponentValidationAuthorizationTests {
             issuer: TestApp.researcherIssuer,
             subject: "grantor",
             email: "grantor@example.test",
-            roles: [TestApp.researcherRole],
-            groups: ["/Test Group/admin"],
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole,
             executingClientID: "trove-cli",
             clientAccess: .interactive,
@@ -40,16 +39,17 @@ struct ComponentValidationAuthorizationTests {
         let app = try await TestApp.makeApplication()
         do {
             let keys = try await TestApp.configureTesting(app, grantorAuthority: .init { actor in
-                .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [TestApp.researcherRole], groups: ["/Test Group/admin"])
+                .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: [])
             })
             let group = try await GroupFixtures.createGroup(on: app.db)
+            try await TeamFixtures.grant(["/Test Group/admin"], on: app.db, to: "grantor")
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
             let component = try await ComponentFixtures.createQuestionnaireComponent(on: app.db, studyId: study.requireId())
             let grant = try await Self.grant(preset, study: study, app: app)
             let token = try await TestApp.signToken(
                 keys: keys,
                 subject: grant.grantor.subject,
-                roles: [TestApp.researcherRole],
+                roles: [],
                 groups: ["/Test Group/admin"],
                 clientID: "trove-draft-editor"
             )

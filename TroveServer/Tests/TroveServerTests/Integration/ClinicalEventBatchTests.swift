@@ -142,8 +142,7 @@ struct ClinicalEventBatchTests {
                 subject: "another-participant",
                 email: "other@example.test",
                 roles: [TestApp.participantRole],
-                groups: [],
-                researcherRole: TestApp.researcherRole,
+                realm: .participant,
                 participantRole: TestApp.participantRole
             )
             let calls = ValidationCalls()

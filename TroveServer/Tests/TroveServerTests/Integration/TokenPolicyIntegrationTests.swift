@@ -23,8 +23,7 @@ struct TokenPolicyIntegrationTests {
         var exp: Double? = Date().addingTimeInterval(3600).timeIntervalSince1970
         var nbf: Double?
         var email = "test@example.com"
-        var roles = [TestApp.researcherRole]
-        var groups = ["/Test Group/admin"]
+        var roles: [String] = []
         var azp: String? = "trove-web"
         var sid: String? = UUID().uuidString
 
@@ -34,10 +33,8 @@ struct TokenPolicyIntegrationTests {
 
     @Test
     func identityProviderErrorsContainOnlyOperationAndStatus() {
-        #expect(KeycloakError.failedToAuthenticate(statusCode: 401).description
-            == "Failed to authenticate with Keycloak (HTTP 401)")
-        #expect(KeycloakError.failedToFetchGroups(statusCode: 503).description
-            == "Failed to fetch groups from Keycloak (HTTP 503)")
+        #expect(KeycloakError.failedToFetchAuthority(statusCode: 503).description
+            == "Failed to verify current Keycloak authority (HTTP 503)")
     }
 
     @Test(arguments: [TestApp.testSecret, TestApp.rotatedTestSecret, TestApp.wrongTestSecret])
@@ -184,8 +181,8 @@ struct TokenPolicyIntegrationTests {
             researcherKeys: FixedTokenKeys(collection: verificationKeys, identifiers: ["realm-key"]),
             participantKeys: FixedTokenKeys(collection: JWTKeyCollection(), identifiers: []),
             tokenPolicy: try TestApp.tokenPolicy(),
-            researcherRole: TestApp.researcherRole,
             participantRole: TestApp.participantRole,
+            isTeamMember: { _ in false },
             logger: .init(label: "TokenPolicyIntegrationTests"),
             auditConfiguration: try .init(applicationRevision: nil)
         )

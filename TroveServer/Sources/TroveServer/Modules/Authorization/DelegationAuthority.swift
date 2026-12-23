@@ -14,8 +14,9 @@ import Foundation
 /// disclosing a result each prepare fresh access and recheck it in the study-locked transaction
 /// that performs the effect, so revocation and removed permissions fence every later stage.
 ///
-/// Remote identity reads happen in `prepare`, before the study lock. Their observed decision cannot
-/// be atomic with the application database; the persisted grant check in `recheck` is.
+/// The account state is read from the identity service in `prepare`, before the study lock, and cannot be
+/// atomic with the application database. The team role, study grants and delegation grant are read in `recheck`
+/// on the locked transaction, so a removal that committed before the lock fences the effect.
 struct DelegationAuthority: Sendable {
     enum Stage: String, Sendable, CaseIterable {
         /// A request asks for work to be accepted, for example a queued job.
@@ -35,11 +36,9 @@ struct DelegationAuthority: Sendable {
         let executingClientID: String
         let access: KeycloakClientPolicy.Access
         let delegationID: UUID?
-        /// The deployment's configured researcher role when the principal was captured.
-        let researcherRole: String
 
         init(_ context: AuthContext) throws {
-            guard let clientID = context.executingClientID, !clientID.isEmpty,
+            guard context.realm == .researcher, let clientID = context.executingClientID, !clientID.isEmpty,
                   (context.clientAccess == .delegatedDraft) == (context.delegationID != nil) else {
                 throw ServerError.forbidden
             }
@@ -47,7 +46,6 @@ struct DelegationAuthority: Sendable {
             executingClientID = clientID
             access = context.clientAccess
             delegationID = context.delegationID
-            researcherRole = context.researcherRole
         }
     }
 
@@ -55,13 +53,6 @@ struct DelegationAuthority: Sendable {
     static let freshness: TimeInterval = 30
 
     let grantorAuthority: GrantorAuthorityProvider
-
-    private static func hasGroupRole(_ role: AuthContext.GroupRole, context: AuthContext, groupName: String, exact: Bool) -> Bool {
-        if exact {
-            return context.hasExactGroupRole(role, groupName: groupName)
-        }
-        return context.groupMemberships[groupName].map { $0 >= role } == true
-    }
 
     /// Prepare request-bound access from the verified token of the current request.
     func prepare(_ stage: Stage, operation: DraftPermission, requireLiveAuthority: Bool = false) async throws -> DraftAccess {
@@ -74,12 +65,11 @@ struct DelegationAuthority: Sendable {
     ) async throws -> DraftAccess {
         let preparedAt = Date()
         let principal = try Principal(context)
-        guard context.roles.contains(context.researcherRole),
-              context.tokenExpiresAt.map({ $0 > preparedAt }) ?? true else { throw ServerError.forbidden }
+        guard context.tokenExpiresAt.map({ $0 > preparedAt }) ?? true else { throw ServerError.forbidden }
         let authority: GrantorAuthority?
         switch principal.access {
         case .interactive:
-            // Publication is consequential and requires the administrator's current authority.
+            // Publication is consequential and requires the publisher's account to be enabled now.
             authority = operation == .publish || requireLiveAuthority ? try await grantorAuthority.fetch(principal.actor) : nil
         case .delegatedDraft:
             guard operation != .publish else { throw ServerError.forbidden }
@@ -98,8 +88,7 @@ struct DelegationAuthority: Sendable {
     }
 
     /// Prepare execution of queued work as the principal recorded at its admission. No token vouches
-    /// for this principal, so its current identity-provider authority is always read, and publication
-    /// is never executed from a queue.
+    /// for this principal, so its account is always read, and publication is never executed from a queue.
     func prepareQueued(_ principal: Principal, operation: DraftPermission, applicationRevision: String?) async throws -> DraftAccess {
         let preparedAt = Date()
         guard operation != .publish else { throw ServerError.forbidden }
@@ -119,29 +108,20 @@ struct DelegationAuthority: Sendable {
     /// Recheck prepared access for its stage on the transaction that holds `StudyRepository.lockStudy`
     /// through the effect, its mandatory audit and commit. A grant ID selects a persisted grant;
     /// only this check grants authority. Returns the verified audit context for the effect.
-    func recheck(
-        _ access: DraftAccess, stage: Stage, study: Study, on transaction: any Database, requireStableTeamIdentity: Bool = false
-    ) async throws -> AuditEvent.Context {
+    func recheck(_ access: DraftAccess, stage: Stage, study: Study, on transaction: any Database) async throws -> AuditEvent.Context {
         guard transaction.inTransaction else { throw AuditError.transactionRequired }
         let now = Date()
         let age = now.timeIntervalSince(access.preparedAt)
         let principal = access.principal
-        guard access.stage == stage, age >= 0, age <= Self.freshness,
-              let group = try await Group.find(study.$group.id, on: transaction) else { throw ServerError.forbidden }
-        let required: AuthContext.GroupRole = access.operation == .publish ? .admin : .researcher
+        guard access.stage == stage, age >= 0, age <= Self.freshness else { throw ServerError.forbidden }
+        // Delegated and queued work act with the grantor's membership and grants; they are read on this transaction.
+        guard let membership = try await TeamAuthority.membership(of: principal.actor, in: study.$group.id, on: transaction) else {
+            throw ServerError.forbidden
+        }
+        try await Self.requireAccess(to: access.operation, study: study, of: principal.actor, on: transaction)
         var audit: AuditEvent.Context
         if let context = access.request {
-            let hasRole = requireStableTeamIdentity
-                ? context.roles.contains { $0.utf8.elementsEqual(principal.researcherRole.utf8) }
-                : context.roles.contains(principal.researcherRole)
-            guard context.tokenExpiresAt.map({ $0 > now }) ?? true, hasRole else {
-                throw ServerError.forbidden
-            }
-            if principal.access == .interactive {
-                guard Self.hasGroupRole(required, context: context, groupName: group.name, exact: requireStableTeamIdentity) else {
-                    throw ServerError.forbidden
-                }
-            }
+            guard context.tokenExpiresAt.map({ $0 > now }) ?? true else { throw ServerError.forbidden }
             audit = context.auditContext
         } else {
             // Only execution runs without the request that admitted it.
@@ -156,43 +136,29 @@ struct DelegationAuthority: Sendable {
         if principal.access == .delegatedDraft {
             guard access.operation != .publish, let delegationID = principal.delegationID,
                   let grant = try await DelegationRepository.find(id: delegationID, studyID: study.requireId(), on: transaction),
-                  grant.revokedAt == nil, grant.expiresAt > now, grant.createdAt <= now,
+                  // A delegation from before the grantor's current membership ended with the earlier membership.
+                  grant.revokedAt == nil, grant.expiresAt > now, grant.createdAt <= now, grant.createdAt >= membership.since,
                   grant.clientID == principal.executingClientID,
                   grant.grantor.issuer == principal.actor.issuer, grant.grantor.subject == principal.actor.subject,
                   grant.preset.permissions.contains(access.operation) else { throw ServerError.forbidden }
             audit.initiator = grant.grantor
         }
-        if requireStableTeamIdentity || principal.access == .delegatedDraft || access.request == nil
-            || access.operation == .publish || access.authority != nil {
-            try checkCurrentAuthority(
-                access.authority, principal: principal, group: group, role: required, requireStableTeamIdentity: requireStableTeamIdentity
-            )
+        if principal.access == .delegatedDraft || access.request == nil || access.operation == .publish || access.authority != nil {
+            guard let authority = access.authority, authority.isEnabledAccount(of: principal.actor) else { throw ServerError.forbidden }
         }
         return audit
     }
+}
 
-    private func checkCurrentAuthority(
-        _ authority: GrantorAuthority?, principal: Principal, group: Group, role: AuthContext.GroupRole, requireStableTeamIdentity: Bool
-    ) throws {
-        guard let authority, authority.enabled, authority.issuer == principal.actor.issuer, authority.subject == principal.actor.subject,
-              authority.roles.contains(principal.researcherRole) else { throw ServerError.forbidden }
-        if requireStableTeamIdentity {
-            guard authority.issuer.utf8.elementsEqual(principal.actor.issuer.utf8),
-                  authority.subject.utf8.elementsEqual(principal.actor.subject.utf8),
-                  authority.roles.contains(where: { $0.utf8.elementsEqual(principal.researcherRole.utf8) }),
-                  authority.hasLiveGroupRole(role, group: group) else { throw ServerError.forbidden }
-            return
+
+extension DelegationAuthority {
+    /// Every member of the study's team inspects the draft; changing, validating and publishing it require edit access.
+    private static func requireAccess(
+        to operation: DraftPermission, study: Study, of actor: AuditActor, on transaction: any Database
+    ) async throws {
+        if operation != .inspect {
+            try await AuthorizationService.requireStudyEditAccess(study, of: actor, on: transaction)
         }
-        let current = AuthContext(
-            issuer: authority.issuer,
-            subject: authority.subject,
-            email: "",
-            roles: authority.roles,
-            groups: authority.groups,
-            researcherRole: principal.researcherRole,
-            participantRole: ""
-        )
-        guard Self.hasGroupRole(role, context: current, groupName: group.name, exact: false) else { throw ServerError.forbidden }
     }
 }
 

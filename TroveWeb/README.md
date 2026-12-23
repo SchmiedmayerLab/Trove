@@ -74,8 +74,8 @@ They exercise draft authoring, not publication or native data acquisition.
 ## Study results
 
 Results loads one authorized page on request, with current measurement versions
-selected by default. Researchers need membership in the study's group and its
-explicit `data-reader` capability; administrator or audit access alone is
+selected by default. Researchers need the `data-reader`, `data-exporter` or
+`principal-investigator` grant on the study; administrator or audit access alone is
 insufficient. The server independently authorizes and audits each disclosure.
 
 Choose history to include superseded versions without treating them as additional
@@ -91,7 +91,8 @@ previous page, and cancellation cannot restore it. Session termination unmounts
 the view through the existing authentication boundary. Downloads already saved by
 the researcher remain governed study data.
 
-External original recordings have a separate **Save recording** action. It requests the
+External original recordings have a separate **Save recording** action, which needs the
+`data-exporter` or `principal-investigator` grant. It requests the
 generated, authenticated study-recording endpoint for the selected grant and
 version view; attachment URLs cannot redirect credentials to other endpoints.
 The server verifies the original recording before disclosure. The browser checks
@@ -199,16 +200,20 @@ Cancellation cannot undo a mutation already accepted by the server; it is not
 permission to replay that mutation automatically after signing in again.
 
 `AuthProvider` owns session closure and cache clearing. Logout, refresh failure,
-malformed identity claims, or a changed issuer, subject, audience, realm role or
-group closes the dashboard before continuing. Late Keycloak refresh callbacks
+malformed identity claims, or a changed issuer, subject, audience or realm role
+closes the dashboard before continuing. Late Keycloak refresh callbacks
 cannot reopen that lifetime. Continuing uses a fresh page so router state is
 not reused across authority changes; ordinary token renewal keeps the current
 session and updates display claims. Logout uses Keycloak's POST flow, while local
 credentials and UI access are closed even if navigation fails. This does not
 claim that the identity provider completed logout while it was unreachable.
 
-Dashboard group roles require an exact `/group/admin` or `/group/researcher`
-claim. Extra path segments do not grant a role, and an explicit administrator
-role takes precedence regardless of claim order. These roles support the UI;
-the server independently authorizes every protected operation. Audit access is
-not inferred from a dashboard role.
+The dashboard takes the caller's group role from the group response and the caller's
+study grants from the study list. The server authorizes every protected operation:
+audit access needs the `audit-reader` or `principal-investigator` grant or the
+administrator role in the study's team; editing and publishing the study, its
+invitation codes and its language approvals need the `study-editor` or
+`principal-investigator` grant or the administrator role; the enrollment list needs a
+data grant. For a caller without edit access to the study, the dashboard shows the edit
+pages read-only and hides the edit links, component actions, invitation codes and the
+publish button.

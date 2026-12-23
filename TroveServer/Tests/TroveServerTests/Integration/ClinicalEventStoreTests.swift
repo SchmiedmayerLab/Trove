@@ -336,8 +336,7 @@ extension ClinicalEventStoreTests {
             subject: "other-participant",
             email: "other@example.test",
             roles: [TestApp.participantRole],
-            groups: [],
-            researcherRole: TestApp.researcherRole,
+            realm: .participant,
             participantRole: TestApp.participantRole
         )
     }
@@ -348,8 +347,7 @@ extension ClinicalEventStoreTests {
             subject: "test-participant",
             email: "test@example.test",
             roles: [TestApp.participantRole],
-            groups: [],
-            researcherRole: TestApp.researcherRole,
+            realm: .participant,
             participantRole: TestApp.participantRole
         )
     }
@@ -359,9 +357,8 @@ extension ClinicalEventStoreTests {
             issuer: TestApp.researcherIssuer,
             subject: "test-researcher",
             email: "test@example.test",
-            roles: [TestApp.researcherRole],
-            groups: ["/Test Group/admin"],
-            researcherRole: TestApp.researcherRole,
+            roles: [],
+            realm: .researcher,
             participantRole: TestApp.participantRole
         )
     }

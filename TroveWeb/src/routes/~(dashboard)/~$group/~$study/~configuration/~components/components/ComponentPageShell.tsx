@@ -11,6 +11,7 @@ import { useHotkeys } from "react-hotkeys-hook";
 import { NavigationBlocker } from "@/components/interfaces/NavigationBlocker";
 import { Card } from "@/components/ui/Card";
 import { SaveButton } from "@/components/ui/SaveButton";
+import { useStudyReadOnly } from "@/lib/studyReadOnly";
 
 interface ComponentPageShellProps {
   form: { formState: { isDirty: boolean } };
@@ -40,12 +41,13 @@ export const ComponentPageShell = ({
   blockOnlyWhileIdle = false,
   children,
 }: ComponentPageShellProps) => {
+  const readOnly = useStudyReadOnly();
   useHotkeys(
     "meta+enter",
     () => {
       onSubmit();
     },
-    { enableOnFormTags: ["input", "textarea"] },
+    { enableOnFormTags: ["input", "textarea"], enabled: !readOnly },
   );
 
   const shouldBlock =

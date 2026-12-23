@@ -27,7 +27,7 @@ struct InferencePlatformDefaultEligibilityTests {
         on database: any Database,
         registerRouteOn operatorSQL: (any SQLDatabase)? = nil,
         hasLiveRole: @escaping @Sendable () -> Bool = { true }
-    ) async throws -> (InferenceConnectionService, PlatformInferenceAccess) {
+    ) async throws -> (InferenceConnectionService, PlatformAdministrationAccess) {
         let sql = try #require(operatorSQL ?? (database as? any SQLDatabase))
         try await sql.raw("""
             INSERT INTO inference_route_registrations (route_id, generation, route_revision, evidence_sha256, upstream_allowance_id)
@@ -46,7 +46,7 @@ struct InferencePlatformDefaultEligibilityTests {
     }
 
     private static func selectDefault(
-        previous: UUID, service: InferenceConnectionService, access: PlatformInferenceAccess
+        previous: UUID, service: InferenceConnectionService, access: PlatformAdministrationAccess
     ) async throws -> UUID {
         try await service.setPlatformDefault(.init(
             expectedRevision: previous, routeID: Self.routeID, generation: 1, evidenceSHA256: Self.digest
@@ -153,7 +153,7 @@ struct InferencePlatformDefaultEligibilityTests {
         let hasLiveRole = Mutex(true)
         try await TestApp.withApp(inferenceConnections: { app in
             let (service, _) = try await Self.fixture(on: app.db, hasLiveRole: { hasLiveRole.withLock { $0 } })
-            return .init(service: service, authentication: nil, platformAdminRole: Self.role)
+            return .init(service: service, authentication: nil)
         }) { app, researcherToken in
             let token = try await Self.operatorToken()
             let group = try await GroupFixtures.createGroup(on: app.db).requireId()
@@ -318,24 +318,26 @@ extension InferencePlatformDefaultEligibilityTests {
 extension InferencePlatformDefaultEligibilityTests {
     static func platformAccess(
         hasLiveRole: @escaping @Sendable () -> Bool = { true }
-    ) async throws -> (AuthorizationService, PlatformInferenceAccess) {
-        let authorization = AuthorizationService(platformAuthority: .init { actor in
-            .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: hasLiveRole() ? [Self.role] : [], groups: [])
-        })
+    ) async throws -> (AuthorizationService, PlatformAdministrationAccess) {
+        let authorization = AuthorizationService(
+            platformAuthority: .init { actor in
+                .init(issuer: actor.issuer, subject: actor.subject, enabled: true, roles: hasLiveRole() ? [Self.role] : [])
+            },
+            platformAdminRole: Self.role
+        )
         let context = AuthContext(
             issuer: "https://identity.example",
             subject: "platform-operator",
             email: "",
             roles: [Self.role],
-            groups: [],
-            researcherRole: TestApp.researcherRole,
+            realm: .researcher,
             participantRole: TestApp.participantRole,
             executingClientID: "trove-cli",
             clientAccess: .interactive,
             tokenExpiresAt: .distantFuture
         )
         let access = try await AuthContext.$current.withValue(context) {
-            try await authorization.preparePlatformInference(role: Self.role)
+            try await authorization.preparePlatformAdministration(role: Self.role)
         }
         return (authorization, access)
     }

@@ -205,8 +205,7 @@ struct ClinicalRetractionTests {
                 subject: "foreign",
                 email: "foreign@example.test",
                 roles: [TestApp.participantRole],
-                groups: [],
-                researcherRole: TestApp.researcherRole,
+                realm: .participant,
                 participantRole: TestApp.participantRole
             )
             await AuthContext.$current.withValue(foreign) {
