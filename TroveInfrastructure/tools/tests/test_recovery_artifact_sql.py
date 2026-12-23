@@ -49,9 +49,9 @@ CREATE TABLE stored_artifacts (id uuid PRIMARY KEY, owner_id uuid, purpose text,
     study_id uuid, group_id uuid, participant_id uuid, source_binding_id uuid, state text,
     cleanup_after timestamptz, last_deleted_at timestamptz);
 CREATE TABLE enrollment_consents (id uuid PRIMARY KEY, enrollment_id uuid, artifact_id uuid, evidence_digest text,
-    evidence_key text, revision integer, presentation_proof jsonb);
+    evidence_key text, revision bigint, presentation_proof jsonb);
 CREATE TABLE published_studies (id uuid PRIMARY KEY, study_id uuid, artifact_id uuid, bundle_digest text,
-    bundle_key text, revision integer, task_plan jsonb);
+    bundle_key text, revision bigint, task_plan jsonb);
 CREATE TABLE task_sessions (id uuid PRIMARY KEY, task_id text, evidence text);
 CREATE TABLE task_occurrences (id text PRIMARY KEY, enrollment_id uuid, publication_id uuid, assigned_version bigint, projection text);
 CREATE TABLE task_completions (id uuid PRIMARY KEY, task_id text, session_id uuid, response_artifact_id uuid, receipt text);
@@ -61,7 +61,7 @@ CREATE TABLE recording_transfer_attempts (artifact_id uuid PRIMARY KEY, transfer
 CREATE TABLE recording_transfer_receipts (artifact_id uuid PRIMARY KEY, stored_sha256 text, stored_byte_count bigint,
     verified_at timestamptz, expires_at timestamptz);
 CREATE TABLE clinical_events (id uuid PRIMARY KEY, source_id uuid, raw_bytes bytea, raw_sha256 text, target_intent text);
-CREATE TABLE clinical_event_nodes (id uuid PRIMARY KEY, event_id uuid, source_id uuid, full_url text, ordinal integer, resource_type text);
+CREATE TABLE clinical_event_nodes (id uuid PRIMARY KEY, event_id uuid, source_id uuid, full_url text, ordinal bigint, resource_type text);
 CREATE TABLE clinical_recording_attachments (node_id uuid PRIMARY KEY, artifact_id uuid, attachment_path text, content_evidence text);
 CREATE TABLE study_export_files (id uuid PRIMARY KEY);
 '''
@@ -181,7 +181,10 @@ class NativeArtifactSQLTests(unittest.TestCase):
                                 text=True, capture_output=True, timeout=timeout, check=False)
         if check and result.returncode:
             # Never emit query payloads or raw server diagnostics.
-            raise RuntimeError('Native fixture command failed')
+            error = RuntimeError('Native fixture command failed')
+            state = re.search(r'^ERROR:  ([0-9A-Z]{5})$', result.stderr, re.MULTILINE)
+            error.sqlstate = state[1] if state else None
+            raise error
         return result
 
     @classmethod
@@ -464,7 +467,7 @@ class NativeArtifactSQLTests(unittest.TestCase):
         try:
             self.assertEqual(self.sql('SET ROLE fixture_artifact_reader; SELECT count(*) FROM public.study_export_files;'), '0')
             for adapter in (self.sql, lambda statement: self.sql('SET ROLE fixture_artifact_reader;\n' + statement)):
-                with self.assertRaisesRegex(Refusal, 'Could not collect recovered artifact evidence'):
+                with self.assertRaisesRegex(Refusal, 'SQLSTATE P0001$'):
                     collect(adapter)
         finally:
             self.sql("""
@@ -494,7 +497,7 @@ class NativeArtifactSQLTests(unittest.TestCase):
             with self.subTest(case=index):
                 self.sql(setup)
                 try:
-                    with self.assertRaisesRegex(Refusal, 'Could not collect recovered artifact evidence'):
+                    with self.assertRaisesRegex(Refusal, 'SQLSTATE P0001$'):
                         collect(self.sql)
                 finally:
                     self.sql(cleanup)
@@ -532,7 +535,7 @@ class NativeArtifactSQLTests(unittest.TestCase):
     def test_native_refuses_temporary_shadow_even_with_catalog_first_path(self):
         def shadowed(statement):
             return self.sql('CREATE TEMP TABLE study_export_files (id uuid);\n' + statement)
-        with self.assertRaisesRegex(Refusal, 'Could not collect recovered artifact evidence'):
+        with self.assertRaisesRegex(Refusal, 'SQLSTATE P0001$'):
             collect(shadowed)
         self.assertEqual(len(collect(self.sql)), 4)
 
