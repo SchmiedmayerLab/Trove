@@ -122,53 +122,16 @@ Debug builds connect to the local stack. Release builds connect to the host in t
 participant realm under `/auth/realms/trove`. A deployment sets its own hostname
 when it builds the app; `TroveInfo.plist` carries the value into the signed app.
 
-## TestFlight distribution
+## Distribution builds
 
-[iOS Distribution](../.github/workflows/ios-distribution.yml) is started by hand on
-`main` and runs one operation of the [Fastfile](fastlane/Fastfile):
+The [Fastfile](fastlane/Fastfile) archives and signs the app, uploads it to TestFlight,
+captures the App Store screenshots and uploads the listing.
+[iOS Distribution](../docs/Engineering-and-Verification.md#ios-distribution) describes the
+release procedure.
 
-| Operation | Result |
-| --- | --- |
-| `rehearsal` | Archives, signs, exports and inspects the app without uploading it. |
-| `testflight` | Also uploads the build, waits for Apple's processing and assigns it to the internal group. |
-| `screenshots` | Captures the App Store screenshots with synthetic data as a workflow artifact. |
-| `upload-metadata` | Uploads the text in `fastlane/metadata` to the App Store listing. |
-| `upload-screenshots` | Uploads the reviewed images committed in `fastlane/screenshots`. |
-
-Starting a run needs write access. Before a job can read signing or upload
-credentials, the release gate requires successful checks on that exact commit, and a
-reviewer of the `testflight` or `app-store-listing` environment approves the job. The
-run summary shows the reviewer the commit, version, build number and hostname. After
-the build it records the Xcode version, the entitlements, the SHA-256 digest of the
-uploaded file and Apple's processing result.
-
-Run a rehearsal before the first upload and after a change to signing, entitlements or
-the Xcode version. The app version is `MARKETING_VERSION` in the project. The build
-number is the number of the workflow run.
-
-Distributed builds have SensorKit disabled and omit its entitlement. They are marked
-for internal testing only, so Apple refuses them for external testers and the App Store.
-No operation submits anything for review.
-
-### Failed uploads
-
-- If the job fails before the upload, fix the cause and start a new run.
-- If Apple rejects the upload or its processing fails, start a new run instead of
-  repeating the failed job. The new run has a new build number; Apple does not accept
-  a number twice.
-- If the wait for processing times out, look up the build number in App Store Connect
-  first. Assign a processed build to the group there, or start a new run.
-- Expire a faulty build in App Store Connect before distributing its replacement.
-
-### External testing and App Store review
-
-External TestFlight groups and the App Store need a separate approval and a build
-without the internal-testing mark. External testing also needs a beta description, a
-feedback address, review contact details, a demo account and Apple's beta review. The
-App Store also needs a privacy policy URL, the privacy answers, an age rating,
-screenshots and App Review.
-
-### Local use
+Distributed builds sign with `Trove.entitlements` without the SensorKit entitlement,
+and SensorKit is disabled. They do not use `TroveProvider.entitlements`, so connecting a
+new wearable service is unavailable in them.
 
 Install fastlane, xcbeautify, `openjdk@21` and the selected Xcode with its simulators.
 From `TroveiOS`:

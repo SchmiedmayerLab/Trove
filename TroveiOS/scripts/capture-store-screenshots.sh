@@ -51,6 +51,13 @@ if [ -z "${KEYCLOAK_HOME:-}" ]; then
     export KEYCLOAK_HOME="$work/keycloak-$version"
 fi
 if [ -z "${JAVA_HOME:-}" ]; then
+    if ! brew list --versions openjdk@21 > /dev/null; then
+        if [ "${CI:-}" != true ]; then
+            echo "Keycloak needs Java 21. Set JAVA_HOME or run: brew install openjdk@21" >&2
+            exit 1
+        fi
+        brew install --quiet openjdk@21
+    fi
     JAVA_HOME="$(brew --prefix openjdk@21)/libexec/openjdk.jdk/Contents/Home"
     export JAVA_HOME
 fi

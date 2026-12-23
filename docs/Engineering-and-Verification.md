@@ -85,6 +85,55 @@ exact archives to `ghcr.io/schmiedmayerlab/trove-server` and
 `Trove-Published-Candidate/candidate.json` records their digests. Publishing a
 candidate does not deploy it.
 
+## iOS Distribution
+
+[iOS Distribution](https://github.com/SchmiedmayerLab/Trove/blob/main/.github/workflows/ios-distribution.yml) is started by hand on
+`main` and runs one operation of the [Fastfile](https://github.com/SchmiedmayerLab/Trove/blob/main/TroveiOS/fastlane/Fastfile):
+
+| Operation | Result |
+| --- | --- |
+| `rehearsal` | Archives, signs, exports and inspects the app without uploading it. |
+| `testflight` | Also uploads the build, waits for Apple's processing and assigns it to the internal group. |
+| `screenshots` | Captures the App Store screenshots with synthetic data as a workflow artifact. |
+| `upload-metadata` | Uploads the text in `TroveiOS/fastlane/metadata` to the App Store listing. |
+| `upload-screenshots` | Uploads the reviewed images committed in `TroveiOS/fastlane/screenshots`. |
+
+Starting a run needs write access. Before a job can read signing or upload
+credentials, the release gate requires successful checks on that exact commit, and a
+reviewer of the `testflight` or `app-store-listing` environment approves the job. Both
+environments accept only the branch `main`, and administrators cannot bypass their
+protection; the gate refuses an environment with other settings. The run summary shows
+the reviewer the commit and version, with the build number and hostname of a build or
+the text of a listing upload. After a build it records the Xcode and fastlane versions,
+the entitlements, the SHA-256 digest of the exported file and Apple's processing result.
+
+Run a rehearsal before the first upload and after a change to signing, entitlements or
+the Xcode version. The app version is `MARKETING_VERSION` in the project. The build
+number is the run number of the workflow. Every operation takes a number, so TestFlight
+build numbers increase with gaps, and repeating a run keeps its number.
+
+Distributed builds are marked for internal testing only, so Apple refuses them for
+external testers and the App Store. No operation submits anything for review.
+
+### Failed Uploads
+
+- If the job fails before the upload, fix the cause and start a new run.
+- If Apple rejects the upload or its processing fails, start a new run instead of
+  repeating the failed job. The new run has a new build number; Apple does not accept
+  a number twice.
+- If the wait for processing times out, look up the build number in App Store Connect
+  first. Assign a processed build to the group there, or start a new run.
+- Expire a faulty build in App Store Connect before distributing its replacement.
+
+### External Testing and App Store Review
+
+External TestFlight groups and the App Store need a separate approval and a build
+without the internal-testing mark. External testing also needs a beta description, a
+feedback address, review contact details, a demo account and Apple's beta review. The
+App Store also needs a privacy policy URL, the privacy answers, an age rating,
+screenshots and App Review. The privacy answers must match
+[`PrivacyInfo.xcprivacy`](https://github.com/SchmiedmayerLab/Trove/blob/main/TroveiOS/Trove/PrivacyInfo.xcprivacy).
+
 ## Local Development and Deployment
 
 Use disposable Docker services for integration and a local Kubernetes setup for

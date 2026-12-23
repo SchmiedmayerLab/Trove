@@ -43,14 +43,20 @@ def verify_checks(names: set[str], pages: object, commit: str) -> None:
         raise ValueError("Required checks without success on this commit: " + ", ".join(failed))
 
 
-def verify_environment(environment: object, name: str) -> None:
+def verify_environment(environment: object, policies: object, name: str) -> None:
     """GitHub creates a missing environment without protection, so its protection is checked first."""
     if not isinstance(environment, dict) or environment.get("name") != name:
         raise ValueError(f"Environment {name} is missing")
     if not any(rule["type"] == "required_reviewers" and rule["reviewers"] for rule in environment["protection_rules"]):
         raise ValueError(f"Environment {name} has no required reviewer")
-    if not environment.get("deployment_branch_policy"):
-        raise ValueError(f"Environment {name} accepts every branch")
+    if environment.get("can_admins_bypass") is not False:
+        raise ValueError(f"Environment {name} lets administrators bypass its protection")
+    if (environment.get("deployment_branch_policy") or {}).get("custom_branch_policies") is not True:
+        raise ValueError(f"Environment {name} does not select its branches")
+    # The count also covers policies on further pages.
+    if not isinstance(policies, dict) or policies["total_count"] != 1 \
+            or [(policy["type"], policy["name"]) for policy in policies["branch_policies"]] != [("branch", "main")]:
+        raise ValueError(f"Environment {name} must accept the branch main and nothing else")
 
 
 def main() -> int:
@@ -60,12 +66,14 @@ def main() -> int:
     parser.add_argument("--checks", type=Path, required=True)
     parser.add_argument("--environment-name", required=True)
     parser.add_argument("--environment", type=Path, required=True)
+    parser.add_argument("--branch-policies", type=Path, required=True)
     arguments = parser.parse_args()
     try:
         names = required_checks(json.loads(arguments.rules.read_text()))
         verify_checks(names, json.loads(arguments.checks.read_text()), arguments.commit)
-        verify_environment(json.loads(arguments.environment.read_text()), arguments.environment_name)
-    except (OSError, ValueError, KeyError, TypeError) as error:
+        policies = json.loads(arguments.branch_policies.read_text())
+        verify_environment(json.loads(arguments.environment.read_text()), policies, arguments.environment_name)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         print(f"Release gate failed: {error}", file=sys.stderr)
         return 1
     print("Required checks passed: " + ", ".join(sorted(names)))

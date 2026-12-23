@@ -35,9 +35,12 @@ def run(name: str, identifier: int = 1, conclusion: str | None = "success", app:
 class ReleaseGateTests(unittest.TestCase):
     environment = {
         "name": "testflight",
+        "can_admins_bypass": False,
         "protection_rules": [{"type": "required_reviewers", "reviewers": [{"type": "User"}]}],
         "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
     }
+    main = {"type": "branch", "name": "main"}
+    policies = {"total_count": 1, "branch_policies": [main]}
 
     def test_required_checks_come_from_the_branch_rules(self) -> None:
         rules = [{"type": "deletion"}, {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "A"}]}}]
@@ -54,19 +57,30 @@ class ReleaseGateTests(unittest.TestCase):
             with self.subTest(runs=runs), self.assertRaises(ValueError):
                 GATE.verify_checks({"A"}, [{"check_runs": runs}], COMMIT)
 
-    def test_environment_needs_reviewers_and_a_branch_policy(self) -> None:
-        GATE.verify_environment(self.environment, "testflight")
-        for change in ({"name": "other"}, {"protection_rules": []}, {"deployment_branch_policy": None},
+    def test_environment_needs_reviewers_without_a_bypass(self) -> None:
+        GATE.verify_environment(self.environment, self.policies, "testflight")
+        without_bypass_setting = {key: value for key, value in self.environment.items() if key != "can_admins_bypass"}
+        with self.assertRaises(ValueError):
+            GATE.verify_environment(without_bypass_setting, self.policies, "testflight")
+        for change in ({"name": "other"}, {"protection_rules": []}, {"deployment_branch_policy": None}, {"can_admins_bypass": True},
+                       {"deployment_branch_policy": {"protected_branches": True, "custom_branch_policies": False}},
                        {"protection_rules": [{"type": "required_reviewers", "reviewers": []}]}):
             with self.subTest(change=change), self.assertRaises(ValueError):
-                GATE.verify_environment({**self.environment, **change}, "testflight")
+                GATE.verify_environment({**self.environment, **change}, self.policies, "testflight")
+
+    def test_environment_accepts_only_the_main_branch(self) -> None:
+        stack = {"type": "branch", "name": "deployment/*"}
+        for total, branches in ((2, [self.main, stack]), (1, [stack]), (1, [{"type": "tag", "name": "main"}]),
+                                (2, [self.main, {"type": "tag", "name": "v*"}]), (31, [self.main]), (0, []), (1, [])):
+            with self.subTest(total=total, branches=branches), self.assertRaises(ValueError):
+                GATE.verify_environment(self.environment, {"total_count": total, "branch_policies": branches}, "testflight")
 
     def test_command_fails_closed_on_an_api_error(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "error.json"
             path.write_text(json.dumps({"message": "Not Found"}))
             result = subprocess.run([sys.executable, str(SCRIPT), "--commit", COMMIT, "--rules", str(path), "--checks", str(path),
-                                     "--environment-name", "testflight", "--environment", str(path)], capture_output=True, text=True)
+                                     "--environment-name", "testflight", "--environment", str(path), "--branch-policies", str(path)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn("Release gate failed", result.stderr)
 
@@ -92,10 +106,13 @@ class DistributionWorkflowTests(unittest.TestCase):
             self.assertEqual(job["with"]["runs_on_labels"], '["xcode-27"]')
             self.assertRegex(job["uses"], r"^SchmiedmayerLab/\.github/\.github/workflows/xcode-deploy\.yml@[0-9a-f]{40}$")
             self.assertNotEqual(job["secrets"], "inherit")
+            self.assertTrue(job["with"]["command"].startswith('test "$RUNNER_ENVIRONMENT" = github-hosted && '))
         self.assertIn("refs/heads/main", json.dumps(self.jobs["gate"]))
 
     def test_a_rehearsal_cannot_reach_app_store_connect(self) -> None:
-        self.assertNotIn("APP_STORE_CONNECT", json.dumps(self.jobs["rehearsal"]))
+        self.assertNotIn("APP_STORE_CONNECT", json.dumps(self.jobs["rehearsal"]["secrets"]))
+        self.assertIn(' && test -z "$APP_STORE_CONNECT_API_KEY_BASE64$APP_STORE_CONNECT_API_KEY_ID$APP_STORE_CONNECT_ISSUER_ID" && fastlane ',
+                      self.jobs["rehearsal"]["with"]["command"])
         self.assertNotIn("BUILD_CERTIFICATE", json.dumps(self.jobs["listing"]))
 
 

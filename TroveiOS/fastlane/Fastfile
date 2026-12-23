@@ -38,16 +38,21 @@ def distribution_profile
   profiles.first
 end
 
+# A profile grants a value itself, a list that contains it, or a wildcard.
+def granted?(allowed, value)
+  allowed == value || Array(allowed).include?("*") || (value.is_a?(Array) && (value - Array(allowed)).empty?)
+end
+
 # Distributed builds have SensorKit disabled, and Apple grants its entitlement to each app separately.
 def write_distribution_entitlements(profile)
   entitlements = Plist.parse_xml(File.read(File.expand_path("../Trove.entitlements", __dir__)))
   entitlements.delete(SENSORKIT_ENTITLEMENT)
-  missing = entitlements.keys - profile["Entitlements"].keys
-  UI.user_error!("The provisioning profile lacks: #{missing.join(', ')}") unless missing.empty?
+  missing = entitlements.reject { |key, value| granted?(profile["Entitlements"][key], value) }
+  UI.user_error!("The provisioning profile does not grant: #{missing}") unless missing.empty?
   path = File.join(BUILD_DIRECTORY, "Distribution.entitlements")
   FileUtils.mkdir_p(BUILD_DIRECTORY)
   File.write(path, entitlements.to_plist)
-  path
+  [path, entitlements]
 end
 
 # Reads the facts from the exported file, so that the record describes what is uploaded.
@@ -58,15 +63,17 @@ def inspect_ipa(ipa)
     info = Plist.parse_xml(sh("plutil", "-convert", "xml1", "-o", "-", File.join(app, "Info.plist"), log: false))
     signature = sh("codesign", "--display", "--entitlements", "-", "--xml", app, log: false)
     entitlements = Plist.parse_xml(signature[/<\?xml.*<\/plist>/m])
-    {
+    facts = {
       "Bundle identifier" => info["CFBundleIdentifier"],
       "Version" => info["CFBundleShortVersionString"],
       "Build number" => info["CFBundleVersion"],
       "Hostname" => info["TroveHostname"],
       "Xcode" => "#{info['DTXcode']} (#{info['DTXcodeBuild']})",
+      "fastlane" => Fastlane::VERSION,
       "Entitlements" => entitlements.keys.sort.join(", "),
       "SHA-256" => Digest::SHA256.file(ipa).hexdigest
     }
+    [facts, entitlements]
   end
 end
 
@@ -99,7 +106,6 @@ def update_listing(**options)
     submit_for_review: false,
     automatic_release: false,
     run_precheck_before_submit: false,
-    precheck_include_in_app_purchases: false,
     force: true,
     **options
   )
@@ -119,7 +125,7 @@ platform :ios do
     commit = sh("git", "rev-parse", "HEAD", log: false).strip
     commit += " with local changes" unless sh("git", "status", "--porcelain", log: false).strip.empty?
     profile = distribution_profile
-    entitlements = write_distribution_entitlements(profile)
+    entitlements_path, entitlements = write_distribution_entitlements(profile)
 
     project_file = File.join(PROJECT, "project.pbxproj")
     original_project = File.binread(project_file)
@@ -131,8 +137,8 @@ platform :ios do
         use_automatic_signing: false,
         team_id: profile["TeamIdentifier"].first,
         code_sign_identity: "Apple Distribution",
-        profile_name: profile["UUID"],
-        entitlements_file_path: entitlements
+        profile_name: profile["Name"],
+        entitlements_file_path: entitlements_path
       )
       build_app(
         project: PROJECT,
@@ -148,7 +154,7 @@ platform :ios do
         export_options: {
           method: "app-store-connect",
           teamID: profile["TeamIdentifier"].first,
-          provisioningProfiles: { APP_IDENTIFIER => profile["UUID"] },
+          provisioningProfiles: { APP_IDENTIFIER => profile["Name"] },
           manageAppVersionAndBuildNumber: false,
           # Apple refuses this build for external testing and for the App Store.
           testFlightInternalTestingOnly: true
@@ -159,16 +165,17 @@ platform :ios do
     end
 
     ipa = lane_context[SharedValues::IPA_OUTPUT_PATH]
-    facts = inspect_ipa(ipa)
+    facts, signed_entitlements = inspect_ipa(ipa)
     record("Signed Build", { "Commit" => commit, **facts })
     expected = { "Bundle identifier" => APP_IDENTIFIER, "Build number" => build_number, "Hostname" => hostname }
     UI.user_error!("The exported app differs from the approved values.") unless facts.slice(*expected.keys) == expected
+    UI.user_error!("The app is signed with other entitlements.") unless signed_entitlements.slice(*entitlements.keys) == entitlements
     { ipa: ipa, commit: commit, version: facts["Version"], build_number: build_number }
   end
 
   desc "Upload a signed build to an internal TestFlight group"
   lane :deploy do |options|
-    group_name = required_option(options, :group, /\A[A-Za-z0-9][A-Za-z0-9 -]*\z/)
+    group_name = options[:group].to_s
     ensure_git_status_clean
     sign_in_to_app_store_connect
 

@@ -26,9 +26,9 @@ on:
           - upload-metadata
           - upload-screenshots
 
-# One group, so uploads and their build numbers stay in order.
+# Releases share one group, so uploads and their build numbers stay in order. Screenshot runs do not hold them up.
 concurrency:
-  group: ios-distribution
+  group: ios-distribution-${{ inputs.operation == 'screenshots' && 'screenshots' || 'release' }}
   cancel-in-progress: false
 
 permissions:
@@ -66,8 +66,10 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/rules/branches/main" > "$RUNNER_TEMP/rules.json"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" > "$RUNNER_TEMP/checks.json"
           gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT" > "$RUNNER_TEMP/environment.json"
+          gh api "repos/$GITHUB_REPOSITORY/environments/$ENVIRONMENT/deployment-branch-policies?per_page=100" > "$RUNNER_TEMP/policies.json"
           python3 -B scripts/check-release-gate.py --commit "$GITHUB_SHA" --rules "$RUNNER_TEMP/rules.json" \
-            --checks "$RUNNER_TEMP/checks.json" --environment-name "$ENVIRONMENT" --environment "$RUNNER_TEMP/environment.json"
+            --checks "$RUNNER_TEMP/checks.json" --environment-name "$ENVIRONMENT" --environment "$RUNNER_TEMP/environment.json" \
+            --branch-policies "$RUNNER_TEMP/policies.json"
       - name: Validate and show what the reviewer approves
         id: configuration
         env:
@@ -76,6 +78,29 @@ jobs:
           OPERATION: ${{ inputs.operation }}
         run: |
           set -euo pipefail
+          version="$(sed -n 's/^.*MARKETING_VERSION = \(.*\);$/\1/p' TroveiOS/Trove.xcodeproj/project.pbxproj | sort -u)"
+          {
+            echo "### Approval Request"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Operation | $OPERATION |"
+            echo "| Commit | $GITHUB_SHA |"
+            echo "| Version | $version |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$OPERATION" in
+            upload-metadata)
+              git ls-files TroveiOS/fastlane/metadata | while read -r file; do
+                printf '\n**%s**\n\n' "${file#TroveiOS/fastlane/metadata/}"
+                sed 's/^/    /' "$file"
+              done >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+              ;;
+            upload-screenshots)
+              { echo; git ls-files TroveiOS/fastlane/screenshots | sed 's/^/- /'; } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+              ;;
+          esac
           # Both values become part of the deployment command, so only plain characters are accepted.
           if [[ ! "$HOSTNAME_VALUE" =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]]; then
             echo "::error::Set the repository variable TROVE_APP_HOSTNAME to a hostname."
@@ -89,18 +114,10 @@ jobs:
             echo "hostname=$HOSTNAME_VALUE"
             echo "group=$GROUP_VALUE"
           } >> "$GITHUB_OUTPUT"
-          version="$(sed -n 's/^.*MARKETING_VERSION = \(.*\);$/\1/p' TroveiOS/Trove.xcodeproj/project.pbxproj | sort -u)"
           {
-            echo "### Approval Request"
-            echo
-            echo "| | |"
-            echo "| --- | --- |"
-            echo "| Operation | $OPERATION |"
-            echo "| Commit | $GITHUB_SHA |"
-            echo "| Version | $version |"
             echo "| Build number | $GITHUB_RUN_NUMBER |"
             echo "| Hostname | $HOSTNAME_VALUE |"
-            echo "| TestFlight group | $GROUP_VALUE |"
+            [ "$OPERATION" != testflight ] || echo "| TestFlight group | $GROUP_VALUE |"
           } >> "$GITHUB_STEP_SUMMARY"
 
   rehearsal:
@@ -118,7 +135,11 @@ jobs:
       xcode_version: '27.2'
       environment: testflight
       setup_signing: true
-      command: fastlane archive build_number:"${{ github.run_number }}" hostname:"${{ needs.gate.outputs.hostname }}"
+      # The label alone does not prove a hosted runner. The second test keeps upload credentials out of a rehearsal.
+      command: >-
+        test "$RUNNER_ENVIRONMENT" = github-hosted
+        && test -z "$APP_STORE_CONNECT_API_KEY_BASE64$APP_STORE_CONNECT_API_KEY_ID$APP_STORE_CONNECT_ISSUER_ID"
+        && fastlane archive build_number:"${{ github.run_number }}" hostname:"${{ needs.gate.outputs.hostname }}"
     secrets:
       BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
       BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.BUILD_PROVISION_PROFILE_BASE64 }}
@@ -139,7 +160,8 @@ jobs:
       environment: testflight
       setup_signing: true
       command: >-
-        fastlane deploy build_number:"${{ github.run_number }}" hostname:"${{ needs.gate.outputs.hostname }}"
+        test "$RUNNER_ENVIRONMENT" = github-hosted
+        && fastlane deploy build_number:"${{ github.run_number }}" hostname:"${{ needs.gate.outputs.hostname }}"
         group:"${{ needs.gate.outputs.group }}"
     secrets:
       APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
@@ -162,7 +184,9 @@ jobs:
       runs_on_labels: '["xcode-27"]'
       xcode_version: '27.2'
       environment: app-store-listing
-      command: fastlane ${{ inputs.operation == 'upload-metadata' && 'upload_metadata' || 'upload_store_screenshots' }}
+      command: >-
+        test "$RUNNER_ENVIRONMENT" = github-hosted
+        && fastlane ${{ inputs.operation == 'upload-metadata' && 'upload_metadata' || 'upload_store_screenshots' }}
     secrets:
       APP_STORE_CONNECT_API_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_BASE64 }}
       APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
