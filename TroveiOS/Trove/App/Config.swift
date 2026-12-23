@@ -50,6 +50,14 @@ enum Config {
         return url
     }
 
+    /// Accepts a bare hostname only, so a build setting cannot select another scheme, port or path.
+    static func deploymentURL(hostname: String?) -> URL? {
+        guard let hostname, hostname.wholeMatch(of: #/[a-z0-9-]+(\.[a-z0-9-]+)+/#) != nil else {
+            return nil
+        }
+        return URL(string: "https://\(hostname)")
+    }
+
     #if DEBUG
     private static func endpointOverride(named name: String) -> URL? {
         guard let value = ProcessInfo.processInfo.environment[name] else {
@@ -71,25 +79,33 @@ extension Config {
         case development
         case production
 
-        // These mirror TroveInfrastructure/apps/prod; keep them in step when the deployment moves.
+        /// The deployment that the `TROVE_HOSTNAME` build setting names; an invalid value is a build mistake.
+        private static var deployment: URL {
+            guard let url = Config.deploymentURL(hostname: Bundle.main.object(forInfoDictionaryKey: "TroveHostname") as? String) else {
+                preconditionFailure("TROVE_HOSTNAME is not a valid hostname")
+            }
+            return url
+        }
+
+        // The paths mirror the ingress routes in TroveInfrastructure; keep them in step when the deployment moves.
         var apiBaseURL: URL {
             switch self {
             case .development: Self.endpoint("http://localhost:8080/api/v0")
-            case .production: Self.endpoint("https://console.troveplatform.org/api/v0")
+            case .production: Self.deployment.appending(path: "api/v0")
             }
         }
 
         var keycloakIssuer: URL {
             switch self {
             case .development: Self.endpoint("http://localhost:8180/realms/trove")
-            case .production: Self.endpoint("https://console.troveplatform.org/auth/realms/trove")
+            case .production: Self.deployment.appending(path: "auth/realms/trove")
             }
         }
 
         var keycloakClientID: String { "trove-app" }
         var keycloakRedirectScheme: String { "trove" }
 
-        /// The endpoints above are compile-time constants, so a failure here is a build mistake.
+        /// The local endpoints are compile-time constants, so a failure here is a build mistake.
         private static func endpoint(_ string: String) -> URL {
             guard let url = URL(string: string) else {
                 preconditionFailure("Not a valid built-in endpoint: \(string)")

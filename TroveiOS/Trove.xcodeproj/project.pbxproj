@@ -467,6 +467,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				CODE_SIGN_ENTITLEMENTS = Trove.entitlements;
 				INFOPLIST_FILE = TroveInfo.plist;
+				TROVE_HOSTNAME = console.troveplatform.org;
 				TROVE_SENSORKIT_ENABLED = NO;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -500,6 +501,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				CODE_SIGN_ENTITLEMENTS = Trove.entitlements;
 				INFOPLIST_FILE = TroveInfo.plist;
+				TROVE_HOSTNAME = console.troveplatform.org;
 				TROVE_SENSORKIT_ENABLED = NO;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;

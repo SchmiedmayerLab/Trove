@@ -32,6 +32,10 @@
         <key>SRSensorUsagePhoneUsage</key>
         <dict><key>Description</key><string>Your studies use call counts and durations to study communication patterns.</string></dict>
     </dict>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>TroveHostname</key>
+	<string>$(TROVE_HOSTNAME)</string>
 	<key>TroveProviderRedirectURI</key>
 	<string>$(TROVE_PROVIDER_REDIRECT_URI)</string>
 	<key>NSHealthClinicalHealthRecordsShareUsageDescription</key>
