@@ -139,7 +139,7 @@ WITH registry AS MATERIALIZED (
         SELECT CASE WHEN jsonb_typeof(event_entries.entries) = 'array' THEN
                     CASE WHEN (SELECT count(*) FROM jsonb_array_elements(event_entries.entries) AS items(item)
                                WHERE item ->> 'fullUrl' = r.full_url) = 1
-                         THEN event_entries.entries -> r.ordinal END END AS document
+                         THEN event_entries.entries -> r.ordinal::integer END END AS document
     ) entry
     -- EventTargetIntent canonicalizes all targets and sorts their output addresses.
     -- Recording admission then selects exactly those consents naming this output.

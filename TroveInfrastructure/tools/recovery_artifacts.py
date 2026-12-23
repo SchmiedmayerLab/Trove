@@ -52,17 +52,28 @@ def _uuid(value):
 
 
 def collect(sql) -> tuple[RetainedArtifact, ...]:
-    """Execute the single read-only snapshot query, then reconcile both directions."""
+    """Execute the single read-only snapshot query, then reconcile both directions.
+
+    A callback error may carry `sqlstate`. The refusal names this code and no other error text.
+    """
     try:
         raw = sql(Path(__file__).with_name("recovery_artifacts.sql").read_text())
+    except Exception as error:
+        state = getattr(error, "sqlstate", None)
+        known = type(state) is str and re.fullmatch(r"[0-9A-Z]{5}", state) is not None
+        raise Refusal("recovery_artifacts.sql could not complete, "
+                      + (f"SQLSTATE {state}" if known else "SQLSTATE unknown")) from None
+    try:
         _require(type(raw) is str and len(raw.encode("utf-8")) <= MAX_SNAPSHOT_BYTES,
                  "Recovered artifact snapshot exceeds byte limit")
         snapshot = json.loads(raw, object_pairs_hook=_json_members, parse_constant=_invalid_constant)
         return retained_closure(snapshot)
     except Refusal:
         raise
-    except Exception:
-        raise Refusal("Could not collect recovered artifact evidence") from None
+    except json.JSONDecodeError:
+        raise Refusal("recovery_artifacts.sql returned invalid JSON") from None
+    except Exception as error:
+        raise Refusal(f"Unexpected recovered artifact snapshot shape, {type(error).__name__}") from None
 
 
 def retained_closure(snapshot) -> tuple[RetainedArtifact, ...]:

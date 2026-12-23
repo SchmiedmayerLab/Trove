@@ -137,9 +137,23 @@ class ArtifactEvidenceTests(unittest.TestCase):
             with self.assertRaises(Refusal) as error:
                 collect(lambda _: response)
             self.assertNotIn("private", str(error.exception))
+
+    def test_refusal_names_the_failed_step_and_only_a_canonical_sqlstate(self):
+        for code, named in (("42883", "42883"), (None, "unknown"), ("private diagnostic", "unknown"), (42883, "unknown")):
+            failure = RuntimeError("private diagnostic")
+            failure.sqlstate = code
+            with self.subTest(code=code), self.assertRaises(Refusal) as error:
+                collect(Mock(side_effect=failure))
+            self.assertEqual(str(error.exception), f"recovery_artifacts.sql could not complete, SQLSTATE {named}")
         with self.assertRaises(Refusal) as error:
             collect(Mock(side_effect=ValueError("private diagnostic")))
-        self.assertNotIn("private", str(error.exception))
+        self.assertEqual(str(error.exception), "recovery_artifacts.sql could not complete, SQLSTATE unknown")
+        with self.assertRaisesRegex(Refusal, "^recovery_artifacts.sql returned invalid JSON$"):
+            collect(lambda _: "private malformed contents")
+        data = snapshot()
+        del data["registry"][0]["digest"]
+        with self.assertRaisesRegex(Refusal, "^Unexpected recovered artifact snapshot shape, KeyError$"):
+            collect(lambda _: json.dumps(data))
 
 
 if __name__ == '__main__':
