@@ -164,16 +164,23 @@ struct TeamAdministrationConcurrencyTests {
             let team = try await GroupFixtures.createGroup(on: app.db, name: "Lab").requireId()
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: team).requireId()
             let groups = app.grove[GroupService.self]
+            let tag = try await AuthContext.$current.withValue(TeamFixtures.context("administrator")) {
+                try await groups.listStudyAccess(studyID: study).tag
+            }
             var namings: [@Sendable () async throws -> Void] = []
             for subject in ["first", "second"] {
                 let membership = try await TeamFixtures.membership(of: subject, in: team, on: app.db)
-                namings.append { _ = try await groups.grantStudyAccess(studyID: study, membershipID: membership, kind: .principalInvestigator) }
+                namings.append {
+                    _ = try await groups.grantStudyAccess(
+                        studyID: study, membershipID: membership, kind: .principalInvestigator, expectedPI: tag
+                    )
+                }
             }
-            #expect(await Self.concurrently(as: TeamFixtures.context("administrator"), namings) == [201, 201])
+            #expect(await Self.concurrently(as: TeamFixtures.context("administrator"), namings) == [201, 412])
             let active = try await StudyAccessRepository.active(study: study, on: app.db)
             #expect(active.map(\.kind) == [.principalInvestigator])
             let events = try await TeamFixtures.studyAuditRows(on: app.db).map(\.action).sorted()
-            #expect(events == ["study.access.granted", "study.access.granted", "study.access.revoked"])
+            #expect(events == ["study.access.granted"])
         }
     }
 

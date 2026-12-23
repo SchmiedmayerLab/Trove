@@ -22,8 +22,14 @@ final class DelegationService: Module, @unchecked Sendable {
         self.clientPolicy = clientPolicy
     }
 
-    func create(studyID: UUID, clientID: String, preset: DelegationPreset, expiresAt: Date) async throws -> DelegationGrant {
+    private static func managementContext() throws -> AuthContext {
         let context = try AuthContext.checkIsResearcher()
+        guard context.clientAccess == .interactive, context.delegationID == nil else { throw ServerError.forbidden }
+        return context
+    }
+
+    func create(studyID: UUID, clientID: String, preset: DelegationPreset, expiresAt: Date) async throws -> DelegationGrant {
+        let context = try Self.managementContext()
         guard clientPolicy.permitsDelegation(to: clientID) else { throw ServerError.badRequest("Client does not support draft delegation") }
         let now = Date()
         guard expiresAt > now, expiresAt.timeIntervalSince(now) <= 86_400 else {
@@ -34,13 +40,20 @@ final class DelegationService: Module, @unchecked Sendable {
             try await TeamRows.useReadCommitted(on: transaction)
             let study = try await self.studyRepository.lockStudy(id: studyID, on: transaction)
             let audit = try await self.authorizationService.delegation.recheck(access, stage: .apply, study: study, on: transaction)
+            guard let membership = try await TeamAuthority.membership(of: context.auditContext.actor, in: study.$group.id, on: transaction) else {
+                throw ServerError.forbidden
+            }
+            let created = max(Date(), membership.since)
+            guard expiresAt > created else { throw ServerError.badRequest("Delegation expiry must be in the future") }
             let grant = DelegationGrant(
                 id: UUID(),
                 studyID: studyID,
+                groupID: study.$group.id,
+                grantorMembershipID: membership.id,
                 grantor: context.auditContext.actor,
                 clientID: clientID,
                 preset: preset,
-                createdAt: now,
+                createdAt: created,
                 expiresAt: expiresAt
             )
             try await DelegationRepository.create(grant, on: transaction)
@@ -55,7 +68,7 @@ final class DelegationService: Module, @unchecked Sendable {
     }
 
     func list(studyID: UUID, before: UUID? = nil, limit: Int = 50) async throws -> DelegationPage {
-        let context = try AuthContext.checkIsResearcher()
+        let context = try Self.managementContext()
         let access = try await authorizationService.delegation.prepare(.disclosure, operation: .inspect)
         return try await studyRepository.database.transaction { transaction in
             try await TeamRows.useReadCommitted(on: transaction)
@@ -77,7 +90,7 @@ final class DelegationService: Module, @unchecked Sendable {
     /// The grantor revokes its own delegation, also after losing edit access; an administrator of the study's team
     /// revokes every delegation.
     func revoke(studyID: UUID, delegationID: UUID) async throws -> DelegationGrant {
-        let context = try AuthContext.checkIsResearcher()
+        let context = try Self.managementContext()
         let access = try await authorizationService.delegation.prepare(.apply, operation: .inspect)
         return try await studyRepository.database.transaction { transaction in
             try await TeamRows.useReadCommitted(on: transaction)
@@ -98,7 +111,7 @@ final class DelegationService: Module, @unchecked Sendable {
                 ), on: transaction)
                 return grant
             }
-            let revoked = try await DelegationRepository.revoke(grant, at: Date(), on: transaction)
+            let revoked = try await DelegationRepository.revoke(grant, at: max(Date(), grant.createdAt), on: transaction)
             try await AuditRepository.recordMutation(.init(
                 context: audit,
                 action: .delegationRevoked,

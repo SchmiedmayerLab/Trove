@@ -81,7 +81,6 @@ struct StudyExportBrowserDownloads: Sendable {
     struct Redemption: Sendable {
         let id: UUID
         let session: Session
-        let tokenExpiry: Date
         let descriptor: StudyExportArchiveStorage.Descriptor
     }
 
@@ -130,7 +129,7 @@ struct StudyExportBrowserDownloads: Sendable {
         return try row.decode(column: "closed", as: Bool.self)
     }
 
-    private static func transactionSQL(_ database: any Database) async throws -> any SQLDatabase {
+    static func transactionSQL(_ database: any Database) async throws -> any SQLDatabase {
         guard let sql = database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
         if sql.dialect.name == "postgresql" {
             try await sql.raw("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").run()
@@ -199,14 +198,13 @@ struct StudyExportBrowserDownloads: Sendable {
             UPDATE browser_export_transfers SET state = 'streaming', expires_at = \(now) + \(bind: configuration.idleSeconds)
             WHERE capability_hash = \(bind: RedactedSQLBind(value: Self.digest(capability))) AND study_id = \(bind: target.study)
                 AND export_id = \(bind: target.export) AND state = 'awaiting' AND expires_at > \(now) AND token_expires_at > \(now)
-            RETURNING id, issuer, subject, client_id, session_id, token_expires_at, descriptor
+            RETURNING id, issuer, subject, client_id, session_id, descriptor
             """)
                 .first()
         guard let row else { throw ServerError.forbidden }
         return try Redemption(
             id: row.decode(column: "id", as: UUID.self),
             session: .init(row: row),
-            tokenExpiry: Date(timeIntervalSince1970: row.decode(column: "token_expires_at", as: Double.self)),
             descriptor: descriptor(row)
         )
     }

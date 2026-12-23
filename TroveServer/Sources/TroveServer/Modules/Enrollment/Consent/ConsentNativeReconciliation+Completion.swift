@@ -18,6 +18,7 @@ extension ConsentService {
         let owned = try await authorizationService.checkParticipantHasEnrollmentAccess(id: enrollmentID)
         let study = try await verifiedStudyContext(enrollment: owned)
         try await repository.database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let participantID = try await SourceBindingService.lockParticipant(context, on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
             _ = try await Self.reconciliationSource(id: sourceID, participantID: participantID, proof: proof, on: transaction)

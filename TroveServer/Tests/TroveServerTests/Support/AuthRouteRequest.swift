@@ -16,7 +16,7 @@ struct AuthRouteRequest: Sendable {
     let method: HTTPMethod
     let path: String
     let body: (any Encodable & Sendable)?
-    let ifMatch: UUID?
+    let ifMatch: String?
     let idempotencyKey: UUID?
 
     var normalizedRoute: String {
@@ -25,11 +25,18 @@ struct AuthRouteRequest: Sendable {
         return "\(method.rawValue) /\(normalized)"
     }
 
-    init(_ method: HTTPMethod, _ path: String, body: (any Encodable & Sendable)? = nil, ifMatch: UUID? = nil, idempotencyKey: UUID? = nil) {
+    init(
+        _ method: HTTPMethod,
+        _ path: String,
+        body: (any Encodable & Sendable)? = nil,
+        ifMatch: UUID? = nil,
+        idempotencyKey: UUID? = nil,
+        stateTag: String? = nil
+    ) {
         self.method = method
         self.path = path
         self.body = body
-        self.ifMatch = ifMatch
+        self.ifMatch = stateTag ?? ifMatch.map { "\"\($0.uuidString)\"" }
         self.idempotencyKey = idempotencyKey
     }
 
@@ -37,7 +44,7 @@ struct AuthRouteRequest: Sendable {
         try await app.sendRequest(method, path) { request in
             request.bearerAuth(token)
             if let ifMatch {
-                request.headers.replaceOrAdd(name: "If-Match", value: "\"\(ifMatch.uuidString)\"")
+                request.headers.replaceOrAdd(name: "If-Match", value: ifMatch)
             }
             if let idempotencyKey {
                 request.headers.replaceOrAdd(name: "Idempotency-Key", value: idempotencyKey.uuidString)

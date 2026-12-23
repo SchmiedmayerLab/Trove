@@ -157,8 +157,8 @@ struct HostedAuthoringFlowTests {
         if !reopening {
             let sql = try #require(operatorSQL ?? (app.db as? any SQLDatabase))
             try await sql.raw("""
-                INSERT INTO inference_route_registrations (route_id, generation, route_revision, evidence_sha256, upstream_allowance_id)
-                VALUES (\(bind: route.id), \(bind: route.generation), \(bind: route.revision),
+                INSERT INTO inference_route_registrations (id, route_id, generation, route_revision, evidence_sha256, upstream_allowance_id)
+                VALUES (\(bind: UUID()), \(bind: route.id), \(bind: route.generation), \(bind: route.revision),
                     \(bind: registration.evidenceSHA256), \(bind: route.upstreamAllowanceID))
                 """)
                 .run()

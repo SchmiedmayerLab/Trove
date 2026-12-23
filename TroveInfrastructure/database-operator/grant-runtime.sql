@@ -247,7 +247,7 @@ GRANT SELECT, INSERT ON public.study_delegations, public.study_publication_candi
 GRANT UPDATE (revoked_at) ON public.study_delegations TO :"runtime_name";
 -- Team memberships, invitations and study grants are never deleted. Changes update the named columns only.
 GRANT SELECT, INSERT ON public.team_memberships, public.team_invitations, public.study_grants TO :"runtime_name";
-GRANT UPDATE (role, updated_at, removed_at, removed_by_issuer, removed_by_subject) ON public.team_memberships TO :"runtime_name";
+GRANT UPDATE (role, updated_at, version, removed_at, removed_by_issuer, removed_by_subject) ON public.team_memberships TO :"runtime_name";
 GRANT UPDATE (revoked_at, revoked_by_issuer, revoked_by_subject, accepted_at, accepted_issuer, accepted_subject, membership_id)
     ON public.team_invitations TO :"runtime_name";
 GRANT UPDATE (revoked_at, revoked_by_issuer, revoked_by_subject) ON public.study_grants TO :"runtime_name";

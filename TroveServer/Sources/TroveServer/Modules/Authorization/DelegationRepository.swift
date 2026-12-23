@@ -51,8 +51,9 @@ enum DelegationRepository {
         let sql = try requireTransaction(transaction)
         try await sql.raw("""
             INSERT INTO study_delegations
-                (id, study_id, grantor_issuer, grantor_subject, client_id, preset, created_at, expires_at)
-            VALUES (\(bind: grant.id), \(bind: grant.studyID), \(bind: grant.grantor.issuer), \(bind: grant.grantor.subject),
+                (id, study_id, group_id, grantor_membership_id, grantor_issuer, grantor_subject, client_id, preset, created_at, expires_at)
+            VALUES (\(bind: grant.id), \(bind: grant.studyID), \(bind: grant.groupID), \(bind: grant.grantorMembershipID),
+                \(bind: RedactedSQLBind(value: grant.grantor.issuer)), \(bind: RedactedSQLBind(value: grant.grantor.subject)),
                 \(bind: grant.clientID), \(bind: grant.preset.rawValue), \(bind: grant.createdAt), \(bind: grant.expiresAt))
             """)
             .run()

@@ -47,6 +47,7 @@ struct CollectionClosedRefusal: Error {
             throw ServerError.unexpectedError
         }
         let outcome: Result<Value, ServerError> = try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             do {
                 return .success(try await admission(transaction))
             } catch let refusal as CollectionClosedRefusal {

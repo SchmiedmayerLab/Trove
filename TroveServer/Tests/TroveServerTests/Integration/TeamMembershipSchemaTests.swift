@@ -150,10 +150,10 @@ struct TeamMembershipSchemaTests {
             try await Self.insertMembership(group: group, subject: "removed", on: sql, removedAt: removal, id: removed)
             try await Self.insertMembership(group: group, subject: "other", on: sql, id: other)
             try await Self.insertInvitation(group: group, on: sql, accepted: active)
-            try await sql.raw("UPDATE team_memberships SET role = 'admin' WHERE id = \(bind: active)").run()
+            try await sql.raw("UPDATE team_memberships SET version = version + 1, role = 'admin' WHERE id = \(bind: active)").run()
             for statement: SQLQueryString in [
-                "UPDATE team_memberships SET removed_at = NULL, removed_by_issuer = NULL, removed_by_subject = NULL WHERE id = \(bind: removed)",
-                "UPDATE team_memberships SET role = 'admin' WHERE id = \(bind: removed)",
+                "UPDATE team_memberships SET version = version + 1, removed_at = NULL, removed_by_issuer = NULL, removed_by_subject = NULL WHERE id = \(bind: removed)",
+                "UPDATE team_memberships SET version = version + 1, role = 'admin' WHERE id = \(bind: removed)",
                 "UPDATE team_memberships SET member_subject = 'someone' WHERE id = \(bind: active)",
                 "UPDATE team_invitations SET membership_id = \(bind: other)",
                 "UPDATE team_invitations SET revoked_at = accepted_at, revoked_by_issuer = accepted_issuer, revoked_by_subject = 'x'"

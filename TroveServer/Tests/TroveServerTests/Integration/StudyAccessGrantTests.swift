@@ -27,10 +27,36 @@ struct StudyAccessGrantTests {
     static func grant(
         _ kind: Components.Schemas.StudyGrant, to membership: UUID, study: UUID, token: String, app: Application
     ) async throws -> TestingHTTPResponse {
-        try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(study)/access-grants") { request in
+        if kind == .principalInvestigator {
+            let listing = try await list(study: study, token: token, app: app)
+            let tag = listing.status == .ok
+                ? try listing.content.decode(Components.Schemas.StudyAccessGrantList.self).principalInvestigatorStateTag : nil
+            return try await namePI(membership, study: study, token: token, tag: tag, app: app)
+        }
+        return try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(study)/access-grants") { request in
             request.bearerAuth(token)
             try request.encodeJSONBody(Components.Schemas.StudyAccessGrantInput(membershipId: membership.uuidString, kind: kind))
         }
+    }
+
+    static func namePI(
+        _ membership: UUID, study: UUID, token: String, tag: String?, app: Application
+    ) async throws -> TestingHTTPResponse {
+        try await app.sendRequest(.POST, "\(apiBasePath)/studies/\(study)/access-grants") { request in
+            request.bearerAuth(token)
+            if let tag {
+                request.headers.replaceOrAdd(name: "If-Match", value: tag)
+            }
+            try request.encodeJSONBody(Components.Schemas.StudyAccessGrantInput(
+                membershipId: membership.uuidString, kind: .principalInvestigator
+            ))
+        }
+    }
+
+    static func piTag(study: UUID, token: String, app: Application) async throws -> String {
+        let result = try await list(study: study, token: token, app: app)
+        try #require(result.status == .ok)
+        return try result.content.decode(Components.Schemas.StudyAccessGrantList.self).principalInvestigatorStateTag
     }
 
     static func revoke(_ grant: String, study: UUID, token: String, app: Application) async throws -> TestingHTTPResponse {
@@ -250,6 +276,43 @@ struct StudyAccessGrantTests {
             try await app.db.transaction { _ = try await StudyAccessRepository.revoke(principal, by: fixture, on: $0) }
             await #expect { try await authorize(administrator, kind: .dataReader) } throws: { forbidden($0) }
             await #expect { try await authorize(investigator, kind: .dataReader) } throws: { forbidden($0) }
+        }
+    }
+}
+
+
+extension StudyAccessGrantTests {
+    @Test
+    func vacantPITagsDoNotRepeatAndOtherGrantsNeedNoPrecondition() async throws {
+        try await TeamFixtures.withApp { app in
+            let token = try await TeamFixtures.token("administrator", groups: ["/Lab/admin"])
+            try await TeamFixtures.assign(["/Lab/researcher"], to: "member")
+            let lab = try await Self.lab(on: app)
+            let member = try await TeamFixtures.membership(of: "member", in: lab.id, on: app.db)
+            let vacant = try await Self.piTag(study: lab.study, token: token, app: app)
+            #expect(try await Self.namePI(member, study: lab.study, token: token, tag: nil, app: app).status == .preconditionFailed)
+            #expect(try await Self.namePI(member, study: lab.study, token: token, tag: "W/" + vacant, app: app).status == .badRequest)
+            let first = try await Self.namePI(member, study: lab.study, token: token, tag: vacant, app: app)
+            #expect(first.status == .created)
+            let grant = try first.content.decode(Components.Schemas.StudyAccessGrant.self)
+            let active = try await Self.piTag(study: lab.study, token: token, app: app)
+            #expect(active != vacant)
+            #expect(try await Self.grant(.dataReader, to: member, study: lab.study, token: token, app: app).status == .created)
+            #expect(try await Self.piTag(study: lab.study, token: token, app: app) == active)
+            #expect(try await Self.revoke(grant.id, study: lab.study, token: token, app: app).status == .ok)
+            let vacantAgain = try await Self.piTag(study: lab.study, token: token, app: app)
+            #expect(vacantAgain != vacant && vacantAgain != active)
+            #expect(try await Self.namePI(member, study: lab.study, token: token, tag: vacant, app: app).status == .preconditionFailed)
+            let second = try await Self.namePI(member, study: lab.study, token: token, tag: vacantAgain, app: app)
+            #expect(second.status == .created)
+            let secondGrant = try second.content.decode(Components.Schemas.StudyAccessGrant.self)
+            #expect(secondGrant.id != grant.id)
+            let reviewed = try await Self.piTag(study: lab.study, token: token, app: app)
+            let held = try await Self.namePI(member, study: lab.study, token: token, tag: reviewed, app: app)
+            #expect(held.status == .ok)
+            #expect(try held.content.decode(Components.Schemas.StudyAccessGrant.self).id == secondGrant.id)
+            let sibling = try await StudyFixtures.createStudy(on: app.db, groupId: lab.id).requireID()
+            #expect(try await Self.namePI(member, study: sibling, token: token, tag: reviewed, app: app).status == .badRequest)
         }
     }
 }

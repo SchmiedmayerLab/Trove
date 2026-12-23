@@ -58,6 +58,7 @@ final class ProviderConnectionService: Module, Sendable {
     func start(registrationID: UUID, redirectID: String, now: Date = Date()) async throws -> LinkIntent {
         let actor = try AuthContext.checkIsParticipant()
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let participantID = try await SourceBindingService.lockParticipant(actor, on: transaction)
             let approved = try await ProviderRegistrationStore.requireApproved(registrationID, on: transaction, lock: true)
             let registration = approved.configuration
@@ -95,28 +96,12 @@ final class ProviderConnectionService: Module, Sendable {
     func disconnect(id: UUID) async throws -> Status {
         let actor = try AuthContext.checkIsParticipant()
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let participantID = try await SourceBindingService.lockParticipant(actor, on: transaction)
             let connection = try await ProviderSQL.connection(id, on: transaction)
             guard connection.participantID == participantID else { throw ProviderFailure.fenced }
             if connection.status != .disconnected {
-                guard connection.generation < Int64.max else { throw ProviderFailure.unavailable }
-                let sql = try ProviderSQL.sql(transaction)
-                try await sql.raw("""
-                    UPDATE provider_connections SET status = 'disconnected', generation = generation + 1,
-                        credential_envelope = NULL, refresh_state = 'ready', refresh_id = NULL WHERE id = \(bind: id)
-                    """)
-                    .run()
-                try await sql.raw("""
-                    UPDATE provider_checkpoints SET status = 'blocked', lease_id = NULL, lease_until = NULL
-                    WHERE connection_id = \(bind: id) AND status <> 'complete'
-                    """)
-                    .run()
-                try await AuditRepository.recordMutation(.init(
-                    context: actor.auditContext,
-                    action: .providerConnectionDisconnected,
-                    scope: .participantProvider(participantID: participantID, registrationID: connection.registrationID),
-                    target: .init(id: id, version: String(connection.generation + 1))
-                ), on: transaction)
+                try await Self.disconnect(connection, context: actor.auditContext, on: transaction)
             }
             return try await Self.status(ProviderSQL.connection(id, on: transaction), on: transaction)
         }
@@ -125,6 +110,36 @@ final class ProviderConnectionService: Module, Sendable {
 
 
 extension ProviderConnectionService {
+    private static func disconnect(_ connection: ProviderConnection, context: AuditEvent.Context, on transaction: any Database) async throws {
+        guard connection.generation < Int64.max else { throw ProviderFailure.unavailable }
+        let sql = try ProviderSQL.sql(transaction)
+        guard try await sql.raw("""
+            UPDATE provider_connections SET status = 'disconnected', generation = generation + 1,
+                credential_envelope = NULL, refresh_state = 'ready', refresh_id = NULL
+            WHERE id = \(bind: connection.id) AND generation = \(bind: connection.generation) AND status <> 'disconnected' RETURNING id
+            """)
+            .all().count == 1 else { throw ProviderFailure.fenced }
+        try await sql.raw("""
+            UPDATE provider_checkpoints SET status = CASE WHEN status = 'complete' THEN status ELSE 'blocked' END,
+                lease_id = NULL, lease_until = NULL
+            WHERE connection_id = \(bind: connection.id) AND (status <> 'complete' OR lease_id IS NOT NULL OR lease_until IS NOT NULL)
+            """)
+            .run()
+        // An unfinished exchange has no verified account yet. It could reactivate this participant's registration.
+        try await sql.raw("""
+            UPDATE provider_link_intents SET status = 'uncertain', verifier_envelope = ''
+            WHERE participant_id = \(bind: connection.participantID) AND registration_id = \(bind: connection.registrationID)
+                AND status IN ('pending', 'dispatched')
+            """)
+            .run()
+        try await AuditRepository.recordMutation(.init(
+            context: context,
+            action: .providerConnectionDisconnected,
+            scope: .participantProvider(participantID: connection.participantID, registrationID: connection.registrationID),
+            target: .init(id: connection.id, version: String(connection.generation + 1))
+        ), on: transaction)
+    }
+
     static func randomSecret() -> String {
         base64URL(SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) })
     }

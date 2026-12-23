@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 // SPDX-License-Identifier: MIT
 
+import Fluent
 import Foundation
 import SQLKit
 
@@ -244,8 +245,10 @@ struct StudyExportCaptureStore: Sendable {
         return try row.decode(column: "watermark", as: Int64.self)
     }
 
-    /// Call with the study and capture owners locked through sealing.
+    /// Call with the study and capture owners locked through sealing. The build must commit with its job; outside a
+    /// transaction the PostgreSQL driver would report the insert as successful although its commit is rejected.
     func begin(_ header: ExportMembership.Header) async throws -> Writer {
+        guard (sql as? any Database)?.inTransaction == true else { throw AuditError.transactionRequired }
         if sql.dialect.name != "sqlite" {
             let lock = CreateCollectionOmissions.admissionOrderLock(study: "\(bind: header.studyID)")
             try await sql.raw("SELECT \(lock)").run()

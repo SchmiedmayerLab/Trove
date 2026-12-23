@@ -43,7 +43,12 @@ extension Controller {
         let groupID = try input.path.groupId.requireId()
         let membershipID = try input.path.membershipId.requireId()
         guard case .json(let body) = input.body else { throw ServerError.jsonBodyRequired }
-        let member = try await groupService.setMemberRole(groupID: groupID, membershipID: membershipID, role: .init(body.role))
+        let member = try await groupService.setMemberRole(
+            groupID: groupID,
+            membershipID: membershipID,
+            role: .init(body.role),
+            expectedVersion: MembershipTag.parse(input.headers.ifMatch, membershipID: membershipID)
+        )
         return .ok(.init(body: .json(.init(member))))
     }
 
@@ -55,15 +60,20 @@ extension Controller {
     }
 
     func listStudyAccessGrants(_ input: Operations.ListStudyAccessGrants.Input) async throws -> Operations.ListStudyAccessGrants.Output {
-        let grants = try await groupService.listStudyAccess(studyID: try input.path.studyId.requireId())
-        return .ok(.init(body: .json(.init(grants: grants.map(Components.Schemas.StudyAccessGrant.init)))))
+        let access = try await groupService.listStudyAccess(studyID: try input.path.studyId.requireId())
+        return .ok(.init(body: .json(.init(
+            principalInvestigatorStateTag: access.tag.value, grants: access.grants.map(Components.Schemas.StudyAccessGrant.init)
+        ))))
     }
 
     func grantStudyAccess(_ input: Operations.GrantStudyAccess.Input) async throws -> Operations.GrantStudyAccess.Output {
         let studyID = try input.path.studyId.requireId()
         guard case .json(let body) = input.body else { throw ServerError.jsonBodyRequired }
         let result = try await groupService.grantStudyAccess(
-            studyID: studyID, membershipID: try body.membershipId.requireId(), kind: .init(body.kind)
+            studyID: studyID,
+            membershipID: try body.membershipId.requireId(),
+            kind: .init(body.kind),
+            expectedPI: try input.headers.ifMatch.map { try PrincipalInvestigatorTag.parse($0, studyID: studyID) }
         )
         let grant = Components.Schemas.StudyAccessGrant(result.grant)
         return result.created ? .created(.init(body: .json(grant))) : .ok(.init(body: .json(grant)))

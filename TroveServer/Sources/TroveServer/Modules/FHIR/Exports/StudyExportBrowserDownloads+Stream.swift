@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 // SPDX-License-Identifier: MIT
 
+import Fluent
 import Foundation
 import SQLKit
 
@@ -10,21 +11,25 @@ extension StudyExportBrowserDownloads {
         try await Task.sleep(for: .milliseconds(250))
     }
 
-    static func reap(on sql: any SQLDatabase) async throws {
-        let now = now(on: sql)
-        try await sql.raw("""
-            DELETE FROM browser_export_transfers WHERE expires_at <= \(now) AND id IN (
-                SELECT id FROM browser_export_transfers WHERE expires_at <= \(now) ORDER BY expires_at, id LIMIT 128)
-            """)
+    /// Deletes expired transfers, then the expired sessions without one, in a single transaction.
+    static func reap(on database: any Database) async throws {
+        try await database.transaction { transaction in
+            let sql = try await transactionSQL(transaction)
+            let now = now(on: sql)
+            try await sql.raw("""
+                DELETE FROM browser_export_transfers WHERE expires_at <= \(now) AND id IN (
+                    SELECT id FROM browser_export_transfers WHERE expires_at <= \(now) ORDER BY expires_at, id LIMIT 128)
+                """)
                 .run()
-        try await sql.raw("""
-            DELETE FROM browser_export_session_fences WHERE expires_at <= \(now) AND session_key IN (
-                SELECT s.session_key FROM browser_export_session_fences s
-                WHERE s.expires_at <= \(now) AND NOT EXISTS (
-                    SELECT 1 FROM browser_export_transfers t WHERE t.session_key = s.session_key)
-                ORDER BY s.expires_at, s.session_key LIMIT 128)
-            """)
+            try await sql.raw("""
+                DELETE FROM browser_export_session_fences WHERE expires_at <= \(now) AND session_key IN (
+                    SELECT s.session_key FROM browser_export_session_fences s
+                    WHERE s.expires_at <= \(now) AND NOT EXISTS (
+                        SELECT 1 FROM browser_export_transfers t WHERE t.session_key = s.session_key)
+                    ORDER BY s.expires_at, s.session_key LIMIT 128)
+                """)
                 .run()
+        }
     }
 
     func checkStreaming(_ id: UUID) async throws {
@@ -55,7 +60,7 @@ extension StudyExportBrowserDownloads {
         guard row != nil else { throw CancellationError() }
     }
 
-    func waitForRelease(id: UUID) async throws {
+    func waitForRelease(_ id: UUID) async throws {
         let sql = try sql
         let now = Self.now(on: sql)
         let row = try await sql.raw("""

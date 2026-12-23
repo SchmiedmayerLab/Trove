@@ -17,17 +17,14 @@ import VaporTesting
 @Suite(.serialized)
 struct InvitationCodeIntegrationTests {
     @Test
-    func redemptionAfterUnusedReadPreventsDeletion() async throws {
-        try await TestApp.withApp { app, _ in
+    func redemptionPreventsDeletion() async throws {
+        try await TestApp.withApp { app, token in
             let group = try await GroupFixtures.createGroup(on: app.db)
             let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
             let studyID = try study.requireId()
             let code = InvitationCode(studyId: studyID, code: "LATE-USE1")
             try await code.save(on: app.db)
             let codeID = try code.requireId()
-            let repository = InvitationCodeRepository(database: app.db)
-            let unused = try #require(try await repository.find(id: codeID, studyId: studyID))
-            #expect(unused.enrollment == nil)
 
             let participant = try await ParticipantFixtures.createParticipant(on: app.db, identityProviderId: "late-redemption")
             let enrollment = Enrollment(
@@ -35,15 +32,8 @@ struct InvitationCodeIntegrationTests {
             )
             try await enrollment.save(on: app.db)
 
-            // Reproduce the exact stale-read ordering without timing-dependent concurrent tasks.
-            await #expect {
-                try await repository.delete(unused, on: repository.database)
-            } throws: { error in
-                guard let error = error as? ServerError else {
-                    return false
-                }
-                return error.status == .conflict
-            }
+            let result = try await app.sendRequest(.DELETE, "\(apiBasePath)/studies/\(studyID)/invitation-codes/\(codeID)") { $0.bearerAuth(token) }
+            #expect(result.status == .conflict)
             #expect(try await InvitationCode.find(codeID, on: app.db) != nil)
             let retained = try #require(try await Enrollment.find(enrollment.requireId(), on: app.db))
             #expect(retained.$invitationCode.id == codeID)
@@ -88,12 +78,13 @@ struct InvitationCodeIntegrationTests {
                 // the glyphs that are easy to confuse: I, L, O, 0 and 1.
                 let allowed = Set("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
                 for code in codes {
+                    let value = try #require(code.code)
                     #expect(code.studyId == studyId.uuidString)
-                    #expect(code.code.count == 9)
+                    #expect(value.count == 9)
                     #expect(code.used == false)
                     #expect(code.enrollmentId == nil)
 
-                    let parts = code.code.split(separator: "-")
+                    let parts = value.split(separator: "-")
                     #expect(parts.count == 2)
                     #expect(parts.allSatisfy { $0.count == 4 })
                     #expect(parts.joined().allSatisfy { allowed.contains($0) })
@@ -208,6 +199,13 @@ struct InvitationCodeIntegrationTests {
                 req.bearerAuth(token)
             }) { response in
                 #expect(response.status == .conflict)
+            }
+            try await app.test(.GET, "\(apiBasePath)/studies/\(studyId)/invitation-codes", beforeRequest: { req in
+                req.bearerAuth(token)
+            }) { response in
+                #expect(response.status == .ok)
+                let entry = try #require(response.content.decode([Components.Schemas.InvitationCodeResponse].self).first)
+                #expect(entry.used && entry.code == nil && entry.enrollmentId == enrollment.id?.uuidString)
             }
         }
     }

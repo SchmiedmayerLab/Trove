@@ -185,6 +185,43 @@ struct DelegationStorageTests {
         }
     }
 
+    /// The database keeps a revoked delegation revoked and refuses its identity again after the study is deleted.
+    @Test
+    func aRevokedDelegationIdentityCannotReturn() async throws {
+        try await TestApp.withApp { app, _ in
+            let group = try await GroupFixtures.createGroup(on: app.db)
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
+            let sibling = try await StudyFixtures.createStudy(on: app.db, groupId: group.requireId())
+            let owner = try await context(subject: "owner", admin: false, on: app.db)
+            let service = app.grove[DelegationService.self]
+            let grant = try await AuthContext.$current.withValue(owner) {
+                let grant = try await create(service: service, studyID: study.requireId())
+                return try await service.revoke(studyID: study.requireId(), delegationID: grant.id)
+            }
+            let sql = try #require(app.db as? any SQLDatabase)
+            await #expect(throws: (any Error).self) {
+                try await sql.raw("UPDATE study_delegations SET revoked_at = NULL WHERE id = \(bind: grant.id)").run()
+            }
+            try await study.delete(on: app.db)
+            #expect(try await sql.raw("SELECT id FROM study_delegations").all().isEmpty)
+            let returned = try DelegationGrant(
+                id: grant.id,
+                studyID: sibling.requireId(),
+                groupID: grant.groupID,
+                grantorMembershipID: grant.grantorMembershipID,
+                grantor: grant.grantor,
+                clientID: grant.clientID,
+                preset: grant.preset,
+                createdAt: Date(),
+                expiresAt: Date().addingTimeInterval(300)
+            )
+            await #expect(throws: (any Error).self) {
+                try await app.db.transaction { try await DelegationRepository.create(returned, on: $0) }
+            }
+            #expect(try await sql.raw("SELECT id FROM study_delegations").all().isEmpty)
+        }
+    }
+
     /// An administrator of the test team, or a researcher of it with the study-editor grant on its studies.
     private func context(subject: String, admin: Bool, on database: any Database) async throws -> AuthContext {
         let paths = admin ? ["/Test Group/admin"] : ["/Test Group/researcher", "/Test Group/study-editor"]

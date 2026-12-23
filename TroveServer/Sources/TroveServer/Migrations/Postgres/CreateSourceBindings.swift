@@ -73,6 +73,7 @@ struct CreateSourceBindings: AsyncMigration {
             try await transaction.schema("source_bindings").delete()
             if transaction is any PostgresDatabase, let sql = transaction as? any SQLDatabase {
                 try await sql.raw("DROP FUNCTION trove_protect_source_bindings()").run()
+                try await sql.raw("DROP FUNCTION trove_guard_source_bindings_insert()").run()
             }
         }
     }

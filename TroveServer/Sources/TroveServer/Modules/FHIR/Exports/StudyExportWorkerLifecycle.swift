@@ -22,7 +22,6 @@ actor StudyExportWorkerLoop {
             requester: AuditActor,
             clientID: String?,
             using authority: GrantorAuthorityProvider,
-            tokenExpiry: Date? = nil,
             sessionID: String? = nil
         ) async throws -> AuthContext {
             guard let clientID, (try? clientPolicy.access(for: clientID, in: .researcher)) == .interactive else { throw ServerError.forbidden }
@@ -37,7 +36,6 @@ actor StudyExportWorkerLoop {
                 participantRole: participantRole,
                 auditConfiguration: auditConfiguration,
                 executingClientID: clientID,
-                tokenExpiresAt: tokenExpiry,
                 sessionID: sessionID
             )
         }
@@ -62,8 +60,7 @@ actor StudyExportWorkerLoop {
                 do {
                     if ContinuousClock.now >= nextBrowserCleanup {
                         nextBrowserCleanup = ContinuousClock.now.advanced(by: .seconds(60))
-                        guard let sql = studies.repository.database as? any SQLDatabase else { throw AuditError.unsupportedDatabase }
-                        try await StudyExportBrowserDownloads.reap(on: sql)
+                        try await StudyExportBrowserDownloads.reap(on: studies.repository.database)
                     }
                     try await tick()
                 } catch is CancellationError {

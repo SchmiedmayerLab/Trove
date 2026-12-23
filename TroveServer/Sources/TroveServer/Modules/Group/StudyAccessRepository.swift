@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: MIT
 //
 
+import Crypto
 import Fluent
 import Foundation
 import SQLKit
@@ -37,6 +38,28 @@ enum StudyAccessRepository {
             """)
             .all()
             .map(record)
+    }
+
+    /// The state tag of the study's principal investigator. It covers every earlier grant, so a vacancy after a
+    /// revocation differs from the vacancy before the grant.
+    static func principalInvestigatorTag(study: UUID, on transaction: any Database) async throws -> PrincipalInvestigatorTag {
+        let rows = try await sqlDatabase(transaction).raw("""
+            SELECT id, revoked_at IS NULL AS active FROM study_grants
+            WHERE study_id = \(bind: study) AND kind = 'principal-investigator' ORDER BY id
+            """)
+            .all()
+        var digest = SHA256()
+        var current: UUID?
+        for row in rows {
+            let id = try row.decode(column: "id", as: UUID.self)
+            let active = try row.decode(column: "active", as: Bool.self)
+            if active {
+                guard current == nil else { throw ServerError.unexpectedError }
+                current = id
+            }
+            digest.update(data: Data("\(id.uuidString.lowercased()):\(active ? "active" : "revoked")\n".utf8))
+        }
+        return .init(studyID: study, grantID: current, digest: digest.finalize().map { String(format: "%02x", $0) }.joined())
     }
 
     /// A grant of the study, active or revoked, without a lock.

@@ -16,39 +16,6 @@ import TroveAPIServer
 import VaporTesting
 
 
-private actor AdoptionEvidenceStorage: BufferedTestObjectStorageProvider {
-    private var objects: [String: Data] = [:]
-    private var nextUpload: (@Sendable () async throws -> Void)?
-    private let corruptUploads: Bool
-    private(set) var uploads = 0
-
-    init(corruptUploads: Bool = false) {
-        self.corruptUploads = corruptUploads
-    }
-
-    func afterNextUpload(_ action: @escaping @Sendable () async throws -> Void) {
-        nextUpload = action
-    }
-
-    func uploadBuffered(data: Data, key: String, contentType: String) async throws {
-        uploads += 1
-        objects[key] = corruptUploads ? data + Data("corrupt".utf8) : data
-        let action = nextUpload
-        nextUpload = nil
-        try await action?()
-    }
-
-    func downloadBuffered(key: String, maximumBytes: Int = 50 * 1024 * 1024) throws -> Data {
-        guard let data = objects[key] else { throw ServerError.notFound("Synthetic evidence not found") }
-        return data
-    }
-
-    func ensureBucketExists() {}
-    func delete(key: String) { objects.removeValue(forKey: key) }
-    func shutdown() {}
-}
-
-
 struct ConsentAdoptionIntegrationTests {
     private struct Context: Sendable {
         let enrollmentID: UUID
@@ -241,7 +208,7 @@ extension ConsentAdoptionIntegrationTests {
 
     @Test(arguments: [
         ("stale", 412), ("downgrade", 409), ("wrong-target", 409), ("criterion", 403),
-        ("missing-invitation", 403), ("foreign-invitation", 403), ("missing-snapshot", 409), ("missing-publication", 404)
+        ("missing-invitation", 403), ("missing-snapshot", 409), ("missing-publication", 404)
     ])
     func invalidAdoptionFailsBeforeEvidenceUpload(failure: String, status: Int) async throws {
         let storage = AdoptionEvidenceStorage()
@@ -257,6 +224,33 @@ extension ConsentAdoptionIntegrationTests {
                 .find(studyId: context.studyID, revision: revision)?.bundleDigest
             _ = try await command.send(on: app, context: context, token: token, expecting: .init(statusCode: status))
             try await Self.expectState(context, revision: enrollment.currentRevision, version: enrollment.stateVersion, consentCount: 0, on: app)
+            #expect(await storage.uploads == 0)
+        }
+    }
+
+    @Test
+    func foreignInvitationCannotAuthorizeAdoption() async throws {
+        let storage = AdoptionEvidenceStorage()
+        try await TestApp.withApp(token: .participant(subject: Self.subject), storageProvider: storage) { app, _ in
+            let context = try await Self.fixture(on: app)
+            let target = try await PublishedStudyFixtures.createPublishedStudy(
+                on: app.db, studyId: context.studyID, revision: 2, enrollmentCondition: .requiresInvitationCode
+            )
+            let enrollment = try #require(try await Enrollment.find(context.enrollmentID, on: app.db))
+            let participant = try #require(try await Participant.find(context.participantID, on: app.db))
+            let study = try #require(try await Study.find(context.studyID, on: app.db))
+            let foreign = try await StudyFixtures.createStudy(on: app.db, groupId: study.$group.id)
+            let code = InvitationCode(studyId: try foreign.requireId(), code: "FOREIGN")
+            try await code.save(on: app.db)
+            enrollment.$invitationCode.id = try code.requireId()
+            let eligibility = try await ConsentService.eligibility(for: target, enrollment: enrollment, participant: participant, on: app.db)
+            #expect(eligibility == .invitationRequired)
+            await #expect {
+                try await enrollment.save(on: app.db)
+            } throws: { ($0 as? any DatabaseError)?.isConstraintFailure == true }
+            let retained = try #require(try await Enrollment.find(context.enrollmentID, on: app.db))
+            #expect(retained.$invitationCode.id == nil)
+            try await Self.expectState(context, revision: 1, version: 1, consentCount: 0, on: app)
             #expect(await storage.uploads == 0)
         }
     }
@@ -453,7 +447,7 @@ extension ConsentAdoptionIntegrationTests {
         if failure == "missing-publication" {
             return try await presentation(context, on: app, token: token)
         }
-        let requiresInvitation = ["missing-invitation", "foreign-invitation"].contains(failure)
+        let requiresInvitation = failure == "missing-invitation"
         try await PublishedStudyFixtures.createPublishedStudy(
             on: app.db,
             studyId: context.studyID,
@@ -473,12 +467,6 @@ extension ConsentAdoptionIntegrationTests {
         case "downgrade": enrollment.currentRevision = 3
         case "wrong-target":
             try await publish(context, revision: 3, on: app)
-        case "foreign-invitation":
-            let study = try #require(try await Study.find(context.studyID, on: app.db))
-            let foreign = try await StudyFixtures.createStudy(on: app.db, groupId: study.$group.id)
-            let code = InvitationCode(studyId: try foreign.requireId(), code: "FOREIGN")
-            try await code.save(on: app.db)
-            enrollment.$invitationCode.id = try code.requireId()
         default: break
         }
         try await enrollment.save(on: app.db)

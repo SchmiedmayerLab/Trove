@@ -82,6 +82,7 @@ enum AccountAttributeStore {
         let actor = try AuthContext.checkIsParticipant()
         let id = try observation.observationId.requireId()
         try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let participantID = try await SourceBindingService.lockParticipant(actor, on: transaction)
             _ = try await ConsentService.reconciliationSource(id: sourceID, participantID: participantID, proof: proof, on: transaction)
             guard let sql = transaction as? any SQLDatabase else { throw AuditError.unsupportedDatabase }

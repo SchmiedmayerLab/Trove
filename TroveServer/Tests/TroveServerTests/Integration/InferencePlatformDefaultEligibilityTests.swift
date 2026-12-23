@@ -30,8 +30,8 @@ struct InferencePlatformDefaultEligibilityTests {
     ) async throws -> (InferenceConnectionService, PlatformAdministrationAccess) {
         let sql = try #require(operatorSQL ?? (database as? any SQLDatabase))
         try await sql.raw("""
-            INSERT INTO inference_route_registrations (route_id, generation, route_revision, evidence_sha256, upstream_allowance_id)
-            VALUES (\(bind: Self.routeID), 1, 'reviewed', \(bind: Self.digest), 'synthetic-allowance')
+            INSERT INTO inference_route_registrations (id, route_id, generation, route_revision, evidence_sha256, upstream_allowance_id)
+            VALUES (\(bind: UUID()), \(bind: Self.routeID), 1, 'reviewed', \(bind: Self.digest), 'synthetic-allowance')
             """)
             .run()
         let (authorization, access) = try await Self.platformAccess(hasLiveRole: hasLiveRole)

@@ -71,12 +71,15 @@ extension GroupService {
 
     /// Sets the role of an active membership; the member's next request uses it. Setting the current role changes
     /// nothing. A demotion from administrator revokes, in the same transaction, the team's pending invitations that the
-    /// member created.
-    func setMemberRole(groupID: UUID, membershipID: UUID, role: AuthContext.GroupRole) async throws -> TeamMemberRecord {
+    /// member created. The change applies only to the expected version of the membership.
+    func setMemberRole(
+        groupID: UUID, membershipID: UUID, role: AuthContext.GroupRole, expectedVersion: Int64
+    ) async throws -> TeamMemberRecord {
         let access = try await authorizationService.prepareTeamAdministration(groupID: groupID)
         return try await repository.database.transaction { transaction in
             let administration = try await self.authorizationService.authorizeTeamAdministration(access, on: transaction)
-            guard let member = try await TeamMembershipRepository.lock(membershipID, in: groupID, on: transaction) else {
+            // The team lock keeps the membership unchanged. Invitation rows are locked before the membership row.
+            guard let member = try await TeamMembershipRepository.find(membershipID, in: groupID, on: transaction) else {
                 throw ServerError.notFound(resource: "Team member", identifier: membershipID.uuidString)
             }
             guard member.removedAt == nil else { throw ServerError.conflict("The membership was removed") }
@@ -86,6 +89,7 @@ extension GroupService {
                 || !caller.subject.utf8.elementsEqual(member.member.subject.utf8) else {
                 throw ServerError.forbidden
             }
+            guard member.version == expectedVersion else { throw ServerError.preconditionFailed("The membership changed") }
             guard member.role != role else {
                 return member
             }

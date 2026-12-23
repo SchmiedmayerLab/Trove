@@ -39,6 +39,7 @@ final class SourceInstallationService: Module, Sendable {
         let context = try AuthContext.checkIsParticipant()
         guard repositoryKind == .healthKit || repositoryKind == .sensorKit else { throw ServerError.forbidden }
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let participantID = try await SourceBindingService.lockParticipant(context, on: transaction)
             let sql = try Self.sql(transaction)
             if let existing = try await Self.installation(registrationID, participantID: participantID, on: sql) {
@@ -73,6 +74,7 @@ final class SourceInstallationService: Module, Sendable {
     func recover(registrationID: UUID, credential: SourceInstallationCredential) async throws -> Recovery {
         let context = try AuthContext.checkIsParticipant()
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let participantID = try await SourceBindingService.lockParticipant(context, on: transaction)
             let registration = try await Self.registration(registrationID, participantID: participantID, on: Self.sql(transaction))
             guard credential.verifies(registration.installation) else { throw ServerError.forbidden }
@@ -91,6 +93,7 @@ final class SourceInstallationService: Module, Sendable {
     func revoke(registrationID: UUID) async throws -> (registration: Registration, changed: Bool) {
         let context = try AuthContext.checkIsParticipant()
         return try await database.transaction { transaction in
+            try await TeamRows.useReadCommitted(on: transaction)
             let participantID = try await SourceBindingService.lockParticipant(context, on: transaction)
             let sql = try Self.sql(transaction)
             let registration = try await Self.registration(registrationID, participantID: participantID, on: sql)
