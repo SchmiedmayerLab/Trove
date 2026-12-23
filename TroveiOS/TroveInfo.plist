@@ -5,7 +5,7 @@
 <plist version="1.0">
 <dict>
     <key>BGTaskSchedulerPermittedIdentifiers</key>
-    <array><string>org.trove.sensorkit.collection</string></array>
+    <array><string>edu.stanford.trove.sensorkit.collection</string></array>
     <key>UIBackgroundModes</key>
     <array><string>processing</string></array>
     <key>TroveSensorKitEnabled</key>

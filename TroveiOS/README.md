@@ -65,7 +65,7 @@ must configure all of the following together:
   the native HealthKit and SensorKit entitlements as well as the provider callback domain.
 - Host the `apple-app-site-association` file on that domain with a `webcredentials`
   association for the signed application's team and bundle identifier
-  (`org.troveplatform.app` by default). The app and association file must use the
+  (`edu.stanford.trove` by default). The app and association file must use the
   same signing identity and domain.
 
 Keep the callback path free of analytics, referrer forwarding and query-string
@@ -144,7 +144,7 @@ fastlane archive build_number:1 hostname:study.example.org
 `screenshots` builds the server and starts its own stack on ports 8080, 8180 and 9000.
 It captures on an iPhone 18 Pro Max and an iPad Pro 13-inch (M5) with iOS 27.2 and
 refuses other image sizes. `archive` needs the distribution certificate and the App
-Store profile of `org.troveplatform.app` on the Mac.
+Store profile of `edu.stanford.trove` on the Mac.
 
 ## HealthKit collection after an enrollment ends
 

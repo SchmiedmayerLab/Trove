@@ -13,7 +13,7 @@ require "tmpdir"
 default_platform(:ios)
 skip_docs
 
-APP_IDENTIFIER = "org.troveplatform.app".freeze
+APP_IDENTIFIER = "edu.stanford.trove".freeze
 PROJECT = File.expand_path("../Trove.xcodeproj", __dir__).freeze
 BUILD_DIRECTORY = File.expand_path("../build", __dir__).freeze
 SCREENSHOTS_DIRECTORY = File.expand_path("screenshots", __dir__).freeze

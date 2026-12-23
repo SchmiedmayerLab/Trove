@@ -17,7 +17,7 @@ import UIKit
 /// iOS decides when background processing runs; this scheduler does not promise continuous delivery.
 @MainActor
 final class SensorDataRuntime {
-    static let backgroundTaskIdentifier = "org.trove.sensorkit.collection"
+    static let backgroundTaskIdentifier = "edu.stanford.trove.sensorkit.collection"
     private let model: HealthDataModel
     private let isEnabled: @MainActor () -> Bool
     private var monitoring: Task<Void, Never>?
