@@ -2245,7 +2245,7 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
     }
     /// Change the role of a team member
     ///
-    /// Requires an administrator of the team or a platform administrator. The member's next request uses the new role. A team keeps at least one administrator: demoting its last active administrator returns 409, also for a platform administrator, who restores a team without an administrator by promoting a member. A platform administrator who is not an administrator of the team cannot change their own membership's role (403). Setting the current role changes nothing. A removed membership returns 409. A demotion from administrator revokes, in the same transaction, the team's pending invitations that the member created and that have not expired, each with `team.invitation.revoked`. Writes the audit event `team.member.role.changed`.
+    /// Requires an administrator of the team or a platform administrator. The member's next request uses the new role. A team keeps at least one administrator: demoting its last active administrator returns 409, also for a platform administrator, who restores a team without an administrator by promoting a member. A platform administrator who is not an administrator of the team cannot change their own membership's role (403). Setting the current role changes nothing. A removed membership returns 409. A demotion from administrator revokes, in the same transaction, the team's pending invitations that the member created and that have not expired, each with `team.invitation.revoked`. Send the membership stateTag unchanged in If-Match. A stale tag returns 412. Writes the audit event `team.member.role.changed`.
     ///
     /// - Remark: HTTP `PATCH /groups/{groupId}/members/{membershipId}`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/members/{membershipId}/patch(setTeamMemberRole)`.
@@ -2275,7 +2275,14 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
                         as: Components.Parameters.MembershipId.self
                     )
                 )
-                let headers: Operations.SetTeamMemberRole.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                let headers: Operations.SetTeamMemberRole.Input.Headers = .init(
+                    ifMatch: try converter.getRequiredHeaderFieldAsURI(
+                        in: request.headerFields,
+                        name: "If-Match",
+                        as: Swift.String.self
+                    ),
+                    accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields)
+                )
                 let contentType = converter.extractContentTypeIfPresent(in: request.headerFields)
                 let body: Operations.SetTeamMemberRole.Input.Body
                 let chosenContentType = try converter.bestContentType(
@@ -2319,6 +2326,24 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
                             value,
                             headerFields: &response.headerFields,
                             contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .preconditionFailed(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 412)
+                    suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
                         )
                     }
                     return (response, body)
@@ -3900,7 +3925,7 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
     }
     /// Grant study access to a member of the study's team
     ///
-    /// An administrator of the study's team grants `data-reader`, `data-exporter`, `audit-reader`, `study-editor` and `principal-investigator`. The study's principal investigator grants `data-reader`, `data-exporter`, `audit-reader` and `study-editor`. Both may grant to themselves. The membership must be an active membership of the study's team; a removed membership returns 409. A study has one principal investigator: naming another revokes the current grant in the same transaction. Writes `study.access.granted`, and `study.access.revoked` for a replaced principal investigator, in the study's scope. Returns 200 with the existing grant when the member already holds it.
+    /// An administrator of the study's team grants `data-reader`, `data-exporter`, `audit-reader`, `study-editor` and `principal-investigator`. The study's principal investigator grants `data-reader`, `data-exporter`, `audit-reader` and `study-editor`. Both may grant to themselves. The membership must be an active membership of the study's team; a removed membership returns 409. A study has one principal investigator: naming another revokes the current grant in the same transaction. Principal investigator assignments require the exact principalInvestigatorStateTag from the access-grants list in If-Match, including a vacant study. A stale or missing tag returns 412. An assignment changes the tag, so its retry with the earlier tag also returns 412; read the list to see its outcome. Other grant kinds do not use this precondition. Writes `study.access.granted`, and `study.access.revoked` for a replaced principal investigator, in the study's scope. Returns 200 with the existing grant when the member already holds it.
     ///
     /// - Remark: HTTP `POST /studies/{studyId}/access-grants`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/access-grants/post(grantStudyAccess)`.
@@ -3923,7 +3948,14 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
                     name: "studyId",
                     as: Components.Parameters.StudyId.self
                 ))
-                let headers: Operations.GrantStudyAccess.Input.Headers = .init(accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields))
+                let headers: Operations.GrantStudyAccess.Input.Headers = .init(
+                    ifMatch: try converter.getOptionalHeaderFieldAsURI(
+                        in: request.headerFields,
+                        name: "If-Match",
+                        as: Swift.String.self
+                    ),
+                    accept: try converter.extractAcceptHeaderIfPresent(in: request.headerFields)
+                )
                 let contentType = converter.extractContentTypeIfPresent(in: request.headerFields)
                 let body: Operations.GrantStudyAccess.Input.Body
                 let chosenContentType = try converter.bestContentType(
@@ -3985,6 +4017,24 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
                             value,
                             headerFields: &response.headerFields,
                             contentType: "application/json; charset=utf-8"
+                        )
+                    }
+                    return (response, body)
+                case let .preconditionFailed(value):
+                    suppressUnusedWarning(value)
+                    var response = HTTPTypes.HTTPResponse(soar_statusCode: 412)
+                    suppressMutabilityWarning(&response)
+                    let body: OpenAPIRuntime.HTTPBody
+                    switch value.body {
+                    case let .applicationProblemJson(value):
+                        try converter.validateAcceptIfPresent(
+                            "application/problem+json",
+                            in: request.headerFields
+                        )
+                        body = try converter.setResponseBodyAsJSON(
+                            value,
+                            headerFields: &response.headerFields,
+                            contentType: "application/problem+json; charset=utf-8"
                         )
                     }
                     return (response, body)
@@ -6520,7 +6570,7 @@ fileprivate extension UniversalServer where APIHandler: APIProtocol {
     }
     /// Delete an invitation code
     ///
-    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+    /// Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team. Erases the code and writes the audit event `study.invitation-code.deleted`. A redeemed code returns 409.
     ///
     /// - Remark: HTTP `DELETE /studies/{studyId}/invitation-codes/{codeId}`.
     /// - Remark: Generated from `#/paths//studies/{studyId}/invitation-codes/{codeId}/delete`.

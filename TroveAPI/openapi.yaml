@@ -181,10 +181,16 @@ paths:
         their own membership's role (403). Setting the current role changes nothing. A removed membership
         returns 409. A demotion from administrator revokes, in the same transaction, the team's pending
         invitations that the member created and that have not expired, each with `team.invitation.revoked`.
+        Send the membership stateTag unchanged in If-Match. A stale tag returns 412.
         Writes the audit event `team.member.role.changed`.
       parameters:
         - $ref: '#/components/parameters/GroupId'
         - $ref: '#/components/parameters/MembershipId'
+        - name: If-Match
+          in: header
+          required: true
+          schema: {type: string}
+          description: Strong state tag from this membership.
       requestBody:
         required: true
         content:
@@ -196,6 +202,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/TeamMember'}
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -605,11 +613,18 @@ paths:
         `study-editor` and `principal-investigator`. The study's principal investigator grants `data-reader`,
         `data-exporter`, `audit-reader` and `study-editor`. Both may grant to themselves. The membership must be an active membership of the
         study's team; a removed membership returns 409. A study has one principal investigator: naming
-        another revokes the current grant in the same transaction. Writes `study.access.granted`, and
+        another revokes the current grant in the same transaction. Principal investigator assignments require the
+        exact principalInvestigatorStateTag from the access-grants list in If-Match, including a vacant study.
+        A stale or missing tag returns 412. An assignment changes the tag, so its retry with the earlier tag also
+        returns 412; read the list to see its outcome. Other grant kinds do not use this precondition. Writes `study.access.granted`, and
         `study.access.revoked` for a replaced principal investigator, in the study's scope. Returns 200 with
         the existing grant when the member already holds it.
       parameters:
         - $ref: '#/components/parameters/StudyId'
+        - name: If-Match
+          in: header
+          description: The strong PI state tag for a principal investigator assignment. Required for that grant kind.
+          schema: {type: string}
       requestBody:
         required: true
         content:
@@ -626,6 +641,8 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/StudyAccessGrant'}
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
         default:
           $ref: '#/components/responses/OperationFailure'
 
@@ -1467,6 +1484,7 @@ paths:
       summary: Delete an invitation code
       description: >-
         Requires the caller's study-editor or principal-investigator grant on the study, or the administrator role in the study's team.
+        Erases the code and writes the audit event `study.invitation-code.deleted`. A redeemed code returns 409.
       parameters:
         - $ref: '#/components/parameters/StudyId'
         - $ref: '#/components/parameters/CodeId'
@@ -5812,6 +5830,8 @@ components:
         - collection.reconciliation.issued
         - collection.reconciliation.completed
         - enrollment.withdrawn
+        - study.invitation-code.deleted
+        - study.invitation-code.redeemed
         - study.published
         - study.publication.disclosure
         - study.draft.deleted
@@ -8284,11 +8304,14 @@ components:
     TeamMember:
       type: object
       description: A team membership.
-      required: [id, groupId, role, person, addedAt]
+      required: [id, groupId, role, stateTag, person, addedAt]
       properties:
         id: {type: string, format: uuid}
         groupId: {type: string, format: uuid}
         role: {$ref: '#/components/schemas/TeamRole'}
+        stateTag:
+          type: string
+          description: Strong membership state tag to send unchanged as If-Match when changing roles.
         person: {$ref: '#/components/schemas/Person'}
         addedAt: {type: string, format: date-time}
         invitationId:
@@ -8450,8 +8473,11 @@ components:
 
     StudyAccessGrantList:
       type: object
-      required: [grants]
+      required: [grants, principalInvestigatorStateTag]
       properties:
+        principalInvestigatorStateTag:
+          type: string
+          description: Strong PI state tag, including vacancy and retained PI incarnations. Supply it in If-Match when naming a principal investigator.
         grants:
           type: array
           items: {$ref: '#/components/schemas/StudyAccessGrant'}
@@ -9726,7 +9752,6 @@ components:
       required:
         - id
         - studyId
-        - code
         - used
       properties:
         id:
@@ -9737,6 +9762,7 @@ components:
           format: uuid
         code:
           type: string
+          description: The available code, omitted after redemption.
         used:
           type: boolean
         enrollmentId:

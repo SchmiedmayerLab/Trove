@@ -23,7 +23,9 @@ import type {
 } from "@/lib/api/generated/types.gen";
 import { studyListQueryOptions } from "@/lib/queries/study";
 import {
+  principalInvestigatorNeedsReview,
   studyAccessGrantsQueryOptions,
+  studyGrantRequest,
   teamMembersQueryOptions,
   useGrantStudyAccessMutation,
   useRevokeStudyAccessMutation,
@@ -32,6 +34,7 @@ import {
   manageableStudyGrants,
   personDetail,
   personLabel,
+  principalInvestigatorProblemMessage,
   studyGrantLabel,
   studyGrants,
   teamProblemMessage,
@@ -129,6 +132,7 @@ interface StudyMemberGrantsProps {
 interface Replacement {
   member: TeamMember;
   current: { member?: TeamMember; grant: StudyAccessGrant };
+  stateTag: string;
 }
 
 const StudyMemberGrants = ({
@@ -146,31 +150,44 @@ const StudyMemberGrants = ({
   const [dialogError, setDialogError] = useState<string>();
   const [replacement, setReplacement] = useState<Replacement>();
 
-  const grantTo = (member: TeamMember, kind: StudyGrant) => {
+  const grantTo = (member: TeamMember, kind: StudyGrant, stateTag?: string) => {
+    if (kind === "principal-investigator" && !stateTag) {
+      setReplacement(undefined);
+      setError("Load the current principal investigator state first.");
+      void grants.refetch();
+      return;
+    }
     setBusy(`${member.id}:${kind}`);
     setError(undefined);
     setStatus("");
-    grant.mutate(
-      { path: { studyId: study.id }, body: { membershipId: member.id, kind } },
-      {
-        onSuccess: () => {
-          setReplacement(undefined);
-          setStatus(
-            `${personLabel(member.person)} is ${studyGrantLabel(kind).toLowerCase()} of ${study.title}.`,
-          );
-        },
-        onError: (failure) => {
-          const message = teamProblemMessage(
-            failure,
-            "The access could not be granted.",
-          );
-          // A failed replacement of the principal investigator is shown in its dialog only.
-          if (replacement) setDialogError(message);
-          else setError(message);
-        },
-        onSettled: () => setBusy(undefined),
+    grant.mutate(studyGrantRequest(study.id, member.id, kind, stateTag), {
+      onSuccess: () => {
+        setReplacement(undefined);
+        setStatus(
+          `${personLabel(member.person)} is ${studyGrantLabel(kind).toLowerCase()} of ${study.title}.`,
+        );
       },
-    );
+      onError: (failure) => {
+        if (
+          kind === "principal-investigator" &&
+          principalInvestigatorNeedsReview(failure)
+        ) {
+          setReplacement(undefined);
+          setError(principalInvestigatorProblemMessage(failure));
+          void grants.refetch();
+          void members.refetch();
+          return;
+        }
+        const message = teamProblemMessage(
+          failure,
+          "The access could not be granted.",
+        );
+        // A failed replacement of the principal investigator is shown in its dialog only.
+        if (replacement) setDialogError(message);
+        else setError(message);
+      },
+      onSettled: () => setBusy(undefined),
+    });
   };
 
   const revokeFrom = (member: TeamMember, held: StudyAccessGrant) => {
@@ -206,7 +223,7 @@ const StudyMemberGrants = ({
     );
 
   const held = (member: TeamMember, kind: StudyGrant) =>
-    grants.data.find(
+    grants.data.grants.find(
       (item) => item.membershipId === member.id && item.kind === kind,
     );
 
@@ -216,13 +233,14 @@ const StudyMemberGrants = ({
       if (current) revokeFrom(member, current);
       return;
     }
-    const principal = grants.data.find(
+    const principal = grants.data.grants.find(
       (item) => item.kind === "principal-investigator",
     );
     if (kind === "principal-investigator" && principal) {
       setDialogError(undefined);
       setReplacement({
         member,
+        stateTag: grants.data.principalInvestigatorStateTag,
         current: {
           grant: principal,
           member: members.data.find(
@@ -232,7 +250,7 @@ const StudyMemberGrants = ({
       });
       return;
     }
-    grantTo(member, kind);
+    grantTo(member, kind, grants.data.principalInvestigatorStateTag);
   };
 
   return (
@@ -289,7 +307,12 @@ const StudyMemberGrants = ({
         isPending={grant.isPending}
         error={dialogError}
         onConfirm={() =>
-          replacement && grantTo(replacement.member, "principal-investigator")
+          replacement &&
+          grantTo(
+            replacement.member,
+            "principal-investigator",
+            replacement.stateTag,
+          )
         }
       />
     </Card>

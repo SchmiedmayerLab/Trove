@@ -2,6 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { z } from "zod";
+import type {
+  Person,
+  TeamInvitationCandidates,
+  TeamInvitationIdentity,
+  TeamInvitationPolicy,
+} from "../src/lib/api/generated/types.gen";
 import { expect, signInResearcher, test } from "./fixtures";
 import {
   createStudy,
@@ -186,6 +192,101 @@ test.describe("team administration", () => {
       `The invitation for ${identity} was revoked.`,
     );
     await expect(row).toHaveCount(0);
+  });
+
+  test("suggests people from the directory and warns about unknown accounts", async ({
+    page,
+  }) => {
+    const team = await createTeamWithMember("Directory Lab");
+    const person = {
+      identity: "directory-avery",
+      displayName: "Avery Example",
+      email: "avery.example@example.com",
+    } satisfies Person;
+    const unknown = "unlisted-account";
+    await signInResearcher(page, teamAdministrator);
+
+    // The browser uses the real team and administrator session. Only the directory-facing reads are simulated.
+    await page.route("**/api/v0/team-invitations/policy", (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      return route.fulfill({
+        json: {
+          identityKind: "account",
+          allowedDomains: ["example.com"],
+          directory: true,
+        } satisfies TeamInvitationPolicy,
+      });
+    });
+    await page.route(
+      `**/api/v0/groups/${team.id}/invitation-candidates?*`,
+      (route) => {
+        if (route.request().method() !== "GET") return route.fallback();
+        const query = new URL(route.request().url()).searchParams.get("query");
+        return route.fulfill({
+          json: {
+            people: query === "avery" ? [person] : [],
+            directory: "available",
+          } satisfies TeamInvitationCandidates,
+        });
+      },
+    );
+    await page.route(
+      `**/api/v0/groups/${team.id}/invitation-identity?*`,
+      (route) => {
+        if (route.request().method() !== "GET") return route.fallback();
+        const identity = new URL(route.request().url()).searchParams.get(
+          "identity",
+        );
+        if (identity !== person.identity && identity !== unknown)
+          return route.fallback();
+        return route.fulfill({
+          json: (identity === person.identity ?
+            { identity, known: true, person }
+          : { identity, known: false }) satisfies TeamInvitationIdentity,
+        });
+      },
+    );
+
+    await page.goto(`/${team.id}/settings/members`);
+    await page.getByRole("button", { name: "Invite", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: `Invite to ${team.name}` });
+    const account = dialog.getByRole("combobox", { name: "Account name" });
+    await account.fill("Avery");
+
+    const suggestions = dialog.getByRole("listbox", {
+      name: "Suggested people",
+    });
+    const candidate = suggestions.getByRole("option", {
+      name: `${person.displayName}, ${person.identity}, ${person.email}`,
+      exact: true,
+    });
+    await expect(candidate).toBeVisible();
+    await expect(candidate).toContainText(person.displayName);
+    await expect(candidate).toContainText(person.identity);
+    await expect(candidate).toContainText(person.email);
+    await account.press("ArrowDown");
+    await expect(candidate).toHaveAttribute("aria-selected", "true");
+    await account.press("Enter");
+    await expect(account).toHaveValue(person.identity);
+    await expect(suggestions).toBeHidden();
+    const knownMessage = `Found in the directory: ${person.displayName}.`;
+    await expect(dialog.getByText(knownMessage, { exact: true })).toBeVisible();
+    await expect(account).toHaveAccessibleDescription(knownMessage);
+
+    await account.fill(unknown);
+    await account.press("Tab");
+    const warning =
+      "Not found in the directory. Check the spelling before you send the invitation.";
+    await expect(dialog.getByText(warning, { exact: true })).toBeVisible();
+    await expect(account).toHaveAccessibleDescription(warning);
+    await expect(account).toHaveValue(unknown);
+    await expect(account).toHaveAttribute("aria-invalid", "false");
+    await expect(
+      dialog.getByRole("button", { name: "Invite", exact: true }),
+    ).toBeEnabled();
+    // The warning is advisory; leave the invitation unsent so the fixture's memberships are the only changes.
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toBeHidden();
   });
 
   test("leaves the team pages after removing oneself", async ({ page }) => {

@@ -64,7 +64,11 @@ export const TeamMembers = ({
     setRowError(undefined);
     setStatus("");
     setRole.mutate(
-      { path: { groupId, membershipId: member.id }, body: { role } },
+      {
+        path: { groupId, membershipId: member.id },
+        headers: { "If-Match": member.stateTag },
+        body: { role },
+      },
       {
         onSuccess: (updated) => {
           setPending(undefined);
@@ -73,6 +77,12 @@ export const TeamMembers = ({
           );
         },
         onError: (error) => {
+          if (error instanceof ApiError && error.status === 412) {
+            setPending(undefined);
+            setStatus("The membership changed. Review the current role.");
+            void members.refetch();
+            return;
+          }
           const message = teamProblemMessage(
             error,
             "The role could not be changed.",
