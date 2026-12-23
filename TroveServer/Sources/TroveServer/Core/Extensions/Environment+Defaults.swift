@@ -25,10 +25,12 @@ extension Environment {
     }
 
     enum Keycloak {
-        static var issuer: String { Environment.require("KEYCLOAK_ISSUER") }
+        static var researcherRealm: String { Environment.require("KEYCLOAK_RESEARCHER_REALM") }
+        static var researcherIssuer: String { Environment.require("KEYCLOAK_RESEARCHER_ISSUER") }
+        static var participantRealm: String { Environment.require("KEYCLOAK_PARTICIPANT_REALM") }
+        static var participantIssuer: String { Environment.require("KEYCLOAK_PARTICIPANT_ISSUER") }
         static var apiAudience: String { Environment.require("KEYCLOAK_API_AUDIENCE") }
         static var url: String { Environment.require("KEYCLOAK_URL") }
-        static var realm: String { Environment.require("KEYCLOAK_REALM") }
         static var clientId: String { Environment.require("KEYCLOAK_CLIENT_ID") }
         static var clientSecret: String { Environment.require("KEYCLOAK_CLIENT_SECRET") }
         static var researcherRole: String { Environment.require("KEYCLOAK_RESEARCHER_ROLE") }

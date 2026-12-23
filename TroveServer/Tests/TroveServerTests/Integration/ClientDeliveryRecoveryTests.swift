@@ -44,7 +44,7 @@ struct ClientDeliveryRecoveryTests {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: directory) }
             let scope = try EventDeliveryJournal.Scope(
-                backend: Servers.Server1.url().absoluteString, issuer: TestApp.issuer, subject: "test-participant"
+                backend: Servers.Server1.url().absoluteString, issuer: TestApp.participantIssuer, subject: "test-participant"
             )
             try await Self.withJournal(url: directory.appendingPathComponent("delivery.sqlite"), scope: scope, mode: .createNew) { journal in
                 let staged = try await Self.stage(journal: journal, fixture: fixture, fullValidation: false, receiver: (app, token))
@@ -80,7 +80,7 @@ extension ClientDeliveryRecoveryTests {
             defer { try? FileManager.default.removeItem(at: directory) }
             let url = directory.appendingPathComponent("delivery.sqlite")
             let scope = try EventDeliveryJournal.Scope(
-                backend: Servers.Server1.url().absoluteString, issuer: TestApp.issuer, subject: "test-participant"
+                backend: Servers.Server1.url().absoluteString, issuer: TestApp.participantIssuer, subject: "test-participant"
             )
             let staged = try await withJournal(url: url, scope: scope, mode: .createNew) { journal in
                 let staged = try await stage(journal: journal, fixture: fixture, fullValidation: fullValidation, receiver: (app, token))

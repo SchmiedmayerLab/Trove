@@ -214,12 +214,24 @@ These are representation checks, not age eligibility or clinical validation.
 
 ## Signing-Key Trust
 
-The server loads RS256 keys from its configured Keycloak realm. Successful JWKS
-refresh replaces the trusted set; an unknown `kid` never falls back to another
-key. Trust expires after five minutes, and refresh attempts share a 30-second
-cooldown. Failed refresh cannot extend that expiry. While Keycloak is unavailable,
-unexpired cached keys remain usable, but expired trust returns HTTP 503 rather
-than authorizing a request. Token issuer, audience and expiry are checked separately.
+Researchers and participants sign in to separate Keycloak realms, named by
+`KEYCLOAK_RESEARCHER_REALM` and `KEYCLOAK_PARTICIPANT_REALM` with their issuers in
+`KEYCLOAK_RESEARCHER_ISSUER` and `KEYCLOAK_PARTICIPANT_ISSUER`. The server keeps the
+RS256 keys of each realm separately and verifies a token only with the keys of the
+realm that its issuer names. A participant realm token is accepted only from the
+participant app and holds only the participant role; a researcher realm token is
+accepted only from the dashboard and the researcher tools and never holds the
+participant role. The server's own client and its admin API reads belong to the
+researcher realm. The server does not start when the two realms, issuers or roles
+are equal, or when an issuer does not end in `/realms/` and the name of its realm.
+Queued work, such as exports, reads the roles of the requesting researcher account
+with the same rule as its tokens.
+
+Successful JWKS refresh replaces the trusted set of a realm; an unknown `kid` never
+falls back to another key. Trust expires after five minutes, and refresh attempts
+share a 30-second cooldown. Failed refresh cannot extend that expiry. While
+Keycloak is unavailable, unexpired cached keys remain usable, but expired trust
+returns HTTP 503 rather than authorizing a request. Token issuer, audience and expiry are checked separately.
 
 An unannounced replacement key may receive HTTP 401 during the refresh cooldown.
 For planned rotation, publish the enabled replacement as passive before activation
@@ -543,8 +555,10 @@ key, each at most 1 MiB. Mount them read-only only in serving pods. Missing,
 unreadable, malformed or mismatched identity files fail before service connections;
 there is no plaintext listener alongside HTTPS. Database initialization and artifact
 cleanup do not need these files. Development may omit both to serve HTTP; partial
-or invalid explicit configuration still fails. Identity files are read at startup:
-restart the server after renewal and verify a fresh connection's certificate.
+or invalid explicit configuration still fails. New connections check the identity
+files for changes at most once a minute, so a renewed certificate applies without a
+restart. A replacement that cannot be read or does not form a valid pair keeps the
+loaded identity in use and logs a warning.
 
 The application owns HTTP connection lifecycle for identity, storage and validation;
 storage shutdown releases its credentials without shutting down another service's
@@ -990,7 +1004,7 @@ process-crash, simulator acquisition and physical-device acceptance remain disti
 
 ## Bruno
 
-Request collections live in `tools/bruno/`, for the [Bruno](https://www.usebruno.com) API client. Select the **Trove** environment to load the variables. The **Seed** request bootstraps a working dataset: it logs in through Keycloak, fetches groups, creates a study, and adds sample components, passing IDs between requests through post-response scripts.
+Request collections live in `tools/bruno/`, for the [Bruno](https://www.usebruno.com) API client. Select the **Trove** environment to load the variables. The **Researcher** requests sign in to the realm `trove-researchers` through the dashboard client. The **Participant** requests sign in to the realm `trove` with the password grant of the development client `trove-dev-cli`, which only the Compose stack's realm has; enter the participant's password as the secret `participantPassword`. The **Seed** request bootstraps a working dataset: it logs in through Keycloak, fetches groups, creates a study, and adds sample components, passing IDs between requests through post-response scripts.
 
 ## Architecture
 

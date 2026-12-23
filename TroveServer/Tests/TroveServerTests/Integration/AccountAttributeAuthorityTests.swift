@@ -21,7 +21,7 @@ import Vapor
 extension AccountAttributeTests {
     private static func otherAttributeOwner(email: String) -> AuthContext {
         .init(
-            issuer: TestApp.issuer,
+            issuer: TestApp.participantIssuer,
             subject: "other-owner",
             email: email,
             roles: [TestApp.participantRole],
@@ -62,7 +62,7 @@ extension AccountAttributeTests {
             let service = app.grove[StudyService.self]
             let prior = try await StudyLifecycle.current(studyID: study, on: app.db, lock: nil, requireStored: true)
             let lifecycleActor = AuthContext(
-                issuer: TestApp.issuer,
+                issuer: TestApp.researcherIssuer,
                 subject: "lifecycle-admin",
                 email: "admin@example.test",
                 roles: [TestApp.researcherRole],

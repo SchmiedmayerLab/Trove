@@ -34,6 +34,7 @@ configMapGenerator:
     namespace: trove
     behavior: replace
     files:
-      - 00-realm.json=realm/00-realm.json
+      - participant-realm.json=realm/participant-realm.json
+      - researcher-realm.json=realm/researcher-realm.json
 generatorOptions:
   disableNameSuffixHash: true

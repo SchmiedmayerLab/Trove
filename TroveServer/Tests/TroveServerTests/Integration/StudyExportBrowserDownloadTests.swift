@@ -134,15 +134,16 @@ struct StudyExportBrowserDownloadTests {
     private static func token(
         session: UUID,
         subject: String = "researcher-test-user",
-        role: String = TestApp.researcherRole,
+        role: String? = TestApp.researcherRole,
         groups: [String] = ["/Test Group/researcher", "/Test Group/data-reader", "/Test Group/principal-investigator"]
     ) async throws -> String {
         let keys = JWTKeyCollection()
         await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256, kid: "test-key")
+        // A dashboard session of the researcher realm; without a role it has no study access.
         return try await TestApp.signToken(
             keys: keys,
             subject: subject,
-            roles: [role],
+            roles: role.map { [$0] } ?? [],
             groups: role == TestApp.researcherRole ? groups : [],
             sessionID: session.uuidString
         )
@@ -481,7 +482,7 @@ extension StudyExportBrowserDownloadTests {
     func closeRequiresInteractiveSessionWithoutStudyAccess() async throws {
         let sessions = Sessions()
         try await PublicationWorkflowFixtures.withApp(browserDownloads: Self.configuration(sessions)) { app, _ in
-            let owner = try await Self.token(session: UUID(), subject: "participant-test-user", role: TestApp.participantRole)
+            let owner = try await Self.token(session: UUID(), subject: "dashboard-user-without-study-access", role: nil)
             let unauthenticated = try await app.sendRequest(.POST, apiBasePath + "/exports/browser-downloads/close-session")
             #expect(unauthenticated.status == .unauthorized)
             #expect(try await Self.close(on: app, owner: owner, second: true).status == .noContent)

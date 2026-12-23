@@ -269,7 +269,7 @@ struct ParticipantTaskOutcomeTests {
 
 extension ParticipantTaskOutcomeTests {
     private static let dataReader = AuthContext(
-        issuer: TestApp.issuer,
+        issuer: TestApp.researcherIssuer,
         subject: "researcher-test-user",
         email: "test@example.test",
         roles: [TestApp.researcherRole],

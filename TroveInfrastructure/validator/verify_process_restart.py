@@ -350,37 +350,41 @@ class Checkpoint:
         with tarfile.open(self.args.keycloak_archive) as archive:
             archive.extractall(self.evidence, filter="data")
         home = self.evidence / f"keycloak-{KEYCLOAK_VERSION}"
-        realm = json.loads((ROOT / "TroveInfrastructure/docker/keycloak/realm.json").read_bytes())
-        existing = {user["username"] for user in realm["users"]}
+        # Researchers sign in to the researcher realm, participants to the participant realm.
+        researchers, participants = (json.loads((ROOT / f"TroveInfrastructure/docker/keycloak/{name}-realm.json").read_bytes())
+                                     for name in ("researcher", "participant"))
+        existing = {user["username"] for realm in (researchers, participants) for user in realm["users"]}
         require(len(set(participant_usernames)) == len(participant_usernames)
                 and not (existing | {"audit-reader@example.com"}).intersection(participant_usernames), "Duplicate synthetic participant")
         # Only this owned verification realm receives a dedicated reader. The
         # repository's ordinary administrator fixture remains without audit access.
         require("audit-reader@example.com" not in existing, "Duplicate synthetic audit reader")
-        reader = copy.deepcopy(next(user for user in realm["users"] if user["username"] == "leland@example.com"))
+        reader = copy.deepcopy(next(user for user in researchers["users"] if user["username"] == "leland@example.com"))
         reader.pop("id", None)
         reader.update(username="audit-reader@example.com", email="audit-reader@example.com",
                       groups=["/Schmiedmayer Lab/admin", "/Schmiedmayer Lab/researcher", "/Schmiedmayer Lab/audit-reader"])
-        realm["users"].append(reader)
-        template = next(user for user in realm["users"] if user["username"] == "alice@example.com")
+        researchers["users"].append(reader)
+        template = next(user for user in participants["users"] if user["username"] == "alice@example.com")
         for username in participant_usernames:
             user = copy.deepcopy(template)
             user.pop("id", None)
             user.update(username=username, email=username)
-            realm["users"].append(user)
-        self.password = next(c["value"] for u in realm["users"] if u["username"] == "alice@example.com"
+            participants["users"].append(user)
+        self.password = next(c["value"] for u in participants["users"] if u["username"] == "alice@example.com"
                              for c in u["credentials"] if c["type"] == "password")
-        scopes = realm.pop("clientScopes")
-        for client in realm["clients"]:
-            assigned = client.get("defaultClientScopes", [])
-            expanded = [scope for scope in scopes if scope["name"] in assigned]
-            client["defaultClientScopes"] = [scope for scope in assigned if scope not in {item["name"] for item in expanded}]
-            client["protocolMappers"] = client.get("protocolMappers", []) + [mapper for scope in expanded for mapper in scope.get("protocolMappers", [])]
-            if client["clientId"] == "trove-server":
-                client["secret"] = "synthetic-process-restart-server-secret"
+        self.researchers = {user["username"] for user in researchers["users"]}
         directory = home / "data/import"
         directory.mkdir(parents=True, exist_ok=True)
-        (directory / "trove-realm.json").write_text(json.dumps(realm))
+        for realm in (researchers, participants):
+            scopes = realm.pop("clientScopes")
+            for client in realm["clients"]:
+                assigned = client.get("defaultClientScopes", [])
+                expanded = [scope for scope in scopes if scope["name"] in assigned]
+                client["defaultClientScopes"] = [scope for scope in assigned if scope not in {item["name"] for item in expanded}]
+                client["protocolMappers"] = client.get("protocolMappers", []) + [mapper for scope in expanded for mapper in scope.get("protocolMappers", [])]
+                if client["clientId"] == "trove-server":
+                    client["secret"] = "synthetic-process-restart-server-secret"
+            (directory / f"{realm['realm']}-realm.json").write_text(json.dumps(realm))
         kc_env = {"PATH": os.environ["PATH"], "JAVA_HOME": str(self.args.java_home),
                   "KC_BOOTSTRAP_ADMIN_USERNAME": "admin", "KC_BOOTSTRAP_ADMIN_PASSWORD": "synthetic-restart-admin"}
         process = self.start([str(home / "bin/kc.sh"), "start-dev", "--health-enabled=true", "--import-realm",
@@ -388,7 +392,10 @@ class Checkpoint:
                               f"--http-port={self.args.keycloak_port}", f"--http-management-port={self.args.management_port}",
                               "--hostname=" + self.kc_url], kc_env, "keycloak.log")
         self.ready(self.kc_url + "/realms/trove", process)
-        self.env.update(KEYCLOAK_URL=self.kc_url, KEYCLOAK_REALM="trove", KEYCLOAK_ISSUER=self.kc_url + "/realms/trove",
+        self.ready(self.kc_url + "/realms/trove-researchers", process)
+        self.env.update(KEYCLOAK_URL=self.kc_url, KEYCLOAK_RESEARCHER_REALM="trove-researchers",
+                        KEYCLOAK_RESEARCHER_ISSUER=self.kc_url + "/realms/trove-researchers",
+                        KEYCLOAK_PARTICIPANT_REALM="trove", KEYCLOAK_PARTICIPANT_ISSUER=self.kc_url + "/realms/trove",
                         KEYCLOAK_API_AUDIENCE="trove-api", KEYCLOAK_CLIENT_ID="trove-server",
                         KEYCLOAK_CLIENT_SECRET="synthetic-process-restart-server-secret",
                         KEYCLOAK_RESEARCHER_ROLE="trove-researcher", KEYCLOAK_PARTICIPANT_ROLE="trove-participant")
@@ -442,7 +449,8 @@ class Checkpoint:
     def token(self, username):
         data = urllib.parse.urlencode({"grant_type": "password", "client_id": "trove-dev-cli",
                                        "username": username, "password": self.password}).encode()
-        return json.loads(request(self.kc_url + "/realms/trove/protocol/openid-connect/token", "POST", data,
+        realm = "trove-researchers" if username in self.researchers else "trove"
+        return json.loads(request(self.kc_url + f"/realms/{realm}/protocol/openid-connect/token", "POST", data,
                                   headers={"Content-Type": "application/x-www-form-urlencoded"}))["access_token"]
 
     def api_json(self, path, token, method="GET", data=None, expected=200, headers=None):

@@ -195,7 +195,7 @@ extension SourceIdentityKeyStoreTests {
         try await TestApp.withApp { app, _ in
             _ = try await ParticipantFixtures.createParticipant(on: app.db)
             let auth = AuthContext(
-                issuer: TestApp.issuer,
+                issuer: TestApp.participantIssuer,
                 subject: "test-participant",
                 email: "participant@example.test",
                 roles: [TestApp.participantRole],

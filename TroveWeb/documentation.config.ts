@@ -30,7 +30,7 @@ export default defineConfig({
     env: {
       VITE_API_BASE_PATH: `http://localhost:${documentationPort}`,
       VITE_KEYCLOAK_URL: "http://localhost:8180",
-      VITE_KEYCLOAK_REALM: "trove",
+      VITE_KEYCLOAK_REALM: "trove-researchers",
       VITE_KEYCLOAK_CLIENT_ID: "trove-web",
     },
   },

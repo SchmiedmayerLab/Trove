@@ -36,7 +36,8 @@ import set_aws_revision  # noqa: E402
 
 REVISION_PATH = "/api/v0/revision"
 DASHBOARD_PATH = "/"
-OPENID_CONFIGURATION_PATH = "/auth/realms/trove/.well-known/openid-configuration"
+# The OpenID configuration of the participant realm and of the researcher realm.
+OPENID_CONFIGURATION_PATHS = tuple(f"/auth/realms/{realm}/.well-known/openid-configuration" for realm in ("trove", "trove-researchers"))
 # Sources of the database schema: the server's migrations and the schema Job.
 SCHEMA_PATHS = ("TroveServer/Sources/TroveServer/Migrations", "TroveInfrastructure/database-operator")
 TIMEOUT = 15
@@ -187,8 +188,8 @@ def verify(revision: str, base_url: str, timeout: float, interval: float = 15) -
 
 
 def smoke_check(base_url: str) -> None:
-    """The revision endpoint, the dashboard and the identity service's OpenID configuration answer 200."""
-    for path in (REVISION_PATH, DASHBOARD_PATH, OPENID_CONFIGURATION_PATH):
+    """The revision endpoint, the dashboard and the OpenID configuration of both realms answer 200."""
+    for path in (REVISION_PATH, DASHBOARD_PATH, *OPENID_CONFIGURATION_PATHS):
         try:
             get(base_url + path)
         except (OSError, Stop) as error:

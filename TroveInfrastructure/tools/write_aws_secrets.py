@@ -5,7 +5,7 @@
 
 """Generate the AWS deployment secret values and write them to Secrets Manager.
 
-Run with the provisioning role after OpenTofu has created the six secrets in
+Run with the provisioning role after OpenTofu has created the secrets in
 terraform/aws. Values are generated here and passed to the AWS CLI on standard
 input only; they never appear in OpenTofu state, files, command arguments or
 output. A secret that already has a value is kept unless it is named with

@@ -4,8 +4,9 @@
 
 # Kustomize patches with the site values on the children of root-aws. site.tf
 # renders this template into the root's spec.source.kustomize.patches; the
-# deployment tests render it with test values. The *_peers and default_tags
-# values are JSON; every other value is a plain string.
+# deployment tests render it with test values. The *_peers, default_tags,
+# infrastructure_components and identity_provider_settings values are JSON;
+# every other value is a plain string.
 
 - target:
     kind: Application
@@ -19,7 +20,17 @@
       source:
         path: TroveInfrastructure/infrastructure/${overlay}
         kustomize:
+          # The identity provider component, when the site has one.
+          components: ${infrastructure_components}
           patches:
+            # No match without the identity provider component.
+            - target:
+                kind: ConfigMap
+                name: keycloak-identity-provider
+              patch: |
+                - op: replace
+                  path: /data
+                  value: ${identity_provider_settings}
             - target:
                 kind: IngressRoute
                 name: trove-ingress
@@ -240,7 +251,8 @@
                   namespace: trove
                 data:
                   KEYCLOAK_URL: "https://${hostname}/auth"
-                  KEYCLOAK_ISSUER: "https://${hostname}/auth/realms/trove"
+                  KEYCLOAK_RESEARCHER_ISSUER: "https://${hostname}/auth/realms/trove-researchers"
+                  KEYCLOAK_PARTICIPANT_ISSUER: "https://${hostname}/auth/realms/trove"
                   TROVE_STUDY_CANONICAL_BASE: "https://${hostname}/fhir"
                   S3_REGION: "${region}"
                   S3_BUCKET: "${artifact_bucket}"

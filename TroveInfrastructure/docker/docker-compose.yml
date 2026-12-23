@@ -100,10 +100,12 @@ services:
       KEYCLOAK_AVAILABILITYCHECK_TIMEOUT: "120s"
       IMPORT_FILES_LOCATIONS: /config/*
       IMPORT_VAR_SUBSTITUTION_ENABLED: "true"
+      IMPORT_MANAGED_GROUP: no-delete
       WEB_URL: "http://localhost:3000"
       SERVER_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET}
     volumes:
-      - ./keycloak/realm.json:/config/realm.json:ro
+      - ./keycloak/participant-realm.json:/config/participant-realm.json:ro
+      - ./keycloak/researcher-realm.json:/config/researcher-realm.json:ro
     depends_on:
       keycloak:
         condition: service_healthy
@@ -133,8 +135,10 @@ services:
       DATABASE_USERNAME: ${DATABASE_USERNAME}
       DATABASE_PASSWORD: ${DATABASE_PASSWORD}
       KEYCLOAK_URL: http://keycloak:8080
-      KEYCLOAK_REALM: ${KEYCLOAK_REALM}
-      KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER}
+      KEYCLOAK_RESEARCHER_REALM: ${KEYCLOAK_RESEARCHER_REALM}
+      KEYCLOAK_RESEARCHER_ISSUER: ${KEYCLOAK_RESEARCHER_ISSUER}
+      KEYCLOAK_PARTICIPANT_REALM: ${KEYCLOAK_PARTICIPANT_REALM}
+      KEYCLOAK_PARTICIPANT_ISSUER: ${KEYCLOAK_PARTICIPANT_ISSUER}
       KEYCLOAK_API_AUDIENCE: ${KEYCLOAK_API_AUDIENCE}
       KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID}
       KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET}

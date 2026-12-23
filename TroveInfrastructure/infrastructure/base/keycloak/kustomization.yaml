@@ -16,9 +16,14 @@ resources:
   - service-account.yaml
   - keycloak-config-cli-job.yaml
 configMapGenerator:
+  # Participants sign in to the realm trove, researchers to trove-researchers.
+  # The researcher realm is JSON after keycloak-config-cli substitutes its
+  # variables. The identity provider lists are variables without quotes, which
+  # default to [].
   - name: keycloak-realm-config
     namespace: trove
     files:
-      - 00-realm.json=realm/00-realm.json
+      - participant-realm.json=realm/participant-realm.json
+      - researcher-realm.json=realm/researcher-realm.json
 generatorOptions:
   disableNameSuffixHash: true

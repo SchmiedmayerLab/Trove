@@ -180,7 +180,7 @@ jobs:
       - name: Verify Legacy Upload Retirement
         working-directory: TroveInfrastructure/docker
         run: |
-          dev_password="$(jq -r '.users[] | select(.username == "alice@example.com") | .credentials[] | select(.type == "password") | .value' keycloak/realm.json)"
+          dev_password="$(jq -r '.users[] | select(.username == "alice@example.com") | .credentials[] | select(.type == "password") | .value' keycloak/participant-realm.json)"
           KEYCLOAK_DEV_PASSWORD="$dev_password" ./verify-fhir-ingestion.sh
       # The end-to-end tests drive the real application, so they belong with the running stack
       # rather than in the web job, which has no backend to talk to.

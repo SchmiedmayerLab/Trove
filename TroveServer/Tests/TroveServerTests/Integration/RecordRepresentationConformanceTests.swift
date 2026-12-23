@@ -80,7 +80,9 @@ extension RecordRepresentationConformanceTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("trove-variants-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: directory) }
-        let scope = try EventDeliveryJournal.Scope(backend: Servers.Server1.url().absoluteString, issuer: TestApp.issuer, subject: "test-participant")
+        let scope = try EventDeliveryJournal.Scope(
+            backend: Servers.Server1.url().absoluteString, issuer: TestApp.participantIssuer, subject: "test-participant"
+        )
         let journalURL = directory.appendingPathComponent("journal.sqlite")
         try await ClientDeliveryRecoveryTests.withJournal(url: journalURL, scope: scope, mode: .createNew) { journal in
             try await SourceBindingFixture.registerJournal(journal, source: fixture.source, query: Data([1]), receiver: (application, token))

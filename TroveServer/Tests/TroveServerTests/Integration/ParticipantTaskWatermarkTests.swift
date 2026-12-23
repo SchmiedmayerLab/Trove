@@ -347,7 +347,7 @@ extension ParticipantTaskWatermarkTests {
 
     private static func secondParticipantTask(study: UUID, subject: String, on app: Application) async throws -> TaskOccurrenceStore.Item {
         let participant = AuthContext(
-            issuer: TestApp.issuer,
+            issuer: TestApp.participantIssuer,
             subject: subject,
             email: "second@example.test",
             roles: [TestApp.participantRole],

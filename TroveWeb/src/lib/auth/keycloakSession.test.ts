@@ -22,7 +22,7 @@ const keycloakFixture = (): SessionKeycloak => {
     isTokenExpired: vi.fn().mockReturnValue(false),
     token: "initial-token",
     tokenParsed: {
-      iss: "https://identity.example.test/realms/trove",
+      iss: "https://identity.example.test/realms/trove-researchers",
       sub: "researcher-1",
       sid: "dashboard-login-1",
       aud: "trove-api",

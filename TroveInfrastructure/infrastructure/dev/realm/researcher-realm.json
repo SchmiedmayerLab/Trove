@@ -1,17 +1,16 @@
 {
-  "realm": "trove",
+  "realm": "trove-researchers",
   "enabled": true,
   "ssoSessionIdleTimeout": 86400,
   "ssoSessionMaxLifespan": 86400,
   "accessTokenLifespan": 86400,
   "accessTokenLifespanForImplicitFlow": 900,
-  "registrationAllowed": true,
-  "registrationEmailAsUsername": true,
+  "registrationAllowed": false,
   "rememberMe": true,
   "verifyEmail": false,
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,
-  "resetPasswordAllowed": true,
+  "resetPasswordAllowed": false,
   "editUsernameAllowed": false,
   "bruteForceProtected": true,
   "groups": [
@@ -39,19 +38,19 @@
           "subGroups": []
         }
       ]
+    },
+    {
+      "name": "ArgoCDAdmins",
+      "subGroups": []
     }
   ],
   "roles": {
     "realm": [
       {
-        "name": "default-roles-trove",
+        "name": "default-roles-trove-researchers",
         "description": "Composite role for default realm roles",
         "composite": true,
-        "composites": {
-          "realm": [
-            "trove-participant"
-          ]
-        },
+        "composites": { "client": { "account": ["view-profile", "manage-account"] } },
         "clientRole": false
       },
       {
@@ -60,24 +59,41 @@
         "clientRole": false
       },
       {
-        "name": "trove-participant",
-        "description": "Participants in Trove studies via mobile app",
+        "name": "ArgoCDAdmins",
+        "description": "ArgoCD Administrators",
         "clientRole": false
       }
     ]
   },
   "defaultRole": {
-    "name": "default-roles-trove",
+    "name": "default-roles-trove-researchers",
     "description": "Composite role for default realm roles",
     "composite": true,
-    "composites": {
-      "realm": [
-        "trove-participant"
-      ]
-    },
+    "composites": { "client": { "account": ["view-profile", "manage-account"] } },
     "clientRole": false
   },
   "clientScopes": [
+    {
+      "name": "trove-api",
+      "description": "Intended audience for the Trove API",
+      "protocol": "openid-connect",
+      "attributes": {
+        "include.in.token.scope": "true",
+        "display.on.consent.screen": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "Trove API audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "trove-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    },
     {
       "name": "groups",
       "description": "Groups membership with full path",
@@ -139,30 +155,15 @@
           }
         }
       ]
-    },
-    {
-      "name": "trove-api",
-      "description": "Intended audience for the Trove API",
-      "protocol": "openid-connect",
-      "attributes": {
-        "include.in.token.scope": "true",
-        "display.on.consent.screen": "false"
-      },
-      "protocolMappers": [
-        {
-          "name": "Trove API audience",
-          "protocol": "openid-connect",
-          "protocolMapper": "oidc-audience-mapper",
-          "config": {
-            "included.custom.audience": "trove-api",
-            "access.token.claim": "true",
-            "id.token.claim": "false"
-          }
-        }
-      ]
     }
   ],
   "clients": [
+    {
+      "clientId": "admin-cli",
+      "description": "Keycloak's command line client, without the password grant in the researcher realm",
+      "publicClient": true,
+      "directAccessGrantsEnabled": false
+    },
     {
       "clientId": "trove-cli",
       "name": "Trove CLI",
@@ -172,10 +173,20 @@
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
-      "attributes": { "pkce.code.challenge.method": "S256", "access.token.lifespan": "300" },
-      "redirectUris": ["http://127.0.0.1:8765/oauth/callback"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "access.token.lifespan": "300"
+      },
+      "redirectUris": [
+        "http://127.0.0.1:8765/oauth/callback"
+      ],
       "webOrigins": [],
-      "defaultClientScopes": ["profile", "email", "groups", "trove-api"],
+      "defaultClientScopes": [
+        "profile",
+        "email",
+        "groups",
+        "trove-api"
+      ],
       "optionalClientScopes": []
     },
     {
@@ -187,10 +198,20 @@
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
-      "attributes": { "pkce.code.challenge.method": "S256", "access.token.lifespan": "300" },
-      "redirectUris": ["http://127.0.0.1:8765/oauth/callback"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "access.token.lifespan": "300"
+      },
+      "redirectUris": [
+        "http://127.0.0.1:8765/oauth/callback"
+      ],
       "webOrigins": [],
-      "defaultClientScopes": ["profile", "email", "groups", "trove-api"],
+      "defaultClientScopes": [
+        "profile",
+        "email",
+        "groups",
+        "trove-api"
+      ],
       "optionalClientScopes": []
     },
     {
@@ -204,7 +225,9 @@
         "pkce.code.challenge.method": "S256"
       },
       "redirectUris": [
-        "*"
+        "$(env:WEB_URL)/argo/auth/callback",
+        "$(env:WEB_URL)/argo/auth/login",
+        "http://localhost:8085/auth/callback"
       ],
       "defaultClientScopes": [
         "web-origins",
@@ -216,7 +239,6 @@
       "optionalClientScopes": [
         "address",
         "microprofile-jwt",
-        "offline_access",
         "phone"
       ]
     },
@@ -231,10 +253,10 @@
         "pkce.code.challenge.method": "S256"
       },
       "redirectUris": [
-        "*"
+        "$(env:WEB_URL)/*"
       ],
       "webOrigins": [
-        "*"
+        "$(env:WEB_URL)"
       ],
       "protocol": "openid-connect",
       "defaultClientScopes": [
@@ -248,7 +270,6 @@
       "optionalClientScopes": [
         "address",
         "microprofile-jwt",
-        "offline_access",
         "phone"
       ],
       "protocolMappers": [
@@ -289,81 +310,8 @@
       "optionalClientScopes": [
         "address",
         "microprofile-jwt",
-        "offline_access",
         "phone"
       ]
-    },
-    {
-      "clientId": "trove-app",
-      "name": "Trove Mobile App",
-      "enabled": true,
-      "publicClient": true,
-      "redirectUris": [
-        "trove://callback"
-      ],
-      "webOrigins": [],
-      "protocol": "openid-connect",
-      "directAccessGrantsEnabled": false,
-      "serviceAccountsEnabled": false,
-      "standardFlowEnabled": true,
-      "defaultClientScopes": [
-        "web-origins",
-        "acr",
-        "profile",
-        "email",
-        "groups",
-        "trove-api"
-      ],
-      "optionalClientScopes": [
-        "address",
-        "microprofile-jwt",
-        "offline_access",
-        "phone"
-      ]
-    },
-    {
-      "clientId": "trove-dev-cli",
-      "name": "Trove Dev CLI",
-      "enabled": true,
-      "publicClient": true,
-      "standardFlowEnabled": false,
-      "directAccessGrantsEnabled": true,
-      "attributes": {
-        "pkce.code.challenge.method": "S256"
-      },
-      "redirectUris": [],
-      "webOrigins": [],
-      "protocol": "openid-connect",
-      "defaultClientScopes": [
-        "web-origins",
-        "acr",
-        "profile",
-        "email",
-        "groups",
-        "trove-api"
-      ],
-      "optionalClientScopes": [
-        "address",
-        "microprofile-jwt",
-        "offline_access",
-        "phone"
-      ],
-      "protocolMappers": [
-        {
-          "name": "realm roles -> roles",
-          "protocol": "openid-connect",
-          "protocolMapper": "oidc-usermodel-realm-role-mapper",
-          "config": {
-            "claim.name": "roles",
-            "multivalued": "true",
-            "jsonType.label": "String",
-            "id.token.claim": "true",
-            "access.token.claim": "true",
-            "userinfo.token.claim": "true"
-          }
-        }
-      ],
-      "description": "Local development and CI only: allows the password grant so smoke tests can obtain a token."
     }
   ],
   "components": {
@@ -372,7 +320,7 @@
         "providerId": "declarative-user-profile",
         "config": {
           "kc.user.profile.config": [
-            "{\"attributes\":[{\"name\":\"username\",\"displayName\":\"${username}\",\"validations\":{\"length\":{\"min\":3,\"max\":255},\"username-prohibited-characters\":{},\"up-username-not-idn-homograph\":{}},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]}},{\"name\":\"email\",\"displayName\":\"${email}\",\"validations\":{\"email\":{},\"length\":{\"max\":255}},\"required\":{\"roles\":[\"user\"]},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]}}],\"unmanagedAttributePolicy\":\"ADMIN_VIEW\"}"
+            "{\"attributes\":[{\"name\":\"username\",\"displayName\":\"${username}\",\"validations\":{\"length\":{\"min\":3,\"max\":255},\"username-prohibited-characters\":{},\"up-username-not-idn-homograph\":{}},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\",\"user\"]}},{\"name\":\"email\",\"displayName\":\"${email}\",\"validations\":{\"email\":{},\"length\":{\"max\":255}},\"required\":{\"roles\":[\"user\"]},\"permissions\":{\"view\":[\"admin\",\"user\"],\"edit\":[\"admin\"]}}],\"unmanagedAttributePolicy\":\"ADMIN_VIEW\"}"
           ]
         }
       }
@@ -403,10 +351,12 @@
         }
       ],
       "realmRoles": [
-        "trove-researcher"
+        "trove-researcher",
+        "ArgoCDAdmins"
       ],
       "groups": [
-        "/Schmiedmayer Lab/admin"
+        "/Schmiedmayer Lab/admin",
+        "/ArgoCDAdmins"
       ]
     },
     {
@@ -426,22 +376,6 @@
       ],
       "groups": [
         "/Schmiedmayer Lab/researcher"
-      ]
-    },
-    {
-      "username": "alice@example.com",
-      "email": "alice@example.com",
-      "emailVerified": true,
-      "enabled": true,
-      "credentials": [
-        {
-          "type": "password",
-          "value": "password123",
-          "temporary": false
-        }
-      ],
-      "realmRoles": [
-        "trove-participant"
       ]
     }
   ]

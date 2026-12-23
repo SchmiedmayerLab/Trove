@@ -32,6 +32,19 @@ python3 TroveiOS/scripts/check-ui-test-ports.py
 runtime_directory="$RUNNER_TEMP/trove-ui-test-stack"
 server_client_secret="${TROVE_UI_TEST_SERVER_CLIENT_SECRET:-dev-server-secret}"
 mkdir -p "$runtime_directory" "$KEYCLOAK_HOME/data/import"
+# Keycloak's realm import does not assign custom client scopes, so their mappers move onto the clients.
+expand_client_scopes() {
+    jq '
+        .clientScopes as $custom_scopes
+        | del(.clientScopes)
+        | .clients |= map(
+            (.defaultClientScopes // []) as $assigned_scopes
+            | [$custom_scopes[] | select(.name as $name | $assigned_scopes | index($name))] as $expanded_scopes
+            | .defaultClientScopes = ($assigned_scopes - [$expanded_scopes[].name])
+            | .protocolMappers = ((.protocolMappers // []) + [$expanded_scopes[].protocolMappers[]?])
+          )
+    '
+}
 jq --arg server_client_secret "$server_client_secret" '
     [
         .clients[]
@@ -46,18 +59,18 @@ jq --arg server_client_secret "$server_client_secret" '
       elif ($group_scopes | length) != 1 then
         error("Expected exactly one groups client scope")
       else
-        .clientScopes as $custom_scopes
-        | del(.clientScopes)
-        | .clients |= map(
-            (.defaultClientScopes // []) as $assigned_scopes
-            | [$custom_scopes[] | select(.name as $name | $assigned_scopes | index($name))] as $expanded_scopes
-            | .defaultClientScopes = ($assigned_scopes - [$expanded_scopes[].name])
-            | .protocolMappers = ((.protocolMappers // []) + [$expanded_scopes[].protocolMappers[]?])
-          )
-        | (.clients[] | select(.clientId == "trove-server") | .secret) = $server_client_secret
+        (.clients[] | select(.clientId == "trove-server") | .secret) = $server_client_secret
       end
-' TroveInfrastructure/docker/keycloak/realm.json \
-    > "$KEYCLOAK_HOME/data/import/trove-realm.json"
+' TroveInfrastructure/docker/keycloak/researcher-realm.json \
+    | expand_client_scopes > "$KEYCLOAK_HOME/data/import/trove-researchers-realm.json"
+jq '
+    if ([.clientScopes[]? | select(.name == "trove-api")] | length) != 1 then
+        error("Expected exactly one trove-api client scope")
+    else
+        .
+    end
+' TroveInfrastructure/docker/keycloak/participant-realm.json \
+    | expand_client_scopes > "$KEYCLOAK_HOME/data/import/trove-realm.json"
 
 keycloak_log="$runtime_directory/keycloak.log"
 KC_BOOTSTRAP_ADMIN_USERNAME=admin \
@@ -75,24 +88,26 @@ echo "TROVE_KEYCLOAK_PID=$keycloak_pid" >> "$GITHUB_ENV"
 
 for _ in {1..120}; do
     if ! kill -0 "$keycloak_pid" 2> /dev/null; then
-        echo "Keycloak exited before the Trove realm became ready." >&2
+        echo "Keycloak exited before the Trove realms became ready." >&2
         tail -n 200 "$keycloak_log" >&2
         exit 1
     fi
-    if curl --fail --silent http://127.0.0.1:8180/realms/trove > /dev/null; then
+    if curl --fail --silent http://127.0.0.1:8180/realms/trove > /dev/null \
+        && curl --fail --silent http://127.0.0.1:8180/realms/trove-researchers > /dev/null; then
         break
     fi
     sleep 2
 done
 
-if ! curl --fail --silent http://127.0.0.1:8180/realms/trove > /dev/null; then
+if ! curl --fail --silent http://127.0.0.1:8180/realms/trove > /dev/null \
+    || ! curl --fail --silent http://127.0.0.1:8180/realms/trove-researchers > /dev/null; then
     echo "Keycloak did not become ready before the timeout." >&2
     tail -n 200 "$keycloak_log" >&2
     exit 1
 fi
 
 if ! curl --fail-with-body --silent --show-error \
-    --request POST http://127.0.0.1:8180/realms/trove/protocol/openid-connect/token \
+    --request POST http://127.0.0.1:8180/realms/trove-researchers/protocol/openid-connect/token \
     --header 'Content-Type: application/x-www-form-urlencoded' \
     --data-urlencode 'grant_type=client_credentials' \
     --data-urlencode 'client_id=trove-server' \
@@ -144,8 +159,10 @@ fi
         TROVE_UI_TEST_MODE=true \
         FHIR_VALIDATOR_IDENTITY="$validator_identity" \
         KEYCLOAK_URL=http://127.0.0.1:8180 \
-        KEYCLOAK_REALM=trove \
-        KEYCLOAK_ISSUER=http://localhost:8180/realms/trove \
+        KEYCLOAK_RESEARCHER_REALM=trove-researchers \
+        KEYCLOAK_RESEARCHER_ISSUER=http://localhost:8180/realms/trove-researchers \
+        KEYCLOAK_PARTICIPANT_REALM=trove \
+        KEYCLOAK_PARTICIPANT_ISSUER=http://localhost:8180/realms/trove \
         KEYCLOAK_API_AUDIENCE=trove-api \
         KEYCLOAK_CLIENT_ID=trove-server \
         KEYCLOAK_CLIENT_SECRET="$server_client_secret" \

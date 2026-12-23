@@ -359,7 +359,7 @@ extension StudyExportDisclosureAuthorityTests {
         study: UUID, id: UUID, manifest: Components.Schemas.FrozenExport, on app: Application
     ) async throws -> HTTPBody {
         let actor = AuthContext(
-            issuer: TestApp.issuer,
+            issuer: TestApp.researcherIssuer,
             subject: "researcher-test-user",
             email: "researcher@example.test",
             roles: [TestApp.researcherRole],

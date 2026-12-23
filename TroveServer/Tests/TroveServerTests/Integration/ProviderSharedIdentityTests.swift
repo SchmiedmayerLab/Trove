@@ -22,7 +22,7 @@ struct ProviderSharedIdentityTests {
     ) async throws {
         try await ParticipantFixtures.createParticipant(on: app.db, identityProviderId: "other-participant")
         let actor = AuthContext(
-            issuer: TestApp.issuer,
+            issuer: TestApp.participantIssuer,
             subject: "other-participant",
             email: "other@example.test",
             roles: [TestApp.participantRole],

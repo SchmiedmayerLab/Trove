@@ -1,0 +1,61 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# Sign-in of researchers through an OpenID Connect identity provider. The site
+# values add this component to the AWS infrastructure and replace the settings
+# in settings.yaml (terraform/aws-cluster/identity-provider.tf).
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - settings.yaml
+  - client-secret-es.yaml
+  - network-policy.yaml
+patches:
+  - patch: |
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: keycloak-config-cli
+        namespace: trove
+      spec:
+        template:
+          spec:
+            containers:
+              - name: keycloak-config-cli
+                envFrom:
+                  - configMapRef:
+                      name: keycloak-identity-provider
+  # Keycloak resolves ${vault.identity-provider-client-secret} of the realm
+  # trove-researchers from the file
+  # trove-researchers_identity-provider-client-secret when it uses the secret.
+  # The secret is optional, so a missing value fails only sign-in through the
+  # provider.
+  - patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: keycloak
+        namespace: trove
+      spec:
+        template:
+          spec:
+            containers:
+              - name: keycloak
+                env:
+                  - name: KC_VAULT
+                    value: file
+                  - name: KC_VAULT_DIR
+                    value: /run/secrets/vault
+                volumeMounts:
+                  - name: identity-provider-vault
+                    mountPath: /run/secrets/vault
+                    readOnly: true
+            volumes:
+              - name: identity-provider-vault
+                secret:
+                  secretName: keycloak-identity-provider-secret
+                  optional: true
+                  items:
+                    - key: clientSecret
+                      path: trove-researchers_identity-provider-client-secret

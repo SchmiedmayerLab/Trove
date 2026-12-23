@@ -21,7 +21,7 @@ extension StudyExportPrivilegesTests {
             let target = StudyExportBrowserDownloads.Target(study: try row.decode(column: "study_id", as: UUID.self), export: job)
             let downloads = StudyExportBrowserDownloads(database: fixture.database, configuration: .init())
             let actor = AuthContext(
-                issuer: TestApp.issuer,
+                issuer: TestApp.researcherIssuer,
                 subject: "browser-export-test",
                 email: "browser-export@example.test",
                 roles: [TestApp.researcherRole],

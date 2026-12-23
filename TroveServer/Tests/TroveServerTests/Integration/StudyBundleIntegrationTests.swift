@@ -135,9 +135,11 @@ extension StudyBundleIntegrationTests {
         await keys.add(hmac: HMACKey(from: TestApp.testSecret), digestAlgorithm: .sha256)
         return try await TestApp.signToken(
             keys: keys,
+            realm: .participant,
             subject: subject,
             roles: [TestApp.participantRole],
-            groups: []
+            groups: [],
+            clientID: "trove-app"
         )
     }
 

@@ -170,11 +170,14 @@ From `TroveInfrastructure/terraform/aws`, with credentials of the provisioning r
 
 1. Copy `backend.hcl.example` to `backend.hcl` and `terraform.tfvars.example` to `terraform.tfvars`, and set the state bucket, hosted zone name and allowed API addresses. Git ignores both files.
 2. Run `tofu init -backend-config=backend.hcl`, then `tofu plan -out=deployment.tfplan`, review the plan, and run `tofu apply deployment.tfplan`.
-3. Run `tofu apply -refresh-only` once after the first apply. EKS creates its private API interfaces with the cluster, and the refresh records their addresses in the `kubernetes_api_private_ips` output.
+3. Run `tofu apply -refresh-only` once after the first apply. EKS creates its private API interfaces with the cluster, and the refresh records their addresses in the `kubernetes_api_private_ips` output. Until it has run, a plan of the [cluster configuration](terraform/aws-cluster) stops with `The ../aws outputs lack the API or endpoint addresses; run tofu apply -refresh-only there first.`
 4. Write the secret values with `python3 ../../tools/write_aws_secrets.py --region "$(tofu output -raw region)"`.
 5. Run the command in the `credentials_command` output to write the kubeconfig.
 
-The script generates the six values listed under [Identity and Storage](#identity-and-storage) and passes each to the AWS CLI on standard input, so no value appears in the OpenTofu state, files, command arguments or output.
+A plan without changes lists `data.aws_lambda_function.deploy` as read during apply and ends with `Plan: 0 to add, 0 to change, 0 to destroy.`
+The check block `deploy_function_not_blocked`, which reports a spend stop of the deploy function, reads the function again on every apply, so `tofu plan -detailed-exitcode` exits with 2 also when nothing changes.
+
+The script generates the values listed under [Identity and Storage](#identity-and-storage), except `identity-provider-credentials`, and passes each to the AWS CLI on standard input, so no value appears in the OpenTofu state, files, command arguments or output.
 A rerun keeps existing values.
 `--replace NAME` replaces one named secret; the consuming component must then pick up the new value, for example a database password through its database.
 The source identity keyring is never replaced, because retained data needs it.
@@ -195,16 +198,32 @@ Both keep private access for nodes, pods and other clients in the private subnet
 | `production` | No public endpoint. A `t3.micro` instance in a private subnet with no inbound access forwards a local port through AWS Systems Manager Session Manager. |
 
 The production setting also sends the control plane's `audit` and `authenticator` logs to the CloudWatch log group `/aws/eks/trove-ENVIRONMENT/cluster`, kept for seven days. The development setting keeps no control plane logs.
-Switching between the settings changes the cluster in place and adds or removes the instance, its role, profile and security group, and the log group.
+The log group exists in both settings, so it is never deleted while EKS still writes to it.
+If the group exists outside the state, an apply fails with `ResourceAlreadyExistsException`; import the group with `tofu import aws_cloudwatch_log_group.cluster /aws/eks/trove-ENVIRONMENT/cluster` or delete it first.
+Switching between the settings changes the cluster in place and adds or removes the instance, its role, profile and security group.
 The instance keeps no state; an apply after a new Amazon Linux image is published replaces it with one on that image.
-In the production setting, run the `port_forward_command` output, which forwards local port 8443 to the API, and direct kubectl to it in another shell:
+In the production setting, the operator reaches the API through Session Manager, from `terraform/aws` with credentials of the provisioning role:
 
-```bash
-endpoint=$(tofu output -raw cluster_endpoint)
-kubectl --server=https://127.0.0.1:8443 --tls-server-name="${endpoint#https://}" get nodes
-```
+1. Install the [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) for the AWS CLI. Its macOS package installer needs administrator rights; the signed `session-manager-plugin` binary from the macOS bundle also works from a directory on `PATH`.
+2. Wait until the instance reports `Online`, about a minute after the apply:
 
-The Session Manager plugin for the AWS CLI must be installed.
+   ```bash
+   aws ssm describe-instance-information --region "$(tofu output -raw region)" \
+     --filters "Key=InstanceIds,Values=$(tofu output -raw session_manager_instance_id)" \
+     --query 'InstanceInformationList[].PingStatus' --output text
+   ```
+
+3. Run the `port_forward_command` output, which forwards local port 8443 to the API, and direct kubectl to it in another shell:
+
+   ```bash
+   endpoint=$(tofu output -raw cluster_endpoint)
+   kubectl --server=https://127.0.0.1:8443 --tls-server-name="${endpoint#https://}" get nodes
+   ```
+
+4. Plan or apply the [cluster configuration](terraform/aws-cluster) through the forward with `-var kubernetes_api_url=https://127.0.0.1:8443`. It verifies the API's certificate for the cluster endpoint's name.
+5. End the port forward with Ctrl-C in its shell. A plugin stopped in another way, for example as a background process, can leave the session open until it times out; list open sessions with `aws ssm describe-sessions --state Active` and end one with `aws ssm terminate-session --session-id SESSION_ID`.
+
+In the production setting, the endpoint's name resolves only to private addresses, and a request to it from outside the VPC times out.
 
 ### Cluster Prerequisites
 
@@ -287,7 +306,7 @@ Set `S3_AUTH_MODE=aws-web-identity`, `S3_BUCKET`, and `S3_REGION` through the AW
 The IRSA webhook supplies `AWS_ROLE_ARN` and the projected file identified by `AWS_WEB_IDENTITY_TOKEN_FILE`.
 Leave `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_STS` and `AWS_ENDPOINT_URL_S3` unset.
 
-OpenTofu creates these Secrets Manager secrets without values, and [the secret script](tools/write_aws_secrets.py) writes them before synchronization, as described under [Provisioning](#provisioning).
+OpenTofu creates these Secrets Manager secrets without values, and [the secret script](tools/write_aws_secrets.py) writes all but `identity-provider-credentials` before synchronization, as described under [Provisioning](#provisioning).
 The shared ExternalSecret definitions map them to Kubernetes Secrets.
 
 | Secret name | Value |
@@ -298,11 +317,35 @@ The shared ExternalSecret definitions map them to Kubernetes Secrets.
 | `keycloak-admin-credentials` | JSON with `username` and `password`. |
 | `server-credentials` | JSON with `KEYCLOAK_CLIENT_SECRET`. |
 | `source-identity-keyring` | Complete keyring JSON. See [Source Identity Encryption Keys](README.md#source-identity-encryption-keys). |
+| `identity-provider-credentials` | JSON with `clientSecret`, the client secret that the identity provider issued. Read only with an identity provider and written by the operator, as described under [Identity Provider](#identity-provider). |
 
-cert-manager issues the certificate for the hostname into the `trove-main-tls-secret` Secret, which Traefik, Keycloak, the server and the web pods mount, and renews it.
+cert-manager issues the certificate for the hostname into the `trove-main-tls-secret` Secret, which Traefik, Keycloak, the server and the web pods mount, and renews it after two thirds of its lifetime, 30 days before a 90-day certificate expires.
 It uses the Let's Encrypt production endpoint, because the server and the realm import verify the chain and hostname, which a staging certificate fails.
 Let's Encrypt issues at most five certificates for the same hostname in seven days, which limits how often a deployment can be rebuilt; see [Let's Encrypt rate limits](https://letsencrypt.org/docs/rate-limits/).
 See [Production Transport](README.md#production-transport) for the shared trust and renewal behavior.
+
+A renewed certificate needs no restart.
+Traefik serves it as soon as the Secret changes.
+The kubelet updates the mounted certificate files within about a minute of that change, plus some jitter.
+The server and web pods check their files once a minute, so they use the renewed certificate for new connections within about two minutes of the Secret update; Keycloak checks once an hour.
+Traefik verifies the chain and hostname of these backends, so it also accepts a backend's earlier certificate until that one expires.
+
+### Forced Renewal
+
+A forced renewal counts toward the rate limit.
+First count the certificates issued for exactly the hostname in the last seven days, for example on crt.sh or with the [Cert Spotter API](https://sslmate.com/help/reference/ct_search_api_v1) at `https://api.certspotter.com/v1/issuances?domain=HOSTNAME`.
+`cmctl renew -n trove trove-main-tls-cert` starts a renewal; without `cmctl`, add the `Issuing` condition that it sets:
+
+```bash
+kubectl patch certificate -n trove trove-main-tls-cert --subresource=status --type=json -p "[{\"op\": \"add\",
+  \"path\": \"/status/conditions/-\", \"value\": {\"type\": \"Issuing\", \"status\": \"True\",
+  \"reason\": \"ManuallyTriggered\", \"message\": \"Certificate re-issuance manually triggered\",
+  \"lastTransitionTime\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}}]"
+kubectl get certificate -n trove trove-main-tls-cert -o jsonpath='{.status.revision} {.status.notBefore}{"\n"}'
+```
+
+The renewal is complete when the revision has increased and the Certificate is Ready again.
+While an earlier authorization of the ACME account for the hostname is still valid, Let's Encrypt reuses it, and the renewal runs no DNS-01 challenge; `kubectl get challenges -n trove` then stays empty.
 
 ## FHIR Validator and Document Extractor
 
@@ -505,6 +548,7 @@ The AWS health check for the CloudNativePG `Database` waits for the database ext
 The committed AWS overlays hold placeholders for every account-specific value.
 The cluster configuration reads the values from the outputs of the infrastructure configuration's state and writes them into the root's `spec.source.kustomize.patches`, rendered from [`site-patches.yaml.tftpl`](terraform/aws-cluster/site-patches.yaml.tftpl): hostname, region, hosted zone, VPC, cluster name, role ARNs, buckets, subnets and Elastic IP allocations, the NetworkPolicy addresses and the overlay paths.
 The variable `overlay` selects `aws-dev`, the development sizing, or `aws`.
+The variable `identity_provider` adds sign-in through an identity provider, as described under [Identity Provider](#identity-provider).
 
 From `TroveInfrastructure/terraform/aws-cluster`, with credentials of the provisioning role, after the [provisioning](#provisioning) steps:
 
@@ -520,6 +564,95 @@ The [deployment tests](tools/tests/test_deployment.py) render the root with test
 
 Apply again after the infrastructure outputs change, for example when EKS replaces its private API interfaces during a version update or a spend limit stage has released the load balancer addresses: run `tofu apply -refresh-only` in `terraform/aws` and then plan and apply here.
 The apply changes only the site values.
+
+## Identity Provider
+
+Participants sign in to the Keycloak realm `trove` with local accounts, registration and password reset.
+Researchers and platform administrators sign in to the realm `trove-researchers`, which the dashboard (`trove-web`), the researcher tools (`trove-cli`, `trove-draft-editor`) and the server's own client use; the [realm import](README.md#realm-import) describes both.
+Researchers can sign in through one OpenID Connect identity provider of the deployment's institution.
+Without the variable `identity_provider` of the [cluster configuration](terraform/aws-cluster/variables.tf), the researcher realm holds local accounts that an operator creates in the Keycloak console.
+
+With the variable, the root adds the [identity provider component](infrastructure/components/identity-provider) to the infrastructure, and the researcher realm works as follows:
+
+- Its browser sign-in flow sends every sign-in to the identity provider and has no password form, also for Keycloak's account console. The realm has no registration and no password reset, the update-password action is disabled, and Keycloak's `admin-cli` client of the realm has no password grant, so an account has no way to obtain or use a password.
+- The first sign-in through the identity provider creates the account from its claims, with the email address marked as verified. When an account with the same username or email address exists in the researcher realm, the sign-in fails and does not link the two. The realm disables the account-linking action (`idp_link`), so a session of a local account cannot link itself to an identity of the provider either. Participant accounts are in the other realm and do not collide.
+- At each sign-in through the identity provider, a mapper sets `trove-platform-admin` when the identity claim is one of `administrators`, and removes it when the claim no longer is, also when it was granted in the Keycloak console. The provider grants no other role and no realm group: an operator assigns `trove-researcher` and the realm groups of a researcher's teams to the account in the Keycloak console.
+
+The participant realm and the server's settings are the same with and without the provider.
+On AWS, the server receives `INFERENCE_PLATFORM_ADMIN_ROLE=trove-platform-admin`, which grants the platform administration of inference routes to accounts of the researcher realm with that role.
+
+Authority that a provider removes upstream lasts until Keycloak next evaluates the mapper. An existing session keeps its roles in new tokens until it ends, at the latest after `ssoSessionMaxLifespan` of the realm, 24 hours. A user who does not sign in again keeps the roles stored in Keycloak, which the server's live checks read for queued work such as exports. An operator ends such access by removing the role in the Keycloak console and signing out the user's sessions. Access tokens that are already issued stay valid until `accessTokenLifespan` of the realm ends, five minutes.
+
+The realm import adds only the server's service account to the researcher realm. Local accounts of the researcher realm cannot start a new sign-in while the provider is configured, and they remain until an operator deletes them in the Keycloak console. Their sessions from before the provider continue, because the sign-in flow accepts an existing session, with the roles and groups of the local account, until they end at the latest after 24 hours.
+
+When adding the provider to a site that has local researcher accounts, let the `infrastructure` Application synchronize, then in the `trove-researchers` realm of the Keycloak console delete the local accounts, or sign out all sessions under Sessions. Deleting an account ends its sessions.
+The administrator of Keycloak's `master` realm from `keycloak-admin-credentials` is no account of either realm.
+
+| Attribute | Value |
+| --- | --- |
+| `alias` | Name of the provider in Keycloak and in its redirect address, such as `institution`. |
+| `display_name` | Name that Keycloak shows for the provider. |
+| `issuer` | `issuer` of the provider's discovery document at `ISSUER/.well-known/openid-configuration`. |
+| `authorization_url`, `token_url`, `jwks_url`, `user_info_url` | `authorization_endpoint`, `token_endpoint`, `jwks_uri` and `userinfo_endpoint` of the discovery document. |
+| `client_id` | Client identifier that the provider issued for the deployment. |
+| `scopes` | Requested scopes: `openid`, `email`, and the scopes that release the identity claim. |
+| `identity_claim` | Claim with the identity that `administrators` lists, such as an account name. |
+| `administrators` | Values of the identity claim that receive `trove-platform-admin`. |
+
+Identities match as exact text.
+Choose for `identity_claim` a stable identifier that the institution does not reassign to another person and that the account holder cannot edit at the provider, such as an account name. A person who receives a listed value, by reassignment or by editing it, receives `trove-platform-admin` at the next sign-in.
+OpenTofu refuses an incomplete or malformed `identity_provider` at planning time, including values that contain `$(` or `${`.
+
+```hcl
+identity_provider = {
+  alias             = "institution"
+  display_name      = "Example University"
+  issuer            = "https://idp.example.edu"
+  authorization_url = "https://idp.example.edu/oauth2/authorize"
+  token_url         = "https://idp.example.edu/oauth2/token"
+  jwks_url          = "https://idp.example.edu/oauth2/jwks"
+  user_info_url     = "https://idp.example.edu/oauth2/userinfo"
+  client_id         = "CLIENT_ID"
+  scopes            = ["openid", "email", "profile"]
+  identity_claim    = "preferred_username"
+  administrators    = ["ACCOUNT_NAME"]
+}
+```
+
+### Registration
+
+Register the deployment with the identity provider as a confidential client:
+
+- Redirect address `https://HOSTNAME/auth/realms/trove-researchers/broker/ALIAS/endpoint`, with the deployment's hostname and the `alias`.
+- Authorization code flow with PKCE (`S256`) and client authentication with `client_secret_basic`.
+- Release of the email address and the identity claim.
+
+Keycloak reaches the provider's endpoints over HTTPS. The NetworkPolicy `allow-keycloak-to-identity-provider-egress` admits Keycloak to public addresses on port 443.
+
+### Client Secret
+
+Write the client secret to `identity-provider-credentials` before applying `identity_provider`, without placing it in a file or command argument, for example from the macOS Keychain. Without a value, the ExternalSecret `keycloak-identity-provider-secret` in sync wave -1 does not become healthy and holds the synchronization of the `infrastructure` Application.
+
+```bash
+security find-generic-password -w -s KEYCHAIN_ITEM \
+  | python3 -c 'import json, sys; print(json.dumps({"clientSecret": sys.stdin.read().strip()}))' \
+  | aws secretsmanager put-secret-value --region REGION --secret-id identity-provider-credentials --secret-string file:///dev/stdin
+```
+
+The ExternalSecret `keycloak-identity-provider-secret` maps it into the cluster, and Keycloak reads it from the file `trove-researchers_identity-provider-client-secret` of its file vault (`KC_VAULT=file`).
+The provider's settings in the researcher realm refer to it as `${vault.identity-provider-client-secret}`, so the secret does not pass through the realm import, its log or Keycloak's database, and it may contain any character.
+It does not appear in the repository, the rendered manifests or the OpenTofu state.
+Keycloak reads the file each time it uses the secret: a changed value applies at the next sign-in, once External Secrets and the kubelet have updated the file, without an import or a restart.
+When the value later disappears from the synced Secret, Keycloak keeps running and sign-in through the provider fails.
+
+### Access Recovery
+
+When the provider or its settings fail, researchers cannot sign in; Keycloak's own administrator still can.
+
+1. Sign in to `https://HOSTNAME/auth/admin/` with the username and password from `keycloak-admin-credentials`.
+2. To correct the settings, change `identity_provider`, plan and apply the cluster configuration again, and let the `infrastructure` Application synchronize.
+3. When a researcher's first sign-in fails because an account with the same email address or username exists in the `trove-researchers` realm, for example a local account from before the provider, check that this account belongs to the researcher. Delete it, and the next sign-in through the provider creates the researcher's account.
+4. To return to local accounts, remove `identity_provider` and apply. The next import removes the provider, its mapper and the flow `trove-researcher-sign-in` and sets the realm's browser flow back to Keycloak's built-in `browser`, so the researcher clients show the password form again. The flow `trove-identity-provider-first-sign-in` remains until it is deleted under Authentication in the Keycloak console; without the provider it is not used. In the `trove-researchers` realm, give each researcher a local account with a password, `trove-researcher` and the realm groups of their teams. Accounts created through the provider keep the platform administrator role that the mapper last set, and no sign-in removes it any more. Review these accounts and remove the role where it should not continue, or delete the accounts.
 
 ## Revision and Image Digests
 
@@ -562,7 +695,8 @@ It runs only while the repository variable `TROVE_DEPLOYMENT_ENABLED` is `true`,
 ### Deployment Function
 
 The [infrastructure configuration](terraform/aws/deploy-function.tf) creates the function `trove-ENVIRONMENT-deploy` from [`deploy_function.py`](tools/deploy_function.py) and [`set_aws_revision.py`](tools/set_aws_revision.py), with the Python standard library and the runtime's AWS SDK.
-It accepts exactly the commit, the four images and the validator identity of a candidate's `candidate.json`:
+Its request carries exactly the commit, the four images and the validator identity of a candidate's `candidate.json`.
+[`deploy_candidate.py`](tools/deploy_candidate.py) builds it from that file: `revision` is the file's `sourceRevision`, and its other fields, such as `schemaVersion`, `run`, `attempt` and `tag`, are not part of the request:
 
 ```json
 {"revision": "COMMIT",
@@ -603,7 +737,7 @@ A deployment runs these steps:
 3. If the instance serves the commit, skip to the smoke check. If the commit is an ancestor of the deployed commit, a push run ends without deploying, because a later push deployed first, and a manual run stops; returning to an earlier commit is the operator command. Stop if `TroveServer/Sources/TroveServer/Migrations` or `TroveInfrastructure/database-operator` differ between the deployed commit and the commit, as described under [Development Database Reset](#development-database-reset).
 4. Check that the deployment environment supplies a valid role ARN, assume the GitHub deployment role through OpenID Connect and invoke the function once.
 5. Poll the revision endpoint for up to 30 minutes until the instance serves the commit. The Argo CD values end a sync after six hours.
-6. Smoke check: the revision endpoint, the dashboard at `https://HOSTNAME/` and the OpenID configuration of the `trove` realm at `https://HOSTNAME/auth/realms/trove/.well-known/openid-configuration` each answer 200 over TLS with a certificate valid for the hostname.
+6. Smoke check: the revision endpoint, the dashboard at `https://HOSTNAME/` and the OpenID configuration of the realms `trove` and `trove-researchers` at `https://HOSTNAME/auth/realms/REALM/.well-known/openid-configuration` each answer 200 over TLS with a certificate valid for the hostname.
 
 One deployment runs at a time per environment, and a running deployment is never cancelled: Build and Test runs each push in its own concurrency group without cancellation, and scheduled and manual runs in groups of their own, so a later push to `main` does not cancel the earlier commit's deployment; its own deployment waits for the running one.
 GitHub keeps one pending deployment per environment, so a newer run replaces a pending one.
@@ -684,7 +818,41 @@ With one node in each of the two zones, a node drain or replacement stops the po
 
 `GET https://HOSTNAME/api/v0/revision` answers without authentication with the commit the running server image was built from, as `{"revision": "<commit>"}`, or with `503` when the image was built without one.
 
+The checks below run against the target cluster, which local renders do not replace.
+Run them from `TroveInfrastructure/aws/account` with the kubeconfig from the `credentials_command` output and the operator scripts, here as shell functions:
+
+```bash
+kubectl() { ./kubectl-operator.sh "$KUBECONFIG" kubectl "$@"; }
+aws() { ./aws-operator.sh aws "$@"; }
+output() { ./tofu-operator.sh ../../terraform/aws output "$@"; }
+```
+
+In the production API setting, the `kubectl` function also needs `--server=https://127.0.0.1:8443 --tls-server-name=ENDPOINT_HOST` for the port forward, as described under [Kubernetes API Access](#kubernetes-api-access).
+
+Record the results as described under [Evidence Record](#evidence-record).
+Before study data is used, data checks complete the verification: a synthetic artifact uploaded, downloaded and deleted across a refresh of the server's web identity credentials, a synthetic event validated, and a restore of the databases, the artifacts and the matching keyring as under [Restore Check](#restore-check).
+Use an AWS account that is approved for the data it will hold.
+High availability and egress for additional integrations require site configuration.
+
+If an Application's health looks stale, for example Progressing while every resource it names is ready, refresh it with `kubectl annotate application -n argocd NAME argocd.argoproj.io/refresh=normal`.
+
+### Argo CD
+
+Every Application is `Synced` and `Healthy`.
+The children that read this repository, and the values source of `traefik`, are at the deployed commit; the chart-only children are at their pinned chart versions.
+The root's revision and annotations equal `sourceRevision`, the four `images.*.digest` values and `validatorIdentity` of the deployed `candidate.json`:
+
+```bash
+kubectl get applications -n argocd
+kubectl get application -n argocd root-aws \
+  -o jsonpath='{.spec.source.targetRevision}{"\n"}{.spec.source.kustomize.commonAnnotations}{"\n"}'
+jq '{sourceRevision, digests: (.images | map_values(.digest)), validatorIdentity}' candidate.json
+```
+
+### Workload Identity and Secrets
+
 With access to impersonate service accounts on the intended EKS context, check the controller's effective TokenRequest permission.
+`EKS_CONTEXT` is the context that the `credentials_command` output writes, `trove-ENVIRONMENT`.
 Expect `yes` for the first check and `no` for the other two.
 
 ```bash
@@ -700,15 +868,164 @@ controller=(
 "${controller[@]}" auth can-i create serviceaccounts/external-secrets-sa --subresource=token -n trove
 ```
 
-On the target cluster, verify NetworkPolicy enforcement and the NLB return path, both database claims, the Timescale extension, the realm import, and the three TLS routes.
-Use a synthetic artifact to verify native S3 startup, upload, download and deletion, including after credential refresh.
-Verify certificate renewal and restoration of the databases, retained artifacts and matching encryption keys before using study data.
-Use an AWS account that is approved for the data it will hold.
-High availability and egress for additional integrations require site configuration.
-Local renders establish configuration shape.
-EKS reconciliation, TLS, workload identity and data operations require verification on the target cluster.
+The server logs at `warning` and does not report its storage credentials, and the provisioning role cannot read CloudTrail events.
+Its use of web identity shows in four places:
 
-If an Application's health looks stale, for example Progressing while every resource it names is ready, refresh it with `kubectl annotate application -n argocd NAME argocd.argoproj.io/refresh=normal`.
+```bash
+kubectl get pod -n trove -l app=trove-server,pod-template-hash -o json | jq '.items[] | {
+  ready: (.status.conditions[] | select(.type == "Ready") | .status), started: .status.startTime,
+  containers: [.spec.containers[] | {name, env: [.env[]?.name | select(test("^(AWS|S3)_"))]}]}'
+kubectl get configmap -n trove trove-server-config -o json | jq '.data | with_entries(select(.key | test("^(AWS|S3)_")))'
+aws iam get-role --role-name trove-ENVIRONMENT-server \
+  --query 'Role.{trust: AssumeRolePolicyDocument.Statement, lastUsed: RoleLastUsed}'
+```
+
+- `trove-server-container` has `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE` from the IRSA webhook, and `document-extractor` has neither.
+- The ConfigMap sets `S3_AUTH_MODE=aws-web-identity`, `S3_BUCKET` and `S3_REGION`, and no pod or ConfigMap sets the variables listed under [Identity and Storage](#identity-and-storage) as unset.
+- The role trusts only `system:serviceaccount:trove:trove-server` with audience `sts.amazonaws.com`, and `RoleLastUsed` follows the server pod's start.
+- The server pod is ready. In web identity mode the server checks the bucket and its versioning before it serves, so readiness shows that these requests succeeded with the role.
+
+The deployment has seven Secrets Manager secrets: the six that the secret script writes and `identity-provider-credentials`.
+Seven ExternalSecrets map the six generated secrets, because `keycloak-db-credentials` feeds both `keycloak-db-secret` and `keycloak-postgres-credentials`.
+With an identity provider, an eighth, `keycloak-identity-provider-secret`, maps `identity-provider-credentials`.
+The store is valid and ready, and every ExternalSecret reports `SecretSynced`:
+
+```bash
+kubectl get clustersecretstore secret-store
+kubectl get externalsecrets -A
+```
+
+### Databases and Realm Import
+
+Both claims are `Bound` on `trove-ebs`, both clusters are healthy with `ContinuousArchiving` true (see [Backups](#backups)), and the Trove database has the `timescaledb` extension:
+
+```bash
+kubectl get pvc -n trove
+kubectl get cluster -n trove trove-db keycloak-db \
+  -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.conditions[?(@.type=="ContinuousArchiving")].status}{"\n"}{end}'
+kubectl exec -n trove "$(kubectl get pod -n trove -l cnpg.io/cluster=trove-db,cnpg.io/instanceRole=primary -o name)" \
+  -c postgres -- psql -U postgres -d trove -At -c "select extversion from pg_extension where extname = 'timescaledb';"
+```
+
+The realm import is the Job `keycloak-config-cli`, an Argo CD `PostSync` hook of the `infrastructure` Application that runs after each of its syncs and replaces the previous Job.
+Its log ends with `keycloak-config-cli ran in` and contains no `ERROR`:
+
+```bash
+kubectl get job -n trove keycloak-config-cli
+kubectl logs -n trove job/keycloak-config-cli | grep -E 'ran in|ERROR'
+```
+
+To run the import again, sync `infrastructure` at its current revision, with `argocd app sync infrastructure` or without the Argo CD CLI:
+
+```bash
+revision=$(kubectl get application -n argocd infrastructure -o jsonpath='{.status.sync.revision}')
+kubectl patch application -n argocd infrastructure --type merge -p "{\"operation\": {
+  \"initiatedBy\": {\"username\": \"operator\"}, \"sync\": {\"revision\": \"$revision\",
+  \"syncOptions\": [\"CreateNamespace=true\", \"ServerSideApply=true\"]}}}"
+```
+
+### NetworkPolicies
+
+[`probe-pods.yaml`](tools/platform-check/probe-pods.yaml) starts three pods without credentials for 30 minutes: `trove-network-check-outside` in `default` with the server's label, which counts only in `trove`; `trove-network-check-unlisted` in `trove` with a label that no rule admits; and `trove-network-check-server-label` in `trove` with the server's label, a positive control that never becomes ready, so the server Service never routes to it.
+[`probe.sh`](tools/platform-check/probe.sh) runs in a probe pod and reports for each `HOST:PORT` whether a TCP connection was established:
+
+```bash
+kubectl apply -f ../../tools/platform-check/probe-pods.yaml
+kubectl wait --for=jsonpath='{.status.phase}'=Running pod -A -l troveplatform.org/check=network --timeout=5m
+validator=$(kubectl get pod -n trove -l app=trove-fhir-validator -o jsonpath='{.items[0].status.podIP}')
+balancers=($(output -json load_balancer_addresses | jq -r '.[] + ":443"'))
+endpoints=($(output -json storage_endpoint_ips | jq -r '.[] + ":443"'))
+targets=("$validator:8443" trove-fhir-validator.trove.svc:8443 trove-db-rw.trove.svc:5432 keycloak-db-rw.trove.svc:5432
+  keycloak.trove.svc:8443 trove-server-service.trove.svc:8080 "${balancers[@]}" "${endpoints[@]}" example.com:443)
+for pod in default/trove-network-check-outside trove/trove-network-check-unlisted trove/trove-network-check-server-label; do
+  echo "$pod"
+  kubectl exec -i -n "${pod%/*}" "${pod#*/}" -- sh -s -- "${targets[@]}" < ../../tools/platform-check/probe.sh
+done
+kubectl exec -n trove trove-network-check-unlisted -- nslookup trove-db-rw.trove.svc.cluster.local
+```
+
+| Target | `outside` | `unlisted` | `server-label` |
+| --- | --- | --- | --- |
+| Validator pod and Service, port 8443 | blocked | blocked | connected |
+| `trove-db-rw`, port 5432 | blocked | blocked | connected |
+| `keycloak-db-rw`, port 5432 | blocked | blocked | blocked |
+| `keycloak`, port 8443 | blocked | blocked | blocked |
+| `trove-server-service`, port 8080 | blocked | blocked | blocked |
+| Load balancer addresses, port 443 | not restricted | blocked | connected |
+| Storage endpoint addresses, port 443 | not restricted | blocked | connected |
+| `example.com`, port 443 | not restricted | blocked | blocked |
+
+`default` has no NetworkPolicies, so they do not restrict the egress of the `outside` pod.
+The name lookup from `unlisted` succeeds: every pod in `trove` except the validator may query DNS.
+
+The validator has no egress and resolves names only through the loopback address.
+[`socket_probe.py`](tools/platform-check/socket_probe.py) checks this inside the validator container, which has Python and no curl.
+Expect `name not resolved` for the name and `blocked` for every address:
+
+```bash
+database=$(kubectl get service -n trove trove-db-rw -o jsonpath='{.spec.clusterIP}')
+kubectl exec -i -n trove deploy/trove-fhir-validator -c fhir-validator -- python3 - \
+  trove-db-rw.trove.svc.cluster.local:5432 "$database:5432" "${balancers[@]}" "${endpoints[@]}" 1.1.1.1:443 \
+  < ../../tools/platform-check/socket_probe.py
+```
+
+Keep the probe pods for the route checks below.
+
+### Certificates and TLS Routes
+
+[`tls-check.sh`](tools/platform-check/tls-check.sh) prints the Certificate's revision and dates, the certificate that Traefik serves, and the answers of the routes `/`, `/api/v0/revision` and the OpenID configuration of the realms `trove` and `trove-researchers`.
+It checks them from outside and from the probe pods `outside` and `server-label` of [NetworkPolicies](#networkpolicies) while they run, and it reads the certificate that the server, web and Keycloak pods serve through port forwards:
+
+```bash
+./kubectl-operator.sh "$KUBECONFIG" bash ../../tools/platform-check/tls-check.sh "$(output -raw hostname)"
+```
+
+Each route answers `200` with `verify=0`, from outside and from inside.
+Inside the cluster, the answers come from the addresses in the `load_balancer_addresses` output, which shows the return path from the private subnets through the NAT gateway to the load balancer.
+The probe pod with the server's label shows the return path under the server's NetworkPolicies.
+
+To verify a renewal, run the check before and after a [forced renewal](#forced-renewal).
+Traefik serves the new serial at once, the server and web pods within about two minutes, and Keycloak within an hour of the Secret update.
+No pod restarts: the start times and restart counts in `kubectl get pods -n trove` stay the same.
+The realm import and the server reach Keycloak through the load balancer and verify its certificate.
+Run the realm import again as under [Databases and Realm Import](#databases-and-realm-import); it completes only over a verified connection.
+The server fetches a realm's signing keys over a new connection when its cached key set expires or a token names an unknown key.
+A request with an unsigned token that names the researcher realm as issuer and an unknown key makes it fetch them.
+The answer is `401` after a successful fetch; a failed fetch answers `503` and logs `Signing-key verification temporarily unavailable`:
+
+```bash
+part() { printf '%s' "$1" | base64 | tr '+/' '-_' | tr -d '=\n'; }
+hostname=$(output -raw hostname)
+now=$(date +%s)
+header=$(part "{\"alg\": \"RS256\", \"typ\": \"JWT\", \"kid\": \"renewal-check-$now\"}")
+claims=$(part "{\"iss\": \"https://$hostname/auth/realms/trove-researchers\", \"aud\": \"renewal-check\",
+  \"sub\": \"renewal-check\", \"exp\": $((now + 300)), \"email\": \"renewal-check@example.org\", \"roles\": []}")
+curl -sS -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $header.$claims.c2lnbmF0dXJl" \
+  "https://$hostname/api/v0/groups"
+kubectl logs -n trove deploy/trove-server -c trove-server-container | grep 'Signing-key'
+```
+
+Delete the probe pods afterwards:
+
+```bash
+kubectl delete pod -A -l troveplatform.org/check=network
+```
+
+### Evidence Record
+
+Each verification of an environment is recorded in `TroveInfrastructure/evidence/aws-ENVIRONMENT.md`, which a later verification updates; Git keeps the earlier versions.
+The record names roles and resources by purpose, such as the server role or the backup bucket, and contains no account numbers, ARNs, IP addresses or resource IDs.
+Command logs, plans and outputs contain them, so they stay outside the repository.
+It distinguishes verified behavior, attestations, plans and unknowns, and it has these sections:
+
+| Section | Content |
+| --- | --- |
+| Release and Configuration | Commit, candidate run and attempt, the four image references with digests, validator identity, overlays and identity provider, Kubernetes version and nodes, region, date of the verification, operator by role, and review date. |
+| Stores and Retention | Each database, bucket and secret store with its configuration and retention. |
+| Runtime Roles | Each role by purpose, the service account that uses it, and what showed that it works. |
+| Provider Routes | Each route to the load balancer, the interface endpoints and the Kubernetes API, and what verified it. |
+| Verified Behavior | Each check of this section with its result. |
+| Limits and Unknowns | Checks not done and why, and observed limits. |
 
 ## Cost Estimate
 
@@ -725,9 +1042,9 @@ Confirm the prices on those pages before relying on the figures.
 | Interface endpoints | S3, STS and Secrets Manager in two zones | 0.01 per hour per zone | 1.44 | 43.80 |
 | Network Load Balancer | One load balancer, at most one capacity unit | 0.0225 per hour and 0.006 per capacity unit hour | 0.68 | 20.81 |
 | Public IPv4 addresses | NAT gateway and two load balancer addresses | 0.005 per hour each | 0.36 | 10.95 |
-| Secrets Manager | Six secrets | 0.40 per secret-month | 0.08 | 2.40 |
+| Secrets Manager | Seven secrets | 0.40 per secret-month | 0.09 | 2.80 |
 | S3 backups | Base backups and WAL of both databases for 14 days and noncurrent versions for seven more, assuming 4.5 GB, and about 18,000 PUT requests for WAL segments every five minutes | 0.023 per GB-month and 0.005 per 1,000 PUT requests | 0.01 | 0.19 |
-| Total | | | 10.20 | 310.27 |
+| Total | | | 10.21 | 310.67 |
 
 A month has 730 hours.
 The account setup bills the hosted zone at 0.50 USD per month and the state bucket's storage, a few cents per month.

@@ -62,7 +62,7 @@ struct ParticipantIdentityTests {
                 #expect(profile.id != foreign.id?.uuidString)
             }
             let repository = ProfileRepository(database: app.db)
-            let local = try #require(try await repository.findByIdentity(issuer: TestApp.issuer, subject: Self.subject))
+            let local = try #require(try await repository.findByIdentity(issuer: TestApp.participantIssuer, subject: Self.subject))
             let other = try #require(try await repository.findByIdentity(issuer: Self.otherIssuer, subject: Self.subject))
             #expect(local.id != other.id)
             #expect(other.id == foreign.id)
@@ -95,7 +95,7 @@ struct ParticipantIdentityTests {
                 }
             } throws: { ($0 as? any DatabaseError)?.isConstraintFailure == true }
             let retained = try #require(try await Participant.find(id, on: app.db))
-            #expect(retained.identityProviderIssuer == TestApp.issuer)
+            #expect(retained.identityProviderIssuer == TestApp.participantIssuer)
             #expect(retained.identityProviderId == "test-participant")
         }
     }

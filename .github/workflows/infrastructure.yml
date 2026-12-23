@@ -138,6 +138,19 @@ jobs:
         # Tests use mocked providers and create nothing.
         run: tofu test
 
+  keycloak-realm:
+    name: Keycloak Realm Import
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - name: Import the participant and researcher realms with and without an identity provider
+        # Two disposable Keycloak containers at the deployed image digests; fixture credentials only.
+        run: python3 -B TroveInfrastructure/tools/verify_keycloak_realm.py
+
   kind-smoke-test:
     name: KIND Smoke Test
     runs-on: ubuntu-24.04

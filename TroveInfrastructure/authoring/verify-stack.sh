@@ -35,7 +35,7 @@ if [[ "${TROVE_VERIFY_PUBLICATION:-0}" == 1 ]] &&
     echo "Publication verification requires fixture authentication, both worker identities, and a receipt path." >&2
     exit 2
 fi
-REALM="${KEYCLOAK_REALM:-trove}"
+REALM="${KEYCLOAK_RESEARCHER_REALM:-trove-researchers}"
 DEV_CLIENT="${KEYCLOAK_DEV_CLIENT:-trove-dev-cli}"
 DEV_USER="${KEYCLOAK_DEV_USER:-leland@example.com}"
 authoring_dev_password="${KEYCLOAK_DEV_PASSWORD:-password123}"

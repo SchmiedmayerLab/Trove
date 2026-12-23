@@ -141,10 +141,10 @@ class VerificationInputTests(unittest.TestCase):
     def test_dependency_updates_point_at_manifests(self):
         source = (ROOT / ".github/dependabot.yml").read_text()
         updates = re.findall(r'package-ecosystem: "([^"]+)"\s+directory: "([^"]+)"', source)
-        self.assertEqual(len(updates), 19)
+        self.assertEqual(len(updates), 20)
         self.assertIn(("docker-compose", "/TroveServer/Benchmarks"), updates)
         for directory in ("infrastructure/base/keycloak", "infrastructure/dev", "database-operator", "argocd-apps/dev",
-                          "apps/aws", "infrastructure/aws"):
+                          "apps/aws", "infrastructure/aws", "tools/platform-check"):
             self.assertIn(("docker", "/TroveInfrastructure/" + directory), updates)
         self.assertIn(("pip", "/documentation"), updates)
         self.assertIn(("pip", "/TroveInfrastructure/tools"), updates)
@@ -245,7 +245,8 @@ class VerificationInputTests(unittest.TestCase):
         self.assertIsNotNone(match)
         for dependency in (
             "TroveiOS/**", "TroveAPI/**", "TroveServer/**",
-            "TroveInfrastructure/docker/keycloak/realm.json",
+            "TroveInfrastructure/docker/keycloak/participant-realm.json",
+            "TroveInfrastructure/docker/keycloak/researcher-realm.json",
             "TroveInfrastructure/validator/manifest.json",
         ):
             self.assertIn(f'"{dependency}"', match.group(1))

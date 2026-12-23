@@ -15,7 +15,8 @@ set -euo pipefail
 
 KEYCLOAK_URL="${KEYCLOAK_URL:-http://localhost:8180}"
 SERVER_URL="${SERVER_URL:-http://127.0.0.1:8080}"
-REALM="${KEYCLOAK_REALM:-trove}"
+REALM="${KEYCLOAK_RESEARCHER_REALM:-trove-researchers}"
+PARTICIPANT_REALM="${KEYCLOAK_PARTICIPANT_REALM:-trove}"
 DEV_CLIENT="${KEYCLOAK_DEV_CLIENT:-trove-dev-cli}"
 DEV_USER="${KEYCLOAK_DEV_USER:-leland@example.com}"
 DEV_PASSWORD="${KEYCLOAK_DEV_PASSWORD:-password123}"
@@ -62,8 +63,9 @@ for container in $(docker compose ps -q); do
     echo "ok: $name is $health"
 done
 
-echo "== keycloak realm"
+echo "== keycloak realms"
 wait_for "keycloak realm '$REALM'" "$KEYCLOAK_URL/realms/$REALM/.well-known/openid-configuration"
+wait_for "keycloak realm '$PARTICIPANT_REALM'" "$KEYCLOAK_URL/realms/$PARTICIPANT_REALM/.well-known/openid-configuration"
 
 echo "== server"
 wait_for_response "server" "$SERVER_URL/api/v0/groups"

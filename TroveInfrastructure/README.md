@@ -312,10 +312,13 @@ trust during rotation before relying on unattended renewal.
 
 For routine public-certificate renewal, publish a valid replacement before expiry
 and verify its new serial through a fresh, fully verified connection to both ingress
-and Keycloak. Restart the API and dashboard to load the renewed identity, then verify a fresh
-backend connection. Keycloak's default reload interval is one hour. Local service tests
-verify reload and rejection of expired replacements, but not Kubernetes Secret
-renewal. Replacing a certificate does not revoke already-established TLS sessions:
+and Keycloak. Traefik serves the renewed certificate at once. The kubelet updates the
+mounted files within about a minute; the API and dashboard check them once a minute and
+Keycloak once an hour, so each uses the renewed identity for new connections within about
+two minutes, or an hour for Keycloak, without a restart; verify a fresh backend connection.
+The API and dashboard do not check expiry: Traefik's backend verification rejects an
+expired replacement. Local service tests verify reload and rejection of expired
+replacements, but not Kubernetes Secret renewal. Replacing a certificate does not revoke already-established TLS sessions:
 for a compromised key or withdrawn CA, drain/restart affected clients and servers
 as part of the incident procedure, then verify rejection using fresh connections.
 Do not use an existing keep-alive connection or an HTTPS readiness probe as evidence
@@ -338,6 +341,31 @@ The production server sets `LOG_LEVEL=warning` so Vapor's default informational
 request-path logs do not record source/enrollment identifiers. This does not disable
 the transactional study audit trail. Do not enable verbose application or database
 logging against real participant data; reproduce with synthetic fixtures instead.
+
+### Realm Import
+
+The `keycloak-config-cli` Job imports two realms after each synchronization, and applies each when its content after substitution changed:
+
+- [`trove`](infrastructure/base/keycloak/realm/participant-realm.json) for participants: the participant app `trove-app`, registration, password reset and local accounts.
+- [`trove-researchers`](infrastructure/base/keycloak/realm/researcher-realm.json) for researchers and platform administrators: the dashboard `trove-web`, `trove-cli`, `trove-draft-editor`, Argo CD and the server's own client `trove-server`, without registration or password reset.
+
+An account exists in one realm only, so the same email address can belong to a participant account and a researcher account.
+The researcher realm owns its identity providers and top-level authentication flows: an import that applies the realm removes those created in the Keycloak console.
+The import keeps top-level groups that the realms do not define (`IMPORT_MANAGED_GROUP=no-delete`), such as groups an operator creates; subgroups of a group that a realm defines follow the import.
+Without identity provider settings, it has none and holds local accounts that an operator creates; on AWS, [Identity Provider](AWS.md#identity-provider) describes the settings.
+The development and Compose stacks hold local fixture accounts in both realms.
+
+[`tools/verify_keycloak_realm.py`](tools/verify_keycloak_realm.py) imports both realms into a disposable Keycloak with the pinned `keycloak-config-cli`, first without and then with the identity provider settings of the [cluster configuration's tests](terraform/aws-cluster/tests/identity-provider-settings.json), and a second Keycloak as the provider.
+It checks that the researcher clients and the account console send the sign-in to the provider without a password form.
+It checks that an identity listed in `administrators` receives `trove-platform-admin`, that an unlisted one does not, and that every researcher account comes from the provider.
+It checks that a first sign-in fails and links nothing when a researcher account has the same username or email address, and that the next sign-in removes `trove-platform-admin` from an unlisted identity when an operator granted it.
+No researcher client issues an offline token, account linking is disabled, and the account API refuses an email change.
+It checks the participant app's password sign-in and registration in the participant realm, with a token that holds only `trove-participant`.
+Both tokens carry the audience, subject and email claims and the client that the server reads, and the dashboard token carries its session.
+With the provider, the researcher realm refuses registration, password reset and the password grant of `admin-cli`, and no required action sets a password.
+A session of a local account from before the provider continues until the account is deleted, and a group created outside the import stays.
+An import without the settings removes the provider and its sign-in flow and restores the built-in browser flow, and an import creates the researcher realm with the provider in one run.
+The infrastructure workflow runs it; locally it needs Docker and Python 3.
 
 ### Local Kubernetes
 
@@ -394,13 +422,13 @@ For unpushed application code, build and run the local images with [Docker Compo
 
 ### Dev Test Users
 
-All dev users share the password `password123`:
+All dev users share the password `password123`. Researchers sign in to the realm `trove-researchers`, participants to the realm `trove`:
 
-| Username             | Role                     |
-| -------------------- | ------------------------ |
-| `leland@example.com` | Researcher, ArgoCD Admin |
-| `jane@example.com`   | Researcher               |
-| `alice@example.com`  | Participant              |
+| Username             | Realm               | Role                     |
+| -------------------- | ------------------- | ------------------------ |
+| `leland@example.com` | `trove-researchers` | Researcher, ArgoCD Admin |
+| `jane@example.com`   | `trove-researchers` | Researcher               |
+| `alice@example.com`  | `trove`             | Participant              |
 
 ## Docker Development
 

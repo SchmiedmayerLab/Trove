@@ -85,7 +85,7 @@ docker compose run --rm server-grants
 Then run server/web against localhost ports. Configure `DATABASE_*` for the server
 connection and `SOURCE_IDENTITY_KEYRING_FILE` for its keyring, as described in the
 [server documentation](../../TroveServer/README.md#participant-data-sources). The
-`keycloak-config-cli` job imports the realm, and SeaweedFS supplies local object storage.
+`keycloak-config-cli` job imports the participant and researcher realms, and SeaweedFS supplies local object storage.
 
 ## Development Database Lifecycle
 
@@ -128,13 +128,15 @@ Existing owner or privileged roles are rejected rather than silently converted.
 
 ## Test Users
 
+Researchers sign in to the realm `trove-researchers` and participants to the realm `trove`.
+Both realms hold local accounts here; there is no institutional identity provider.
 All passwords: `password123`
 
-| Email              | Role        |
-| ------------------ | ----------- |
-| leland@example.com | admin       |
-| jane@example.com   | researcher  |
-| alice@example.com  | participant |
+| Email              | Realm               | Role        |
+| ------------------ | ------------------- | ----------- |
+| leland@example.com | `trove-researchers` | admin       |
+| jane@example.com   | `trove-researchers` | researcher  |
+| alice@example.com  | `trove`             | participant |
 
 ## Keycloak Admin
 

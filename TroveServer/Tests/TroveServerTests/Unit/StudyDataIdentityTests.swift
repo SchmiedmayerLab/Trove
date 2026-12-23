@@ -34,7 +34,7 @@ struct StudyDataIdentityTests {
     ])
     func clinicalCapabilityIsExplicitAndOrderIndependent(groups: [String]) throws {
         let context = AuthContext(
-            issuer: TestApp.issuer,
+            issuer: TestApp.researcherIssuer,
             subject: "reader",
             email: "reader@example.com",
             roles: [TestApp.researcherRole],
@@ -45,7 +45,7 @@ struct StudyDataIdentityTests {
         #expect(context.dataReaderGroups == ["Study"])
         try AuthContext.$current.withValue(context) { try AuthContext.checkHasDataAccess(groupName: "Study") }
         let automation = AuthContext(
-            issuer: TestApp.issuer,
+            issuer: TestApp.researcherIssuer,
             subject: "reader",
             email: "reader@example.com",
             roles: [TestApp.researcherRole],
