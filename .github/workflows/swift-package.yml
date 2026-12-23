@@ -91,6 +91,7 @@ jobs:
       VALIDATOR_CONTAINER: trove-test-validator-${{ github.run_id }}-${{ github.run_attempt }}
       VALIDATOR_RELAY: trove-test-validator-relay-${{ github.run_id }}-${{ github.run_attempt }}
       VALIDATOR_NETWORK: trove-test-validator-${{ github.run_id }}-${{ github.run_attempt }}
+      DIRECTORY_CONTAINER: trove-test-directory-${{ github.run_id }}-${{ github.run_attempt }}
       # The same edition and server version as the development stack and every provider.
       TIMESCALE_IMAGE: timescale/timescaledb:2.32.3-pg18-oss@sha256:5a5ffbf915cbbf5dddd5faa4f3b184d7f0a2e986480b3b66bd2baee9f4379fb7
       SWIFT_IMAGE: swift:6.4.4-noble@sha256:bebbd782deedca01bba833c13bc9c59fdedfe021d6ef297d257e2ea316998a64
@@ -218,6 +219,10 @@ jobs:
           done
           echo "Isolated object storage did not become healthy." >&2
           exit 1
+      - name: Start the test directory
+        shell: bash
+        # OpenLDAP with synthetic people and a test authority that this job creates.
+        run: bash TroveServer/tools/test-directory/start.sh "$DIRECTORY_CONTAINER" 16636 16389 "$RUNNER_TEMP/test-directory"
       - name: Run the full server suite against PostgreSQL, Timescale, S3 and the pinned validator
         # Leave time for fixture diagnostics and teardown after this step reaches its limit.
         timeout-minutes: 145
@@ -232,7 +237,10 @@ jobs:
             --env TROVE_TEST_VALIDATOR_ASSETS=/validator-context/assets \
             --env TROVE_TEST_LIFECYCLE_CORPUS=/validator-context/corpus/Conformance/corpora/receiver-lifecycle \
             --env FHIR_VALIDATOR_URL=http://127.0.0.1:18080/validate --env FHIR_VALIDATOR_IDENTITY \
+            --env TROVE_TEST_DIRECTORY_LDAPS_PORT=16636 --env TROVE_TEST_DIRECTORY_LDAP_PORT=16389 \
+            --env TROVE_TEST_DIRECTORY_CA_FILE=/test-directory/ca.pem \
             --volume "$RUNNER_TEMP/validator-context:/validator-context:ro" \
+            --volume "$RUNNER_TEMP/test-directory:/test-directory:ro" \
             --volume "$GITHUB_WORKSPACE:/workspace" --workdir /workspace \
             "$SWIFT_IMAGE" bash -euo pipefail -c '
               apt-get update
@@ -287,12 +295,16 @@ jobs:
           if docker inspect "$STORAGE_CONTAINER" >/dev/null 2>&1; then
             docker logs --tail 200 "$STORAGE_CONTAINER"
           fi
+          if docker inspect "$DIRECTORY_CONTAINER" >/dev/null 2>&1; then
+            docker logs --tail 200 "$DIRECTORY_CONTAINER"
+          fi
       - name: Remove only this job's disposable containers and volumes
         if: always()
         shell: bash
         run: |
           set -euo pipefail
-          for container in "$SWIFT_CONTAINER" "$DATABASE_CONTAINER" "$STORAGE_CONTAINER" "$VALIDATOR_RELAY" "$VALIDATOR_CONTAINER"; do
+          for container in "$SWIFT_CONTAINER" "$DATABASE_CONTAINER" "$STORAGE_CONTAINER" "$VALIDATOR_RELAY" "$VALIDATOR_CONTAINER" \
+            "$DIRECTORY_CONTAINER"; do
             if docker inspect "$container" >/dev/null 2>&1; then
               docker rm --force --volumes "$container"
             fi

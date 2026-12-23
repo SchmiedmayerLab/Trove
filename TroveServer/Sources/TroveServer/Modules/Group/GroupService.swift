@@ -15,6 +15,7 @@ final class GroupService: Module, @unchecked Sendable {
     @Dependency(GroupRepository.self) var repository
     @Dependency(AuthorizationService.self) var authorizationService
     @Dependency(TeamInvitationSettings.self) var invitationSettings
+    @Dependency(DirectoryService.self) var directoryService
 
     /// The teams of the caller's active memberships with the caller's role in each. Empty for a researcher without one.
     func listGroups() async throws -> [(group: Group, role: AuthContext.GroupRole)] {

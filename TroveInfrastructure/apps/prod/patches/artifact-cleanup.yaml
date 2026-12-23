@@ -1,0 +1,32 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# The cleanup trusts the database CA in addition to the system trust; it needs
+# neither the internal CA nor the serving certificate.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: trove-artifact-cleanup
+  namespace: trove
+spec:
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - name: cleanup-artifacts
+              env:
+                - name: TLS_CA_FILE
+                  value: /run/secrets/database/ca.crt
+              volumeMounts:
+                - name: database-ca
+                  mountPath: /run/secrets/database
+                  readOnly: true
+          volumes:
+            - name: database-ca
+              secret:
+                secretName: trove-db-ca
+                items:
+                  - key: ca.crt
+                    path: ca.crt

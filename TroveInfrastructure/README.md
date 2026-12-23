@@ -51,7 +51,7 @@ deletion of the namespace or KIND cluster; they are not backups or high availabi
 Development schema changes require a fresh disposable database, not an in-place upgrade.
 
 A separate [database operator Job](database-operator/README.md) initializes the schema
-and provisions the restricted runtime login. Serving pods receive no owner credential
+and provisions the restricted runtime and artifact cleanup logins. Serving pods receive no owner credential
 and run no initializer. Docker, Kubernetes and recovery verification reuse the same
 grant scripts. The production secret resources contain no seeded passwords: operators
 must supply real values through Secret Manager before synchronization.
@@ -61,15 +61,17 @@ must supply real values through Secret Manager before synchronization.
 Use the [OpenTofu configuration](terraform/gke/) for GKE and `make prod-bootstrap` on the intended GKE context.
 The configuration keeps local state in `terraform/gke`; move an existing `terraform.tfstate` and `terraform.tfvars` from `terraform/` into that directory before running OpenTofu there.
 New clusters use GKE Regular channel version `1.36.4-gke.1469000` or later and create the managed node pool directly.
-Supply the production TLS Secret and the six values named in [the Secret Manager inventory](terraform/gke/secrets.tf).
-The External Secrets Operator's Google service account reads those six secrets through Workload Identity.
+Supply the production TLS Secret and the seven values named in [the Secret Manager inventory](terraform/gke/secrets.tf).
+The External Secrets Operator's Google service account reads those seven secrets through Workload Identity.
+The database operator Job needs `server-cleanup-db-credentials` for the artifact cleanup login; without it the Job fails and the server is not updated.
 For an existing deployment, follow [the IAM adoption procedure](#gke-secret-access-adoption) before removing the legacy project grant.
 
 The GKE site supplies S3-compatible artifact storage through the [GKE-only serving overlay](apps/gke/kustomization.yaml).
 Set the HTTPS endpoint, bucket and region in [the GKE storage patch](apps/gke/storage.yaml).
 Provision the `trove-artifact-storage` Secret in `trove` with keys `access-key` and `secret-key`, or set the references in that same patch to match your site Secret.
+The patch gives the server and the artifact cleanup CronJob the same storage credentials.
 Move any existing GKE storage settings from the shared production overlay into this patch before syncing.
-Allow only the serving pods to reach the site's storage endpoint on TCP 443 and provide a bucket that supports the [artifact storage lifecycle](../TroveServer/README.md#artifact-storage).
+Allow only the serving pods and the artifact cleanup pods (`app: trove-artifact-cleanup`) to reach the site's storage endpoint on TCP 443 and provide a bucket that supports the [artifact storage lifecycle](../TroveServer/README.md#artifact-storage).
 
 #### GKE Secret Access Adoption
 
@@ -80,6 +82,7 @@ A new deployment can use the normal `make prod-plan` and `make prod-apply` seque
 | --- | --- |
 | `server-db-credentials` | `trove-postgres-credentials` |
 | `server-runtime-db-credentials` | `trove-postgres-runtime-credentials` |
+| `server-cleanup-db-credentials` | `trove-postgres-cleanup-credentials` |
 | `keycloak-db-credentials` | `keycloak-db-secret`, `keycloak-postgres-credentials` |
 | `keycloak-admin-credentials` | `keycloak-admin-secret` |
 | `server-credentials` | `trove-server-secret` |
@@ -102,7 +105,7 @@ tofu -chdir=terraform/gke show "$plan_dir/secret-access.tfplan"
 ```
 
 After reviewing the first plan, apply it and confirm the cluster's secret store uses the project and service account from OpenTofu.
-Check that all six secrets have the direct secret-level grant.
+Check that all seven secrets have the direct secret-level grant.
 
 ```bash
 tofu -chdir=terraform/gke apply "$plan_dir/secret-access.tfplan"
@@ -120,14 +123,14 @@ accessor_present() {
     'any(.bindings[]?; .role == "roles/secretmanager.secretAccessor" and any(.members[]?; . == $member))'
 }
 
-for secret in server-db-credentials server-runtime-db-credentials keycloak-db-credentials \
+for secret in server-db-credentials server-runtime-db-credentials server-cleanup-db-credentials keycloak-db-credentials \
               keycloak-admin-credentials server-credentials source-identity-keyring; do
   present=$(gcloud secrets get-iam-policy "$secret" --project="$project" --format=json | accessor_present)
   test "$present" = true
 done
 ```
 
-Verify that all seven ExternalSecrets can complete a fresh reconciliation before planning stage two.
+Verify that all eight ExternalSecrets can complete a fresh reconciliation before planning stage two.
 This check reads only ExternalSecret status and requires a successful refresh strictly after the supplied cutoff.
 
 ```bash
@@ -135,7 +138,7 @@ verify_gke_refresh() {
   local cutoff=$1
   local -a eso_objects=(
     keycloak-admin-secret keycloak-db-secret keycloak-postgres-credentials
-    trove-postgres-credentials trove-postgres-runtime-credentials
+    trove-postgres-credentials trove-postgres-runtime-credentials trove-postgres-cleanup-credentials
     trove-server-secret trove-source-identity-keyring
   )
   local -a kubectl_gke=(kubectl --context "$GKE_CONTEXT" -n trove)
@@ -154,7 +157,7 @@ verify_gke_refresh() {
     fi
     sleep 5
   done
-  printf '%s\n' 'All seven ExternalSecrets must refresh successfully.' >&2
+  printf '%s\n' 'All eight ExternalSecrets must refresh successfully.' >&2
   return 1
 }
 
@@ -163,9 +166,9 @@ tofu -chdir=terraform/gke plan -out="$plan_dir/remove-project-access.tfplan"
 tofu -chdir=terraform/gke show "$plan_dir/remove-project-access.tfplan"
 ```
 
-For stage two, apply only a reviewed plan that removes `google_project_iam_member.external_secrets_accessor` and retains all six secret-level grants.
+For stage two, apply only a reviewed plan that removes `google_project_iam_member.external_secrets_accessor` and retains all seven secret-level grants.
 Verify the removed project binding for the same service account before triggering another reconciliation.
-Record the post-removal cutoff and the seven resulting refresh timestamps as deployment evidence.
+Record the post-removal cutoff and the eight resulting refresh timestamps as deployment evidence.
 
 ```bash
 tofu -chdir=terraform/gke apply "$plan_dir/remove-project-access.tfplan"
@@ -412,6 +415,18 @@ The settings and the key are described under [Inference Provider](AWS.md#inferen
 - AWS: the variable `inference_provider` of [`terraform/aws-cluster`](terraform/aws-cluster) adds the component and the settings through the site values, and [`terraform/aws`](terraform/aws) creates the secrets, the operator role and the server's access to the vault.
 - GKE: [`terraform/gke`](terraform/gke) creates `inference-keyring`, `inference-provider-key` and the vault secret `trove-inference-platform` in Secret Manager, and grants the Kubernetes service accounts `trove-server` and `trove-database-operator` access through Workload Identity Federation. With its variable `inference_provider` it outputs `inference_provider_settings` and `inference_provider_egress`. Add `../components/inference-provider` under `components` of [`apps/prod`](apps/prod), patch the data of the ConfigMap `trove-inference-provider` with `tofu output -json inference_provider_settings` and the egress of the NetworkPolicy `allow-server-to-inference-provider-egress` with the peers and port of `inference_provider_egress`, and replace the AWS addresses and annotations of the component with the Google API and metadata server access of the site. Write a 32-byte keyring in the format of the source identity keyring to `inference-keyring` and the provider's key to `inference-provider-key`.
 - Local: the Compose stack and the development cluster have no inference provider, because platform credentials need AWS Secrets Manager or Google Secret Manager with a workload identity.
+
+### Directory Lookup
+
+The invitation form can complete and check identities in the institution's LDAP directory, as the [server](../TroveServer/README.md#directory-lookup) describes.
+The OpenTofu module [`terraform/modules/directory`](terraform/modules/directory) validates the directory's settings and renders the `DIRECTORY_*` values of `trove-server-config`.
+Every deployment applies the same three parts: the [directory component](infrastructure/components/directory), the rendered values in `trove-server-config`, and the bind password under the key `password` of the secret `directory-credentials` in the deployment's secret store.
+The component maps the secret to `trove-directory-credentials`, which the server mounts at `/run/secrets/directory/password`, and admits the server to public addresses on the directory's port.
+The settings, the password and what a deployment needs from its institution are described under [Directory Lookup](AWS.md#directory-lookup) in the AWS guide; they are the same for every deployment.
+
+- AWS: the variable `directory` of [`terraform/aws-cluster`](terraform/aws-cluster) adds the component, the values and the port through the site values, and [`terraform/aws`](terraform/aws) creates the secret.
+- GKE: [`terraform/gke`](terraform/gke) creates the secret in Secret Manager. With its variable `directory` it outputs `directory_server_settings` and `directory_port`. Add `../components/directory` under `components` of [`infrastructure/prod`](infrastructure/prod), add `directory_server_settings` to `trove-server-config` in [`apps/prod`](apps/prod), and patch the port of the NetworkPolicy `allow-server-to-directory-egress` when it is not 636.
+- Local: [`docker/directory.yml`](docker/directory.yml) adds the values and the password file to the Compose stack.
 
 ### Local Kubernetes
 

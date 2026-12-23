@@ -1141,9 +1141,9 @@ public struct Client: APIProtocol {
             }
         )
     }
-    /// Complete the invitation form with people who signed in before
+    /// Complete the invitation form with people who signed in before and people in the directory
     ///
-    /// Requires an administrator of the team or a platform administrator; others receive 403 before any person is read. Returns at most ten people of the deployment's identity kind whose identity or email address starts with the query, or whose name contains it, ignoring case, most recently signed in first. People are recorded when they call `POST /team-invitations/accept` and removed 365 days after their last call.
+    /// Requires an administrator of the team or a platform administrator; others receive 403 before any person is read. Returns at most ten people of the deployment's identity kind whose identity or email address starts with the query, or whose name contains it, ignoring case, most recently signed in first. People are recorded when they call `POST /team-invitations/accept` and removed 365 days after their last call. With a directory, people from the directory that the team could invite follow, with the fields the deployment allows and the directory discloses; their identity or email address starts with the query, or their name contains each of its words in order. `directory` reports whether the directory answered. Each such search is audited as `team.directory.searched` with the caller and counts toward 60 directory requests per caller per minute; beyond them the directory is not asked and `directory` is `limited`.
     ///
     /// - Remark: HTTP `GET /groups/{groupId}/invitation-candidates`.
     /// - Remark: Generated from `#/paths//groups/{groupId}/invitation-candidates/get(listTeamInvitationCandidates)`.
@@ -1191,6 +1191,94 @@ public struct Client: APIProtocol {
                     case "application/json":
                         body = try await converter.getResponseBodyAsJSON(
                             Components.Schemas.TeamInvitationCandidates.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .json(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .ok(.init(body: body))
+                default:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Components.Responses.OperationFailure.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/problem+json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/problem+json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.ProblemDetails.self,
+                            from: responseBody,
+                            transforming: { value in
+                                .applicationProblemJson(value)
+                            }
+                        )
+                    default:
+                        preconditionFailure("bestContentType chose an invalid content type.")
+                    }
+                    return .`default`(
+                        statusCode: response.status.code,
+                        .init(body: body)
+                    )
+                }
+            }
+        )
+    }
+    /// Check an identity against the directory before inviting it
+    ///
+    /// Requires an administrator of the team or a platform administrator; others receive 403 before the directory is asked. Reports whether the deployment's directory knows the identity, which is normalized as for an invitation; a value with `@` outside the allowed domains receives 400. The answer does not change what an invitation grants: an invitation is accepted only by a person who signs in with the identity. Each check is audited as `team.directory.searched` with the caller and counts toward 60 directory requests per caller per minute; more receive 429. A deployment without a directory answers 404, and a directory that does not answer 503.
+    ///
+    /// - Remark: HTTP `GET /groups/{groupId}/invitation-identity`.
+    /// - Remark: Generated from `#/paths//groups/{groupId}/invitation-identity/get(lookUpTeamInvitationIdentity)`.
+    public func lookUpTeamInvitationIdentity(_ input: Operations.LookUpTeamInvitationIdentity.Input) async throws -> Operations.LookUpTeamInvitationIdentity.Output {
+        try await client.send(
+            input: input,
+            forOperation: Operations.LookUpTeamInvitationIdentity.id,
+            serializer: { input in
+                let path = try converter.renderedPath(
+                    template: "/groups/{}/invitation-identity",
+                    parameters: [
+                        input.path.groupId
+                    ]
+                )
+                var request: HTTPTypes.HTTPRequest = .init(
+                    soar_path: path,
+                    method: .get
+                )
+                suppressMutabilityWarning(&request)
+                try converter.setQueryItemAsURI(
+                    in: &request,
+                    style: .form,
+                    explode: true,
+                    name: "identity",
+                    value: input.query.identity
+                )
+                converter.setAcceptHeader(
+                    in: &request.headerFields,
+                    contentTypes: input.headers.accept
+                )
+                return (request, nil)
+            },
+            deserializer: { response, responseBody in
+                switch response.status.code {
+                case 200:
+                    let contentType = converter.extractContentTypeIfPresent(in: response.headerFields)
+                    let body: Operations.LookUpTeamInvitationIdentity.Output.Ok.Body
+                    let chosenContentType = try converter.bestContentType(
+                        received: contentType,
+                        options: [
+                            "application/json"
+                        ]
+                    )
+                    switch chosenContentType {
+                    case "application/json":
+                        body = try await converter.getResponseBodyAsJSON(
+                            Components.Schemas.TeamInvitationIdentity.self,
                             from: responseBody,
                             transforming: { value in
                                 .json(value)
@@ -16967,7 +17055,7 @@ public struct Client: APIProtocol {
     }
     /// Get the identity that team invitations name
     ///
-    /// Requires a researcher. Reports whether invitations name account names or email addresses, and the domains that an invited value with `@` may name.
+    /// Requires a researcher. Reports whether invitations name account names or email addresses, the domains that an invited value with `@` may name, and whether the deployment has a directory that completes and checks identities.
     ///
     /// - Remark: HTTP `GET /team-invitations/policy`.
     /// - Remark: Generated from `#/paths//team-invitations/policy/get(getTeamInvitationPolicy)`.

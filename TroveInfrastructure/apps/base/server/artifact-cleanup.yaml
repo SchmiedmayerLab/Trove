@@ -1,0 +1,87 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# Runs `TroveServer cleanup-artifacts` every hour from the server image, with
+# the server's database and object storage settings and the restricted cleanup
+# login that the database operator Job provisions
+# (../../../database-operator/README.md). Each run claims up to 100 expired
+# unaccepted artifacts and up to 100 abandoned export attempts and deletes their objects,
+# and sweeps unreachable derived artifacts; a failed deletion stays claimed and
+# a later run retries it. Deleted artifacts and export attempts are deleted once
+# more after 24 hours and then leave the queue. The service account has no Kubernetes API token.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: trove-artifact-cleanup
+  namespace: trove
+automountServiceAccountToken: false
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: trove-artifact-cleanup
+  namespace: trove
+  annotations:
+    # After the operator Job has provisioned the cleanup login.
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  schedule: "30 * * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # The next run retries what this one left.
+      backoffLimit: 0
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app: trove-artifact-cleanup
+        spec:
+          serviceAccountName: trove-artifact-cleanup
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            # Reads a projected web identity token as this group.
+            fsGroup: 999
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: cleanup-artifacts
+              image: ghcr.io/schmiedmayerlab/trove-server:latest
+              imagePullPolicy: Always
+              command: ["./TroveServer", "cleanup-artifacts"]
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi
+              # The database and object storage locations of the serving process.
+              envFrom:
+                - configMapRef:
+                    name: trove-server-config
+              env:
+                - name: DATABASE_USERNAME
+                  valueFrom:
+                    secretKeyRef:
+                      name: trove-postgres-cleanup-credentials
+                      key: username
+                - name: DATABASE_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: trove-postgres-cleanup-credentials
+                      key: password

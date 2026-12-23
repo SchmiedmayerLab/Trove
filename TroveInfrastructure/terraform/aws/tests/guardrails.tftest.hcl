@@ -293,8 +293,24 @@ run "development" {
   assert {
     condition = jsondecode(aws_iam_role_policy.workload["secret-reader"].policy).Statement == [
       { Effect = "Allow", Action = "secretsmanager:GetSecretValue", Resource = [for secret in aws_secretsmanager_secret.deployment : secret.arn] },
+      {
+        Effect = "Allow",
+        Action = [
+          "secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret", "secretsmanager:PutSecretValue",
+          "secretsmanager:DeleteResourcePolicy",
+        ],
+        Resource = "arn:aws:secretsmanager:us-west-2:111122223333:secret:tls-certificate-??????",
+      },
     ]
-    error_message = "The secret reader may only read the deployment secrets."
+    error_message = "The secret reader may only read the deployment secrets, and read and save the platform certificate."
+  }
+
+  assert {
+    condition = (
+      !contains(keys(aws_secretsmanager_secret.deployment), "tls-certificate") &&
+      alltrue([for name, policy in aws_iam_role_policy.workload : name == "secret-reader" || !strcontains(policy.policy, "tls-certificate")])
+    )
+    error_message = "OpenTofu does not manage the certificate secret, so a destroy keeps it, and only the secret reader may use it."
   }
 
   assert {
@@ -375,6 +391,31 @@ run "development" {
   }
 
   assert {
+    condition = (
+      local.workloads["artifact-cleanup"].service_account == "trove:trove-artifact-cleanup" &&
+      local.workloads["artifact-cleanup"].managed == [] &&
+      jsondecode(aws_iam_role_policy.workload["artifact-cleanup"].policy).Statement == [
+        { Effect = "Allow", Action = "s3:GetBucketVersioning", Resource = "arn:aws:s3:::trove-dev-artifacts-example" },
+        {
+          Effect    = "Allow", Action = "s3:ListBucket", Resource = "arn:aws:s3:::trove-dev-artifacts-example",
+          Condition = { StringLike = { "s3:prefix" = ["study-export-archives/*", "derived/*"] } }
+        },
+        {
+          Effect = "Allow", Action = "s3:DeleteObject",
+          Resource = [
+            "arn:aws:s3:::trove-dev-artifacts-example/artifacts/*",
+            "arn:aws:s3:::trove-dev-artifacts-example/study-export-archives/*",
+            "arn:aws:s3:::trove-dev-artifacts-example/derived/*",
+          ]
+        },
+      ] &&
+      aws_iam_role.workload["artifact-cleanup"].name == "trove-dev-artifact-cleanup" &&
+      aws_iam_role.workload["artifact-cleanup"].permissions_boundary == aws_iam_role.workload["server"].permissions_boundary
+    )
+    error_message = "The cleanup role trusts its CronJob's service account and may only check versioning, list the cleaned prefixes and delete in them."
+  }
+
+  assert {
     condition = alltrue([
       for name, policy in aws_iam_role_policy.workload :
       !strcontains(policy.policy, "trove-dev-backups-example") if !contains(local.backup_workloads, name)
@@ -433,11 +474,11 @@ run "development" {
 
   assert {
     condition = toset(keys(aws_secretsmanager_secret.deployment)) == toset([
-      "server-db-credentials", "server-runtime-db-credentials", "keycloak-db-credentials",
+      "server-db-credentials", "server-runtime-db-credentials", "server-cleanup-db-credentials", "keycloak-db-credentials",
       "keycloak-admin-credentials", "server-credentials", "source-identity-keyring", "identity-provider-credentials",
-      "inference-keyring",
+      "inference-keyring", "directory-credentials",
     ]) && aws_secretsmanager_secret.inference_provider_key.name == "inference-provider-key"
-    error_message = "The nine secrets from AWS.md exist."
+    error_message = "The eleven secrets from AWS.md exist."
   }
 
   assert {
@@ -474,6 +515,7 @@ run "development" {
       output.trove_db_backup_role_arn != null,
       output.keycloak_db_backup_role_arn != null,
       output.artifact_backup_role_arn != null,
+      output.artifact_cleanup_role_arn != null,
       output.source_identity_keyring_secret == "source-identity-keyring",
       output.account_id == "111122223333",
       output.database_operator_role_arn != null,

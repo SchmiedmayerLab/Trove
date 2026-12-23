@@ -125,7 +125,7 @@ spec:
             matchExpressions:
               - key: app
                 operator: In
-                values: [trove-server, trove-database-operator]
+                values: [trove-server, trove-database-operator, trove-artifact-cleanup]
       ports:
         - protocol: TCP
           port: 5432
@@ -234,7 +234,7 @@ spec:
     matchExpressions:
       - key: app
         operator: In
-        values: [trove-server, trove-database-operator]
+        values: [trove-server, trove-database-operator, trove-artifact-cleanup]
   policyTypes:
     - Egress
   egress:

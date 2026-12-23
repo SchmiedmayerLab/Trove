@@ -1,0 +1,35 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+# Issues the platform certificate from the Let's Encrypt staging endpoint, for
+# test rebuilds that should not use a production certificate. On AWS the site
+# value staging_certificate adds this component (AWS.md, Certificate Issuer).
+# It removes the restore and the save of ../../aws/certificate.yaml, so the
+# production certificate stored in Secrets Manager stays unchanged.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - issuer.yaml
+patches:
+  - target:
+      kind: Certificate
+      name: trove-main-tls-cert
+    patch: |
+      - op: replace
+        path: /spec/issuerRef/name
+        value: letsencrypt-staging
+  - patch: |
+      $patch: delete
+      apiVersion: external-secrets.io/v1
+      kind: ExternalSecret
+      metadata:
+        name: trove-main-tls-restore
+        namespace: trove
+  - patch: |
+      $patch: delete
+      apiVersion: external-secrets.io/v1alpha1
+      kind: PushSecret
+      metadata:
+        name: trove-main-tls-save
+        namespace: trove

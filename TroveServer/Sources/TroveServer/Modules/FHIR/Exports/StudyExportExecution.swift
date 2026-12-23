@@ -19,7 +19,9 @@ struct StudyExportExecution: Sendable {
 
     let sql: any SQLDatabase
 
-    /// Keep every locator eligible for another sweep. A PUT may complete after deletion.
+    /// Deletes the objects of abandoned attempts. A PUT may complete after deletion, so the first successful deletion
+    /// schedules one final deletion after ``ArtifactStore/finalCleanupDelay``; the final deletion retires the attempt,
+    /// and no later sweep claims it. A failed deletion stays claimed and becomes eligible again after an hour.
     static func cleanup(
         on database: any Database, limit: Int, deletePrefix: (String) async throws -> Void
     ) async throws -> ArtifactCleanupReport {
@@ -124,6 +126,7 @@ struct StudyExportExecution: Sendable {
             let scope = StudyExportArchiveStorage.Scope(jobID: attempt.jobID, attemptID: attempt.attemptID)
             do {
                 try await deletePrefix(scope.prefix + "/")
+                try await finishCleanup(attempt)
                 report.deleted += 1
             } catch {
                 try Task.checkCancellation()
@@ -131,6 +134,34 @@ struct StudyExportExecution: Sendable {
             }
         }
         return report
+    }
+
+    /// Schedules the final deletion of a claimed attempt after its first deletion, or retires it after the final one.
+    /// Call it only after deleting the attempt's prefix: its condition, a cleanup time within the next hour, also
+    /// matches an attempt whose final deletion is due within the hour.
+    @discardableResult
+    func finishCleanup(_ lease: Lease) async throws -> Bool {
+        if sql.dialect.name == "sqlite" {
+            let updated = try await sql.raw("""
+                UPDATE study_export_attempts
+                SET cleanup_after = CASE WHEN last_deleted_at IS NULL
+                        THEN \(Self.sqliteClock) + \(literal: Int(ArtifactStore.finalCleanupDelay)) / 86400.0 END,
+                    last_deleted_at = coalesce(last_deleted_at, \(Self.sqliteClock))
+                WHERE job_id = \(bind: lease.jobID) AND attempt_id = \(bind: lease.attemptID)
+                  AND cleanup_after > \(Self.sqliteClock) AND cleanup_after <= \(Self.sqliteClock) + 1.0 / 24.0
+                  AND NOT EXISTS (
+                      SELECT 1 FROM study_export_files WHERE id = \(bind: lease.jobID) AND attempt_id = \(bind: lease.attemptID)
+                  )
+                RETURNING job_id
+                """)
+                .first()
+            return updated != nil
+        }
+        let row = try await sql.raw("""
+            SELECT public.trove_finish_study_export_cleanup(\(bind: lease.jobID), \(bind: lease.attemptID)) AS finished
+            """)
+            .first()
+        return try row?.decode(column: "finished", as: Bool.self) == true
     }
 
     private func claimCleanup(_ lease: Lease) async throws -> Bool {

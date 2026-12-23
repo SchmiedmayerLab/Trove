@@ -213,8 +213,9 @@ class RestoreCheckpoint(Checkpoint):
         expected_keys = sorted(item["key"] for item in retained)
         for sweep in (1, 2):
             if sweep == 2:
-                # Simulate another late PUT after successful deletion. Move only the four
-                # fixture deadlines forward; do not sleep for the production retry interval.
+                # Simulate another late PUT after successful deletion. Make only the four fixture
+                # rows due again, including the retired one, as the restore procedure in AWS.md
+                # does; do not sleep for the production delay of the final deletion.
                 with closing(self.s3()) as client:
                     client.put_object(Bucket=self.bucket, Key=artifacts[-1].key,
                                       Body=INTERRUPTED_CONTENT, ContentType="application/pdf")
@@ -223,12 +224,20 @@ class RestoreCheckpoint(Checkpoint):
             output = self.run([str(self.evidence / "TroveServer"), "cleanup-artifacts", "--limit", "100"],
                               env=cleanup_env, log=f"artifact-cleanup-{sweep}.log")
             (self.evidence / f"artifact-cleanup-{sweep}.stdout.log").write_bytes(output)
+            # The first sweep deletes the three new records once and schedules their final deletion;
+            # the record that was already deleted gets its final deletion and leaves the queue.
+            # The second sweep gives all four their final deletion.
+            queued = 3 if sweep == 1 else 0
             require(self.sql(f"SELECT count(*) FROM stored_artifacts WHERE id IN ({identifiers}) "
-                             "AND state='discarding' AND last_deleted_at IS NOT NULL AND cleanup_after > now();") == "4",
+                             "AND state='discarding' AND last_deleted_at IS NOT NULL AND cleanup_after > now();")
+                    == str(queued)
+                    and self.sql(f"SELECT count(*) FROM stored_artifacts WHERE id IN ({identifiers}) "
+                                 "AND state='discarding' AND last_deleted_at IS NOT NULL AND cleanup_after IS NULL;")
+                    == str(4 - queued),
                     "Cleanup lost an artifact recovery locator or did not complete its deletion")
             require(self.sql(f"SELECT count(*) FROM audit_events WHERE action='artifact.discard.scheduled' "
-                             f"AND outcome='succeeded' AND target_id IN ({identifiers});") == str(4 * sweep),
-                    "Restored cleanup lacks one committed audit per claim")
+                             f"AND outcome='succeeded' AND target_id IN ({identifiers});") == "3",
+                    "Restored cleanup lacks one committed audit per discarded artifact")
             with closing(self.s3()) as client:
                 require(object_keys(client, self.bucket) == expected_keys,
                         "Cleanup left an abandoned object or deleted a retained artifact")
@@ -240,7 +249,7 @@ class RestoreCheckpoint(Checkpoint):
         self.summary["interruptedArtifactRecovery"] = {
             "records": len(artifacts), "initialObjects": sum(item.has_object for item in artifacts),
             "sweeps": 2, "latePutRemoved": True, "recoveryLocatorsRetained": True,
-            "cleanupAudits": 8, "retainedObjectsUnchanged": len(retained),
+            "cleanupAudits": 3, "retiredAfterFinalDeletion": len(artifacts), "retainedObjectsUnchanged": len(retained),
             "restrictedRuntimeCommand": True,
         }
 

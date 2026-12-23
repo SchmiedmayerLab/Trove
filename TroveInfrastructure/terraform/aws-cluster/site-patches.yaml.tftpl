@@ -6,9 +6,9 @@
 # renders this template into the root's spec.source.kustomize.patches; the
 # deployment tests render it with test values. The *_peers, default_tags,
 # infrastructure_components, identity_provider_settings, identity_claim,
-# team_invitation_domains, initial_teams, apps_components and
-# inference_provider_settings values are JSON; every other value is a plain
-# string.
+# team_invitation_domains, initial_teams, apps_components,
+# inference_provider_settings and directory_settings values are JSON; every
+# other value is a plain string.
 
 - target:
     kind: Application
@@ -33,6 +33,14 @@
                 - op: replace
                   path: /data
                   value: ${identity_provider_settings}
+            # No match without the directory component.
+            - target:
+                kind: NetworkPolicy
+                name: allow-server-to-directory-egress
+              patch: |
+                - op: replace
+                  path: /spec/egress/0/ports
+                  value: [{protocol: TCP, port: ${directory_port}}]
             - target:
                 kind: IngressRoute
                 name: trove-ingress
@@ -67,9 +75,9 @@
                 - op: replace
                   path: /spec/dnsNames
                   value: ["${hostname}"]
+            # letsencrypt-prod, and letsencrypt-staging with the staging certificate component.
             - target:
                 kind: ClusterIssuer
-                name: letsencrypt-prod
               patch: |
                 - op: replace
                   path: /spec/acme/solvers/0/dns01/route53
@@ -291,6 +299,14 @@
                   namespace: trove
                   annotations:
                     eks.amazonaws.com/role-arn: "${server_role_arn}"
+            # No match at a revision without the artifact cleanup CronJob.
+            - target:
+                kind: ServiceAccount
+                name: trove-artifact-cleanup
+              patch: |
+                - op: replace
+                  path: /metadata/annotations/eks.amazonaws.com~1role-arn
+                  value: "${artifact_cleanup_role_arn}"
             - patch: |
                 apiVersion: v1
                 kind: ConfigMap
@@ -307,8 +323,12 @@
                   KEYCLOAK_IDENTITY_CLAIM: ${identity_claim}
                   TEAM_INVITATION_DOMAINS: ${team_invitation_domains}
                   INITIAL_TEAMS: ${initial_teams}
+            # The directory lookup's settings; none without a directory.
+            - patch: |
+                {"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "trove-server-config", "namespace": "trove"}, "data": ${directory_settings}}
             # The server reads trove-server-config and the inference route file at start; a changed invitation setting,
-            # list of initial teams or route file changes its pod template, so the Deployment replaces the server pods.
+            # list of initial teams, route file or directory setting changes its pod template, so the Deployment replaces
+            # the server pods.
             - patch: |
                 apiVersion: apps/v1
                 kind: Deployment
@@ -323,6 +343,7 @@
                         troveplatform.org/team-invitation-domains: ${team_invitation_domains}
                         troveplatform.org/initial-teams-digest: "${initial_teams_digest}"
                         troveplatform.org/inference-routes-digest: "${inference_routes_digest}"
+                        troveplatform.org/directory-digest: "${directory_settings_digest}"
             - patch: |
                 apiVersion: v1
                 kind: ConfigMap

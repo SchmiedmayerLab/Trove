@@ -23,7 +23,7 @@ spec:
             matchExpressions:
               - key: app
                 operator: In
-                values: [trove-server, trove-database-operator]
+                values: [trove-server, trove-database-operator, trove-artifact-cleanup]
       ports:
         - protocol: TCP
           port: 5432
@@ -42,8 +42,10 @@ spec:
   ingress:
     - from:
         - podSelector:
-            matchLabels:
-              app: trove-server
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [trove-server, trove-artifact-cleanup]
       ports:
         - protocol: TCP
           port: 8333
@@ -54,9 +56,12 @@ metadata:
   name: allow-server-to-dev-services-egress
   namespace: trove
 spec:
+  # The server and the artifact cleanup reach the database and the object store.
   podSelector:
-    matchLabels:
-      app: trove-server
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [trove-server, trove-artifact-cleanup]
   policyTypes:
     - Egress
   egress:

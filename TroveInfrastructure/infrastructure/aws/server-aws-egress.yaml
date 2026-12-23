@@ -8,9 +8,12 @@ metadata:
   name: allow-server-to-aws-storage
   namespace: trove
 spec:
+  # The server and the artifact cleanup reach object storage with web identity credentials.
   podSelector:
-    matchLabels:
-      app: trove-server
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [trove-server, trove-artifact-cleanup]
   policyTypes: [Egress]
   egress:
     - to:

@@ -9,7 +9,7 @@ import {
 } from "@tanstack/react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setAccessTokenProvider } from "@/lib/api/client";
-import type { PlatformInferenceRoutes } from "@/lib/api/generated/types.gen";
+import type { PlatformTeamPage } from "@/lib/api/generated/types.gen";
 import { groupListQueryOptions } from "@/lib/queries/group";
 import { studyListQueryOptions } from "@/lib/queries/study";
 import { queryClient as appQueryClient } from "@/lib/queryClient";
@@ -21,13 +21,10 @@ vi.mock("@/lib/env", () => ({
 
 const groupsPath = "/api/v0/groups";
 const studiesPath = "/api/v0/groups/research-group/studies";
-const platformPath = "/api/v0/platform/inference/routes";
+const platformPath = "/api/v0/platform/teams";
 const group = { id: "research-group", name: "Research group", icon: "study" };
 const study = { id: "first-study", title: "First study" };
-const inventory = {
-  routes: [],
-  defaultSettings: { revision: "c4997b39-7d38-4096-8377-958525af029c" },
-} satisfies PlatformInferenceRoutes;
+const platformTeams = { teams: [] } satisfies PlatformTeamPage;
 
 const loadDashboard = (
   replies: Partial<Record<string, { status: number; body: unknown }>>,
@@ -83,19 +80,19 @@ afterEach(() => {
 });
 
 describe("Dashboard entry", () => {
-  it("redirects a platform-only account after the server authorizes inventory access", async () => {
+  it("redirects a platform-only account after the server authorizes the platform team list", async () => {
     const { load, requested } = loadDashboard({
       [groupsPath]: { status: 403, body: { title: "Groups forbidden" } },
-      [platformPath]: { status: 200, body: inventory },
+      [platformPath]: { status: 200, body: platformTeams },
     });
     await expect(load).rejects.toMatchObject({
-      options: { to: "/platform/inference" },
+      options: { to: "/platform/teams" },
     });
     expect(requested).toEqual([groupsPath, platformPath]);
   });
 
   it.each(["navigation", "API session"])(
-    "cancels the platform redirect when the %s ends during inventory",
+    "cancels the platform redirect when the %s ends during the platform check",
     async (scope) => {
       const beforePlatformReply = vi.fn(
         (request: Request) =>
@@ -108,7 +105,7 @@ describe("Dashboard entry", () => {
       const { abortController, load } = loadDashboard(
         {
           [groupsPath]: { status: 403, body: { title: "Groups forbidden" } },
-          [platformPath]: { status: 200, body: inventory },
+          [platformPath]: { status: 200, body: platformTeams },
         },
         (request) =>
           new URL(request.url).pathname === platformPath ?
@@ -184,7 +181,7 @@ describe("Dashboard entry", () => {
     },
   );
 
-  it("preserves the group denial when the platform inventory is forbidden too", async () => {
+  it("preserves the group denial when the platform team list is forbidden too", async () => {
     const { load, requested } = loadDashboard({
       [groupsPath]: { status: 403, body: { title: "Groups forbidden" } },
       [platformPath]: { status: 403, body: { title: "Platform forbidden" } },
@@ -227,13 +224,13 @@ describe("Dashboard entry", () => {
     expect(requested).toEqual([groupsPath, platformPath]);
   });
 
-  it("redirects a platform administrator without a group to inference", async () => {
+  it("redirects a platform administrator without a group to the platform teams", async () => {
     const { load, requested } = loadDashboard({
       [groupsPath]: { status: 200, body: [] },
-      [platformPath]: { status: 200, body: inventory },
+      [platformPath]: { status: 200, body: platformTeams },
     });
     await expect(load).rejects.toMatchObject({
-      options: { to: "/platform/inference" },
+      options: { to: "/platform/teams" },
     });
     expect(requested).toEqual([groupsPath, platformPath]);
   });

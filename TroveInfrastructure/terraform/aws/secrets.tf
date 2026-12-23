@@ -10,6 +10,8 @@ locals {
   secrets = toset([
     "server-db-credentials",
     "server-runtime-db-credentials",
+    # The login of the artifact cleanup CronJob.
+    "server-cleanup-db-credentials",
     "keycloak-db-credentials",
     "keycloak-admin-credentials",
     "server-credentials",
@@ -18,12 +20,21 @@ locals {
     "identity-provider-credentials",
     # Read only with an inference provider (apps/components/inference-provider).
     "inference-keyring",
+    # Read only with a directory lookup (infrastructure/components/directory).
+    "directory-credentials",
   ])
 
   # The server writes each platform inference credential, sealed with the
   # inference keyring, to its own secret NAMESPACE-CREDENTIAL. These secrets
   # are not managed here.
   inference_platform_namespace = "${local.name}-inference-platform"
+
+  # The issued platform certificate and key, which External Secrets saves and
+  # restores (infrastructure/aws/certificate.yaml). tools/write_aws_secrets.py
+  # creates the secret without a value and outside the OpenTofu state, so it
+  # remains after a destroy for the next deployment of this environment.
+  # Secrets Manager appends six random characters to the name in the ARN.
+  tls_certificate_secret = "arn:aws:secretsmanager:${var.region}:${local.account_id}:secret:tls-certificate-??????"
 
   # 0 deletes secrets at once, so the dev environment can be rebuilt the same day.
   secret_recovery_window_days = coalesce(var.secret_recovery_window_days, var.environment == "dev" ? 0 : 7)

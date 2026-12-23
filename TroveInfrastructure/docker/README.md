@@ -108,6 +108,7 @@ Run on their own against an already-running stack:
 ```bash
 docker compose run --rm server-migrate
 docker compose run --rm server-grants
+docker compose run --rm server-cleanup-grants
 ```
 
 The `server-migrate` service creates the schema and Fluent history in one transaction.
@@ -117,7 +118,9 @@ transaction is limited to two minutes, each statement to one minute and database
 waits to 15 seconds. It does not migrate previous development schemas, verify their
 equivalence or import legacy records. Recreate disposable databases after schema changes;
 reversion is unsupported. Schema creation and grants use `DATABASE_OPERATOR_*`;
-the server uses `DATABASE_*`.
+the server uses `DATABASE_*`. The `artifact-cleanup` service runs `cleanup-artifacts` every hour
+with the separate `DATABASE_CLEANUP_*` login that `server-cleanup-grants` provisions; add these
+variables from `.env.example` to an existing `.env`.
 The [shared operator scripts](../database-operator/README.md) contain the explicit
 grant list for the study, source identity, clinical, recording, reconciliation and
 provider tables, audit append/read, and one fixed Boolean preload check. It grants no
@@ -137,9 +140,12 @@ All passwords: `password123`
 | admin@example.com  | `trove-researchers` | platform administrator |
 | leland@example.com | `trove-researchers` | team administrator     |
 | jane@example.com   | `trove-researchers` | team researcher        |
+| kim@example.com    | `trove-researchers` | no team                |
+| lee@example.com    | `trove-researchers` | no team                |
+| max@example.com    | `trove-researchers` | no team                |
 | alice@example.com  | `trove`             | participant            |
 
-The service `server-seed` adds leland@example.com and jane@example.com to the team "Schmiedmayer Lab" with the server's development-only command `seed-team-membership`.
+The service `server-seed` adds leland@example.com and jane@example.com to the team "Schmiedmayer Lab" with the server's development-only command `seed-team-membership`. kim@example.com, lee@example.com and max@example.com belong to no team; the dashboard's end-to-end test of accepting an invitation at sign-in uses one per browser.
 As team administrator, leland@example.com reads the audit record of every study of the team and edits and publishes its studies. Neither account reads or exports study data without a grant, and jane@example.com edits a study only with a grant. Grant study access with the same command (`data-reader`, `data-exporter`, `audit-reader`, `study-editor` or `principal-investigator`):
 
 ```sh
@@ -151,6 +157,16 @@ docker compose run --rm --no-deps server-seed "./TroveServer seed-team-membershi
 The stack has no inference provider: platform inference credentials need AWS Secrets Manager or Google Secret Manager with a workload identity, as the [deployment guide](../README.md#inference-provider) describes.
 
 admin@example.com holds the realm role `trove-platform-admin` and belongs to no team. It lists, creates and renames every team, without access to their studies or data.
+
+## Directory Lookup
+
+The invitation form can complete and check identities in an LDAP directory. [directory.yml](directory.yml) adds the directory values from `.env` to the server and mounts the bind password from the file that `DIRECTORY_BIND_PASSWORD_PATH` names as a Compose secret:
+
+```sh
+docker compose -f docker-compose.yml -f directory.yml up
+```
+
+The password file holds only the password and must be readable by the server's user. Keep it outside the repository. The [server](../../TroveServer/README.md#directory-lookup) describes the values and the lookup.
 
 ## Keycloak Admin
 

@@ -7166,36 +7166,95 @@ extension Components {
             public var identityKind: Components.Schemas.TeamIdentityKind
             /// - Remark: Generated from `#/components/schemas/TeamInvitationPolicy/allowedDomains`.
             public var allowedDomains: [Swift.String]
+            /// Whether the deployment has a directory for `invitation-candidates` and `invitation-identity`.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationPolicy/directory`.
+            public var directory: Swift.Bool
             /// Creates a new `TeamInvitationPolicy`.
             ///
             /// - Parameters:
             ///   - identityKind:
             ///   - allowedDomains:
+            ///   - directory: Whether the deployment has a directory for `invitation-candidates` and `invitation-identity`.
             public init(
                 identityKind: Components.Schemas.TeamIdentityKind,
-                allowedDomains: [Swift.String]
+                allowedDomains: [Swift.String],
+                directory: Swift.Bool
             ) {
                 self.identityKind = identityKind
                 self.allowedDomains = allowedDomains
+                self.directory = directory
             }
             public enum CodingKeys: String, CodingKey {
                 case identityKind
                 case allowedDomains
+                case directory
             }
         }
         /// - Remark: Generated from `#/components/schemas/TeamInvitationCandidates`.
         public struct TeamInvitationCandidates: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/TeamInvitationCandidates/people`.
             public var people: [Components.Schemas.Person]
+            /// Whether the directory answered, or `limited` when the caller used their directory requests of the minute; omitted without a directory.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationCandidates/directory`.
+            @frozen public enum DirectoryPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case available = "available"
+                case unavailable = "unavailable"
+                case limited = "limited"
+            }
+            /// Whether the directory answered, or `limited` when the caller used their directory requests of the minute; omitted without a directory.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationCandidates/directory`.
+            public var directory: Components.Schemas.TeamInvitationCandidates.DirectoryPayload?
             /// Creates a new `TeamInvitationCandidates`.
             ///
             /// - Parameters:
             ///   - people:
-            public init(people: [Components.Schemas.Person]) {
+            ///   - directory: Whether the directory answered, or `limited` when the caller used their directory requests of the minute; omitted without a directory.
+            public init(
+                people: [Components.Schemas.Person],
+                directory: Components.Schemas.TeamInvitationCandidates.DirectoryPayload? = nil
+            ) {
                 self.people = people
+                self.directory = directory
             }
             public enum CodingKeys: String, CodingKey {
                 case people
+                case directory
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/TeamInvitationIdentity`.
+        public struct TeamInvitationIdentity: Codable, Hashable, Sendable {
+            /// The identity as an invitation stores it.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationIdentity/identity`.
+            public var identity: Swift.String
+            /// Whether the directory knows the identity.
+            ///
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationIdentity/known`.
+            public var known: Swift.Bool
+            /// - Remark: Generated from `#/components/schemas/TeamInvitationIdentity/person`.
+            public var person: Components.Schemas.Person?
+            /// Creates a new `TeamInvitationIdentity`.
+            ///
+            /// - Parameters:
+            ///   - identity: The identity as an invitation stores it.
+            ///   - known: Whether the directory knows the identity.
+            ///   - person:
+            public init(
+                identity: Swift.String,
+                known: Swift.Bool,
+                person: Components.Schemas.Person? = nil
+            ) {
+                self.identity = identity
+                self.known = known
+                self.person = person
+            }
+            public enum CodingKeys: String, CodingKey {
+                case identity
+                case known
+                case person
             }
         }
         /// - Remark: Generated from `#/components/schemas/TeamInvitationAcceptance`.

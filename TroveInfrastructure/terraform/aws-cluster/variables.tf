@@ -34,6 +34,13 @@ variable "overlay" {
   }
 }
 
+variable "staging_certificate" {
+  description = "Issue the platform certificate from the Let's Encrypt staging endpoint instead of production, for test rebuilds, as described in AWS.md under Certificate Issuer. Browsers and the platform's own clients do not trust it. The stored production certificate stays unchanged."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "initial_revision" {
   description = "Commit that root-aws starts from. Used only when the root is created; a deployment sets the revision afterwards."
   type        = string
@@ -125,4 +132,19 @@ variable "inference_provider" {
     condition     = var.inference_provider == null || length(var.initial_teams) > 0
     error_message = "The inference provider serves the initial teams; list at least one in initial_teams."
   }
+}
+
+variable "directory" {
+  description = "LDAP directory that completes and checks identities in the invitation form, as described in AWS.md under Directory Lookup. The directory module validates it. The bind password is written to the Secrets Manager secret directory-credentials, never here. Null turns the lookup off."
+  type = object({
+    url                = string
+    bind_dn            = string
+    search_base        = string
+    identity_attribute = optional(string, "uid")
+    name_attribute     = optional(string, "displayName")
+    email_attribute    = optional(string, "mail")
+    object_class       = optional(string, "person")
+    result_fields      = optional(list(string), [])
+  })
+  default = null
 }

@@ -38,6 +38,7 @@ override_data {
       trove_db_backup_role_arn          = "arn:aws:iam::111122223333:role/trove-test-trove-db-backup"
       keycloak_db_backup_role_arn       = "arn:aws:iam::111122223333:role/trove-test-keycloak-db-backup"
       artifact_backup_role_arn          = "arn:aws:iam::111122223333:role/trove-test-artifact-backup"
+      artifact_cleanup_role_arn         = "arn:aws:iam::111122223333:role/trove-test-artifact-cleanup"
       load_balancer_subnet_ids          = ["subnet-0aaaaaaaaaaaaaaaa", "subnet-0bbbbbbbbbbbbbbbb"]
       deployment_group                  = "trove-deployment"
       load_balancer_allocation_ids      = ["eipalloc-0aaaaaaaaaaaaaaaa", "eipalloc-0bbbbbbbbbbbbbbbb"]
@@ -109,7 +110,7 @@ run "creates_the_root_with_the_site_values" {
         "{\"ipBlock\":{\"cidr\":\"16.0.0.11/32\"}}", "{\"ipBlock\":{\"cidr\":\"10.20.64.21/32\"}}",
         "{\"Environment\":\"test\",\"Project\":\"Trove\"}",
         "s3://trove-test-backups-20260101/databases", "role/trove-test-trove-db-backup",
-        "role/trove-test-keycloak-db-backup", "role/trove-test-artifact-backup",
+        "role/trove-test-keycloak-db-backup", "role/trove-test-artifact-backup", "role/trove-test-artifact-cleanup",
         "{\"ipBlock\":{\"cidr\":\"10.20.64.30/32\"}}", "value: \"source-identity-keyring\"",
         "value: \"arn:aws:iam::111122223333:role/trove-test-database-operator\"",
       ] : strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), value)
@@ -219,6 +220,69 @@ run "local_accounts_without_an_identity_provider" {
       strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "troveplatform.org/initial-teams-digest: \"${sha256("")}\"")
     )
     error_message = "Without initial teams the server receives an empty list."
+  }
+
+  assert {
+    condition = (
+      terraform_data.site_values.input.directory_settings == "{}" &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "\"data\": {}") &&
+      !strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "DIRECTORY_") &&
+      !strcontains(terraform_data.site_values.input.infrastructure_components, "directory")
+    )
+    error_message = "Without a directory the server receives no directory settings and the root adds no directory component."
+  }
+}
+
+run "production_certificate_by_default" {
+  assert {
+    condition = (
+      !strcontains(terraform_data.site_values.input.infrastructure_components, "staging-certificate") &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "components: []")
+    )
+    error_message = "Without staging_certificate the root keeps the production issuer, the restore and the save of the certificate."
+  }
+}
+
+run "staging_certificate_selects_the_staging_issuer" {
+  variables {
+    staging_certificate = true
+  }
+
+  assert {
+    condition = (
+      jsondecode(terraform_data.site_values.input.infrastructure_components) == ["../components/staging-certificate"] &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "components: [\"../components/staging-certificate\"]")
+    )
+    error_message = "staging_certificate adds the staging certificate component to the infrastructure."
+  }
+}
+
+run "directory_reaches_the_server" {
+  variables {
+    directory = {
+      url           = "ldap://directory.example.edu:3389"
+      bind_dn       = "cn=trove,ou=applications,dc=example,dc=edu"
+      search_base   = "ou=people,dc=example,dc=edu"
+      result_fields = ["name"]
+    }
+  }
+
+  assert {
+    condition = (
+      jsondecode(terraform_data.site_values.input.infrastructure_components) == ["../components/directory"] &&
+      jsondecode(terraform_data.site_values.input.directory_settings).DIRECTORY_URL == "ldap://directory.example.edu:3389" &&
+      jsondecode(terraform_data.site_values.input.directory_settings).DIRECTORY_BIND_PASSWORD_FILE == "/run/secrets/directory/password" &&
+      jsondecode(terraform_data.site_values.input.directory_settings).DIRECTORY_RESULT_FIELDS == "name" &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "\"data\": ${terraform_data.site_values.input.directory_settings}") &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "value: [{protocol: TCP, port: 3389}]") &&
+      strcontains(join("\n", kubernetes_manifest.root.manifest.spec.source.kustomize.patches[*].patch), "troveplatform.org/directory-digest: \"${sha256(terraform_data.site_values.input.directory_settings)}\"")
+    )
+    error_message = "The server receives the directory settings and the password file, the egress policy allows the URL's port, and the pod template changes with the settings."
+  }
+
+  assert {
+    condition     = !strcontains(jsonencode(terraform_data.site_values.input), "password\":")
+    error_message = "No site value holds a directory password."
   }
 }
 

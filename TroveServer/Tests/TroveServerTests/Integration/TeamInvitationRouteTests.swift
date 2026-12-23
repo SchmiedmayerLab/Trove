@@ -26,6 +26,7 @@ struct TeamInvitationRouteTests {
             .init(.POST, "\(team)/invitations", body: Components.Schemas.TeamInvitationInput(identity: "jane@example.com", role: .admin)),
             .init(.POST, "\(team)/invitations/\(invitation.uuidString)/revoke"),
             .init(.GET, "\(team)/invitation-candidates?query=jane"),
+            .init(.GET, "\(team)/invitation-identity?identity=jane"),
             .init(.GET, "\(apiBasePath)/team-invitations/policy"),
             .init(.POST, "\(apiBasePath)/team-invitations/accept")
         ]

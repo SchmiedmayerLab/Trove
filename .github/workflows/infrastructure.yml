@@ -114,7 +114,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        configuration: [aws, aws-cluster, gke, modules/identity-provider, modules/inference-provider]
+        configuration: [aws, aws-cluster, gke, modules/directory, modules/identity-provider, modules/inference-provider]
     defaults:
       run:
         working-directory: TroveInfrastructure/terraform/${{ matrix.configuration }}

@@ -18,6 +18,16 @@ patches:
         annotations:
           eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/trove-server-s3
           eks.amazonaws.com/sts-regional-endpoints: "true"
+  # The cleanup role may only list and delete in the artifact bucket.
+  - patch: |
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: trove-artifact-cleanup
+        namespace: trove
+        annotations:
+          eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/trove-artifact-cleanup
+          eks.amazonaws.com/sts-regional-endpoints: "true"
   - patch: |
       apiVersion: v1
       kind: ConfigMap

@@ -288,7 +288,9 @@ class Checkpoint:
         command = ["docker", "exec", "-i"]
         for key, value in {"PGHOST": "127.0.0.1", "PGPORT": "5432", "PGDATABASE": self.name,
                            "PGUSER": "trove_test", "PGPASSWORD": "trove_test",
-                           "DATABASE_RUNTIME_CLEANUP": str(cleanup).lower(), **credentials}.items():
+                           "DATABASE_RUNTIME_CLEANUP": str(cleanup).lower(),
+                           # The grant script refuses a cleanup login without the serving login's name.
+                           **({"SERVING_DATABASE_USERNAME": self.name} if cleanup else {}), **credentials}.items():
             command += ["--env", f"{key}={value}"]
         self.run(command + [self.pg_container, "bash", self.container_scripts + "/grant-runtime.sh"],
                  log="cleanup-grants.log" if cleanup else "grants.log")

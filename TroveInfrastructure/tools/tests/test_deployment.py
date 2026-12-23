@@ -23,6 +23,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 OWNER = "trove-postgres-credentials"
 RUNTIME = "trove-postgres-runtime-credentials"
+CLEANUP = "trove-postgres-cleanup-credentials"
 EXTENSION_IMAGE = (r"^ghcr\.io/schmiedmayerlab/trove-timescaledb-oss:2\.32\.3-18-sha-[0-9a-f]{40}-\d+-\d+"
                    r"@sha256:[0-9a-f]{64}$")
 
@@ -105,6 +106,7 @@ SITE_VALUES = {
     "trove_db_backup_role_arn": "arn:aws:iam::111122223333:role/trove-test-trove-db-backup",
     "keycloak_db_backup_role_arn": "arn:aws:iam::111122223333:role/trove-test-keycloak-db-backup",
     "artifact_backup_role_arn": "arn:aws:iam::111122223333:role/trove-test-artifact-backup",
+    "artifact_cleanup_role_arn": "arn:aws:iam::111122223333:role/trove-test-artifact-cleanup",
     "load_balancer_subnets": "subnet-0aaaaaaaaaaaaaaaa,subnet-0bbbbbbbbbbbbbbbb",
     "load_balancer_allocations": "eipalloc-0aaaaaaaaaaaaaaaa,eipalloc-0bbbbbbbbbbbbbbbb",
     "default_tags": json.dumps({"Environment": "test", "Project": "Trove"}),
@@ -126,6 +128,9 @@ SITE_VALUES = {
     "inference_provider_peers": json.dumps([{"ipBlock": {"cidr": "0.0.0.0/0", "except": [
         "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"]}}]),
     "inference_provider_port": "443",
+    "directory_settings": "{}",
+    "directory_settings_digest": hashlib.sha256(b"{}").hexdigest(),
+    "directory_port": "636",
 }
 # What terraform/modules/identity-provider renders for its test values; its tests compare the two.
 IDENTITY_PROVIDER_SETTINGS = json.loads((ROOT / "terraform/modules/identity-provider/tests/identity-provider-settings.json").read_text())
@@ -135,6 +140,20 @@ IDENTITY_PROVIDER_SITE_VALUES = {
     "identity_provider_settings": json.dumps(IDENTITY_PROVIDER_SETTINGS),
     "identity_claim": json.dumps("preferred_username"),
     "team_invitation_domains": json.dumps("example.edu"),
+}
+# What terraform/modules/directory renders for a directory with StartTLS on port 3389.
+DIRECTORY_SETTINGS = {
+    "DIRECTORY_URL": "ldap://directory.example.edu:3389", "DIRECTORY_BIND_DN": "cn=trove,ou=applications,dc=example,dc=edu",
+    "DIRECTORY_BIND_PASSWORD_FILE": "/run/secrets/directory/password", "DIRECTORY_SEARCH_BASE": "ou=people,dc=example,dc=edu",
+    "DIRECTORY_IDENTITY_ATTRIBUTE": "uid", "DIRECTORY_NAME_ATTRIBUTE": "displayName", "DIRECTORY_EMAIL_ATTRIBUTE": "mail",
+    "DIRECTORY_OBJECT_CLASS": "person", "DIRECTORY_RESULT_FIELDS": "name",
+}
+DIRECTORY_SITE_VALUES = {
+    **SITE_VALUES,
+    "infrastructure_components": json.dumps(["../components/directory"]),
+    "directory_settings": json.dumps(DIRECTORY_SETTINGS),
+    "directory_settings_digest": hashlib.sha256(json.dumps(DIRECTORY_SETTINGS).encode()).hexdigest(),
+    "directory_port": "3389",
 }
 # Committed placeholders of the AWS overlays; none may survive the site values and a deployment.
 PLACEHOLDERS = ("trove.example.org", "000000000000", "-REPLACE", "REPLACE_", "replace-me", "us-west-2", "192.0.2.", "198.51.100.",
@@ -210,6 +229,18 @@ def merged(base, override):
 
 def applications_of(documents):
     return [document for document in documents if document["kind"] == "Application"]
+
+
+def selects(selector, labels):
+    """Return whether a Kubernetes label selector selects a pod with these labels."""
+    if not all(labels.get(key) == value for key, value in selector.get("matchLabels", {}).items()):
+        return False
+    for expression in selector.get("matchExpressions", []):
+        key, operator, values = expression["key"], expression["operator"], expression.get("values", [])
+        if not {"In": key in labels and labels[key] in values, "NotIn": labels.get(key) not in values,
+                "Exists": key in labels, "DoesNotExist": key not in labels}[operator]:
+            return False
+    return True
 
 
 def secrets(container):
@@ -575,12 +606,14 @@ class DeploymentContractTests(unittest.TestCase):
                                           "resourceNames": [reader["name"]], "verbs": ["create"]}])
         wave = "argocd.argoproj.io/sync-wave"
         store = named(aws, "ClusterSecretStore", "secret-store")
-        for resource, expected in ((role, "-3"), (binding, "-3"), (store, "-2")):
+        for resource, expected in ((role, "-3"), (binding, "-3"), (store, "-3")):
             self.assertEqual(resource["metadata"]["annotations"][wave], expected)
         external_secrets = [item for item in aws if item["kind"] == "ExternalSecret"]
         self.assertTrue(external_secrets)
+        # The certificate restore runs one wave before the Certificate; the others with the credentials.
         for secret in external_secrets:
-            self.assertEqual(secret["metadata"]["annotations"][wave], "-1")
+            expected = "-2" if secret["metadata"]["name"] == "trove-main-tls-restore" else "-1"
+            self.assertEqual(secret["metadata"]["annotations"][wave], expected)
         for environment in ("dev", "prod"):
             app = named(self.rendered["argocd-apps", environment], "Application", "external-secrets-operator")
             self.assertNotIn("rbac", app["spec"]["source"]["helm"]["valuesObject"])
@@ -684,10 +717,11 @@ class DeploymentContractTests(unittest.TestCase):
                 web = named(apps, "ConfigMap", "trove-web-config")["data"]
                 self.assertEqual(server["TROVE_STUDY_CANONICAL_BASE"], web["VITE_API_BASE_PATH"] + "/fhir")
 
-    def test_gke_iam_names_cover_all_seven_external_secrets(self):
+    def test_gke_iam_names_cover_every_external_secret(self):
         expected = {
             "server-db-credentials": {OWNER},
             "server-runtime-db-credentials": {RUNTIME},
+            "server-cleanup-db-credentials": {CLEANUP},
             "keycloak-db-credentials": {"keycloak-db-secret", "keycloak-postgres-credentials"},
             "keycloak-admin-credentials": {"keycloak-admin-secret"},
             "server-credentials": {"trove-server-secret"},
@@ -695,9 +729,9 @@ class DeploymentContractTests(unittest.TestCase):
         }
         provider_names = set(re.findall(r'^    "([a-z-]+)",$', (ROOT / "terraform/gke/secrets.tf").read_text(),
                                         re.MULTILINE))
-        # The identity-provider component, which an overlay adds with a provider, reads the client secret, and the
+        # The identity-provider and directory components, which an overlay adds, read their credentials, and the
         # inference-provider component of the apps reads the inference keyring.
-        self.assertEqual(provider_names, set(expected) | {"identity-provider-credentials", "inference-keyring"})
+        self.assertEqual(provider_names, set(expected) | {"identity-provider-credentials", "inference-keyring", "directory-credentials"})
         references = {}
         for document in self.rendered["infrastructure", "prod"]:
             if document["kind"] == "ExternalSecret":
@@ -723,7 +757,8 @@ class DeploymentContractTests(unittest.TestCase):
             self.assertEqual(named(infrastructure, "Cluster", cluster)["spec"]["storage"]["storageClass"], "trove-ebs")
 
         storage = named(infrastructure, "NetworkPolicy", "allow-server-to-aws-storage")["spec"]
-        self.assertEqual(storage["podSelector"], {"matchLabels": {"app": "trove-server"}})
+        self.assertEqual(storage["podSelector"], {"matchExpressions": [
+            {"key": "app", "operator": "In", "values": ["trove-server", "trove-artifact-cleanup"]}]})
         self.assertEqual(storage["egress"][0]["ports"], [{"port": 443, "protocol": "TCP"}])
         for peer in storage["egress"][0]["to"]:
             self.assertEqual(ip_network(peer["ipBlock"]["cidr"]).prefixlen, 32)
@@ -1033,6 +1068,93 @@ class DeploymentContractTests(unittest.TestCase):
         self.assertEqual(len(consumers), 5)
         self.assertEqual(set(consumers), {certificate["secretName"]})
 
+    def test_aws_restores_and_saves_the_issued_certificate(self):
+        wave = "argocd.argoproj.io/sync-wave"
+        for environment in ("aws", "aws-dev"):
+            with self.subTest(environment=environment):
+                infrastructure = self.rendered["infrastructure", "aws"] if environment == "aws" else render(
+                    ROOT / "infrastructure" / environment)
+                certificate = named(infrastructure, "Certificate", "trove-main-tls-cert")
+                restore = named(infrastructure, "ExternalSecret", "trove-main-tls-restore")
+                save = named(infrastructure, "PushSecret", "trove-main-tls-save")
+                store = named(infrastructure, "ClusterSecretStore", "secret-store")
+                # Store, restore, Certificate and save run in this order.
+                waves = [int(item["metadata"]["annotations"][wave]) for item in (store, restore, certificate, save)]
+                self.assertEqual(waves, sorted(set(waves)))
+                # A failing save holds back no other resource: nothing runs after its wave.
+                later = [item["metadata"]["name"] for item in infrastructure
+                         if int(item["metadata"].get("annotations", {}).get(wave, "0")) > waves[-1]]
+                self.assertEqual(later, [])
+
+                spec = restore["spec"]
+                self.assertEqual(spec["secretStoreRef"], {"name": "secret-store", "kind": "ClusterSecretStore"})
+                # Written once and never again, so a renewal is not overwritten; a missing secret yields no data.
+                self.assertEqual(spec["refreshPolicy"], "CreatedOnce")
+                target = spec["target"]
+                self.assertEqual(target["name"], certificate["spec"]["secretName"])
+                self.assertEqual(target["creationPolicy"], "Orphan")
+                self.assertEqual(target["deletionPolicy"], "Merge")
+                template = target["template"]
+                self.assertEqual(template["type"], "kubernetes.io/tls")
+                issuer = certificate["spec"]["issuerRef"]
+                self.assertEqual(template["metadata"]["annotations"], {
+                    "cert-manager.io/certificate-name": certificate["metadata"]["name"],
+                    "cert-manager.io/issuer-name": issuer["name"],
+                    "cert-manager.io/issuer-kind": issuer["kind"],
+                    "cert-manager.io/issuer-group": "cert-manager.io",
+                })
+                self.assertEqual(template["data"], {key: f'{{{{ index . "{key}" }}}}' for key in ("tls.crt", "tls.key")})
+                remote, = spec["dataFrom"]
+                self.assertEqual(remote["extract"]["key"], "tls-certificate")
+                self.assertNotIn("data", spec)
+
+                spec = save["spec"]
+                self.assertEqual(spec["secretStoreRefs"], [{"name": "secret-store", "kind": "ClusterSecretStore"}])
+                self.assertEqual(spec["selector"], {"secret": {"name": certificate["spec"]["secretName"]}})
+                # Removing the PushSecret, as a teardown does, keeps the stored certificate.
+                self.assertEqual(spec["deletionPolicy"], "None")
+                self.assertEqual(spec["updatePolicy"], "Replace")
+                self.assertEqual(spec["refreshInterval"], "10m")
+                pushed, = spec["data"]
+                self.assertEqual(pushed["match"], {"secretKey": "certificate", "remoteRef": {"remoteKey": "tls-certificate"}})
+                self.assertEqual(pushed["metadata"]["spec"], {"secretPushFormat": "string"})
+                # One JSON value with both keys, which the restore extracts, so certificate and key change together.
+                self.assertEqual(set(spec["template"]["data"]), {"certificate"})
+                for key in ("tls.crt", "tls.key"):
+                    self.assertIn(f'"{key}" (index . "{key}")', spec["template"]["data"]["certificate"])
+                self.assertIn("| toJson", spec["template"]["data"]["certificate"])
+        # Secrets Manager names the secret; the secret script creates it outside the OpenTofu state.
+        self.assertIn('secret:tls-certificate-??????"', (ROOT / "terraform/aws/secrets.tf").read_text())
+        self.assertNotIn('"tls-certificate"', (ROOT / "terraform/aws/secrets.tf").read_text())
+        self.assertIn('CERTIFICATE = "tls-certificate"', (ROOT / "tools/write_aws_secrets.py").read_text())
+
+    def test_aws_staging_certificate_leaves_the_stored_certificate_alone(self):
+        values = {**SITE_VALUES, "infrastructure_components": json.dumps(["../components/staging-certificate"])}
+        without = render_site(SITE_VALUES, deployment_annotations())[2]["infrastructure"]
+        staging = render_site(values, deployment_annotations())[2]["infrastructure"]
+        before = {(item["kind"], item["metadata"]["name"]): item for item in without}
+        after = {(item["kind"], item["metadata"]["name"]): item for item in staging}
+        self.assertEqual(set(after) - set(before), {("ClusterIssuer", "letsencrypt-staging")})
+        self.assertEqual(set(before) - set(after), {("ExternalSecret", "trove-main-tls-restore"),
+                                                     ("PushSecret", "trove-main-tls-save")})
+        self.assertEqual({key for key in after if key in before and before[key] != after[key]},
+                         {("Certificate", "trove-main-tls-cert")})
+        self.assertEqual(named(staging, "Certificate", "trove-main-tls-cert")["spec"]["issuerRef"],
+                         {"name": "letsencrypt-staging", "kind": "ClusterIssuer"})
+        # The restore names the production issuer, so it must not run with the staging issuer.
+        restored = named(without, "ExternalSecret", "trove-main-tls-restore")["spec"]["target"]["template"]["metadata"]
+        self.assertEqual(restored["annotations"]["cert-manager.io/issuer-name"], "letsencrypt-prod")
+        production = named(staging, "ClusterIssuer", "letsencrypt-prod")["spec"]["acme"]
+        issuer = named(staging, "ClusterIssuer", "letsencrypt-staging")
+        self.assertEqual(issuer["spec"]["acme"]["server"], "https://acme-staging-v02.api.letsencrypt.org/directory")
+        self.assertEqual(issuer["spec"]["acme"]["solvers"], production["solvers"])
+        self.assertEqual(production["solvers"][0]["dns01"]["route53"],
+                         {"region": SITE_VALUES["region"], "hostedZoneID": SITE_VALUES["hosted_zone_id"]})
+        self.assertEqual(issuer["metadata"]["annotations"], named(staging, "ClusterIssuer", "letsencrypt-prod")["metadata"]["annotations"])
+        text = yaml.safe_dump_all(staging)
+        for placeholder in PLACEHOLDERS:
+            self.assertNotIn(placeholder, text)
+
     def test_every_extension_database_runs_the_server_the_extension_image_was_built_for(self):
         # The pinned TimescaleDB extension image is built for PostgreSQL 18.7.
         for environment in ("prod", "aws", "aws-dev"):
@@ -1219,6 +1341,8 @@ class DeploymentContractTests(unittest.TestCase):
                              SITE_VALUES[f"{cluster.replace('-', '_')}_backup_role_arn"])
         self.assertEqual(named(infrastructure, "ServiceAccount", "trove-artifact-backup")["metadata"]["annotations"][
             "eks.amazonaws.com/role-arn"], SITE_VALUES["artifact_backup_role_arn"])
+        self.assertEqual(named(apps, "ServiceAccount", "trove-artifact-cleanup")["metadata"]["annotations"][
+            "eks.amazonaws.com/role-arn"], SITE_VALUES["artifact_cleanup_role_arn"])
         copy, = named(infrastructure, "CronJob", "trove-artifact-backup")["spec"]["jobTemplate"]["spec"]["template"][
             "spec"]["containers"]
         self.assertEqual({entry["name"]: entry["value"] for entry in copy["env"] if entry["name"] != "HOME"},
@@ -1272,8 +1396,9 @@ class DeploymentContractTests(unittest.TestCase):
         job = named(apps, "Job", "trove-database-operator")["spec"]["template"]
         self.assertEqual([container["name"] for container in job["spec"]["initContainers"]],
                          ["initialize-schema", "provision-inference"])
-        self.assertEqual([container["name"] for container in job["spec"]["containers"]], ["grant-runtime"])
-        self.assertEqual(job["metadata"]["annotations"]["eks.amazonaws.com/skip-containers"], "initialize-schema,grant-runtime")
+        self.assertEqual([container["name"] for container in job["spec"]["containers"]], ["grant-runtime", "grant-cleanup"])
+        self.assertEqual(job["metadata"]["annotations"]["eks.amazonaws.com/skip-containers"],
+                         "initialize-schema,grant-runtime,grant-cleanup")
         provision = job["spec"]["initContainers"][1]
         self.assertEqual(provision["image"], f"ghcr.io/schmiedmayerlab/trove-server@sha256:{'a' * 64}")
         self.assertEqual(provision["command"], ["./TroveServer", "provision-inference"])
@@ -1306,6 +1431,49 @@ class DeploymentContractTests(unittest.TestCase):
             with self.subTest(kind=kind, name=name):
                 wave = int(named(apps, kind, name)["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"])
                 self.assertLess(wave, job_wave)
+
+    def test_aws_directory_renders_only_with_its_site_values(self):
+        component = {("ExternalSecret", "trove-directory-credentials"), ("NetworkPolicy", "allow-server-to-directory-egress")}
+        without = render_site(SITE_VALUES, deployment_annotations())[2]
+        self.assertFalse(component & {(item["kind"], item["metadata"]["name"]) for item in without["infrastructure"]})
+        self.assertFalse([key for key in named(without["apps"], "ConfigMap", "trove-server-config")["data"] if key.startswith("DIRECTORY_")])
+        # The server mounts the password whenever the secret exists, and the secret stays optional.
+        pod = named(without["apps"], "Deployment", "trove-server")["spec"]["template"]["spec"]
+        volume, = [volume for volume in pod["volumes"] if volume["name"] == "directory-credentials"]
+        self.assertEqual(volume["secret"], {"secretName": "trove-directory-credentials", "optional": True, "defaultMode": 0o440,
+                                            "items": [{"key": "password", "path": "password"}]})
+        self.assertIn({"name": "directory-credentials", "mountPath": "/run/secrets/directory", "readOnly": True},
+                      pod["containers"][0]["volumeMounts"])
+
+        with_directory = render_site(DIRECTORY_SITE_VALUES, deployment_annotations())[2]
+        infrastructure, apps = with_directory["infrastructure"], with_directory["apps"]
+        secret = named(infrastructure, "ExternalSecret", "trove-directory-credentials")["spec"]
+        self.assertEqual(secret["secretStoreRef"], {"name": "secret-store", "kind": "ClusterSecretStore"})
+        self.assertEqual(secret["target"]["name"], volume["secret"]["secretName"])
+        self.assertEqual([(entry["secretKey"], entry["remoteRef"]["key"], entry["remoteRef"]["property"]) for entry in secret["data"]],
+                         [("password", "directory-credentials", "password")])
+        self.assertIn('"directory-credentials",', (ROOT / "terraform/aws/secrets.tf").read_text())
+        egress = named(infrastructure, "NetworkPolicy", "allow-server-to-directory-egress")["spec"]
+        self.assertEqual(egress["podSelector"], {"matchLabels": {"app": "trove-server"}})
+        self.assertEqual(egress["egress"][0]["ports"], [{"protocol": "TCP", "port": 3389}])
+        block = egress["egress"][0]["to"][0]["ipBlock"]
+        self.assertEqual(block["cidr"], "0.0.0.0/0")
+        for private in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"):
+            self.assertIn(private, block["except"])
+        config = named(apps, "ConfigMap", "trove-server-config")["data"]
+        self.assertEqual({key: value for key, value in config.items() if key.startswith("DIRECTORY_")}, DIRECTORY_SETTINGS)
+        # Only the component, the server's settings and its pod template change.
+        changed = {"infrastructure": set(), "apps": {("ConfigMap", "trove-server-config"), ("Deployment", "trove-server")}}
+        for name in ("infrastructure", "apps"):
+            before = {(item["kind"], item["metadata"]["name"]): item for item in without[name]}
+            after = {(item["kind"], item["metadata"]["name"]): item for item in with_directory[name]}
+            self.assertEqual(set(after) - set(before), component if name == "infrastructure" else set())
+            self.assertEqual(set(before) - set(after), set())
+            self.assertEqual({key for key in before if before[key] != after[key]}, changed[name])
+        before = named(without["apps"], "Deployment", "trove-server")["spec"]["template"]["metadata"]["annotations"]
+        after = named(apps, "Deployment", "trove-server")["spec"]["template"]["metadata"]["annotations"]
+        self.assertEqual({key for key in after if before.get(key) != after[key]}, {"troveplatform.org/directory-digest"})
+        self.assertEqual(after["troveplatform.org/directory-digest"], DIRECTORY_SITE_VALUES["directory_settings_digest"])
 
     def test_aws_identity_provider_renders_only_with_its_site_values(self):
         component = {("ConfigMap", "keycloak-identity-provider"), ("ExternalSecret", "keycloak-identity-provider-secret"),
@@ -1645,17 +1813,175 @@ class DeploymentContractTests(unittest.TestCase):
                 self.assertEqual(pod["serviceAccountName"], "trove-database-operator")
                 self.assertTrue(pod["securityContext"]["runAsNonRoot"])
                 self.assertEqual(len(pod["initContainers"]), 1)
-                self.assertEqual(len(pod["containers"]), 1)
-                initialize, grant = pod["initContainers"][0], pod["containers"][0]
+                self.assertEqual([container["name"] for container in pod["containers"]], ["grant-runtime", "grant-cleanup"])
+                initialize, grant, cleanup = pod["initContainers"][0], *pod["containers"]
                 self.assertEqual(initialize["command"], ["./TroveServer", "migrate", "--yes"])
                 self.assertEqual(grant["command"], ["bash", "/operator/grant-runtime.sh"])
                 self.assertEqual(secrets(initialize), {OWNER})
                 self.assertEqual(secrets(grant), {OWNER, RUNTIME})
+                # The cleanup login uses the same grant script in its restricted mode. It reads only the serving
+                # login's name, which the script refuses as the cleanup login.
+                self.assertEqual({key: value for key, value in cleanup.items() if key != "env"},
+                                 {key: value for key, value in grant.items() if key not in ("env", "name")} | {"name": "grant-cleanup"})
+                environment_of = {entry["name"]: entry.get("value", entry.get("valueFrom")) for entry in cleanup["env"]}
+                grant_environment = {entry["name"]: entry.get("value", entry.get("valueFrom")) for entry in grant["env"]}
+                self.assertEqual(environment_of["DATABASE_RUNTIME_CLEANUP"], "true")
+                self.assertNotIn("DATABASE_RUNTIME_CLEANUP", grant_environment)
+                for variable, key in (("DATABASE_USERNAME", "username"), ("DATABASE_PASSWORD", "password")):
+                    self.assertEqual(environment_of[variable], {"secretKeyRef": {"name": CLEANUP, "key": key}})
+                self.assertEqual(environment_of["SERVING_DATABASE_USERNAME"], {"secretKeyRef": {"name": RUNTIME, "key": "username"}})
+                self.assertEqual({name: value for name, value in environment_of.items() if not name.startswith(("DATABASE_", "SERVING_"))},
+                                 {name: value for name, value in grant_environment.items() if not name.startswith("DATABASE_")})
                 server = named(self.rendered["apps", environment], "Deployment", "trove-server")
                 self.assertEqual(initialize["image"], server["spec"]["template"]["spec"]["containers"][0]["image"])
-                for container in (initialize, grant):
+                for container in (initialize, grant, cleanup):
                     self.assertFalse(container["securityContext"]["allowPrivilegeEscalation"])
                     self.assertEqual(container["securityContext"]["capabilities"]["drop"], ["ALL"])
+
+    def test_artifact_cleanup_runs_hourly_from_the_server_image_with_only_the_cleanup_login(self):
+        for site in ("dev", "prod", "gke", "aws"):
+            with self.subTest(site=site):
+                apps = render(ROOT / "apps/gke") if site == "gke" else self.rendered["apps", site]
+                cron = named(apps, "CronJob", "trove-artifact-cleanup")
+                spec = cron["spec"]
+                self.assertEqual((spec["schedule"], spec["timeZone"], spec["concurrencyPolicy"]),
+                                 ("30 * * * *", "Etc/UTC", "Forbid"))
+                wave = "argocd.argoproj.io/sync-wave"
+                operator = named(apps, "Job", "trove-database-operator")
+                self.assertGreater(int(cron["metadata"]["annotations"][wave]), int(operator["metadata"]["annotations"][wave]))
+                job = spec["jobTemplate"]["spec"]
+                self.assertEqual((job["backoffLimit"], job["activeDeadlineSeconds"]), (0, 1800))
+                template = job["template"]
+                self.assertEqual(template["metadata"]["labels"], {"app": "trove-artifact-cleanup"})
+                pod = template["spec"]
+                self.assertEqual(pod["serviceAccountName"], "trove-artifact-cleanup")
+                self.assertFalse(pod["automountServiceAccountToken"])
+                self.assertFalse(named(apps, "ServiceAccount", "trove-artifact-cleanup")["automountServiceAccountToken"])
+                self.assertEqual(pod["restartPolicy"], "Never")
+                self.assertTrue(pod["securityContext"]["runAsNonRoot"])
+                container, = pod["containers"]
+                self.assertNotIn("initContainers", pod)
+                self.assertEqual(container["command"], ["./TroveServer", "cleanup-artifacts"])
+                server = named(apps, "Deployment", "trove-server")["spec"]["template"]["spec"]["containers"][0]
+                self.assertEqual(container["image"], server["image"])
+                self.assertFalse(container["securityContext"]["allowPrivilegeEscalation"])
+                self.assertEqual(container["securityContext"]["capabilities"]["drop"], ["ALL"])
+                # The database and object storage settings of the serving process, with the cleanup login.
+                self.assertEqual(container["envFrom"], [{"configMapRef": {"name": "trove-server-config"}}])
+                environment = {entry["name"]: entry.get("value", entry.get("valueFrom")) for entry in container["env"]}
+                for variable, key in (("DATABASE_USERNAME", "username"), ("DATABASE_PASSWORD", "password")):
+                    self.assertEqual(environment.pop(variable), {"secretKeyRef": {"name": CLEANUP, "key": key}})
+                self.assertNotIn(OWNER, json.dumps(pod))
+                self.assertNotIn(RUNTIME, json.dumps(pod))
+                expected = {}
+                if site != "dev":
+                    expected["TLS_CA_FILE"] = "/run/secrets/database/ca.crt"
+                    self.assertEqual(container["volumeMounts"], [
+                        {"name": "database-ca", "mountPath": "/run/secrets/database", "readOnly": True}])
+                    self.assertEqual(pod["volumes"], [{"name": "database-ca", "secret": {
+                        "secretName": "trove-db-ca", "items": [{"key": "ca.crt", "path": "ca.crt"}]}}])
+                else:
+                    self.assertNotIn("volumes", pod)
+                if site == "gke":
+                    expected |= {variable: {"secretKeyRef": {"name": "trove-artifact-storage", "key": key}}
+                                 for variable, key in (("S3_ACCESS_KEY", "access-key"), ("S3_SECRET_KEY", "secret-key"))}
+                self.assertEqual(environment, expected)
+                account = named(apps, "ServiceAccount", "trove-artifact-cleanup")["metadata"].get("annotations", {})
+                if site == "aws":
+                    server_account = named(apps, "ServiceAccount", "trove-server")["metadata"]["annotations"]
+                    self.assertEqual(account, {"eks.amazonaws.com/role-arn": "arn:aws:iam::000000000000:role/trove-artifact-cleanup",
+                                               "eks.amazonaws.com/sts-regional-endpoints": "true"})
+                    self.assertNotEqual(account["eks.amazonaws.com/role-arn"], server_account["eks.amazonaws.com/role-arn"])
+                else:
+                    self.assertEqual(account, {})
+
+    def test_artifact_cleanup_reaches_only_the_database_object_storage_and_dns(self):
+        cleanup = {"app": "trove-artifact-cleanup"}
+        expected = {
+            "prod": {"allow-dns-egress", "allow-server-to-db-egress"},
+            "aws": {"allow-dns-egress", "allow-server-to-db-egress", "allow-server-to-aws-storage"},
+            "dev": {"allow-dns-egress", "allow-server-to-db-egress", "allow-server-to-dev-services-egress"},
+        }
+        for environment, names in expected.items():
+            with self.subTest(environment=environment):
+                policies = [document for document in self.rendered["infrastructure", environment]
+                            if document["kind"] == "NetworkPolicy"]
+                egress = {policy["metadata"]["name"]: policy["spec"] for policy in policies
+                          if "Egress" in policy["spec"]["policyTypes"] and selects(policy["spec"]["podSelector"], cleanup)}
+                self.assertEqual(set(egress) - {"default-deny-egress"}, names)
+                self.assertNotIn("egress", egress["default-deny-egress"])
+                self.assertEqual(egress["allow-server-to-db-egress"]["egress"], [
+                    {"to": [{"podSelector": {"matchLabels": {"cnpg.io/cluster": "trove-db"}}}],
+                     "ports": [{"protocol": "TCP", "port": 5432}]}])
+                if environment == "aws":
+                    rule, = egress["allow-server-to-aws-storage"]["egress"]
+                    self.assertEqual(rule["ports"], [{"protocol": "TCP", "port": 443}])
+                    self.assertTrue(all(ip_network(peer["ipBlock"]["cidr"]).prefixlen == 32 for peer in rule["to"]))
+                if environment == "dev":
+                    self.assertEqual(egress["allow-server-to-dev-services-egress"]["egress"], [
+                        {"to": [{"podSelector": {"matchLabels": {"app": "trove-timescale"}}}], "ports": [{"protocol": "TCP", "port": 5432}]},
+                        {"to": [{"podSelector": {"matchLabels": {"app": "seaweedfs"}}}], "ports": [{"protocol": "TCP", "port": 8333}]},
+                    ])
+                # Each database and the development object store admit the cleanup pods.
+                targets = [{"cnpg.io/cluster": "trove-db"}] + ([{"app": "trove-timescale"}, {"app": "seaweedfs"}]
+                                                               if environment == "dev" else [])
+                for target in targets:
+                    admitted = any(
+                        selects(peer["podSelector"], cleanup)
+                        for policy in policies if "Ingress" in policy["spec"]["policyTypes"]
+                        and selects(policy["spec"]["podSelector"], target)
+                        for rule in policy["spec"].get("ingress", []) for peer in rule.get("from", []) if "podSelector" in peer
+                    )
+                    self.assertTrue(admitted, target)
+                # Nothing that admits the server's other destinations admits the cleanup pods.
+                self.assertNotIn("allow-server-to-keycloak-egress", egress)
+
+    def test_grant_script_refuses_the_serving_login_as_cleanup_login(self):
+        script = ROOT / "database-operator/grant-runtime.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory) / "psql"
+            fake.write_text("#!/bin/sh\nexit 42\n")
+            fake.chmod(0o755)
+            base = {"PATH": f"{directory}{os.pathsep}{os.environ['PATH']}", "PGUSER": "trove", "PGDATABASE": "trove",
+                    "PGPASSWORD": "operator-password-synthetic", "DATABASE_USERNAME": "trove_cleanup",
+                    "DATABASE_PASSWORD": "cleanup-password-synthetic"}
+            for extra, refusal in (
+                ({"DATABASE_RUNTIME_CLEANUP": "true", "SERVING_DATABASE_USERNAME": "trove_cleanup"}, "distinct from the serving login"),
+                ({"DATABASE_RUNTIME_CLEANUP": "yes"}, "Invalid cleanup login configuration"),
+                ({"DATABASE_RUNTIME_CLEANUP": "true"}, "named in SERVING_DATABASE_USERNAME"),
+                ({"DATABASE_RUNTIME_CLEANUP": "true", "SERVING_DATABASE_USERNAME": "trove_runtime"}, None),
+                ({}, None),
+            ):
+                with self.subTest(extra=extra):
+                    result = subprocess.run(["bash", str(script)], env=base | extra, capture_output=True, text=True, timeout=30)
+                    if refusal:
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn(refusal, result.stderr)
+                    else:
+                        # The checks pass and the script reaches the database client.
+                        self.assertEqual(result.returncode, 42, result.stderr)
+
+    def test_compose_provisions_the_cleanup_login_and_runs_the_cleanup_every_hour(self):
+        services = yaml.safe_load((ROOT / "docker/docker-compose.yml").read_text())["services"]
+        grants, cleanup_grants, cleanup = services["server-grants"], services["server-cleanup-grants"], services["artifact-cleanup"]
+        self.assertEqual({key: value for key, value in cleanup_grants.items() if key != "environment"},
+                         {key: value for key, value in grants.items() if key != "environment"})
+        environment = cleanup_grants["environment"]
+        self.assertEqual((environment["DATABASE_USERNAME"], environment["DATABASE_PASSWORD"], environment["DATABASE_RUNTIME_CLEANUP"],
+                          environment["SERVING_DATABASE_USERNAME"]),
+                         ("${DATABASE_CLEANUP_USERNAME}", "${DATABASE_CLEANUP_PASSWORD}", "true", "${DATABASE_USERNAME}"))
+        self.assertEqual(cleanup["image"], services["server"]["image"])
+        self.assertEqual(cleanup["command"], ["while :; do ./TroveServer cleanup-artifacts; sleep 3600; done"])
+        self.assertEqual((cleanup["environment"]["DATABASE_USERNAME"], cleanup["environment"]["DATABASE_PASSWORD"]),
+                         ("${DATABASE_CLEANUP_USERNAME}", "${DATABASE_CLEANUP_PASSWORD}"))
+        self.assertEqual({key: value for key, value in cleanup["environment"].items() if key.startswith("S3_")},
+                         {key: value for key, value in services["server"]["environment"].items() if key.startswith("S3_")})
+        self.assertNotIn("DATABASE_OPERATOR", json.dumps(cleanup))
+        self.assertEqual(cleanup["depends_on"]["server-cleanup-grants"], {"condition": "service_completed_successfully"})
+        example = dict(line.split("=", 1) for line in (ROOT / "docker/.env.example").read_text().splitlines()
+                       if line and not line.startswith("#"))
+        self.assertNotEqual(example["DATABASE_CLEANUP_USERNAME"], example["DATABASE_USERNAME"])
+        self.assertGreaterEqual(len(example["DATABASE_CLEANUP_PASSWORD"]), 16)
 
     def test_sync_dependencies_precede_job_and_serving_follows_it(self):
         for environment in ("dev", "prod"):
@@ -1765,7 +2091,7 @@ class DeploymentContractTests(unittest.TestCase):
         benchmark = [image for path, image in references if path == "TroveServer/Benchmarks/docker-compose.yml"]
         images = [image for path, image in references if path != "TroveServer/Benchmarks/docker-compose.yml"]
         pinned = re.compile(r"timescale/timescaledb:(\S+)@(sha256:[0-9a-f]{64})")
-        self.assertEqual(len(images), 6)
+        self.assertEqual(len(images), 8)
         self.assertEqual(len(set(images)), 1)
         self.assertEqual(len(benchmark), 1)
         tag, digest = pinned.fullmatch(images[0]).groups()

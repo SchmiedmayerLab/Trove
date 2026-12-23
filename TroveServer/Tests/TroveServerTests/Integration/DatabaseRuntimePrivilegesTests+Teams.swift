@@ -219,11 +219,40 @@ extension DatabaseRuntimePrivilegesTests {
             let people = try await AuthContext.$current.withValue(TeamFixtures.context("administrator")) {
                 try await groups.invitationCandidates(groupID: team, query: "jane")
             }
-            #expect(people.map(\.displayName) == ["Jane Doe"])
+            #expect(people.people.map(\.displayName) == ["Jane Doe"])
             try await ResearcherIdentityRepository.purge(on: fixture.database, now: Date().addingTimeInterval(400 * 86_400))
             #expect(try await ResearcherIdentityRepository.isKnown("jane@example.com", kind: .email, on: fixture.operatorDatabase) == false)
             let actions = try await TeamFixtures.auditRows(on: fixture.operatorDatabase).map(\.action)
             #expect(actions == ["team.invitation.created", "team.invitation.revoked", "team.invitation.created", "team.invitation.accepted"])
+        }
+    }
+
+    @Test
+    func runtimeAuditsAndLimitsDirectorySearches() async throws {
+        try await Self.withRuntime { fixture in
+            let app = fixture.runtimeApp
+            let directory = DirectoryLookupTests.FixedDirectory(people: [.init(identity: "jane@example.com", displayName: "Jane Doe", email: nil)])
+            try await configureServices(
+                for: app,
+                storageProvider: InMemoryObjectStorageProvider(),
+                validator: FHIRValidationClient(application: app),
+                sourceKeyring: TestApp.sourceKeyring(),
+                grantorAuthority: TeamFixtures.liveAccounts,
+                platformAdministration: TeamFixtures.platform,
+                teamInvitations: TeamInvitationTests.emailDomains,
+                directory: DirectoryService(directory: directory)
+            )
+            try await TeamFixtures.assign(["/Lab/admin"], to: "administrator")
+            let team = try await GroupFixtures.createGroup(on: fixture.operatorDatabase, name: "Lab").requireId()
+            let groups = app.grove[GroupService.self]
+            try await AuthContext.$current.withValue(TeamFixtures.context("administrator")) {
+                let found = try await groups.invitationCandidates(groupID: team, query: "jane")
+                #expect(found.people.map(\.identity) == ["jane@example.com"] && found.directory == .available)
+                let checked = try await groups.lookUpInvitationIdentity(groupID: team, identity: "jane@example.com")
+                #expect(checked.person?.displayName == "Jane Doe")
+            }
+            let actions = try await TeamFixtures.auditRows(on: fixture.operatorDatabase).map { "\($0.action):\($0.version ?? "")" }
+            #expect(actions == ["team.directory.searched:search", "team.directory.searched:lookup"])
         }
     }
 

@@ -52,6 +52,7 @@ extension DatabaseRuntimePrivileges {
                 ('public.trove_renew_study_export(uuid, uuid)', NOT cleanup),
                 ('public.trove_lock_study_export_execution(uuid)', NOT cleanup),
                 ('public.trove_claim_study_export_cleanup(uuid, uuid)', cleanup),
+                ('public.trove_finish_study_export_cleanup(uuid, uuid)', cleanup),
                 ('public.trove_guard_study_export_file()', FALSE),
                 ('public.trove_guard_study_export_file_member()', FALSE),
                 ('public.trove_guard_study_export_capture()', FALSE),

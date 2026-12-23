@@ -42,7 +42,7 @@ struct CreateStudyExports: AsyncMigration {
             try await createPostgresFileMembers(on: sql)
             try await createPostgresAttempts(on: sql)
             try await createPostgresLeaseFunctions(on: sql)
-            try await createPostgresCleanupFunction(on: sql)
+            try await createPostgresCleanupFunctions(on: sql)
             try await protectPostgresFiles(on: sql)
         }
     }
@@ -70,7 +70,8 @@ struct CreateStudyExports: AsyncMigration {
                     DROP FUNCTION public.trove_guard_study_export_file(), public.trove_guard_study_export_file_member(),
                         public.trove_claim_study_export(uuid),
                         public.trove_release_study_export(uuid, uuid), public.trove_renew_study_export(uuid, uuid),
-                        public.trove_claim_study_export_cleanup(uuid, uuid), public.trove_lock_study_export_execution(uuid),
+                        public.trove_claim_study_export_cleanup(uuid, uuid), public.trove_finish_study_export_cleanup(uuid, uuid),
+                        public.trove_lock_study_export_execution(uuid),
                         public.trove_guard_study_export_capture()
                     """)
                     .run()
@@ -157,7 +158,9 @@ struct CreateStudyExports: AsyncMigration {
             CREATE TABLE public.study_export_attempts (
                 job_id uuid NOT NULL REFERENCES public.study_export_executions(id) ON DELETE RESTRICT,
                 attempt_id uuid NOT NULL,
-                cleanup_after timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
+                -- NULL once the final deletion retired the attempt.
+                cleanup_after timestamptz DEFAULT pg_catalog.clock_timestamp(),
+                last_deleted_at timestamptz,
                 PRIMARY KEY (job_id, attempt_id)
             )
             """)
@@ -168,35 +171,6 @@ struct CreateStudyExports: AsyncMigration {
     private func indexAttempts(on sql: any SQLDatabase) async throws {
         try await sql.raw("""
             CREATE INDEX study_export_attempts_due ON study_export_attempts (cleanup_after, job_id, attempt_id)
-            """)
-            .run()
-    }
-
-    private func createPostgresCleanupFunction(on sql: any SQLDatabase) async throws {
-        try await sql.raw("""
-            CREATE FUNCTION public.trove_claim_study_export_cleanup(job uuid, attempt uuid) RETURNS boolean
-            LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
-            BEGIN
-                -- Serialize with publication and renewal before checking the ready record.
-                PERFORM 1 FROM public.study_export_executions WHERE id = job FOR UPDATE;
-                IF NOT FOUND THEN
-                    RETURN false;
-                END IF;
-                UPDATE public.study_export_attempts SET cleanup_after = \(StudyExportExecution.postgresClock) + interval '1 hour'
-                WHERE job_id = job AND attempt_id = attempt AND cleanup_after <= \(StudyExportExecution.postgresClock)
-                    AND NOT EXISTS (
-                        SELECT 1 FROM public.study_export_executions
-                        WHERE id = job AND attempt_id = attempt AND lease_expires_at > \(StudyExportExecution.postgresClock)
-                    )
-                    AND NOT EXISTS (SELECT 1 FROM public.study_export_files WHERE id = job AND attempt_id = attempt);
-                IF NOT FOUND THEN
-                    RETURN false;
-                END IF;
-                UPDATE public.study_export_executions SET attempt_id = NULL, lease_expires_at = NULL
-                WHERE id = job AND attempt_id = attempt;
-                RETURN true;
-            END;
-            $$
             """)
             .run()
     }
@@ -262,7 +236,8 @@ extension CreateStudyExports {
             REVOKE ALL ON FUNCTION public.trove_guard_study_export_file(), public.trove_guard_study_export_file_member(),
                 public.trove_claim_study_export(uuid),
                 public.trove_release_study_export(uuid, uuid), public.trove_renew_study_export(uuid, uuid),
-                public.trove_claim_study_export_cleanup(uuid, uuid), public.trove_lock_study_export_execution(uuid) FROM PUBLIC
+                public.trove_claim_study_export_cleanup(uuid, uuid), public.trove_finish_study_export_cleanup(uuid, uuid),
+                public.trove_lock_study_export_execution(uuid) FROM PUBLIC
             """)
             .run()
         try await sql.raw("""
@@ -357,7 +332,7 @@ extension CreateStudyExports {
         try await sql.raw("""
             CREATE TABLE study_export_attempts (
                 job_id TEXT NOT NULL REFERENCES study_export_executions(id) ON DELETE RESTRICT,
-                attempt_id TEXT NOT NULL, cleanup_after REAL NOT NULL DEFAULT (julianday('now')),
+                attempt_id TEXT NOT NULL, cleanup_after REAL DEFAULT (julianday('now')), last_deleted_at REAL,
                 PRIMARY KEY (job_id, attempt_id)
             ) WITHOUT ROWID
             """)

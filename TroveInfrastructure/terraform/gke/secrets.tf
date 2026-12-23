@@ -10,6 +10,8 @@ locals {
   secrets = toset([
     "server-db-credentials",
     "server-runtime-db-credentials",
+    # The login of the artifact cleanup CronJob.
+    "server-cleanup-db-credentials",
     "keycloak-db-credentials",
     "keycloak-admin-credentials",
     "server-credentials",
@@ -18,6 +20,8 @@ locals {
     "identity-provider-credentials",
     # The keys that seal platform inference credentials, read only with the inference-provider component.
     "inference-keyring",
+    # Read only with a directory lookup (infrastructure/components/directory).
+    "directory-credentials",
   ])
 }
 

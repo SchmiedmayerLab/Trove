@@ -12,6 +12,11 @@ output. A secret that already has a value is kept unless it is named with
 --replace. The keyrings are never replaced, because retained data and
 credentials need them.
 
+It also creates the secret tls-certificate without a value and with the tag
+managed-by=external-secrets, unless it exists. External Secrets stores the
+platform certificate there (AWS.md, Stored Certificate). It stays outside the
+OpenTofu state, so a rebuild finds the certificate of the previous deployment.
+
 With --inference-provider-key, the script writes only the inference
 provider's key, which it reads from standard input, such as from the macOS
 Keychain with security find-generic-password -w. It removes one trailing line
@@ -33,9 +38,12 @@ KEYRING = "source-identity-keyring"
 INFERENCE_KEYRING = "inference-keyring"
 KEYRINGS = (KEYRING, INFERENCE_KEYRING)
 PROVIDER_KEY = "inference-provider-key"
+CERTIFICATE = "tls-certificate"
+MANAGED_BY = {"Key": "managed-by", "Value": "external-secrets"}
 NAMES = (
     "server-db-credentials",
     "server-runtime-db-credentials",
+    "server-cleanup-db-credentials",
     "keycloak-db-credentials",
     "keycloak-admin-credentials",
     "server-credentials",
@@ -54,6 +62,8 @@ def generate(name):
         value = {"username": "trove", "password": password()}
     elif name == "server-runtime-db-credentials":
         value = {"username": "trove_runtime", "password": password()}
+    elif name == "server-cleanup-db-credentials":
+        value = {"username": "trove_cleanup", "password": password()}
     elif name == "keycloak-db-credentials":
         value = {"username": "keycloak", "password": password()}
     elif name == "keycloak-admin-credentials":
@@ -96,6 +106,32 @@ def write(region, name, value):
         raise SystemExit(f"{name}: put-secret-value failed.\n{result.stderr.replace(value, '[value]')}")
 
 
+def certificate_exists(region):
+    """Return whether the certificate secret exists, reading only its tags and deletion date."""
+    result = aws(region, "secretsmanager", "describe-secret", "--secret-id", CERTIFICATE,
+                 "--query", "{tags: Tags, deleted: DeletedDate}")
+    if result.returncode != 0:
+        if "ResourceNotFoundException" in result.stderr:
+            return False
+        raise SystemExit(f"{CERTIFICATE}: describe-secret failed.\n{result.stderr}")
+    found = json.loads(result.stdout)
+    if found.get("deleted"):
+        raise SystemExit(f"{CERTIFICATE}: scheduled for deletion. Delete it without recovery or restore it first; "
+                         "see AWS.md, Deployment Removal.")
+    if MANAGED_BY not in (found.get("tags") or []):
+        raise SystemExit(f"{CERTIFICATE}: lacks the tag managed-by=external-secrets, without which External Secrets "
+                         "cannot save the certificate.")
+    return True
+
+
+def create_certificate(region):
+    result = aws(region, "secretsmanager", "create-secret", "--name", CERTIFICATE,
+                 "--description", "Platform certificate, saved and restored by External Secrets",
+                 "--tags", f"Key={MANAGED_BY['Key']},Value={MANAGED_BY['Value']}", "--query", "Name")
+    if result.returncode != 0:
+        raise SystemExit(f"{CERTIFICATE}: create-secret failed.\n{result.stderr}")
+
+
 def provider_key(stream):
     """Return the key from standard input without one trailing line break, or stop."""
     value = stream.read(4099)
@@ -126,14 +162,20 @@ def main(arguments=None):
         print(f"{PROVIDER_KEY}: written")
         return 0
 
-    # Check every secret before writing any, so a missing one changes nothing.
+    # Check every secret, the certificate's included, before writing any, so a missing one changes nothing.
     present = {name: has_value(options.region, name) for name in NAMES}
+    certificate = certificate_exists(options.region)
     for name in NAMES:
         if present[name] and name not in options.replace:
             print(f"{name}: kept")
             continue
         write(options.region, name, generate(name))
         print(f"{name}: written")
+    if certificate:
+        print(f"{CERTIFICATE}: kept")
+    else:
+        create_certificate(options.region)
+        print(f"{CERTIFICATE}: created without a value")
     return 0
 
 
