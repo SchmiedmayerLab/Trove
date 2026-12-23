@@ -191,6 +191,16 @@ jobs:
           done
           echo "Isolated test database did not become healthy." >&2
           exit 1
+      - name: Check the recovered artifact query on PostgreSQL
+        # The tests start and remove their own container of the database image that the previous step pulled.
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          TROVE_RECOVERY_POSTGRES_DOCKER=1 python3 -B -m unittest discover \
+            -s TroveInfrastructure/tools/tests -p test_recovery_artifact_sql.py -v 2>&1 | tee "$RUNNER_TEMP/artifact-query.log"
+          # The tests skip without a database; a skip here means they did not run.
+          if grep -q 'skipped' "$RUNNER_TEMP/artifact-query.log"; then exit 1; fi
       - name: Start isolated object storage
         shell: bash
         run: |

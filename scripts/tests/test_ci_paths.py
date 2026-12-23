@@ -231,6 +231,12 @@ class CIPathTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.selected(path), {"web", "infrastructure"})
 
+    def test_recovered_artifact_query_selects_the_postgres_job(self) -> None:
+        for path in ("recovery_artifacts.py", "recovery_artifacts.sql", "recovery_inventory.py",
+                     "tests/test_recovery_artifact_sql.py"):
+            with self.subTest(path=path):
+                self.assertEqual(self.selected("TroveInfrastructure/tools/" + path), {"server", "infrastructure"})
+
     def test_each_reusable_workflow_selects_its_owner(self) -> None:
         cases = {
             "swift-package": {"api", "server"},
