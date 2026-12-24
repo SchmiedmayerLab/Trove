@@ -125,7 +125,8 @@ Recording HTTP operations are under
 Registration and upload require the source-installation proof headers
 and current collection authority. Receipt lookup requires participant ownership.
 A changed declaration returns 409; an unknown declaration or receipt returns 404. While another
-attempt holds the upload lease, `PUT /content` returns 503 with `Retry-After`.
+attempt holds the upload lease, `PUT /content` returns 503 with `Retry-After`. An upload that takes
+longer than its lease is accepted as long as no later attempt has started.
 When every targeted study has closed data collection, registration and upload return 410 with a
 `transferClosure` value for exactly this declaration and installation.
 Collection policy admits workout-route outputs only with route consent.

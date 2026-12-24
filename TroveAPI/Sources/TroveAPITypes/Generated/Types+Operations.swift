@@ -14013,7 +14013,7 @@ public enum Operations {
     }
     /// Stream the exact bytes of a registered recording transfer
     ///
-    /// Send application/octet-stream with Content-Length equal to storedByteCount. For zstd, send the declared Zstandard frame without an HTTP Content-Encoding header. Current source/installation and collection authority are checked before body consumption and before issuing a receipt. Stored count and SHA-256 are verified by readback. While another attempt is active, or when this attempt expired before its bytes were verified, the answer is 503; send the unchanged request again. Late attempts cannot replace newer uploads. Recover a lost response before resending bytes. This receipt attests stored transport bytes only, not decoded-source validity, FHIR admission or researcher access. Keep the source recording until its clinical record has a custody receipt.
+    /// Send application/octet-stream with Content-Length equal to storedByteCount. For zstd, send the declared Zstandard frame without an HTTP Content-Encoding header. Current source/installation and collection authority are checked before body consumption and before issuing a receipt. Stored count and SHA-256 are verified by readback. While another attempt is active, or when a later attempt replaced this one, the answer is 503; send the unchanged request again. An upload may take longer than its lease while no later attempt has started. Recover a lost response before resending bytes. This receipt attests stored transport bytes only, not decoded-source validity, FHIR admission or researcher access. Keep the source recording until its clinical record has a custody receipt.
     ///
     /// - Remark: HTTP `PUT /participant/sources/{sourceId}/recording-transfers/{transferId}/content`.
     /// - Remark: Generated from `#/paths//participant/sources/{sourceId}/recording-transfers/{transferId}/content/put(uploadParticipantRecordingTransfer)`.
@@ -14404,7 +14404,7 @@ public enum Operations {
                     self.body = body
                 }
             }
-            /// The request was interrupted, another attempt of the transfer is active, this attempt expired, or a recorded consent or measurement time lies slightly ahead of the server's clock. Send the unchanged request again. An active attempt, an expired attempt and a recorded time send Retry-After.
+            /// The request was interrupted, another attempt of the transfer is active or replaced this one, or a recorded consent or measurement time lies slightly ahead of the server's clock. Send the unchanged request again. Another attempt and a recorded time send Retry-After.
             ///
             ///
             /// - Remark: Generated from `#/paths//participant/sources/{sourceId}/recording-transfers/{transferId}/content/put(uploadParticipantRecordingTransfer)/responses/503`.

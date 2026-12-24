@@ -160,7 +160,10 @@ struct ArtifactStore: Sendable {
             WHERE id = \(bind: reference.id) AND state = 'staging' RETURNING id
             """)
             .first()
-        guard ready != nil else { throw ServerError.conflict("Artifact staging has expired") }
+        guard ready != nil else {
+            // Cleanup removed the reservation during the upload. The same bytes can be sent again.
+            throw ServerError(status: .serviceUnavailable, title: "Upload Interrupted", detail: "Artifact staging has expired")
+        }
         return reference
     }
 
