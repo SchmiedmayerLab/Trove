@@ -78,7 +78,8 @@ This corpus supplies 43 expected revision transition sequences; it does not repl
 the separately pinned validator source or published guide packages. CI runs each
 sequence through the actual validator and receiver. The test adapter verifies
 fixture checksums and reproduces the original expectations with the pinned IG
-generator before binding fixtures to a synthetic enrollment. It preserves recorded
+generator before binding fixtures to a synthetic enrollment. The binding also states
+the HealthKit heart rate source type that the enrollment's study names. It preserves recorded
 lexemes and uses that same generator for the identifier tie-break after rebinding. See the [server test setup](../../TroveServer/README.md#required-full-validator-ci-lane).
 
 ## Deployment Boundary
