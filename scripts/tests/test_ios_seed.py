@@ -106,7 +106,38 @@ class IOSSeedTests(unittest.TestCase):
         launcher = (ROOT / "TroveiOS/scripts/start-ui-test-stack.sh").read_text()
         self.assertIn("shasum --algorithm 256 TroveInfrastructure/validator/manifest.json", launcher)
         self.assertIn('FHIR_VALIDATOR_IDENTITY="$validator_identity"', launcher)
-        self.assertIn("exec env -u FHIR_VALIDATOR_URL", launcher)
+        self.assertEqual(launcher.count('exec "${validator_environment[@]}" \\\n'), 1)
+        start = launcher.index("validator_environment=(")
+        selection = launcher[start:launcher.index("\nfi\n", start) + 4]
+        # Outside the selection, the array is used only by the single server launch.
+        self.assertEqual(launcher.count("validator_environment"), selection.count("validator_environment") + 1)
+        self.assertEqual(launcher.count("FHIR_VALIDATOR_URL"), selection.count("FHIR_VALIDATOR_URL"))
+
+        inherited = {key: value for key, value in os.environ.items()
+                     if key not in ("FHIR_VALIDATOR_URL", "TROVE_UI_TEST_BILINGUAL")}
+
+        def environment(**variables):
+            result = subprocess.run(
+                ["bash", "-c", "set -euo pipefail\n" + selection + 'printf "%s\\n" "${validator_environment[@]}"'],
+                env={**inherited, **variables}, capture_output=True, text=True, timeout=10, check=False,
+            )
+            return result.stdout.splitlines() if result.returncode == 0 else None
+
+        # The consent-only lane drops an inherited validator, so validation stays unavailable.
+        self.assertEqual(environment(FHIR_VALIDATOR_URL="https://validator.example.test/validate"),
+                         ["env", "-u", "FHIR_VALIDATOR_URL"])
+        # The bilingual lane accepts only the pinned validator on a loopback port.
+        for url in ("", "https://validator.example.test/validate", "http://127.0.0.1:18080/other",
+                    "https://evil.example/?http://127.0.0.1:1/validate", "http://127.0.0.1:1@evil.example/validate",
+                    "http://127.0.0.1:18080/validate/other", "http://127a0b0c1:80/validate",
+                    "https://127.0.0.1:18080/validate", "http://localhost:18080/validate"):
+            with self.subTest(url=url):
+                self.assertIsNone(environment(TROVE_UI_TEST_BILINGUAL="1", FHIR_VALIDATOR_URL=url))
+        self.assertEqual(
+            environment(TROVE_UI_TEST_BILINGUAL="1", FHIR_VALIDATOR_URL="http://127.0.0.1:18080/validate"),
+            ["env", "FHIR_VALIDATOR_URL=http://127.0.0.1:18080/validate",
+             "TROVE_STUDY_CANONICAL_BASE=https://ui-study.example.test"],
+        )
         client = (ROOT / "TroveServer/Sources/TroveServer/Modules/FHIR/FHIRValidationClient.swift").read_text()
         self.assertIn("guard let endpoint else { throw Self.unavailable }", client)
 

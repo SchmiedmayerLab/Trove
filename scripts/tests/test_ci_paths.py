@@ -53,7 +53,7 @@ class CIPathTests(unittest.TestCase):
         self.assertIn("xcrun simctl create", prepare["run"])
         self.assertLess(prepare["run"].index('echo "udid='), prepare["run"].index("xcrun simctl boot"))
         self.assertIn('xcrun simctl bootstatus "$udid" -b', prepare["run"])
-        test = next(step for step in steps if step.get("name") == "Run the real-stack UI test")
+        test = next(step for step in steps if step.get("id") == "real-stack-ui")
         self.assertEqual(test["env"]["TROVE_UI_SIMULATOR"], "${{ steps.simulator.outputs.udid }}")
         self.assertIn('-destination "platform=iOS Simulator,id=$TROVE_UI_SIMULATOR"', test["run"])
         self.assertIn('tee "$RUNNER_TEMP/trove-ui-xcodebuild.log" | xcbeautify', test["run"])
@@ -141,6 +141,7 @@ class CIPathTests(unittest.TestCase):
             "TroveInfrastructure/validator/worker.py": {"server", "infrastructure"},
             "TroveInfrastructure/validator/lifecycle-corpus.json": {"server", "infrastructure"},
             "TroveInfrastructure/validator/manifest.json": {"server", "infrastructure", "ios_ui"},
+            "TroveiOS/scripts/verify-synthetic-study-export.py": {"server", "ios", "ios_ui"},
         }
         for path, expected in cases.items():
             with self.subTest(path=path):

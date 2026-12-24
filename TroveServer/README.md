@@ -944,6 +944,17 @@ evidence. The pinned IG generator supplies the expected states, including the
 identifier tie-break after content-derived keys change. Test-function counts are
 not parameter-case counts.
 
+The lane also requires three end-to-end groups. The provider group converts every
+advertised structured Withings, Oura and Google Health source with the pinned Grove
+converters under a non-example identity root; the validator must admit each record
+before projection. The bilingual study scenario publishes a bilingual Questionnaire
+with the `trove` CLI, administers it in German and in English to two participants,
+collects native heart rate and Withings body weight, and checks that the frozen export
+has identical bytes through the CLI, over HTTP and after the application restarts on
+the same database and object storage. The hosted candidate group generates a candidate
+through a scripted loopback inference provider, applies the reviewed instrument,
+publishes the study and accepts a German response to the published bytes.
+
 To reproduce with disposable loopback PostgreSQL and S3 services, prepare the
 validator context with `--include-lifecycle-corpus`, run its image on an isolated
 internal network, and set:
@@ -954,8 +965,13 @@ export TROVE_TEST_VALIDATOR_ASSETS=/absolute/path/to/context/assets
 export TROVE_TEST_LIFECYCLE_CORPUS=/absolute/path/to/context/corpus/Conformance/corpora/receiver-lifecycle
 export FHIR_VALIDATOR_URL=http://127.0.0.1:18080/validate
 export FHIR_VALIDATOR_IDENTITY=sha256:$(shasum -a 256 TroveInfrastructure/validator/manifest.json | cut -d ' ' -f 1)
+swift build --package-path TroveAPI --product trove
+export TROVE_TEST_CLI_PATH="$(swift build --package-path TroveAPI --show-bin-path)/trove"
 TROVE_REQUIRE_FULL_VALIDATOR=1 bash scripts/check swift TroveServer
 ```
+
+`TROVE_TEST_CLI_PATH` is the absolute path of the `trove` executable built from the
+same tree; the bilingual study scenario runs it against the test server.
 
 Use the workflow's pinned service images, loopback bindings and validator resource
 restrictions. Each application owns and removes its test database. Retain the

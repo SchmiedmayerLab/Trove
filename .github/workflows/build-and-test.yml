@@ -57,6 +57,7 @@ jobs:
               - "TroveInfrastructure/validator/**"
               - "TroveServer/**"
               - "TroveAPI/**"
+              - "TroveiOS/scripts/verify-synthetic-study-export.py"
               - ".dockerignore"
               - ".github/workflows/swift-package.yml"
               - ".github/workflows/build-and-test.yml"
@@ -87,6 +88,7 @@ jobs:
               - "scripts/native-line-coverage.py"
               - ".github/workflows/build-and-test.yml"
             ios_ui:
+              - "scripts/check-cli.py"
               - "TroveiOS/**"
               - "TroveAPI/**"
               - "TroveServer/**"
@@ -250,6 +252,10 @@ jobs:
         run: |
           chmod +x TroveiOS/scripts/start-ui-test-stack.sh
           TroveiOS/scripts/start-ui-test-stack.sh
+      - name: Exercise the native CLI against the macOS test stack
+        run: |
+          swift build --package-path TroveAPI --force-resolved-versions --product trove
+          python3 scripts/check-cli.py "$(swift build --package-path TroveAPI --show-bin-path)/trove" --stack --without-validator
       - name: Seed the UI-test study and participant
         run: |
           dev_password="$(jq -r '.users[] | select(.username == "alice@example.com") | .credentials[] | select(.type == "password") | .value' TroveInfrastructure/docker/keycloak/realm.json)"
@@ -268,7 +274,8 @@ jobs:
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
-      - name: Run the real-stack UI test
+      - name: Run the real-stack UI tests
+        id: real-stack-ui
         working-directory: TroveiOS
         env:
           TROVE_UI_SIMULATOR: ${{ steps.simulator.outputs.udid }}

@@ -171,6 +171,7 @@ class CIResultTests(unittest.TestCase):
         for required in ("--include-lifecycle-corpus", "--env TROVE_REQUIRE_FULL_VALIDATOR=1",
                          "--env TROVE_TEST_VALIDATOR_ASSETS=", "--env TROVE_TEST_LIFECYCLE_CORPUS=",
                          "--env FHIR_VALIDATOR_URL=", "--env FHIR_VALIDATOR_IDENTITY",
+                         "--product trove", "export TROVE_TEST_CLI_PATH",
                          "docker network create --internal", "--publish 127.0.0.1:18080:8080",
                          "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges"):
             self.assertIn(required, commands)
@@ -219,7 +220,7 @@ class CIResultTests(unittest.TestCase):
         self.assertEqual(jobs["ios"]["with"]["destination"],
                          "platform=iOS Simulator,name=iPhone 18 Pro,OS=27.2")
         ui_test = next(step["run"] for step in jobs["ios-ui"]["steps"]
-                       if step.get("name") == "Run the real-stack UI test")
+                       if step.get("id") == "real-stack-ui")
         prepare = next(step["run"] for step in jobs["ios-ui"]["steps"]
                        if step.get("id") == "simulator")
         self.assertIn("com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro", prepare)
