@@ -56,33 +56,6 @@ struct ConfigTests {
 }
 
 
-struct ISO8601DateTests {
-    @Test
-    func roundTripsADate() throws {
-        let parsed = try #require(Date(iso8601DateString: "2026-08-17"))
-
-        #expect(parsed.iso8601DateString == "2026-08-17")
-    }
-
-    /// The formatter pins UTC and the POSIX locale, so the rendered day must not shift with
-    /// the machine's time zone.
-    @Test
-    func usesAStableCalendarAndTimeZone() {
-        let formatter = Date.iso8601DateFormatter
-
-        #expect(formatter.timeZone == TimeZone(identifier: "UTC"))
-        #expect(formatter.locale == Locale(identifier: "en_US_POSIX"))
-        #expect(formatter.dateFormat == "yyyy-MM-dd")
-    }
-
-    @Test
-    func rejectsMalformedInput() {
-        #expect(Date(iso8601DateString: "17-08-2026") == nil)
-        #expect(Date(iso8601DateString: "not a date") == nil)
-    }
-}
-
-
 struct LoadingStateTests {
     private enum TestError: Error {
         case failed

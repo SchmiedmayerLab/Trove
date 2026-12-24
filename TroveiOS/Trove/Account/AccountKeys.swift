@@ -19,12 +19,29 @@ extension AccountKeyCategory {
 
 // swiftlint:disable attributes - @AccountKey argument lists do not fit on the declaration line
 extension AccountDetails {
-    /// The participant's region, used to localise study content.
-    @AccountKey(id: "region", name: "Region", category: .profile, options: .default, as: String.self)
+    // Region and language use the default options. The macro compares explicit options in an order that changes between
+    // builds and then randomly refuses the entry view.
+
+    /// The ISO 3166-1 alpha-2 code of the participant's region, which participation criteria can require.
+    @AccountKey(
+        id: "region",
+        name: "Region",
+        category: .profile,
+        as: String.self,
+        displayView: RegionDisplayView.self,
+        entryView: RegionEntryView.self
+    )
     public var region: String?
 
-    /// The participant's preferred language.
-    @AccountKey(id: "language", name: "Language", category: .profile, options: .default, as: String.self)
+    /// The BCP 47 tag of the participant's preferred language, which participation criteria and consent documents use.
+    @AccountKey(
+        id: "language",
+        name: "Language",
+        category: .profile,
+        as: String.self,
+        displayView: LanguageDisplayView.self,
+        entryView: LanguageEntryView.self
+    )
     public var language: String?
 
     /// The participant's phone number.

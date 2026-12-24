@@ -218,7 +218,11 @@ surrounding whitespace, timestamps and impossible dates are rejected rather than
 normalized; parsing uses UTC, independently of the server's calendar or time zone.
 Gender values use exhaustive API/domain mappings and a matching database check
 constraint. Unsupported persisted values cannot silently become a default option.
-These are representation checks, not age eligibility or clinical validation.
+The region is an ISO 3166-1 alpha-2 code of a country or territory, such as `US`,
+including reserved and user-assigned codes such as `AC` and `XK`. The
+language is a BCP 47 tag with an ISO 639 language code and an optional script and
+region, such as `en-US`. Other values are rejected. These are representation checks,
+not age eligibility or clinical validation.
 
 ## Signing-Key Trust
 

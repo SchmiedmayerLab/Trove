@@ -194,7 +194,7 @@ enum StudyPointExport {
 
     static func derivationFields(id: String, context: Context, policies: [String]) throws -> [String: StudyProjectionJSON] {
         let activity: StudyProjectionJSON = try .object([
-            "system": .string("http://terminology.hl7.org/CodeSystem/iso-21089-lifecycle"), "code": .string("transform")
+            "system": .string(Canonicals.isoLifecycleEvent.address), "code": .string("transform")
         ])
         let receiver: StudyProjectionJSON = try .object([
             "type": .string("Device"),

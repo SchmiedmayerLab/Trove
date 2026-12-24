@@ -19,8 +19,8 @@ enum FHIRHealthKitECGBoundary {
     static let waveformProfiles = Set(
         [Profile.groveSensorEcgObservation, Profile.healthkitEcgObservation].compactMap { $0.value?.url.absoluteString }
     )
-    static let averageHeartRateProfile = Profile.healthkitEcgAverageHeartRateObservation.value?.url.absoluteString ?? ""
-    static let leadSystem = "urn:iso:std:iso:11073:10101"
+    static let averageHeartRateProfile = Profile.healthkitEcgAverageHeartRateObservation.address
+    static let leadSystem = Canonicals.mdc.address
     static let leadCode = "131329"
     static let classificationSystem = Canonicals.root + "/healthkit/CodeSystem/healthkit-ecg-classification"
     static let algorithmVersionSystem = Canonicals.root + "/healthkit/CodeSystem/healthkit-ecg-algorithm-version"

@@ -12,10 +12,10 @@ import {
   Textarea,
   Label,
   Button,
+  IconPicker,
 } from "@schmiedmayerlab/grove-design-system";
 import { DynamicIcon, type IconName } from "lucide-react/dynamic";
 import { FieldLabel } from "@/components/ui/FieldLabel";
-import { IconPicker } from "@/components/ui/IconPicker";
 import { cn } from "@/utils/cn";
 import { enhanceField } from "@/utils/enhanceField";
 import type { GeneralForm as GeneralFormType } from "../lib/useGeneralForm";

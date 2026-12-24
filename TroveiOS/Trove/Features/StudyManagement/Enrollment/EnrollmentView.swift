@@ -18,6 +18,7 @@ struct EnrollmentView: View {
 
     @Environment(EnrollmentModel.self) private var enrollments
     @Environment(Account.self) private var account: Account?
+    @Environment(TroveAccountStorage.self) private var accountStorage
 
     @State private var isPresentingWithdrawConfirmation = false
     @State private var enteredInvitationCode: String = ""
@@ -285,19 +286,11 @@ extension EnrollmentView {
 
     private var evaluationEnvironment: StudyDefinition.ParticipationCriterion.EvaluationEnvironment {
         let details = account?.details
-        let age: Int? = details?.dateOfBirth.flatMap { dob in
-            Calendar.current.dateComponents([.year], from: dob, to: .now).year
-        }
         let region: Locale.Region? = details?.region.flatMap { code in
             code.isEmpty ? nil : Locale.Region(code)
         }
-        let language: Locale.Language = {
-            if let code = details?.language, !code.isEmpty {
-                return Locale.Language(identifier: code)
-            }
-            return Locale.current.language
-        }()
-        return .init(age: age, region: region, language: language, enabledCustomKeys: [])
+        let language = LocaleCodes.spokenLanguage(of: details?.language ?? Locale.current.identifier(.bcp47))
+        return .init(age: accountStorage.dateOfBirth?.age(at: .now), region: region, language: language, enabledCustomKeys: [])
     }
 
     private var meetsParticipationCriteria: Bool {

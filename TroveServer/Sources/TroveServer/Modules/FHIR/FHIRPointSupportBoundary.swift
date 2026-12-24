@@ -15,8 +15,8 @@ import ModelsR4
 /// Clinical derivations may be scoped logical references; other supporting references remain local. Producer study annotations
 /// remain context, never enrollment, consent, or collection authority.
 enum FHIRPointSupportBoundary {
-    private static let gatewayDevice = "http://hl7.org/fhir/StructureDefinition/observation-gatewayDevice"
-    private static let researchStudy = "http://hl7.org/fhir/StructureDefinition/workflow-researchStudy"
+    private static let gatewayDevice = Canonicals.gatewayDevice.address
+    private static let researchStudy = Canonicals.researchStudy.address
     private static let completionMode = "http://hl7.org/fhir/StructureDefinition/questionnaireresponse-completionMode"
 
     static func validate(resources: [String: ResourceProxy], receiptBacked: Bool = false) throws {

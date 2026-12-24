@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import Foundation
+import GroveFHIRContract
 
 
 /// The retained publication supplies the definition identities for every task issued under that revision.
@@ -12,7 +13,8 @@ enum StudyTaskDefinitions {
     }
 
     static let filename = "task-definitions.json"
-    static let profiles = "https://grovealliance.org/fhir/study/StructureDefinition/"
+    private static let componentProfile = Profile.groveStudyQuestionnaireComponent.address
+    private static let protocolProfile = Profile.groveStudyProtocol.address
     static let invalid = ServerError.conflict("Invalid published task definitions")
 
     static func pinnedCanonical(_ value: String) -> Bool {
@@ -43,7 +45,7 @@ enum StudyTaskDefinitions {
             let address = prefix + "/ActivityDefinition/" + id
             let activity: [String: Any] = [
                 "resourceType": "ActivityDefinition", "id": id, "url": address, "version": version,
-                "meta": ["profile": [profiles + "grove-study-questionnaire-component"]],
+                "meta": ["profile": [componentProfile]],
                 "status": "active", "kind": "Task", "intent": "order",
                 "code": ["coding": [["system": "http://hl7.org/fhir/uv/sdc/CodeSystem/temp", "code": "complete-questionnaire"]]],
                 "relatedArtifact": [["type": "depends-on", "resource": questionnaire]]
@@ -54,7 +56,7 @@ enum StudyTaskDefinitions {
         let address = prefix + "/PlanDefinition/" + studyID
         let plan: [String: Any] = [
             "resourceType": "PlanDefinition", "id": studyID, "url": address, "version": version, "status": "active",
-            "meta": ["profile": [profiles + "grove-study-protocol"]], "action": actions
+            "meta": ["profile": [protocolProfile]], "action": actions
         ]
         entries.append(["fullUrl": address, "resource": plan])
         let bundle: [String: Any] = ["resourceType": "Bundle", "type": "collection", "entry": entries]
@@ -84,8 +86,8 @@ enum StudyTaskDefinitions {
             $0["system"]?.string == "http://hl7.org/fhir/uv/sdc/CodeSystem/temp" && $0["code"]?.string == "complete-questionnaire"
         }
         guard resource["kind"]?.string == "Task", resource["intent"]?.string == "order",
-              resource["meta"]?["profile"]?.array?.contains(where: { $0.string == profiles + "grove-study-questionnaire-component" }) == true,
-              plan["meta"]?["profile"]?.array?.contains(where: { $0.string == profiles + "grove-study-protocol" }) == true,
+              resource["meta"]?["profile"]?.array?.contains(where: { $0.string == componentProfile }) == true,
+              plan["meta"]?["profile"]?.array?.contains(where: { $0.string == protocolProfile }) == true,
               hasCompletionCode == true,
               dependencies?.count == 1, dependencies?.first?["resource"]?.string == questionnaire,
               plan["action"]?.array?.contains(where: { $0["definitionCanonical"]?.string == activity }) == true else { throw invalid }

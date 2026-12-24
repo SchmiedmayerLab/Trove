@@ -15,7 +15,7 @@ extension ConsentService {
         let environment = StudyDefinition.ParticipationCriterion.EvaluationEnvironment(
             age: participant.age(at: Date()),
             region: Locale.Region(participant.region),
-            language: Locale.Language(identifier: participant.language),
+            language: LocaleCodes.spokenLanguage(of: participant.language),
             enabledCustomKeys: []
         )
         guard published.metadata.participationCriterion.evaluate(environment) else {

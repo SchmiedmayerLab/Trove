@@ -8,17 +8,7 @@
 
 import Foundation
 import TroveAPIServer
-
-
-private let dateOnlyFormatter: DateFormatter = {
-    let formatter = DateFormatter()
-    formatter.dateFormat = "yyyy-MM-dd"
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.calendar = Calendar(identifier: .gregorian)
-    formatter.timeZone = TimeZone(identifier: "UTC")
-    formatter.isLenient = false
-    return formatter
-}()
+import TroveAPITypes
 
 
 struct ParticipantProfileInput: Sendable {
@@ -40,10 +30,15 @@ struct ParticipantProfileInput: Sendable {
         case .nonBinary: .nonBinary
         case .preferNotToState: .preferNotToState
         }
-        guard schema.dateOfBirth.utf8.count == 10,
-              let dateOfBirth = dateOnlyFormatter.date(from: schema.dateOfBirth),
-              dateOnlyFormatter.string(from: dateOfBirth) == schema.dateOfBirth else {
+        // The DATE column holds the day as midnight UTC.
+        guard let dateOfBirth = CalendarDate(schema.dateOfBirth)?.start(in: .gmt) else {
             throw ServerError.badRequest("Invalid date format, expected yyyy-MM-dd")
+        }
+        guard LocaleCodes.regions.contains(schema.region) else {
+            throw ServerError.badRequest("Invalid region, expected an ISO 3166-1 alpha-2 code such as US")
+        }
+        guard LocaleCodes.isLanguageTag(schema.language) else {
+            throw ServerError.badRequest("Invalid language, expected a BCP 47 language tag such as en-US")
         }
         self.dateOfBirth = dateOfBirth
         self.region = schema.region
@@ -68,7 +63,7 @@ extension Components.Schemas.ParticipantProfile {
             lastName: model.lastName,
             email: model.email,
             gender: gender,
-            dateOfBirth: dateOnlyFormatter.string(from: model.dateOfBirth),
+            dateOfBirth: CalendarDate(model.dateOfBirth, in: .gmt).description,
             region: model.region,
             language: model.language,
             phoneNumber: model.phoneNumber

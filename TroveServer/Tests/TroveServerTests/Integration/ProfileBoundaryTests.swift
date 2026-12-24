@@ -18,15 +18,17 @@ import VaporTesting
 struct ProfileBoundaryTests {
     private static func input(
         date: String = "2000-01-15",
-        gender: Components.Schemas.GenderIdentity = .female
+        gender: Components.Schemas.GenderIdentity = .female,
+        region: String = "US",
+        language: String = "en"
     ) -> Components.Schemas.ParticipantProfileInput {
         .init(
             firstName: "Jane",
             lastName: "Doe",
             gender: gender,
             dateOfBirth: date,
-            region: "US",
-            language: "en",
+            region: region,
+            language: language,
             phoneNumber: "+1234567890"
         )
     }
@@ -61,6 +63,20 @@ struct ProfileBoundaryTests {
     func malformedDateOnlyIsNotNormalized(value: String) {
         #expect {
             try ParticipantProfileInput(Self.input(date: value))
+        } throws: { ($0 as? ServerError)?.status.code == 400 }
+    }
+
+    @Test(arguments: [("DE", "de-DE"), ("US", "en-US"), ("TW", "zh-Hant-TW"), ("US", "es-419"), ("US", "en")])
+    func standardRegionAndLanguageCodesAreStored(region: String, language: String) throws {
+        let input = try ParticipantProfileInput(Self.input(region: region, language: language))
+        #expect(input.region == region)
+        #expect(input.language == language)
+    }
+
+    @Test(arguments: [("Germany", "de-DE"), ("de", "de-DE"), ("", "de-DE"), ("DE", "German"), ("DE", "de-de"), ("DE", "de_DE"), ("DE", "")])
+    func otherRegionAndLanguageTextIsRefused(region: String, language: String) {
+        #expect {
+            try ParticipantProfileInput(Self.input(region: region, language: language))
         } throws: { ($0 as? ServerError)?.status.code == 400 }
     }
 

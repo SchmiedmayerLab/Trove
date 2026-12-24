@@ -90,9 +90,9 @@ struct ParticipationCriterionMapperTests {
     // MARK: - Schema → Domain
 
     @Test
-    func mapsAgeAtLeastToDomain() {
+    func mapsAgeAtLeastToDomain() throws {
         let schema: Components.Schemas.ParticipationCriterion = .ageAtLeast(.init(_type: .ageAtLeast, age: 21))
-        let model = StudyDefinition.ParticipationCriterion(schema)
+        let model = try StudyDefinition.ParticipationCriterion(schema)
 
         guard case .ageAtLeast(let age) = model else {
             Issue.record("Expected ageAtLeast, got \(model)")
@@ -102,9 +102,9 @@ struct ParticipationCriterionMapperTests {
     }
 
     @Test
-    func mapsIsFromRegionToDomain() {
+    func mapsIsFromRegionToDomain() throws {
         let schema: Components.Schemas.ParticipationCriterion = .isFromRegion(.init(_type: .isFromRegion, region: "DE"))
-        let model = StudyDefinition.ParticipationCriterion(schema)
+        let model = try StudyDefinition.ParticipationCriterion(schema)
 
         guard case .isFromRegion(let region) = model else {
             Issue.record("Expected isFromRegion, got \(model)")
@@ -114,9 +114,9 @@ struct ParticipationCriterionMapperTests {
     }
 
     @Test
-    func mapsSpeaksLanguageToDomain() {
+    func mapsSpeaksLanguageToDomain() throws {
         let schema: Components.Schemas.ParticipationCriterion = .speaksLanguage(.init(_type: .speaksLanguage, language: "en"))
-        let model = StudyDefinition.ParticipationCriterion(schema)
+        let model = try StudyDefinition.ParticipationCriterion(schema)
 
         guard case .speaksLanguage(let language) = model else {
             Issue.record("Expected speaksLanguage, got \(model)")
@@ -126,11 +126,11 @@ struct ParticipationCriterionMapperTests {
     }
 
     @Test
-    func mapsNotToDomain() {
+    func mapsNotToDomain() throws {
         let schema: Components.Schemas.ParticipationCriterion = .not(
             .init(_type: .not, criterion: .ageAtLeast(.init(_type: .ageAtLeast, age: 65)))
         )
-        let model = StudyDefinition.ParticipationCriterion(schema)
+        let model = try StudyDefinition.ParticipationCriterion(schema)
 
         guard case .not(let inner) = model, case .ageAtLeast(let age) = inner else {
             Issue.record("Expected not(ageAtLeast), got \(model)")
@@ -140,14 +140,14 @@ struct ParticipationCriterionMapperTests {
     }
 
     @Test
-    func mapsAllToDomain() {
+    func mapsAllToDomain() throws {
         let schema: Components.Schemas.ParticipationCriterion = .all(
             .init(_type: .all, criteria: [
                 .ageAtLeast(.init(_type: .ageAtLeast, age: 18)),
                 .isFromRegion(.init(_type: .isFromRegion, region: "US"))
             ])
         )
-        let model = StudyDefinition.ParticipationCriterion(schema)
+        let model = try StudyDefinition.ParticipationCriterion(schema)
 
         guard case .all(let criteria) = model else {
             Issue.record("Expected all, got \(model)")
@@ -157,14 +157,14 @@ struct ParticipationCriterionMapperTests {
     }
 
     @Test
-    func mapsAnyToDomain() {
+    func mapsAnyToDomain() throws {
         let schema: Components.Schemas.ParticipationCriterion = .any(
             .init(_type: .any, criteria: [
                 .isFromRegion(.init(_type: .isFromRegion, region: "US")),
                 .isFromRegion(.init(_type: .isFromRegion, region: "DE"))
             ])
         )
-        let model = StudyDefinition.ParticipationCriterion(schema)
+        let model = try StudyDefinition.ParticipationCriterion(schema)
 
         guard case .any(let criteria) = model else {
             Issue.record("Expected any, got \(model)")
@@ -188,7 +188,7 @@ struct ParticipationCriterionMapperTests {
         ])
 
         let schema = try Components.Schemas.ParticipationCriterion(original)
-        let roundTripped = StudyDefinition.ParticipationCriterion(schema)
+        let roundTripped = try StudyDefinition.ParticipationCriterion(schema)
 
         guard case .all(let criteria) = roundTripped else {
             Issue.record("Expected all, got \(roundTripped)")
@@ -224,12 +224,39 @@ struct ParticipationCriterionMapperTests {
     func roundTripEmptyAll() throws {
         let original: StudyDefinition.ParticipationCriterion = .all([])
         let schema = try Components.Schemas.ParticipationCriterion(original)
-        let roundTripped = StudyDefinition.ParticipationCriterion(schema)
+        let roundTripped = try StudyDefinition.ParticipationCriterion(schema)
 
         guard case .all(let criteria) = roundTripped else {
             Issue.record("Expected all, got \(roundTripped)")
             return
         }
         #expect(criteria.isEmpty)
+    }
+
+    /// Every language code a criterion accepts reads back unchanged, so saving a study again keeps its criteria.
+    @Test
+    func everyLanguageCodeRoundTrips() throws {
+        #expect(!LocaleCodes.languages.isEmpty)
+        for code in LocaleCodes.languages {
+            let model = try StudyDefinition.ParticipationCriterion(.speaksLanguage(.init(_type: .speaksLanguage, language: code)))
+            guard case .speaksLanguage(let value) = try Components.Schemas.ParticipationCriterion(model) else {
+                Issue.record("Expected speaksLanguage for \(code)")
+                continue
+            }
+            #expect(value.language == code)
+        }
+    }
+
+    @Test(arguments: [
+        Components.Schemas.ParticipationCriterion.isFromRegion(.init(_type: .isFromRegion, region: "Germany")),
+        .isFromRegion(.init(_type: .isFromRegion, region: "us")),
+        .speaksLanguage(.init(_type: .speaksLanguage, language: "German")),
+        .speaksLanguage(.init(_type: .speaksLanguage, language: "de-DE")),
+        .all(.init(_type: .all, criteria: [.not(.init(_type: .not, criterion: .isFromRegion(.init(_type: .isFromRegion, region: ""))))]))
+    ])
+    func rejectsCodesNoProfileCanSatisfy(schema: Components.Schemas.ParticipationCriterion) {
+        #expect {
+            try StudyDefinition.ParticipationCriterion(schema)
+        } throws: { ($0 as? ServerError)?.status.code == 400 }
     }
 }

@@ -6,11 +6,11 @@
 // SPDX-License-Identifier: MIT
 //
 
+import { SaveButton } from "@schmiedmayerlab/grove-design-system";
 import type { ReactNode } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { NavigationBlocker } from "@/components/interfaces/NavigationBlocker";
 import { Card } from "@/components/ui/Card";
-import { SaveButton } from "@/components/ui/SaveButton";
 
 interface ComponentPageShellProps {
   form: { formState: { isDirty: boolean } };

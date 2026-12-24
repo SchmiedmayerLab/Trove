@@ -6,9 +6,9 @@
 // SPDX-License-Identifier: MIT
 //
 
+import { SaveButton } from "@schmiedmayerlab/grove-design-system";
 import { createFileRoute } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import { SaveButton } from "@/components/ui/SaveButton";
 import { normalizeComponentType } from "@/lib/api/types";
 import { useLocale } from "@/lib/locale";
 import {

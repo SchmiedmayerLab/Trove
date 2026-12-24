@@ -214,44 +214,42 @@ const LeafCriterionNode = ({
   };
 
   return (
-    <div
-      className={cn(
-        "flex items-center gap-3 rounded-lg border p-3",
-        depth > 0 && "ml-6",
-      )}
-    >
-      <Select value={innerCriterion.type} onValueChange={handleTypeChange}>
-        <SelectTrigger className="w-32">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {LEAF_CRITERION_TYPES.map((type) => (
-            <SelectItem key={type} value={type}>
-              {CRITERION_TYPE_LABELS[type]}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <Select
-        key={type}
-        value={isNegated ? "negated" : "normal"}
-        onValueChange={handleOperatorChange}
-      >
-        <SelectTrigger className="w-40">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="normal">{operators.normal}</SelectItem>
-          <SelectItem value="negated">{operators.negated}</SelectItem>
-        </SelectContent>
-      </Select>
-      <LeafCriterionEditor
-        criterion={innerCriterion}
-        onChange={handleInnerChange}
-      />
-      {onRemove && (
-        <RemoveButton onRemove={onRemove} label="Remove criterion" />
-      )}
+    // The rule wraps by its own width, which nested groups and the sidebar narrow.
+    <div className={cn("@container", depth > 0 && "ml-6")}>
+      <div className="flex flex-wrap items-start gap-3 rounded-lg border p-3 @xl:flex-nowrap">
+        <Select value={innerCriterion.type} onValueChange={handleTypeChange}>
+          <SelectTrigger className="w-32">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {LEAF_CRITERION_TYPES.map((type) => (
+              <SelectItem key={type} value={type}>
+                {CRITERION_TYPE_LABELS[type]}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select
+          key={type}
+          value={isNegated ? "negated" : "normal"}
+          onValueChange={handleOperatorChange}
+        >
+          <SelectTrigger className="w-40">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="normal">{operators.normal}</SelectItem>
+            <SelectItem value="negated">{operators.negated}</SelectItem>
+          </SelectContent>
+        </Select>
+        <LeafCriterionEditor
+          criterion={innerCriterion}
+          onChange={handleInnerChange}
+        />
+        {onRemove && (
+          <RemoveButton onRemove={onRemove} label="Remove criterion" />
+        )}
+      </div>
     </div>
   );
 };

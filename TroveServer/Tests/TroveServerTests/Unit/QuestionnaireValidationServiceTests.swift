@@ -12,6 +12,7 @@ import GroveQuestionnaire
 import GroveQuestionnaireFHIR
 import ModelsR4
 import Testing
+import TroveAPITypes
 @testable import TroveServer
 
 
@@ -275,5 +276,59 @@ struct QuestionnaireValidationServiceTests {
         ]
         let finding = try #require(expected[change])
         #expect(result.diagnostics.contains { $0.rule == finding.rule && $0.path == finding.path && $0.source == .trove }, "\(result.diagnostics)")
+    }
+}
+
+
+extension QuestionnaireValidationServiceTests {
+    /// One unsupported declaration also stops the blood pressure Observation, so its author must see it.
+    @Test
+    func unsupportedExtractionIsAWarning() async throws {
+        let url = try #require(Foundation.Bundle.module.url(forResource: "questionnaire", withExtension: "json", subdirectory: "HomeVitals"))
+        let supported = try Data(contentsOf: url)
+        #expect(TaskQuestionnaireExtraction.declaredProfiles(in: supported).count == 2)
+        let clean = try await Self.service().validate(bytes: supported, evaluationInstant: Self.instant)
+        #expect(clean.status == .valid)
+        #expect(clean.diagnostics.isEmpty, "\(clean.diagnostics)")
+
+        var resource = try JSONDecoder().decode(ModelsR4.Questionnaire.self, from: supported)
+        // The body weight item declares extraction with a code that Grove does not define.
+        resource.item?[0].code = [.init(code: "73708-0", system: "http://loinc.org")]
+        let changed = try JSONEncoder().encode(resource)
+        #expect(TaskQuestionnaireExtraction.declaredProfiles(in: changed).isEmpty)
+        let result = try await Self.service().validate(bytes: changed, evaluationInstant: Self.instant)
+        #expect(result.status == .valid, "\(result.diagnostics)")
+        #expect(result.evidence != nil)
+        #expect(result.diagnostics.map(\.rule) == ["observation-extract-unsupported"])
+        #expect(result.diagnostics.first?.severity == .warning)
+        #expect(result.diagnostics.first?.path == "Questionnaire.item[0]")
+    }
+
+    /// Every unsupported item is named, also inside a group, and a repeating group is named as the parent of its marker.
+    @Test
+    func unsupportedExtractionNamesEveryItem() throws {
+        let url = try #require(Foundation.Bundle.module.url(forResource: "questionnaire", withExtension: "json", subdirectory: "HomeVitals"))
+        let resource = try JSONDecoder().decode(ModelsR4.Questionnaire.self, from: Data(contentsOf: url))
+        let weight = try #require(resource.item?.first)
+        let pressure = try #require(resource.item?.last)
+        var unknownWeight = weight
+        unknownWeight.code = [.init(code: "73708-0", system: "http://loinc.org")]
+        var unknownPressure = pressure
+        unknownPressure.code = [.init(code: "73708-0", system: "http://loinc.org")]
+        func group(_ items: [QuestionnaireItem], repeats: Bool) -> QuestionnaireItem {
+            .init(item: items, linkId: "wrapper", repeats: FHIRPrimitive(FHIRBool(repeats)), text: "Synthetic group", type: .init(.group))
+        }
+        let cases: [([QuestionnaireItem], [String])] = [
+            ([group([unknownWeight], repeats: false), pressure], ["Questionnaire.item[0].item[0]"]),
+            ([group([weight], repeats: true), pressure], ["Questionnaire.item[0]"]),
+            ([unknownWeight, unknownPressure], ["Questionnaire.item[0]", "Questionnaire.item[1]"]),
+            ([group([weight], repeats: false), pressure], [])
+        ]
+        for (items, paths) in cases {
+            var changed = resource
+            changed.item = items
+            #expect(TaskQuestionnaireExtraction.unsupportedDeclarations(in: changed) == paths)
+            #expect(TaskQuestionnaireExtraction.declaredProfiles(in: try JSONEncoder().encode(changed)).isEmpty == !paths.isEmpty)
+        }
     }
 }

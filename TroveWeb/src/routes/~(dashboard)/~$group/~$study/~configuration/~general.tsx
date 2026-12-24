@@ -9,6 +9,7 @@
 import {
   ConfirmDeleteDialog,
   useOpenState,
+  SaveButton,
 } from "@schmiedmayerlab/grove-design-system";
 import { createFileRoute, useLocation } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -16,7 +17,6 @@ import { useHotkeys } from "react-hotkeys-hook";
 import { NavigationBlocker } from "@/components/interfaces/NavigationBlocker";
 import { PhonePreview } from "@/components/interfaces/PhonePreview";
 import { Card } from "@/components/ui/Card";
-import { SaveButton } from "@/components/ui/SaveButton";
 import type {
   StudyDetailContent,
   StudyPatchInput,

@@ -15,11 +15,11 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  notImplementedToast,
 } from "@schmiedmayerlab/grove-design-system";
 import { Link } from "@tanstack/react-router";
 import { Layers2, ListTree, LogOut, User } from "lucide-react";
 import { useAuth } from "@/lib/auth/AuthProvider";
-import { notImplementedToast } from "@/utils/notImplementedToast";
 import { UserAvatar } from "./UserAvatar";
 import { UserDropdownSkeleton } from "./UserDropdownSkeleton";
 

@@ -48,7 +48,17 @@ public enum TaskQuestionnaireExtraction {
     }
 
     private static func declaredProfiles(in questionnaire: Questionnaire) -> Set<CollectionObservationProfile> {
-        (try? declaredProfiles(in: questionnaire.item ?? [])) ?? []
+        var unsupported: [String] = []
+        let profiles = declaredProfiles(in: questionnaire.item ?? [], path: "Questionnaire", unsupported: &unsupported)
+        return unsupported.isEmpty ? profiles : []
+    }
+
+    /// The FHIRPath locations of items whose extraction declaration is not supported. A single one stops the extraction
+    /// of every Observation from the Questionnaire.
+    public static func unsupportedDeclarations(in questionnaire: Questionnaire) -> [String] {
+        var unsupported: [String] = []
+        _ = declaredProfiles(in: questionnaire.item ?? [], path: "Questionnaire", unsupported: &unsupported)
+        return unsupported
     }
 
     /// Checks a derived Observation against the exact profile and code authorized by the Questionnaire.
@@ -59,19 +69,26 @@ public enum TaskQuestionnaireExtraction {
         return matches(observation.code.coding?.first, measurement.code)
     }
 
-    private static func declaredProfiles(in items: [QuestionnaireItem]) throws -> Set<CollectionObservationProfile> {
+    private static func declaredProfiles(
+        in items: [QuestionnaireItem], path: String, unsupported: inout [String]
+    ) -> Set<CollectionObservationProfile> {
         var profiles: Set<CollectionObservationProfile> = []
-        for item in items {
-            switch try marking(item) {
-            case .observation:
-                profiles.insert(try profile(for: item))
-            case .component, .none:
-                let nested = try declaredProfiles(in: item.item ?? [])
-                if !nested.isEmpty {
-                    // Grove follows response item children and selects only the first matching linkId.
-                    guard item.type.value?.rawValue == "group", item.repeats?.value?.bool != true else { throw Unsupported.declaration }
-                    profiles.formUnion(nested)
+        for (index, item) in items.enumerated() {
+            let path = "\(path).item[\(index)]"
+            do {
+                switch try marking(item) {
+                case .observation:
+                    profiles.insert(try profile(for: item))
+                case .component, .none:
+                    let nested = declaredProfiles(in: item.item ?? [], path: path, unsupported: &unsupported)
+                    if !nested.isEmpty {
+                        // Grove follows response item children and selects only the first matching linkId.
+                        guard item.type.value?.rawValue == "group", item.repeats?.value?.bool != true else { throw Unsupported.declaration }
+                        profiles.formUnion(nested)
+                    }
                 }
+            } catch {
+                unsupported.append(path)
             }
         }
         return profiles

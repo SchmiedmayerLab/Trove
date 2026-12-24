@@ -6,10 +6,10 @@
 // SPDX-License-Identifier: MIT
 //
 
+import { SaveButton } from "@schmiedmayerlab/grove-design-system";
 import { createFileRoute } from "@tanstack/react-router";
 import { useHotkeys } from "react-hotkeys-hook";
 import { NavigationBlocker } from "@/components/interfaces/NavigationBlocker";
-import { SaveButton } from "@/components/ui/SaveButton";
 import { useUpdateStudyMutation } from "@/lib/queries/study";
 import { EnrollmentForm } from "./components/EnrollmentForm";
 import { EnrollmentLayout } from "./components/EnrollmentLayout";

@@ -6,23 +6,14 @@
 // SPDX-License-Identifier: MIT
 //
 
-import {
-  Button,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@schmiedmayerlab/grove-design-system";
+import { NavigationBlocker as NavigationBlockerDialog } from "@schmiedmayerlab/grove-design-system";
 import { useBlocker } from "@tanstack/react-router";
-import { CircleAlert } from "lucide-react";
-import { FeaturedIconContainer } from "../ui/FeaturedIconContainer";
 
 interface NavigationBlockerProps {
   shouldBlock: boolean;
 }
 
+/** Connects the design system's dialog, which knows no router, to the app's router. */
 export const NavigationBlocker = ({ shouldBlock }: NavigationBlockerProps) => {
   const { proceed, reset, status } = useBlocker({
     shouldBlockFn: () => shouldBlock,
@@ -31,37 +22,11 @@ export const NavigationBlocker = ({ shouldBlock }: NavigationBlockerProps) => {
   });
 
   return (
-    <Dialog open={status === "blocked"} onOpenChange={reset}>
-      <DialogContent className="max-w-sm">
-        <DialogHeader className="items-center sm:items-start">
-          <FeaturedIconContainer
-            icon={CircleAlert}
-            className="border-border-tertiary mb-4 size-8 rounded-lg shadow-xs"
-          />
-          <DialogTitle>Leave this page?</DialogTitle>
-          <DialogDescription>
-            You have unsaved changes that will be lost.
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter className="gap-4 pt-2">
-          <Button
-            onClick={reset}
-            variant="outline"
-            size="sm"
-            className="sm:flex-1"
-          >
-            Stay
-          </Button>
-          <Button
-            onClick={proceed}
-            variant="default"
-            size="sm"
-            className="sm:flex-1"
-          >
-            Leave anyway
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <NavigationBlockerDialog
+      status={status}
+      proceed={proceed}
+      reset={reset}
+      onOpenChange={reset}
+    />
   );
 };

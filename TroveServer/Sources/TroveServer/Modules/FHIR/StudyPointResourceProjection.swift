@@ -13,8 +13,8 @@ import GroveFHIRContract
 /// native UUIDs, readable sync identifiers and writer/conversion facts, and withholds device unit identifiers unless
 /// the study receives them. It is not anonymization or free-text redaction.
 struct StudyPointResourceProjection {
-    private static let researchStudy = "http://hl7.org/fhir/StructureDefinition/workflow-researchStudy"
-    private static let roleSystem = Canonicals.root + "/mobile/CodeSystem/grove-identifier-role"
+    private static let researchStudy = Canonicals.researchStudy.address
+    private static let roleSystem = Canonicals.identifierRoleCodeSystem.address
 
     static var subsetTag: StudyProjectionJSON {
         get throws {

@@ -118,7 +118,7 @@ struct StudyExportResourceWriterTests {
         let payload = Data((#"{"fullUrl":"urn:uuid:k","resource":"# + resource + "}").utf8)
         let descriptor = try Descriptor(address: "urn:uuid:k", type: .observation, id: "k", byteCount: payload.count)
         let line = try await Self.line(descriptor, payload: payload) { $0 == "urn:uuid:k" ? "Observation/k" : nil }
-        #expect(line == Data(#"{"id":"k","n\u00e4me":"\u00fc","re\u0066erence":"Observation\/k","resourceType":"Observation"}"#.utf8))
+        #expect(line == Data(#"{"id":"k","n\u00e4me":"\u00fc","re\u0066erence":"Observation/k","resourceType":"Observation"}"#.utf8))
     }
 
     @Test

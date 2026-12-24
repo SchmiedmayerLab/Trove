@@ -8,10 +8,12 @@
 
 import Crypto
 import Foundation
+import GroveFHIRContract
 import GroveLocalization
 import GroveQuestionnaire
 import GroveQuestionnaireFHIR
 import ModelsR4
+import TroveAPITypes
 
 
 /// IG conformance and supported execution are separate, mandatory publication gates.
@@ -94,7 +96,7 @@ extension QuestionnaireValidationService {
         let validUntil: Date?
     }
 
-    private static let resourceExtensions: Set<String> = ["http://hl7.org/fhir/StructureDefinition/artifact-versionAlgorithm"]
+    private static let resourceExtensions: Set<String> = [Canonicals.versionAlgorithm.address]
 
     /// Trove's extension boundary and execution subset, and the Grove model that execution reads.
     private static func checkLocally(_ bytes: Data, at instant: Date) -> (diagnostics: [ValidationDiagnostic], model: Model?) {
@@ -127,6 +129,7 @@ extension QuestionnaireValidationService {
                 nextAction: "Set Questionnaire.language to a language with a region, for example en-US."
             ))
         }
+        diagnostics += checkExtraction(resource)
         guard diagnostics.allSatisfy({ $0.severity != .error }) else {
             return (diagnostics, nil)
         }
@@ -145,6 +148,19 @@ extension QuestionnaireValidationService {
                 "grove-model", path: "Questionnaire", message: "The Grove questionnaire model cannot read this resource."
             ))
             return (diagnostics, nil)
+        }
+    }
+
+    /// An unsupported extraction declaration does not block publication, but it stops all derived Observations.
+    private static func checkExtraction(_ resource: ModelsR4.Questionnaire) -> [ValidationDiagnostic] {
+        TaskQuestionnaireExtraction.unsupportedDeclarations(in: resource).map { path in
+            .trove(
+                "observation-extract-unsupported",
+                path: path,
+                message: "This Observation extraction is not supported. No Observation is derived from any answer to this Questionnaire.",
+                severity: .warning,
+                nextAction: "Correct the extraction declaration or remove it from this item."
+            )
         }
     }
 

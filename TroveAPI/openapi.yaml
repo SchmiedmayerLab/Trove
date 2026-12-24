@@ -7739,6 +7739,7 @@ components:
           enum: [isFromRegion]
         region:
           type: string
+          pattern: '^[A-Z]{2}$'
           description: Region identifier (e.g. "US", "DE")
       additionalProperties: false
 
@@ -7754,6 +7755,7 @@ components:
           enum: [speaksLanguage]
         language:
           type: string
+          pattern: '^[a-z]{2,3}$'
           description: Language identifier (e.g. "en", "de")
       additionalProperties: false
 
@@ -9303,10 +9305,11 @@ components:
           format: date
         region:
           type: string
-          maxLength: 10
+          pattern: '^[A-Z]{2}$'
         language:
           type: string
-          maxLength: 10
+          maxLength: 12
+          pattern: '^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$'
         phoneNumber:
           type: string
           maxLength: 30
@@ -9336,10 +9339,11 @@ components:
           format: date
         region:
           type: string
-          maxLength: 10
+          pattern: '^[A-Z]{2}$'
         language:
           type: string
-          maxLength: 10
+          maxLength: 12
+          pattern: '^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$'
         phoneNumber:
           type: string
           maxLength: 30

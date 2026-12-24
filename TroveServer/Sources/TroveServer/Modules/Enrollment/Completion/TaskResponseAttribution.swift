@@ -9,7 +9,7 @@ import GroveQuestionnaireFHIR
 /// Bounds the attribution accepted on new task responses. The pair rules and the official response profile still
 /// validate the original bytes before they can be retained.
 enum TaskResponseAttribution {
-    static let writerContextURL = QuestionnaireWriterContext.canonicalURL.value?.url.absoluteString ?? ""
+    static let writerContextURL = QuestionnaireWriterContext.canonicalURL.address
     private static let requiredStrings: Set<String> = ["applicationName", "applicationVersion"]
     private static let optionalStrings: Set<String> = [
         "applicationBuild", "hostModel", "hostOperatingSystemName", "hostOperatingSystemVersion", "hostOperatingSystemBuild"

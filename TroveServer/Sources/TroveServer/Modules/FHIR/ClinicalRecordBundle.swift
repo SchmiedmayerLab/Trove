@@ -45,7 +45,7 @@ private enum ClinicalRecordBundle {
     private static func unpack(_ bytes: Data) throws -> [ExchangeRecord] {
         do {
             let header = try JSONDecoder().decode(Header.self, from: bytes)
-            let retraction = Profile.groveMobileRetractionBundle.value?.url.absoluteString ?? ""
+            let retraction = Profile.groveMobileRetractionBundle.address
             return try ExchangeGraph(validating: bytes, kind: header.meta.profile.contains(retraction) ? .retraction : .active).records()
         } catch {
             throw FHIRValidationClient.invalid

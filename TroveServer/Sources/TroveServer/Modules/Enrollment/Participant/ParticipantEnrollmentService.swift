@@ -10,6 +10,7 @@ import Fluent
 import Foundation
 import Grove
 import GroveStudyDefinition
+import TroveAPITypes
 
 
 final class ParticipantEnrollmentService: Module, @unchecked Sendable {
@@ -32,7 +33,7 @@ final class ParticipantEnrollmentService: Module, @unchecked Sendable {
         let environment = StudyDefinition.ParticipationCriterion.EvaluationEnvironment(
             age: participant.age(at: Date()),
             region: Locale.Region(participant.region),
-            language: Locale.Language(identifier: participant.language),
+            language: LocaleCodes.spokenLanguage(of: participant.language),
             enabledCustomKeys: []
         )
         guard publishedStudy.metadata.participationCriterion.evaluate(environment) else {

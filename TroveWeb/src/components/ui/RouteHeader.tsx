@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: MIT
 //
 
+import { useIsScrolled } from "@schmiedmayerlab/grove-design-system";
 import { createLink, type LinkComponentProps } from "@tanstack/react-router";
 import { ArrowLeft } from "lucide-react";
 import {
@@ -16,7 +17,6 @@ import {
 } from "react";
 import { useResizeObserver } from "usehooks-ts";
 import { cn } from "@/utils/cn";
-import { useIsScrolled } from "@/utils/useIsScrolled";
 import { DashedSeparator } from "./DashedSeparator";
 
 interface RouteHeaderProps {
@@ -32,7 +32,7 @@ export const RouteHeader = ({
   accessoryLeft,
   accessoryRight,
 }: RouteHeaderProps) => {
-  const isScrolled = useIsScrolled();
+  const isScrolled = useIsScrolled(0);
   const headerRef = useRef<HTMLDivElement>(null);
 
   useResizeObserver({

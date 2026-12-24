@@ -12,26 +12,27 @@ import TroveAPIClient
 
 
 enum ProfileMapping {
-    static func accountDetails(from profile: Trove.Profile) -> AccountDetails {
+    static func accountDetails(from profile: Trove.Profile, in timeZone: TimeZone) -> AccountDetails {
         var details = AccountDetails()
         var name = PersonNameComponents()
         name.givenName = profile.firstName
         name.familyName = profile.lastName
         details.name = name
         details.genderIdentity = GroveAccount.GenderIdentity(rawValue: profile.gender.rawValue)
-        if let dob = Date(iso8601DateString: profile.dateOfBirth) { details.dateOfBirth = dob }
+        // GroveAccount shows and edits the date of birth as a day in the device's time zone.
+        if let dateOfBirth = CalendarDate(profile.dateOfBirth)?.noon(in: timeZone) { details.dateOfBirth = dateOfBirth }
         details.region = profile.region
         details.language = profile.language
         details.phoneNumber = profile.phoneNumber
         return details
     }
 
-    static func profileInput(from details: AccountDetails) -> Trove.ProfileInput {
+    static func profileInput(from details: AccountDetails, in timeZone: TimeZone) -> Trove.ProfileInput {
         Trove.ProfileInput(
             firstName: details.name?.givenName ?? "",
             lastName: details.name?.familyName ?? "",
             gender: details.genderIdentity.flatMap { Trove.GenderIdentity(rawValue: $0.rawValue) } ?? .preferNotToState,
-            dateOfBirth: details.dateOfBirth?.iso8601DateString ?? "",
+            dateOfBirth: details.dateOfBirth.map { CalendarDate($0, in: timeZone).description } ?? "",
             region: details.region ?? "",
             language: details.language ?? "",
             phoneNumber: details.phoneNumber ?? ""

@@ -45,15 +45,23 @@ public final class TroveAccountStorage: AccountStorageProvider, EnvironmentAcces
         var fetch: @MainActor (KeycloakSessionSnapshot) async throws -> Trove.Profile?
         var save: @MainActor (KeycloakSessionSnapshot, Trove.ProfileInput, Bool) async throws -> Trove.Profile
         var publish: @MainActor (String, AccountDetails) -> Void
+        var timeZone: @MainActor () -> TimeZone = { .current }
     }
 
     @ObservationIgnored @Dependency(TroveAPIModule.self) private var apiModule
     @ObservationIgnored @Dependency(ExternalAccountStorage.self) private var storage
 
     private let requests: Requests?
+    /// The app keeps one storage for its lifetime, so the observation is not removed.
+    private var timeZoneObserver: (any NSObjectProtocol)?
     private var session: KeycloakSessionSnapshot?
     private var generation = UUID()
     private var cache: AccountDetails?
+    /// The time zone in which ``cache`` holds the date of birth.
+    private var cacheTimeZone: TimeZone?
+    /// The participant's date of birth as the server stores it. Age and eligibility count from this date, because the
+    /// instant in the account details stands for the day only in the time zone it was created in.
+    private(set) var dateOfBirth: CalendarDate?
     private var hasServerRecord = false
     private(set) var fetchTask: Task<Void, Never>?
     private var mutationID: UUID?
@@ -65,8 +73,15 @@ public final class TroveAccountStorage: AccountStorageProvider, EnvironmentAcces
         return apiModule.sessionSnapshot
     }
 
+    private var timeZone: TimeZone { requests?.timeZone() ?? .current }
+
     public init() {
         requests = nil
+        timeZoneObserver = NotificationCenter.default.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.adoptTimeZone()
+            }
+        }
     }
 
     init(requests: Requests) {
@@ -114,6 +129,7 @@ public final class TroveAccountStorage: AccountStorageProvider, EnvironmentAcces
                 mutationID = nil
                 if !completed {
                     // An interrupted write may have committed remotely; reload before another edit.
+                    // The date of birth stays, like the published details that still show it.
                     cache = nil
                     hasServerRecord = false
                 }
@@ -129,14 +145,13 @@ public final class TroveAccountStorage: AccountStorageProvider, EnvironmentAcces
                 throw TroveAccountError.profileFetchFailed(underlying: error)
             }
             try validate(snapshot, generation: operationGeneration)
-            cache = profile.map(ProfileMapping.accountDetails) ?? AccountDetails()
-            hasServerRecord = profile != nil
+            adopt(profile)
         }
         var details = cache ?? AccountDetails()
         details.add(contentsOf: modifications.modifiedDetails, merge: true)
         details.removeAll(modifications.removedAccountKeys)
 
-        let input = ProfileMapping.profileInput(from: details)
+        let input = ProfileMapping.profileInput(from: details, in: timeZone)
         let updated: Trove.Profile
         do {
             updated = try await save(snapshot, input: input, existing: hasServerRecord)
@@ -145,10 +160,7 @@ public final class TroveAccountStorage: AccountStorageProvider, EnvironmentAcces
             throw TroveAccountError.profileUpdateFailed(underlying: error)
         }
         try validate(snapshot, generation: operationGeneration)
-        let merged = ProfileMapping.accountDetails(from: updated)
-        cache = merged
-        hasServerRecord = true
-        publish(accountId, merged)
+        publish(accountId, adopt(updated))
         completed = true
     }
 
@@ -174,6 +186,7 @@ public final class TroveAccountStorage: AccountStorageProvider, EnvironmentAcces
             reset()
             session = snapshot
         }
+        adoptTimeZone()
         guard let snapshot, snapshot.subject == accountId else {
             throw TroveAccountError.notSignedIn
         }
@@ -186,7 +199,32 @@ public final class TroveAccountStorage: AccountStorageProvider, EnvironmentAcces
         fetchTask = nil
         mutationID = nil
         cache = nil
+        dateOfBirth = nil
         hasServerRecord = false
+    }
+
+    @discardableResult
+    private func adopt(_ profile: Trove.Profile?) -> AccountDetails {
+        let details = profile.map { ProfileMapping.accountDetails(from: $0, in: timeZone) } ?? AccountDetails()
+        cache = details
+        cacheTimeZone = timeZone
+        dateOfBirth = profile.flatMap { CalendarDate($0.dateOfBirth) }
+        hasServerRecord = profile != nil
+        return details
+    }
+
+    /// After travel, the instant that stands for the date of birth can fall on another day. Shows the stored date again.
+    func adoptTimeZone() {
+        guard cacheTimeZone != timeZone else {
+            return
+        }
+        cacheTimeZone = timeZone
+        guard var details = cache, let subject = session?.subject else {
+            return
+        }
+        details.dateOfBirth = dateOfBirth?.noon(in: timeZone)
+        cache = details
+        publish(subject, details)
     }
 
     private func validate(_ snapshot: KeycloakSessionSnapshot, generation: UUID) throws {
@@ -237,10 +275,7 @@ public final class TroveAccountStorage: AccountStorageProvider, EnvironmentAcces
         do {
             let profile = try await fetch(snapshot)
             try validate(snapshot, generation: generation)
-            let details = profile.map(ProfileMapping.accountDetails) ?? AccountDetails()
-            cache = details
-            hasServerRecord = profile != nil
-            publish(snapshot.subject, details)
+            publish(snapshot.subject, adopt(profile))
         } catch {
             // A failed or superseded request is not evidence of an empty profile.
         }

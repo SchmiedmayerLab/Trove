@@ -48,6 +48,8 @@ private final class ProfileRequests {
     var saveCount = 0
     var savedExisting: [Bool] = []
     var publications: [AccountDetails] = []
+    var savedDatesOfBirth: [String] = []
+    var timeZone = TimeZone.gmt
 
     init() throws {
         snapshot = KeycloakSessionSnapshot(
@@ -82,6 +84,7 @@ private final class ProfileRequests {
             save: { _, input, existing in
                 self.saveCount += 1
                 self.savedExisting.append(existing)
+                self.savedDatesOfBirth.append(input.dateOfBirth)
                 let response = try #require(self.profile)
                 try await self.saveGate?.pause()
                 var updated = response
@@ -93,7 +96,8 @@ private final class ProfileRequests {
                 }
                 return updated
             },
-            publish: { _, details in self.publications.append(details) }
+            publish: { _, details in self.publications.append(details) },
+            timeZone: { self.timeZone }
         ))
     }
 }
@@ -382,5 +386,56 @@ extension TroveAccountStorageTests {
         #expect(cached?.region == "DE")
         #expect(cached?.name?.givenName == "Alice")
         #expect(requests.savedExisting == [true])
+    }
+
+    /// Noon in Los Angeles is already the next day in Tokyo.
+    @Test
+    func editAfterTravelKeepsTheDateOfBirth() async throws {
+        let requests = try ProfileRequests()
+        requests.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let storage = requests.makeStorage()
+        try await storage.store("alice", AccountDetails())
+        requests.timeZone = try #require(TimeZone(identifier: "Asia/Tokyo"))
+        var changes = AccountDetails()
+        changes.region = "DE"
+        try await storage.store("alice", changes)
+        #expect(requests.savedDatesOfBirth == ["1990-01-01", "1990-01-01"])
+        #expect(requests.fetchCount == 1)
+    }
+
+    /// The account overview and the enrollment check read the stored date, wherever the participant travels.
+    @Test
+    func timeZoneChangeShowsTheStoredDay() async throws {
+        let requests = try ProfileRequests()
+        requests.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let storage = requests.makeStorage()
+        try await storage.store("alice", AccountDetails())
+        let tokyo = try #require(TimeZone(identifier: "Asia/Tokyo"))
+        requests.timeZone = tokyo
+        storage.adoptTimeZone()
+        let published = try #require(requests.publications.last?.dateOfBirth)
+        #expect(CalendarDate(published, in: tokyo).description == "1990-01-01")
+        #expect(storage.dateOfBirth?.description == "1990-01-01")
+        #expect(requests.publications.count == 2)
+        #expect(requests.fetchCount == 1)
+        // Born on 1990-01-01, the participant is 36 from midnight UTC, the time at which the server counts 36 too.
+        let birthday = try Date.ISO8601FormatStyle().parse("2026-01-01T00:00:00Z")
+        #expect(storage.dateOfBirth?.age(at: birthday.addingTimeInterval(-1)) == 35)
+        #expect(storage.dateOfBirth?.age(at: birthday) == 36)
+    }
+
+    /// Eligibility reads the date of birth, so a failed edit of another field must not make the age unknown.
+    @Test
+    func failedSaveKeepsTheDateOfBirth() async throws {
+        let requests = try ProfileRequests()
+        let storage = requests.makeStorage()
+        try await storage.store("alice", AccountDetails())
+        requests.saveError = URLError(.notConnectedToInternet)
+        var changes = AccountDetails()
+        changes.phoneNumber = "+1 650 555 0100"
+        await #expect(throws: TroveAccountError.self) {
+            try await storage.store("alice", changes)
+        }
+        #expect(storage.dateOfBirth?.description == "1990-01-01")
     }
 }

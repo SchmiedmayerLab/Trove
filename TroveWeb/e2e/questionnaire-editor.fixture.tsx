@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 // SPDX-License-Identifier: MIT
 
+import { SaveButton } from "@schmiedmayerlab/grove-design-system";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -10,7 +11,6 @@ import {
 } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { SaveButton } from "@/components/ui/SaveButton";
 import { useQuestionnaireForm } from "@/routes/~(dashboard)/~$group/~$study/~configuration/lib/useQuestionnaireForm";
 import { ComponentPageShell } from "@/routes/~(dashboard)/~$group/~$study/~configuration/~components/components/ComponentPageShell";
 import { QuestionnaireComponentForm } from "@/routes/~(dashboard)/~$group/~$study/~configuration/~components/components/QuestionnaireComponentForm";

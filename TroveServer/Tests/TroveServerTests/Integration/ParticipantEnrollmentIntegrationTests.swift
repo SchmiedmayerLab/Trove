@@ -9,6 +9,7 @@
 // swiftlint:disable file_length
 
 import Foundation
+import GroveStudyDefinition
 import Testing
 import TroveAPIServer
 @testable import TroveServer
@@ -59,6 +60,32 @@ struct ParticipantEnrollmentIntegrationTests { // swiftlint:disable:this type_bo
                 try req.encodeJSONBody([String: String]())
                             }) { response in
                 #expect(response.status == .conflict)
+            }
+        }
+    }
+
+    /// The profile language names a region for consent documents, and the criterion names only the language.
+    @Test(arguments: [("US", "en-US", true), ("US", "en", true), ("US", "de-DE", false), ("DE", "en-US", false)])
+    func enrollmentUsesTheProfileRegionAndLanguage(region: String, language: String, isEligible: Bool) async throws {
+        try await TestApp.withApp(token: .participant(subject: Self.participantSubject)) { app, token in
+            let group = try await GroupFixtures.createGroup(on: app.db)
+            let study = try await StudyFixtures.createStudy(on: app.db, groupId: try group.requireId())
+            let studyID = try study.requireId()
+            try await PublishedStudyFixtures.createPublishedStudy(
+                on: app.db,
+                studyId: studyID,
+                participationCriterion: .all([.isFromRegion(.unitedStates), .speaksLanguage(Locale.Language(identifier: "en"))])
+            )
+            let participant = try await ParticipantFixtures.createParticipant(on: app.db, identityProviderId: Self.participantSubject)
+            participant.region = region
+            participant.language = language
+            try await participant.save(on: app.db)
+
+            try await app.test(.POST, "\(apiBasePath)/participant/studies/\(studyID)/enrollments", beforeRequest: { request in
+                request.bearerAuth(token)
+                try request.encodeJSONBody([String: String]())
+            }) { response in
+                #expect(response.status == (isEligible ? .created : .forbidden))
             }
         }
     }

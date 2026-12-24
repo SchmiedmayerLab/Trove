@@ -2,17 +2,18 @@
 // SPDX-License-Identifier: MIT
 
 import Foundation
+import GroveFHIRContract
 import TroveAPIServer
 
 
 /// Projects the task store into the Grove Study Exchange. Inputs come from the recorded assignment,
 /// the accepted result receipt and the exact definitions retained with the published revision.
 enum StudyTaskProjection {
-    private static let profiles = "https://grovealliance.org/fhir/study/StructureDefinition/"
+    private static let taskProfile = Profile.groveStudyQuestionnaireTask.address
     private static let inputSystem = "https://grovealliance.org/fhir/study/CodeSystem/grove-study-task-input"
     private static let sdc = "http://hl7.org/fhir/uv/sdc/CodeSystem/temp"
     private static let statusReasonSystem = "https://grovealliance.org/fhir/study/CodeSystem/grove-study-task-status-reason"
-    private static let responseProfile = "https://grovealliance.org/fhir/questionnaire/StructureDefinition/grove-questionnaire-response"
+    private static let responseProfile = Profile.groveQuestionnaireResponse.address
 
     static func root(_ study: UUID) -> String {
         "urn:trove:study:" + study.uuidString.lowercased()
@@ -108,7 +109,7 @@ enum StudyTaskProjection {
         var task: [String: Any] = [
             "resourceType": "Task",
             "id": member.occurrence,
-            "meta": ["profile": [profiles + "grove-study-questionnaire-task"]],
+            "meta": ["profile": [taskProfile]],
             "identifier": [["system": root + ":occurrences", "value": member.occurrence]],
             "instantiatesCanonical": pins.activity,
             "status": member.status.rawValue,
