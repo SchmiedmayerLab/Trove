@@ -25,7 +25,6 @@ public struct HealthKitQueryDefinition: Sendable, Equatable {
         let end: Date?
     }
 
-    public let version: Int
     public let kind: Kind
     public let stream: Stream
     public var profile: CollectionObservationProfile { stream.profile }
@@ -33,22 +32,15 @@ public struct HealthKitQueryDefinition: Sendable, Equatable {
     public let end: Date?
 
     /// Interval and dual-shape profiles select by whole-record overlap. Other points select by start date.
-    public var usesOverlapPredicate: Bool { profile.isInterval || version >= 7 }
-
-    var hasCurrentSemantics: Bool { version == Self.currentVersion(stream) }
+    public var usesOverlapPredicate: Bool { profile.isInterval || profile.measurement?.effective == .dateTimeOrPeriod }
 
     public init(profile: CollectionObservationProfile, kind: Kind, start: Date, end: Date? = nil) throws {
         try self.init(stream: Stream(profile), kind: kind, start: start, end: end)
     }
 
     public init(stream: Stream, kind: Kind, start: Date, end: Date? = nil) throws {
-        try self.init(stream: stream, kind: kind, start: start, end: end, version: Self.currentVersion(stream))
-    }
-
-    private init(stream: Stream, kind: Kind, start: Date, end: Date?, version: Int) throws {
         guard Self.validDate(start), end.map(Self.validDate) ?? true,
               kind == .live ? end == nil : end.map({ $0 > start }) == true else { throw DefinitionError.invalidDefinition }
-        self.version = version
         self.kind = kind
         self.stream = stream
         self.start = start
@@ -62,12 +54,11 @@ public struct HealthKitQueryDefinition: Sendable, Equatable {
         guard stored.adapter == "healthkit", stored.version == Self.currentVersion(stored.stream) else {
             throw DefinitionError.invalidDefinition
         }
-        try self.init(stream: stored.stream, kind: stored.kind, start: stored.start, end: stored.end, version: stored.version)
+        try self.init(stream: stored.stream, kind: stored.kind, start: stored.start, end: stored.end)
         guard try encoded() == bytes else { throw DefinitionError.invalidDefinition }
     }
 
     private init(unchecked definition: Self, end: Date) {
-        version = definition.version
         kind = definition.kind
         stream = definition.stream
         start = definition.start
@@ -86,6 +77,7 @@ public struct HealthKitQueryDefinition: Sendable, Equatable {
     public func encoded() throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
+        let version = Self.currentVersion(stream)
         return try encoder.encode(Storage(adapter: "healthkit", version: version, stream: stream, kind: kind, start: start, end: end))
     }
 

@@ -11,14 +11,12 @@ import Foundation
 import TroveAPITypes
 
 
-/// Retained discovery. Formats through 20 also stored stops in this value.
+/// Retained discovery. Local stops are stored separately.
 private struct RetainedCollectionContent: Codable, Sendable {
     var plans: [Components.Schemas.ParticipantCollectionPlan]
     var hasDiscoveredEnrollments: Bool
-    var stoppedEnrollmentIDs: Set<UUID>
 
     func snapshot(stopped: Set<UUID>, blocksAll: Bool) throws -> ParticipantCollectionSnapshot? {
-        guard stoppedEnrollmentIDs.count <= DeliveryJournalSchema.maximumStops else { throw DeliveryJournalError.capacityExceeded }
         guard hasDiscoveredEnrollments else {
             guard plans.isEmpty else { throw DeliveryJournalError.corruptJournal }
             return nil
@@ -90,7 +88,7 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
                 let decoder = JSONDecoder()
                 let content: RetainedCollectionContent =
                     if sqlite3_column_type(statement, 1) == SQLITE_NULL {
-                        .init(plans: [], hasDiscoveredEnrollments: false, stoppedEnrollmentIDs: [])
+                        .init(plans: [], hasDiscoveredEnrollments: false)
                     } else if (1...4_194_304).contains(sqlite3_column_bytes(statement, 1)) {
                         try decoder.decode(RetainedCollectionContent.self, from: DeliverySQLite.blob(statement, 1))
                     } else {
@@ -100,8 +98,7 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
                 guard reservation.count == DeliveryJournalSchema.stopReservationBytes - 36,
                       let flag = reservation.first, flag <= 1 else { throw JournalError.corruptJournal }
                 let encodedStops = reservation.dropFirst().prefix { $0 != 0 }
-                let durableStops = try encodedStops.isEmpty ? [] : decoder.decode(Set<UUID>.self, from: encodedStops)
-                let stopped = content.stoppedEnrollmentIDs.union(durableStops)
+                let stopped = try encodedStops.isEmpty ? [] : decoder.decode(Set<UUID>.self, from: encodedStops)
                 guard stopped.count <= DeliveryJournalSchema.maximumStops else { throw JournalError.corruptJournal }
                 return ParticipantCollectionState(
                     snapshot: try content.snapshot(stopped: stopped, blocksAll: flag == 1),
@@ -150,16 +147,47 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
             }
             return try persistCollectionStops(stops, current: current)
         }
-        return try database.transaction {
+        let retained = try database.transaction {
             let current = try collectionState()
             guard current.revision == afterStops.revision else { throw JournalError.staleCollectionState }
-            let content = RetainedCollectionContent(
-                plans: snapshot.plans, hasDiscoveredEnrollments: true, stoppedEnrollmentIDs: current.content.stoppedEnrollmentIDs
-            )
-            try storeCollectionContent(content, stopped: current.stoppedEnrollmentIDs, blocksAll: current.blocksAll)
+            try storePlans(snapshot.plans, replacing: current)
             try Task.checkCancellation()
             return try collectionState()
         }
+        try reclaimRetiredFiles()
+        return retained
+    }
+
+    /// Ends the windows of the consents before this one at its adoption, until a refresh brings the new plan. Nothing
+    /// measured from then on is read under them, and what was already queued is removed. The caller holds the transaction
+    /// that removes the submission.
+    func adoptConsent(_ receipt: Components.Schemas.ConsentRecordResponse) throws {
+        let current = try collectionState()
+        var plans = current.content.plans
+        guard let version = receipt.acceptedEnrollmentVersion,
+              let index = plans.firstIndex(where: { UUID(uuidString: $0.enrollmentId) == UUID(uuidString: receipt.enrollmentId) }),
+              plans[index].stateVersion < version, let ended = plans[index].endingWindows(at: receipt) else {
+            return
+        }
+        plans[index] = ended
+        try storePlans(plans, replacing: current)
+    }
+
+    /// Replaces the plans together with the queued data that they no longer cover.
+    private func storePlans(_ plans: [Components.Schemas.ParticipantCollectionPlan], replacing current: ParticipantCollectionState) throws {
+        let previous = Dictionary(
+            current.content.plans.flatMap(\.windows).map { ($0.consentId.lowercased(), $0.end) }, uniquingKeysWith: { first, _ in first }
+        )
+        var ends: [UUID: Date] = [:]
+        for window in plans.flatMap(\.windows) {
+            guard let id = UUID(uuidString: window.consentId), let end = window.end,
+                  let known = previous[window.consentId.lowercased()], known.map({ end < $0 }) ?? true else { continue }
+            ends[id] = end
+        }
+        try storeCollectionContent(
+            .init(plans: plans, hasDiscoveredEnrollments: true), stopped: current.stoppedEnrollmentIDs, blocksAll: current.blocksAll
+        )
+        try removeData(after: ends)
     }
 
     /// Persist before attempting withdrawal over the network. A failed request does not restart collection.
@@ -247,5 +275,34 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
                   next.stateVersion >= old.stateVersion, next.asOf >= old.asOf,
                   next.stateVersion != old.stateVersion || next.windows == old.windows else { throw JournalError.staleCollectionState }
         }
+    }
+}
+
+
+extension Components.Schemas.ParticipantCollectionPlan {
+    /// The plan after this consent as far as the device knows it: the earlier windows end, and what the new consent
+    /// requests is unknown. Its window carries a placeholder identifier, so the real one still counts as unread.
+    fileprivate func endingWindows(at receipt: Components.Schemas.ConsentRecordResponse) -> Self? {
+        let adoption = receipt.createdAt
+        guard var last = windows.last, last.revision < receipt.revision, last.start <= adoption, endsAt.map({ adoption < $0 }) ?? true else {
+            return nil
+        }
+        last.end = adoption
+        for index in last.requirements.indices {
+            let requirement = last.requirements[index]
+            last.requirements[index].end = max(requirement.start, min(requirement.end ?? adoption, adoption))
+        }
+        var plan = self
+        plan.windows[windows.count - 1] = last
+        plan.windows.append(.init(
+            consentId: UUID().uuidString.lowercased(),
+            publicationId: UUID().uuidString.lowercased(),
+            revision: receipt.revision,
+            start: adoption,
+            end: endsAt,
+            requirements: []
+        ))
+        plan.asOf = max(asOf, adoption)
+        return plan
     }
 }
