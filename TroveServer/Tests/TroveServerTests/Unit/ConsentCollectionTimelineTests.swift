@@ -66,7 +66,7 @@ struct ConsentCollectionTimelineTests {
     @Test
     func invalidEnrollmentEndIsNotRetryableWhileTheLastAcceptanceIsAhead() {
         let history = [Self.acceptance(revision: 1, time: 100), Self.acceptance(revision: 2, time: 110)]
-        for end in [Date(timeIntervalSince1970: 110), Date(timeIntervalSince1970: 105), Date.distantFuture] {
+        for end in [Date(timeIntervalSince1970: 110), Date(timeIntervalSince1970: 105), CollectionMeasurementWindow.latest.addingTimeInterval(1)] {
             #expect {
                 try ConsentCollectionTimeline.windows(
                     history, currentRevision: 2, stateVersion: 3, asOf: Date(timeIntervalSince1970: 100), endsAt: end
