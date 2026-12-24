@@ -385,6 +385,8 @@ extension DatabaseRuntimePrivilegesTests {
         try await sql.raw("GRANT UPDATE (revoked_at) ON public.study_delegations TO \(ident: role)").run()
         try await grantLanguageApprovals(role: role, on: sql)
         try await grantTaskOccurrences(role: role, on: sql)
+        try await grantInferenceRuntime(role: role, on: sql)
+        try await grantIntegrationRuntime(role: role, on: sql)
         try await ProviderCollectionPrivilegesTests.grantRuntime(role: role, on: sql)
     }
 
