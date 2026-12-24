@@ -33,7 +33,7 @@ extension TroveUITests {
     }
 
     @MainActor
-    func reviewAndSubmitConsent(_ app: XCUIApplication, revision: Int = 1) {
+    func reviewAndSubmitConsent(_ app: XCUIApplication, revision: Int = 1) throws {
         let review = app.buttons[revision == 1 ? "Review Consent" : "Review Revision \(revision)"]
         revealStudyElement(review, in: app)
         XCTAssertTrue(
@@ -47,6 +47,7 @@ extension TroveUITests {
         agree.tap()
         let firstName = app.textFields["Enter your first name…"]
         XCTAssertTrue(firstName.waitForExistence(timeout: 5))
+        try verifyConsentReadingOrder(app, revision: revision)
         firstName.tap()
         firstName.typeText("Alice")
         let lastName = app.textFields["Enter your last name…"]
@@ -88,7 +89,7 @@ extension TroveUITests {
         XCTAssertTrue(currentRevision.waitForExistence(timeout: 10), "Restart must restore the acknowledged revision.")
         revealStudyElement(review, in: app)
         XCTAssertTrue(review.waitForExistence(timeout: 10), "Restart must restore the server's revision offer.")
-        reviewAndSubmitConsent(app, revision: 2)
+        try reviewAndSubmitConsent(app, revision: 2)
         let adoptedRevision = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Current revision, 2")).firstMatch
         revealStudyElement(adoptedRevision, in: app, towardTop: true)
         XCTAssertTrue(adoptedRevision.waitForExistence(timeout: 20), "Accepted consent did not advance the displayed enrollment revision.")

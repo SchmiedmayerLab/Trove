@@ -110,7 +110,7 @@ final class TroveUITests: XCTestCase {
         ).firstMatch
         XCTAssertTrue(activeStatus.waitForExistence(timeout: 20), "Enrollment did not become active.")
 
-        reviewAndSubmitConsent(app)
+        try reviewAndSubmitConsent(app)
         verifyHealthDataSetup(app, create: true)
         let bilingual = ProcessInfo.processInfo.environment["TROVE_UI_TEST_BILINGUAL"] == "1"
         if bilingual {
@@ -152,12 +152,14 @@ final class TroveUITests: XCTestCase {
         revealStudyElement(task, in: app)
         XCTAssertTrue(task.wait(for: \.isHittable, toEqual: true, timeout: 10), "The published questionnaire task was not reachable.")
         XCTAssertTrue(task.isEnabled)
+        try verifyTaskReadingOrder(app)
         task.tap()
 
         let start = app.buttons["Start Questionnaire"]
         XCTAssertTrue(start.waitForExistence(timeout: 15))
         let language = app.buttons["ParticipantQuestionnaireLanguage"]
         XCTAssertTrue(language.waitForExistence(timeout: 5))
+        try verifyReadingOrder(["ParticipantQuestionnaireLanguage", "Start Questionnaire"], in: app)
         language.tap()
         let german = app.buttons["German"]
         XCTAssertTrue(german.waitForExistence(timeout: 5))
@@ -178,6 +180,7 @@ final class TroveUITests: XCTestCase {
         add(screenshot)
         // The audit reports the label of Grove's glass primary button as failing contrast in light mode for every tint.
         try app.performAccessibilityAudit(for: XCUIAccessibilityAuditType.all.subtracting(.contrast))
+        try verifyReadingOrder(["Waren Sie diese Woche in einem Café?", "Choice:true", "Choice:false", "PrimaryAction"], in: app)
         negativeAnswer.tap()
 
         let submit = app.buttons["PrimaryAction"]

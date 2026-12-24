@@ -35,7 +35,8 @@ With `TROVE_UI_TEST_BILINGUAL=1`, the launcher passes the pinned validator to th
 server and the seed adds the bilingual Questionnaire with a daily schedule and with
 English and German approved. The journey then completes the first task in German,
 attaches a screenshot of the German question and runs the XCTest accessibility audit
-on that screen.
+on that screen. It also checks the order of the elements in the accessibility tree of
+the consent, task and questionnaire screens.
 The simulator audit excludes the contrast check. CI runs the scenario in this mode with
 the validator that [`scripts/start-ui-test-validator.sh`](scripts/start-ui-test-validator.sh)
 serves from its prepared assets.
