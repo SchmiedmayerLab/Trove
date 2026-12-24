@@ -70,6 +70,7 @@ extension ClinicalEventService {
                     title: status >= 500 ? "Event Unavailable" : "Event Rejected",
                     status: status,
                     detail: status >= 500 ? "Retry the unchanged event" : "The event could not be admitted",
+                    retryAfter: (error as? ServerError)?.clockWait,
                     eventClosure: (error as? ServerError)?.eventClosure
                 )))
             }

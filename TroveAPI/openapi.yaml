@@ -4786,6 +4786,12 @@ components:
             publication.
           items:
             $ref: '#/components/schemas/ValidationDiagnostic'
+        retryAfter:
+          type: integer
+          minimum: 1
+          description: >
+            Present on a batch member with status 503 whose recorded time lies ahead of the server's clock: seconds
+            until the unchanged member can be sent again. Responses to single records use the Retry-After header.
         eventClosure:
           type: string
           description: >

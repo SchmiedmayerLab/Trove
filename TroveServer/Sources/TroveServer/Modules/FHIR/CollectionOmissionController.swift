@@ -111,7 +111,8 @@ extension ClinicalEventService {
         return .init(
             title: status >= 500 ? "Omission Unavailable" : "Omission Rejected",
             status: status,
-            detail: status >= 500 ? "Retry the unchanged omission" : "The omission could not be retained"
+            detail: status >= 500 ? "Retry the unchanged omission" : "The omission could not be retained",
+            retryAfter: refusal?.clockWait
         )
     }
 }

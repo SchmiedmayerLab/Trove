@@ -344,4 +344,8 @@ extension Components.Schemas.CollectionOmissionResult {
     var status: Int? {
         if case .refused(let problem) = self { problem.status } else { nil }
     }
+
+    var retryAfter: Int? {
+        if case .refused(let problem) = self { problem.retryAfter } else { nil }
+    }
 }

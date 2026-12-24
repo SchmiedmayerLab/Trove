@@ -33,6 +33,17 @@ extension EventDeliveryDrainerTests {
     }
 
     @Test
+    func deferredMemberWaitsForItsOwnRetryTime() async throws {
+        try await DeliveryFixture.withJournal { journal, _ in
+            _ = try await DeliveryFixture.stage(journal, changes: ["deferred"])
+            let transport = DeliveryTransport()
+            await transport.configure(.deferredMember(seconds: 120))
+            let outcomes = try await Self.drainer(journal, transport: transport).drain()
+            #expect(outcomes.map(\.status) == [.waiting(until: Self.start.addingTimeInterval(120))])
+        }
+    }
+
+    @Test
     func unavailableMemberIsDeferredAndDeliveredUnchangedLater() async throws {
         try await DeliveryFixture.withJournal { journal, _ in
             var ids: [UUID] = []

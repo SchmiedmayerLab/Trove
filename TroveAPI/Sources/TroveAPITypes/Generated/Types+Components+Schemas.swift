@@ -607,6 +607,11 @@ extension Components {
             ///
             /// - Remark: Generated from `#/components/schemas/ProblemDetails/diagnostics`.
             public var diagnostics: [Components.Schemas.ValidationDiagnostic]?
+            /// Present on a batch member with status 503 whose recorded time lies ahead of the server's clock: seconds until the unchanged member can be sent again. Responses to single records use the Retry-After header.
+            ///
+            ///
+            /// - Remark: Generated from `#/components/schemas/ProblemDetails/retryAfter`.
+            public var retryAfter: Swift.Int?
             /// Present on a single event submission 410 or a 410 event batch member only after all exact targets were authorized, all targeted studies refused collection because it closed, and the refusal audits committed. The binding is urn:trove:event-closure:<sourceId>:<installationId>:<payloadSHA256>:<targetIntentSHA256>. UUIDs and hexadecimal SHA-256 digests are lowercase.
             ///
             ///
@@ -626,6 +631,7 @@ extension Components {
             ///   - status: The HTTP status code
             ///   - detail: A human-readable explanation specific to this occurrence
             ///   - diagnostics: Findings that explain a refusal in the form draft validation returns, for example the collection routes that became unavailable between validation and publication.
+            ///   - retryAfter: Present on a batch member with status 503 whose recorded time lies ahead of the server's clock: seconds until the unchanged member can be sent again. Responses to single records use the Retry-After header.
             ///   - eventClosure: Present on a single event submission 410 or a 410 event batch member only after all exact targets were authorized, all targeted studies refused collection because it closed, and the refusal audits committed. The binding is urn:trove:event-closure:<sourceId>:<installationId>:<payloadSHA256>:<targetIntentSHA256>. UUIDs and hexadecimal SHA-256 digests are lowercase.
             ///   - omissionClosure: Present on a 410 omission batch member only after every exact requested consent was authorized and refused because study collection closed. The binding is urn:trove:omission-closure:<sourceId>:<omissionId>:<consentIds>, with lowercase UUIDs and comma-separated consent IDs in ascending order.
             ///   - additionalProperties: A container of undocumented properties.
@@ -634,6 +640,7 @@ extension Components {
                 status: Swift.Int,
                 detail: Swift.String? = nil,
                 diagnostics: [Components.Schemas.ValidationDiagnostic]? = nil,
+                retryAfter: Swift.Int? = nil,
                 eventClosure: Swift.String? = nil,
                 omissionClosure: Swift.String? = nil,
                 additionalProperties: OpenAPIRuntime.OpenAPIObjectContainer = .init()
@@ -642,6 +649,7 @@ extension Components {
                 self.status = status
                 self.detail = detail
                 self.diagnostics = diagnostics
+                self.retryAfter = retryAfter
                 self.eventClosure = eventClosure
                 self.omissionClosure = omissionClosure
                 self.additionalProperties = additionalProperties
@@ -651,6 +659,7 @@ extension Components {
                 case status
                 case detail
                 case diagnostics
+                case retryAfter
                 case eventClosure
                 case omissionClosure
             }
@@ -672,6 +681,10 @@ extension Components {
                     [Components.Schemas.ValidationDiagnostic].self,
                     forKey: .diagnostics
                 )
+                self.retryAfter = try container.decodeIfPresent(
+                    Swift.Int.self,
+                    forKey: .retryAfter
+                )
                 self.eventClosure = try container.decodeIfPresent(
                     Swift.String.self,
                     forKey: .eventClosure
@@ -685,6 +698,7 @@ extension Components {
                     "status",
                     "detail",
                     "diagnostics",
+                    "retryAfter",
                     "eventClosure",
                     "omissionClosure"
                 ])
@@ -706,6 +720,10 @@ extension Components {
                 try container.encodeIfPresent(
                     self.diagnostics,
                     forKey: .diagnostics
+                )
+                try container.encodeIfPresent(
+                    self.retryAfter,
+                    forKey: .retryAfter
                 )
                 try container.encodeIfPresent(
                     self.eventClosure,

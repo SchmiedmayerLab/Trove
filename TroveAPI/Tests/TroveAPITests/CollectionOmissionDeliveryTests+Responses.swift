@@ -40,6 +40,19 @@ extension CollectionOmissionDeliveryTests {
         }
     }
 
+    @Test
+    func deferredOmissionWaitsForItsOwnRetryTime() async throws {
+        try await DeliveryFixture.withJournal { journal, _ in
+            try await Self.stage([Self.omission()], in: journal, cursor: Data([1]))
+            let transport = OmissionTransport(behavior: .respond { _ in
+                .refused(.init(title: "Omission Unavailable", status: 503, retryAfter: 120))
+            })
+            _ = try await Self.drainer(journal, transport: transport).drain()
+            let id = try #require(await journal.pendingOmissionIDs().first)
+            #expect(try await journal.omissionStatus(for: id) == .waiting(until: Self.start.addingTimeInterval(120)))
+        }
+    }
+
     @Test(arguments: [false, true], [false, true])
     func onlyExplicitInactiveInstallationRefusalsFenceTheSource(topLevel: Bool, inactive: Bool) async throws {
         try await DeliveryFixture.withJournal { journal, url in

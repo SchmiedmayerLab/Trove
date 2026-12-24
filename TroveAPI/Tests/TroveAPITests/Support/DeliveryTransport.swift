@@ -24,6 +24,8 @@ actor DeliveryTransport: ClientTransport {
         case accept
         case loseFirstResponse
         case reject(Int)
+        /// Refuses every request with several records and the single record with these bytes.
+        case rejectBatches(Int, containing: Data)
         case rejectFirst
         case mismatch
         case mismatchFirst
@@ -37,6 +39,7 @@ actor DeliveryTransport: ClientTransport {
         case reverseResults
         case invalidAndUnauthorized
         case problemStatus(Int)
+        case deferredMember(seconds: Int)
         case closure(ClosureMutation)
         case mixedClosures
         case lookupGone
@@ -163,7 +166,7 @@ actor DeliveryTransport: ClientTransport {
     private func reply(
         to batch: Components.Schemas.EventBatchSubmission, sourceID: UUID, priorCount: Int
     ) throws -> (HTTPResponse, HTTPBody?) {
-        if case .reject(let code) = behavior {
+        if let code = refusal(of: batch) {
             return rejected(code)
         }
         if case .malformedReceipt = behavior {
@@ -198,6 +201,15 @@ actor DeliveryTransport: ClientTransport {
         return try encoded(altered(results))
     }
 
+    private func refusal(of batch: Components.Schemas.EventBatchSubmission) -> Int? {
+        switch behavior {
+        case .reject(let code): code
+        case let .rejectBatches(code, refused):
+            batch.events.count > 1 || batch.events.first?.eventBase64 == refused.base64EncodedString() ? code : nil
+        default: nil
+        }
+    }
+
     private func altered(_ original: [Components.Schemas.EventBatchResult]) throws -> [Components.Schemas.EventBatchResult] {
         var results = original
         if case .mismatchFirst = behavior, case .EventReceipt(var receipt) = results[0] {
@@ -211,6 +223,7 @@ actor DeliveryTransport: ClientTransport {
         if case .invalidAndUnauthorized = behavior {
             return [200, 401].map { .ProblemDetails(.init(title: "Synthetic status", status: $0)) }
         }
+        if case .deferredMember(let seconds) = behavior { results[results.count - 1] = .deferral(seconds: seconds) }
         if case .problemStatus(let code) = behavior { results[results.count - 1] = .ProblemDetails(.init(title: "Synthetic status", status: code)) }
         return results
     }
@@ -268,5 +281,12 @@ actor DeliveryTransport: ClientTransport {
     private func rejected(_ code: Int) -> (HTTPResponse, HTTPBody?) {
         let bytes = Data("{\"type\":\"about:blank\",\"title\":\"Synthetic Rejection\",\"status\":\(code)}".utf8)
         return (HTTPResponse(status: .init(code: code), headerFields: [.contentType: "application/problem+json"]), HTTPBody(bytes))
+    }
+}
+
+
+extension Components.Schemas.EventBatchResult {
+    fileprivate static func deferral(seconds: Int) -> Self {
+        .ProblemDetails(.init(title: "Synthetic deferral", status: 503, retryAfter: seconds))
     }
 }

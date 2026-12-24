@@ -175,12 +175,13 @@ struct ClinicalMeasurementDeferralTests {
             let results = try await CollectionOmissionTests.submit(omissions, fixture: fixture, on: app)
             try #require(results.count == 3)
             #expect(results[0].status == 503 && results[1].status == 403)
+            #expect((1...200).contains(results[0].retryAfter ?? 0) && results[1].retryAfter == nil)
             #expect(results[2].receipt != nil)
             #expect(try await CollectionOmissionTests.count("collection_omissions", on: app) == 1)
         }
     }
 
-    /// Late attribution grants single outputs of a retained record, so only those outputs have to be reached.
+    /// A provider worker grants single outputs of a retained record, so only those outputs have to be reached.
     @Test
     func attributionWaitsOnlyForTheSelectedOutputs() async throws {
         try await TestApp.withApp { app, _ in

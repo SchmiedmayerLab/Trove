@@ -33,14 +33,20 @@ public actor EventDeliveryDrainer {
         case status(Int, retryAfter: Date? = nil)
     }
 
-    private enum BatchError: Error { case invalidResponse }
+    enum BatchError: Error {
+        case invalidResponse
+        /// The server refused the envelope, so it judged no record on its own.
+        case refused
 
-    private let journal: EventDeliveryJournal
+        static func refuses(_ code: Int) -> Bool { (400..<500).contains(code) && ![408, 410, 429].contains(code) }
+    }
+
+    let journal: EventDeliveryJournal
     private let limits: EventSubmissionLimits.Configuration
-    private let fence: JournalSessionFence
-    private let client: any APIProtocol
+    let fence: JournalSessionFence
+    let client: any APIProtocol
     private let validateSession: @Sendable () async throws -> Void
-    private let now: @Sendable () -> Date
+    let now: @Sendable () -> Date
     private let recordings: RecordingTransferDrainer
     private var isDraining = false
     private var removed: Set<UUID> = []
@@ -63,7 +69,7 @@ public actor EventDeliveryDrainer {
         self.client = client
         self.validateSession = validateSession
         self.now = now
-        recordings = try .init(journal: journal, scope: scope, client: client, fence: fence, validateSession: validateSession, now: now)
+        recordings = try .init(journal: journal, scope: scope, client: client, fence: fence, validateSession: validateSession)
     }
 
     /// A failed session stops this instance until a new captured-session drainer is constructed.
@@ -106,12 +112,12 @@ public actor EventDeliveryDrainer {
         return outcomes
     }
 
-    private func requireAuthentication() throws -> Never {
+    func requireAuthentication() throws -> Never {
         authenticationFailed = true
         throw DeliveryError.authenticationRequired
     }
 
-    private func checkSession(after error: (any Error)? = nil) async throws {
+    func checkSession(after error: (any Error)? = nil) async throws {
         if let error = error as? ClientError, error.response?.status.code == 401 { try requireAuthentication() }
         try Task.checkCancellation()
         guard !authenticationFailed else { throw DeliveryError.authenticationRequired }
@@ -139,11 +145,16 @@ extension EventDeliveryDrainer {
                 throw DeliveryError.authenticationRequired
             case .unpreparedTransfer:
                 throw DeliveryError.recordingTransportRequired
-            case .transportFailed, .receiptExpired, .transferInProgress:
+            case .transportFailed, .transferInProgress:
                 try await checkSession()
                 try await retry(attempt, notBefore: nil)
             case .rejected(let status):
                 try await apply(.status(status), to: attempt)
+            case .collectionClosed(let installationID):
+                try await checkSession()
+                try await finishClosure(of: attempt) {
+                    try await journal.recordTransferClosure(for: attempt, installationID: installationID, fence: fence)
+                }
             case .invalidReceipt, .fileChanged:
                 try await checkSession()
                 try await fence.commit(to: journal) { try $0.block(attempt.deliveryID, reason: .invalidReceipt) }
@@ -156,7 +167,8 @@ extension EventDeliveryDrainer {
     }
 
     private func prepareRecordings(for attempt: EventDeliveryJournal.Attempt) async throws -> [Components.Schemas.RecordingAttachmentBinding] {
-        guard !attempt.recordings.isEmpty else {
+        // For a record the server already accepted, a resubmission adds studies and uses the recordings it retains.
+        guard !attempt.recordings.isEmpty, try await !journal.isAccepted(attempt) else {
             return []
         }
         do {
@@ -209,6 +221,13 @@ extension EventDeliveryDrainer {
             try await checkSession()
             responses = try await submit(batch)
             try await checkSession()
+        } catch BatchError.refused {
+            for member in batch.members {
+                var single = EventDeliveryBatch(packedAt: now(), limits: limits)
+                guard try single.append(member) else { throw EventDeliveryJournal.JournalError.capacityExceeded }
+                try await deliver(single)
+            }
+            return
         } catch {
             try await checkSession(after: error)
             for member in batch.members { try await retry(member.attempt, notBefore: nil) }
@@ -242,13 +261,19 @@ extension EventDeliveryDrainer {
         case .unconfirmed:
             try await retry(attempt, notBefore: nil)
         case let .collectionClosure(problem, installationID):
-            if try await journal.recordCollectionClosure(problem, for: attempt, installationID: installationID, fence: fence) {
-                removed.insert(attempt.deliveryID)
-            } else {
-                try await retry(attempt, notBefore: nil)
+            try await finishClosure(of: attempt) {
+                try await journal.recordCollectionClosure(problem, for: attempt, installationID: installationID, fence: fence)
             }
         case .status(let code, _):
             try await fence.commit(to: journal) { try $0.block(attempt.deliveryID, reason: .rejected(statusCode: code)) }
+        }
+    }
+
+    private func finishClosure(of attempt: EventDeliveryJournal.Attempt, _ retire: () async throws -> Bool) async throws {
+        if try await retire() {
+            removed.insert(attempt.deliveryID)
+        } else {
+            try await retry(attempt, notBefore: nil)
         }
     }
 
@@ -272,7 +297,7 @@ extension EventDeliveryDrainer {
         case .conflict: return .status(409)
         case .contentTooLarge: return .status(413)
         case .internalServerError: return .status(500)
-        case let .undocumented(code, payload): return .status(code, retryAfter: retryAfter(payload.headerFields[.retryAfter]))
+        case let .undocumented(code, payload): return .status(code, retryAfter: RetryAfter.deadline(payload.headerFields[.retryAfter], now: now()))
         }
     }
 
@@ -312,7 +337,14 @@ extension EventDeliveryDrainer {
         case .contentTooLarge: failure = .status(413)
         case .unprocessableContent: failure = .status(422)
         case .internalServerError: failure = .status(500)
-        case let .undocumented(code, payload): failure = .status(code, retryAfter: retryAfter(payload.headerFields[.retryAfter]))
+        case let .undocumented(code, payload): failure = .status(code, retryAfter: RetryAfter.deadline(payload.headerFields[.retryAfter], now: now()))
+        }
+        return try refusal(failure, expectedCount: expectedCount)
+    }
+
+    private func refusal(_ failure: Response, expectedCount: Int) throws -> [Response] {
+        if expectedCount > 1, case .status(let code, _) = failure, BatchError.refuses(code) {
+            throw BatchError.refused
         }
         return Array(repeating: failure, count: expectedCount)
     }
@@ -330,170 +362,12 @@ extension EventDeliveryDrainer {
             case .ProblemDetails(let problem) where problem.status == 410: return .collectionClosure(problem, installationID: installationID)
             case .ProblemDetails(let problem) where !(400...599).contains(problem.status): return .unconfirmed
             case .ProblemDetails(let problem):
-                return problem.reportsInactiveInstallation ? .inactiveInstallation : .status(problem.status)
+                if problem.reportsInactiveInstallation {
+                    return .inactiveInstallation
+                }
+                return .status(problem.status, retryAfter: RetryAfter.deadline(problem.retryAfter.map(String.init), now: now()))
             case .unconfirmed: return .unconfirmed
             }
         }
-    }
-
-    private func retryAfter(_ value: String?) -> Date? {
-        guard let value, (1...128).contains(value.utf8.count) else {
-            return nil
-        }
-        if value.utf8.allSatisfy({ (48...57).contains($0) }), let seconds = Double(value), seconds.isFinite {
-            let deadline = now().addingTimeInterval(seconds)
-            return deadline.timeIntervalSince1970 <= 253_402_300_799 ? deadline : nil
-        }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
-        formatter.isLenient = false
-        guard let deadline = formatter.date(from: value),
-              deadline.timeIntervalSince1970.isFinite, deadline.timeIntervalSince1970 <= 253_402_300_799 else {
-            return nil
-        }
-        return deadline
-    }
-}
-
-
-extension EventDeliveryDrainer {
-    private enum OmissionResponse {
-        case inactiveInstallation
-        case receipt(Components.Schemas.CollectionOmissionReceipt)
-        case allTargetsClosed
-        case unconfirmed
-        case status(Int, retryAfter: Date? = nil)
-    }
-    /// Uploads ready target sets in batches with distinct submission IDs, so each receipt identifies one attempted set.
-    private func reportOmissions() async throws {
-        try await checkSession()
-        let ids = try await journal.readyOmissionIDs(at: now(), limit: 128)
-        var attempts: [EventDeliveryJournal.OmissionAttempt] = []
-        for id in ids {
-            try await checkSession()
-            if let attempt = try await journal.prepareOmissionAttempt(id, at: now()) { attempts.append(attempt) }
-        }
-        for (sourceID, group) in Dictionary(grouping: attempts, by: \.sourceID).sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
-            var batch: [EventDeliveryJournal.OmissionAttempt] = []
-            var submissionIDs: Set<UUID> = []
-            for attempt in group {
-                if submissionIDs.contains(attempt.submissionID) {
-                    try await reportOmissions(batch, sourceID: sourceID)
-                    batch.removeAll(keepingCapacity: true)
-                    submissionIDs.removeAll(keepingCapacity: true)
-                }
-                batch.append(attempt)
-                submissionIDs.insert(attempt.submissionID)
-            }
-            try await reportOmissions(batch, sourceID: sourceID)
-        }
-    }
-
-    private func reportOmissions(_ attempts: [EventDeliveryJournal.OmissionAttempt], sourceID: UUID) async throws {
-        let responses: [OmissionResponse]
-        do {
-            try await checkSession()
-            responses = try await submitOmissions(attempts, sourceID: sourceID)
-            try await checkSession()
-        } catch {
-            try await checkSession(after: error)
-            for attempt in attempts { try await retryOmission(attempt, notBefore: nil) }
-            return
-        }
-        if responses.contains(where: { if case .inactiveInstallation = $0 { true } else { false } }) {
-            try await fence.commit(to: journal) { try $0.recordInactiveInstallation(sourceID) }
-        }
-        for (attempt, response) in zip(attempts, responses) {
-            try await apply(response, to: attempt)
-        }
-    }
-
-    private func apply(_ response: OmissionResponse, to attempt: EventDeliveryJournal.OmissionAttempt) async throws {
-        try await checkSession()
-        switch response {
-        case .inactiveInstallation:
-            try await fence.commit(to: journal) { try $0.blockOmission(attempt.queueID, reason: .rejected(statusCode: 409)) }
-        case .receipt(let receipt):
-            do {
-                try await fence.commit(to: journal) { try $0.recordOmissionReceipt(receipt, for: attempt) }
-            } catch EventDeliveryJournal.JournalError.receiptConflict {
-                try await fence.commit(to: journal) { try $0.blockOmission(attempt.queueID, reason: .invalidReceipt) }
-            }
-        case .allTargetsClosed:
-            try await fence.commit(to: journal) { try $0.removeOmissionAttempt(attempt) }
-        case .unconfirmed:
-            try await retryOmission(attempt, notBefore: nil)
-        case let .status(code, deadline) where code == 408 || code == 429 || (500...599).contains(code):
-            try await retryOmission(attempt, notBefore: deadline)
-        case .status(let code, _):
-            try await fence.commit(to: journal) { try $0.blockOmission(attempt.queueID, reason: .rejected(statusCode: code)) }
-        }
-    }
-
-    private func submitOmissions(_ attempts: [EventDeliveryJournal.OmissionAttempt], sourceID: UUID) async throws -> [OmissionResponse] {
-        let setup: EventDeliveryJournal.SourceSetup
-        do {
-            setup = try await journal.activeSource(sourceID)
-        } catch EventDeliveryJournal.JournalError.sourceRevoked {
-            return Array(repeating: .status(409), count: attempts.count)
-        }
-        let credential = try await journal.installationCredential(for: setup.localID).base64EncodedString()
-        try await checkSession()
-        let response = try await client.submitParticipantOmissions(.init(
-            path: .init(sourceId: sourceID.uuidString.lowercased()),
-            headers: .init(troveSourceInstallationID: setup.localID.uuidString.lowercased(), troveSourceCredential: credential),
-            body: .json(.init(omissions: attempts.map(\.submission)))
-        ))
-        let failure: OmissionResponse
-        switch response {
-        case .ok(let value):
-            return try omissionResponses(value.body.json, for: attempts)
-        case .badRequest: failure = .status(400)
-        case .unauthorized, .undocumented(statusCode: 401, _): try requireAuthentication()
-        case .forbidden: failure = .status(403)
-        case .notFound: failure = .status(404)
-        case .conflict(let conflict):
-            failure = try conflict.body.applicationProblemJson.reportsInactiveInstallation ? .inactiveInstallation : .status(409)
-        case .internalServerError: failure = .status(500)
-        case let .undocumented(code, payload): failure = .status(code, retryAfter: retryAfter(payload.headerFields[.retryAfter]))
-        }
-        return Array(repeating: failure, count: attempts.count)
-    }
-
-    private func omissionResponses(
-        _ results: [CollectionOmissionOutcome], for attempts: [EventDeliveryJournal.OmissionAttempt]
-    ) throws -> [OmissionResponse] {
-        if results.contains(where: { if case .refused(let problem) = $0 { problem.status == 401 } else { false } }) {
-            try requireAuthentication()
-        }
-        guard results.count == attempts.count else { throw BatchError.invalidResponse }
-        return zip(attempts, results).map { attempt, result in
-            switch result {
-            case .retained(let receipt):
-                guard receipt.retainedConsentIds != nil, receipt.closedConsentIds != nil else {
-                    return .unconfirmed
-                }
-                return .receipt(receipt)
-            case .refused(let problem):
-                guard (400...599).contains(problem.status) else {
-                    return .unconfirmed
-                }
-                if problem.status == 410 {
-                    let expected = attempt.submission.closureBinding(sourceID: attempt.sourceID)
-                    return problem.closureProof == .omission(expected) ? .allTargetsClosed : .unconfirmed
-                }
-                return problem.reportsInactiveInstallation ? .inactiveInstallation : .status(problem.status)
-            case .unconfirmed:
-                return .unconfirmed
-            }
-        }
-    }
-
-    private func retryOmission(_ attempt: EventDeliveryJournal.OmissionAttempt, notBefore serverDeadline: Date?) async throws {
-        let ceiling = min(300, 5 * pow(2, Double(min(attempt.attemptCount - 1, 6))))
-        let deadline = max(now().addingTimeInterval(Double.random(in: ceiling * 0.8...ceiling)), serverDeadline ?? .distantPast)
-        try await journal.deferOmission(attempt.queueID, until: deadline)
     }
 }
