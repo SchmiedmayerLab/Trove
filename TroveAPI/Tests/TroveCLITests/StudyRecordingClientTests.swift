@@ -96,19 +96,21 @@ struct StudyRecordingClientTests {
         #expect(try await Data(collecting: body, upTo: 1024) == Data("time,value\n1,2\n".utf8))
     }
 
-    @Test(arguments: Operations.GetStudyRecording.Output.Ok.Headers.XRecordingContentTypePayload.allCases)
-    func preservesOriginalBytesAcrossRegisteredMedia(
-        media: Operations.GetStudyRecording.Output.Ok.Headers.XRecordingContentTypePayload
-    ) async throws {
-        let bytes = media == .applicationOctetStream ? Data([0, 255, 128, 13, 10]) : Data("{\"exact\":9007199254740993.123456789}\n".utf8)
-        let transport = try RecordingTransport(originalContentType: media.rawValue, bytes: bytes)
+    @Test(arguments: [
+        "text/csv", "application/json", "application/octet-stream", "application/fhir+json",
+        "application/fhir+json; fhirVersion=1.0", "application/fhir+json; fhirVersion=4.0", "application/hl7-cda+xml", "application/pdf"
+    ])
+    func preservesOriginalBytesAcrossRegisteredMedia(media: String) async throws {
+        let binary = ["application/octet-stream", "application/pdf"].contains(media)
+        let bytes = binary ? Data([0, 255, 128, 13, 10]) : Data("{\"exact\":9007199254740993.123456789}\n".utf8)
+        let transport = try RecordingTransport(originalContentType: media, bytes: bytes)
         let body = try await client(transport).getStudyRecording(UUID(), grant: UUID(), versions: .current)
         #expect(try await Data(collecting: body, upTo: 1024) == bytes)
         let request = try #require(await transport.requests.first)
         #expect(request.headerFields[.accept]?.contains("application/octet-stream") == true)
     }
 
-    @Test(arguments: [String?.none, "text/html", "application/fhir+json; fhirVersion=5.0"])
+    @Test(arguments: [String?.none, "Text/HTML", "application/fhir+json;fhirVersion=5.0", "text/csv;charset=utf-8"])
     func rejectsMissingOrUnregisteredOriginalMedia(media: String?) async throws {
         let transport = try RecordingTransport(originalContentType: media)
         await #expect(throws: CLIError.requestFailed) {

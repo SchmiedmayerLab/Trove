@@ -50,6 +50,33 @@ struct RecordingTransferCommitmentTests {
     }
 
     @Test
+    func clinicalRecordFileIsCommittedOnlyAsItsHealthKitAttachment() throws {
+        let clinical = "HKClinicalTypeIdentifierClinicalNoteRecord"
+        let attachment = try #require(Profile.healthkitClinicalRecordAttachment.value?.url.absoluteString)
+        let document = try #require(Profile.healthkitClinicalRecordDocument.value?.url.absoluteString)
+        let recording = try #require(Profile.healthkitRecordingDocument.value?.url.absoluteString)
+        var declaration = try Self.declaration()
+        declaration.sourceTypeIdentifier = clinical
+        declaration.profile = attachment
+        declaration.format = RegisteredRecordingFormat.sourceFile.rawValue
+        let commitment = try RecordingTransferCommitment(declaration)
+        #expect(try RecordingTransferCommitment(restoring: commitment.serialized, sha256: commitment.sha256).declaration == commitment.declaration)
+        for (profile, format, source) in [
+            (document, RegisteredRecordingFormat.sourceFile, clinical),
+            (attachment, .providerIssuedFHIRJSON, clinical),
+            (attachment, .sourceFile, "HKDocumentTypeIdentifierCDA"),
+            (attachment, .sourceFile, SampleType.heartbeatSeries.hkSampleType.identifier),
+            (recording, .sourceFile, clinical)
+        ] {
+            var refused = declaration
+            refused.profile = profile
+            refused.format = format.rawValue
+            refused.sourceTypeIdentifier = source
+            #expect(throws: (any Error).self) { try RecordingTransferCommitment(refused) }
+        }
+    }
+
+    @Test
     func canonicalEvidenceSurvivesWireDatePrecisionAndTargetOrdering() throws {
         var declaration = try Self.declaration()
         declaration.effectiveAt = Date(timeIntervalSince1970: 1_800_000_000.1234567)

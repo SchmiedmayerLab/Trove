@@ -38,17 +38,25 @@ enum FHIRRecordingSourcePeriod {
         return try HealthKitDocumentSelectionTime(entities: entities, expectedBasis: basis).period
     }
 
-    /// A source-document clock is not accepted as an unrelated annotation on another kind of output.
+    /// A source-document clock is not accepted as an unrelated annotation on another kind of output. It targets one
+    /// clinical document and, for a clinical record, the attachments stored with it.
     static func validate(resources: [String: ResourceProxy]) throws {
         for resource in resources.values {
             guard case .provenance(let provenance) = resource,
                   (provenance.entity ?? []).contains(where: { entity in
                       entity.extension?.contains { $0.url == HealthKitSourceDocumentTime.extensionURL } == true
                   }) else { continue }
-            guard provenance.target.count == 1, let address = provenance.target.first?.reference?.value?.string,
-                  case .documentReference(let document)? = resources[address],
-                  try requiredBasis(document) != .measurementTime,
-                  try period(document, fullURL: address, resources: resources) != nil else { throw FHIRValidationClient.invalid }
+            var primaries = 0
+            for target in provenance.target {
+                guard let address = target.reference?.value?.string,
+                      case .documentReference(let document)? = resources[address],
+                      try requiredBasis(document) != .measurementTime,
+                      try period(document, fullURL: address, resources: resources) != nil else { throw FHIRValidationClient.invalid }
+                if document.meta?.profile?.contains(Profile.healthkitClinicalRecordAttachment) != true {
+                    primaries += 1
+                }
+            }
+            guard primaries == 1 else { throw FHIRValidationClient.invalid }
         }
     }
 
@@ -56,7 +64,8 @@ enum FHIRRecordingSourcePeriod {
         guard let source = try FHIRSourceTypeEvidence.extract(document.extension ?? []), source.repository == .healthKit else {
             return .measurementTime
         }
-        let profiles = [Profile.healthkitClinicalRecordDocument, Profile.healthkitCdaDocument].filter { document.meta?.profile?.contains($0) == true }
+        let profiles = [Profile.healthkitClinicalRecordDocument, Profile.healthkitCdaDocument, Profile.healthkitClinicalRecordAttachment]
+            .filter { document.meta?.profile?.contains($0) == true }
         guard profiles.count <= 1 else { throw FHIRValidationClient.invalid }
         guard let canonical = (profiles.first ?? Profile.healthkitRecordingDocument).value?.url.absoluteString else {
             throw FHIRValidationClient.invalid

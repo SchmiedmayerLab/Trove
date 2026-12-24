@@ -38,18 +38,22 @@ extension HealthKitAcquisition {
             return Delta(added: page.added, deletedIDs: page.deleted.map(\.uuid), nextAnchor: anchor, readDocument: { envelope in
                 guard let envelope = envelope as? HKCDADocumentSample else { throw AcquisitionError.unsupportedDelta }
                 let document = try await healthKit.readCDADocument(envelope)
-                return try await HealthKitRecordingFile.cdaDocument(
+                return .file(try await HealthKitRecordingFile.cdaDocument(
                     document, relativePath: "documents/\(document.uuid.uuidString.lowercased()).xml", maximumByteCount: maximumRecordingBytes
-                )
+                ))
             })
         }
         var anchor = previous
         let changes = try await healthKit.query(clinicalType(for: stream), timeRange: .ever, anchor: &anchor, limit: 1, predicate: predicate)
         return Delta(added: changes.added, deletedIDs: changes.deleted.map(\.uuid), nextAnchor: anchor, readDocument: { sample in
             guard let sample = sample as? HKClinicalRecord else { throw AcquisitionError.unsupportedDelta }
-            return try await HealthKitRecordingFile.clinicalRecord(
+            // A record with stored files is exported with all of them; one without keeps its single file recording.
+            if let files = try await ClinicalRecordFiles.read(sample, from: healthKit.healthStore, maximumByteCount: maximumRecordingBytes) {
+                return .clinicalRecord(files)
+            }
+            return .file(try await HealthKitRecordingFile.clinicalRecord(
                 sample, from: healthKit.healthStore, relativePath: "documents/\(sample.uuid.uuidString.lowercased()).json", maximumByteCount: maximumRecordingBytes
-            )
+            ))
         })
         #endif
     }

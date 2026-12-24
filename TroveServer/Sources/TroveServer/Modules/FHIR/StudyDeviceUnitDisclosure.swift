@@ -117,15 +117,18 @@ enum StudyDeviceUnitDisclosure {
     /// Whether a recording's original bytes can be released unchanged to a study that does not receive unit facts.
     /// The `device` and `originDevice` columns of tabular formats are strings the producer states (Grove writes the
     /// product type) and are not checked at admission; the photoplethysmogram format has no device column.
-    /// Clinical-record documents are the care record, collected under their own consented requirement.
-    /// Native, provider-response, sensor collection and source-file payloads are opaque to this rule and can carry unit facts.
-    static func releasesUnchanged(_ format: RegisteredRecordingFormat) -> Bool {
+    /// Clinical-record documents are the care record, collected under their own consented requirement, and so are the
+    /// files HealthKit stores with a clinical record. Native, provider-response, sensor collection and other source-file
+    /// payloads are opaque to this rule and can carry unit facts.
+    static func releasesUnchanged(_ format: RegisteredRecordingFormat, isClinicalAttachment: Bool = false) -> Bool {
         switch format {
         case .ambientLightSamples, .ambientPressureSamples, .beatIntervalSeries, .deviceMotionSamples, .headphoneSettingsSamples,
              .heartRateSamples, .locationTrackSamples, .odometerSamples, .pedometerSamples, .photoplethysmogramSamples,
              .triaxialAccelerationSamples, .triaxialRotationSamples, .wristTemperatureSamples, .cdaDocument, .providerIssuedFHIRJSON:
             true
-        case .nativeRecordingJSON, .providerResponseJSON, .sensorSampleCollectionBundle, .sourceFile:
+        case .sourceFile:
+            isClinicalAttachment
+        case .nativeRecordingJSON, .providerResponseJSON, .sensorSampleCollectionBundle:
             false
         }
     }
@@ -228,6 +231,9 @@ enum StudyDeviceUnitDisclosure {
         guard let contents = resource["content"]?.array else {
             return
         }
+        let isClinicalAttachment = resource["meta"]?["profile"]?.array?.contains {
+            $0.string == FHIRRecordingProjection.clinicalAttachmentProfile
+        } == true
         resource["content"] = try .array(contents.map { content in
             guard var members = content.object, var attachment = members["attachment"]?.object else {
                 throw FHIRValidationClient.invalid
@@ -235,7 +241,7 @@ enum StudyDeviceUnitDisclosure {
             let format = content["format"]?["system"]?.string == FHIRRecordingProjection.formatSystem
                 ? content["format"]?["code"]?.string.flatMap(RegisteredRecordingFormat.init(rawValue:))
                 : nil
-            guard format.map(releasesUnchanged) != true else {
+            guard format.map({ releasesUnchanged($0, isClinicalAttachment: isClinicalAttachment) }) != true else {
                 return content
             }
             remove(["data", "url"], from: &attachment)

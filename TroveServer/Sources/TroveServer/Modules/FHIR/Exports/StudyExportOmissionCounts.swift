@@ -13,7 +13,7 @@ struct StudyExportOmissionEvidence: Encodable, Sendable {
     // New native admission also checks which stream can produce each diagnostic.
     private static let healthKitFieldLocations: [ExchangeGraphRule: Set<String>] = [
         .mobileOmissionSourceOffset: ["Observation.effectiveDateTime", "Observation.effectivePeriod.start", "Observation.effectivePeriod.end"],
-        .mobileOmissionUnmodeledMetadata: ["HKSample.metadata"],
+        .mobileOmissionUnmodeledMetadata: ["HKSample.metadata", "HKAttachment.metadata"],
         .mobileOmissionRecordingMethod: ["Observation.extension"]
     ]
 
@@ -75,6 +75,10 @@ struct StudyExportOmissionEvidence: Encodable, Sendable {
         let locations = reason.kind == .recordRefused ? healthKitRefusalLocations : healthKitFieldLocations
         guard let rule = ExchangeGraphRule(rawValue: reason.code) else {
             return false
+        }
+        // A clinical record kept without one of its stored files names that file.
+        if reason.kind != .recordRefused, [.mobileInputRecordingPayloadTooLarge, .mobileInputEmptyRecordingSeries].contains(rule) {
+            return CollectionOmissionEntry.isAttachmentLocation(location)
         }
         return locations[rule]?.contains(location) == true
     }

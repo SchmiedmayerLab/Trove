@@ -149,6 +149,7 @@ enum FHIRPointProjection {
               recordings.allSatisfy({ attachment in
                   outputs.contains { $0.fullURL == attachment.declaration.output.fullURL && $0.value == .recording }
               }) else { throw FHIRValidationClient.invalid }
+        try FHIRRecordingProjection.requireUploadedResource(outputs, recordings: recordings)
         try FHIRSensorKitCompanions.validate(outputs)
     }
 

@@ -150,15 +150,8 @@ extension RecordingTransferCommitment {
             default: return false
             }
         }
-        if format == .cdaDocument,
-           CollectionTimeBasis.required(profile: declaration.profile, sourceTypeIdentifier: declaration.sourceTypeIdentifier)
-            == .cdaSourceDocumentPeriod {
-            return true
-        }
-        if format == .providerIssuedFHIRJSON,
-           CollectionTimeBasis.required(profile: declaration.profile, sourceTypeIdentifier: declaration.sourceTypeIdentifier)
-            == .clinicalRecordDownload {
-            return true
+        if [.cdaDocument, .providerIssuedFHIRJSON, .sourceFile].contains(format) {
+            return admitsClinicalFormat(format, declaration: declaration)
         }
         if declaration.profile == Profile.groveSensorRecordingDocument.value?.url.absoluteString {
             guard format == .providerResponseJSON else {
@@ -175,6 +168,24 @@ extension RecordingTransferCommitment {
             return false
         }
         return source.recordingProfiles.contains(declaration.profile) && source.recordingFormats.contains(format)
+    }
+
+    /// A clinical document, or a file HealthKit stores with a clinical record, each under its one HealthKit profile and
+    /// its source's document clock. A stored file keeps the media type its source declares.
+    private static func admitsClinicalFormat(
+        _ format: RegisteredRecordingFormat, declaration: Components.Schemas.RecordingTransferDeclaration
+    ) -> Bool {
+        let basis = CollectionTimeBasis.required(profile: declaration.profile, sourceTypeIdentifier: declaration.sourceTypeIdentifier)
+        switch format {
+        case .cdaDocument:
+            return basis == .cdaSourceDocumentPeriod
+        case .providerIssuedFHIRJSON:
+            return basis == .clinicalRecordDownload && declaration.profile == Profile.healthkitClinicalRecordDocument.value?.url.absoluteString
+        case .sourceFile:
+            return basis == .clinicalRecordDownload && declaration.profile == Profile.healthkitClinicalRecordAttachment.value?.url.absoluteString
+        default:
+            return false
+        }
     }
 
     private static func validDate(_ date: Date) -> Bool { (0...253_402_300_799).contains(date.timeIntervalSince1970) }

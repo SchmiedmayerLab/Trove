@@ -182,7 +182,7 @@ reclamation removes their bytes before `pruneDelivered()` removes the retained
 commitments. An artifact-transfer receipt alone does not permit file deletion.
 
 Recording limits are separate from JSON and SQLite limits: 128 MiB per file,
-1 GiB of pending recording bytes, and 4,096 retained file entries by default.
+4 GiB of pending recording bytes, and 4,096 retained file entries by default.
 Callers may configure these budgets through `DeliveryJournal.Limits`; exceeding
 one refuses staging without evicting queued data. The event drainer requires a
 prepared transfer declaration for every queued recording before submission.
@@ -286,6 +286,18 @@ which may describe care outside the selected source-date window. Embedded clinic
 not guessed or substituted. Original FHIR release, JSON numeric tokens and CDA XML bytes are
 preserved in file-backed attachments. HealthKit supplies one complete `Data` per document;
 subsequent hashing, optional compression and upload read the staged file in bounded chunks.
+
+A clinical record with files stored in HealthKit, such as a clinical note's PDF, is exported
+with every file: Grove copies each one, and Trove stages it with its exact bytes and declared
+media type as a separate upload that a Clinical Record Attachment document references. The
+record's provider resource is an upload as well, which the record's own document references as
+it does for a record without files, and the record and its files share one collection
+decision. The cursor advances only after the record and all its files are staged. An empty
+file, or one above the queue's per-file budget, is not uploaded; the record's
+`fields-omitted` omission names each such file as `HKAttachment[<identifier>]` with
+`mobile-input.empty-recording-series` or `mobile-input.recording-payload-too-large`. A record
+that changed while it was copied, or with more than 128 files to upload or more than 128 files
+it cannot carry, stops its stream without staging anything.
 
 CDA contents require a separate foreground review. Automatic passes skip their document-data
 queries and leave their cursors untouched; `catchUp(..., reviewDocuments: true)` runs the explicit
@@ -624,7 +636,7 @@ budget permits retry without changing its bytes or identity.
 Pending storage has independent settings: `COLLECTION_MAX_PENDING_BYTES` (64 MiB
 by default), `COLLECTION_MAX_DATABASE_BYTES` (128 MiB; at least 368 KiB, the room an empty journal needs),
 `COLLECTION_MAX_RECORDING_BYTES` (128 MiB per recording), and
-`COLLECTION_MAX_PENDING_RECORDING_BYTES` (1 GiB). Count settings are
+`COLLECTION_MAX_PENDING_RECORDING_BYTES` (4 GiB). Count settings are
 `COLLECTION_MAX_PENDING_EVENTS` (2,048), `COLLECTION_MAX_QUERIES` (2,048), and
 `COLLECTION_MAX_RECORDING_FILES` (4,096). Invalid values fail configuration. Lower
 new-record budgets do not erase already staged work or change custody commitments.

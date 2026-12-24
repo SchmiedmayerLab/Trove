@@ -37,7 +37,7 @@ public actor DeliveryJournal<Contract: DeliveryContract> {
             maximumQueries: Int = 2048,
             maximumDatabaseBytes: Int = 128 * 1024 * 1024,
             maximumRecordingBytes: Int = 128 * 1024 * 1024,
-            maximumPendingRecordingBytes: Int = 1024 * 1024 * 1024,
+            maximumPendingRecordingBytes: Int = 4 * 1024 * 1024 * 1024,
             maximumRecordingFiles: Int = 4096,
             maximumOmissions: Int = 4096
         ) {
