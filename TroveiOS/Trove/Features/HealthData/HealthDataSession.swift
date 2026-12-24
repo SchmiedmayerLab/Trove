@@ -23,6 +23,8 @@ struct HealthDataSession {
     let sensorKit: GroveSensorKit.SensorKit
     let session: KeycloakSessionSnapshot
     var includesRecentlyRead = false
+    /// Replaces the sensor reader in tests, because the Simulator records no sensors.
+    var readSensors: (@MainActor (CollectionSteps) async throws -> HealthDataStatus?)?
 
     private var scope: EventDeliveryJournal.Scope {
         .init(backend: Config.apiBaseURL.absoluteString, issuer: session.issuer.absoluteString, subject: session.subject)
@@ -58,31 +60,28 @@ struct HealthDataSession {
         }
     }
 
-    private func perform(_ action: HealthDataModel.Action, journal: EventDeliveryJournal) async throws -> HealthDataStatus {
+    func perform(_ action: HealthDataModel.Action, journal: EventDeliveryJournal) async throws -> HealthDataStatus {
         if action == .saveAccountAttributes {
             return try await saveAccountAttributes(in: journal)
         }
-        let (refreshed, adapterResults) = try await Self.runCollectionAdapters(
-            action,
-            journal: journal,
-            recording: .system,
-            authority: .init(
-                scope: scope,
-                checkSession: { try checkSession() },
-                discover: { try await refreshPlansIfNeeded(action, journal: journal) },
-                makeClient: { try api.requireClient(for: session) }
-            ),
-            adapters: { try await adapterStatuses(action, journal: journal, sensorRevoked: $0) }
-        )
-        var statuses = adapterResults
-        try checkSession()
-        // Both adapters stage into one journal before its one shared upload/recovery pass.
-        if action == .sync {
-            let drainer = try api.makeDeliveryDrainer(journal: journal, for: session)
-            _ = try await drainer.drain(limit: 128)
-            _ = try await journal.pruneDelivered()
-            try await journal.removeWithdrawnRecords()
-        }
+        let steps = CollectionSteps(isolating: action == .sync || action == .capture) { try checkSession() }
+        let (refreshed, statuses) = try await steps.collect(in: journal, uploading: action == .sync) {
+            try await Self.runCollectionAdapters(
+                action,
+                journal: journal,
+                recording: .system,
+                authority: .init(
+                    scope: scope,
+                    checkSession: { try checkSession() },
+                    // The retained plans stay authoritative after a failed refresh.
+                    discover: { try await steps.run { try await refreshPlansIfNeeded(action, journal: journal) } ?? false },
+                    makeClient: { try api.requireClient(for: session) }
+                ),
+                adapters: { try await adapterStatuses(action, journal: journal, sensorRevoked: $0, steps: steps) }
+            )
+        } upload: {
+            _ = try await api.makeDeliveryDrainer(journal: journal, for: session).drain(limit: 128)
+        } ?? (false, [])
         let pending = try await journal.pendingDeliveryIDs(limit: 128)
         for id in pending {
             if case .blocked = try await journal.status(for: id) {
@@ -201,17 +200,18 @@ extension HealthDataSession {
     }
 
     private func adapterStatuses(
-        _ action: HealthDataModel.Action, journal: EventDeliveryJournal, sensorRevoked: Bool
+        _ action: HealthDataModel.Action, journal: EventDeliveryJournal, sensorRevoked: Bool, steps: CollectionSteps
     ) async throws -> [HealthDataStatus] {
         var statuses: [HealthDataStatus] = []
-        if HKHealthStore.isHealthDataAvailable(), let status = try await healthKitStatus(action, journal: journal) {
+        if HKHealthStore.isHealthDataAvailable(),
+           let result = try await steps.run({ try await healthKitStatus(action, journal: journal) }), let status = result {
             statuses.append(status)
         }
         try checkSession()
         if sensorRevoked {
             statuses.append(.revoked)
-        } else if GroveSensorKit.SensorKit.isAvailable {
-            if let status = try await performSensorKit(action, journal: journal) { statuses.append(status) }
+        } else if readSensors != nil || GroveSensorKit.SensorKit.isAvailable {
+            if let status = try await performSensorKit(action, journal: journal, steps: steps) { statuses.append(status) }
         } else if try await journal.collectionState().snapshot?.ongoing().permitsSensorKitAcquisition == true {
             statuses.append(.sensorConfigurationRequired)
         }
@@ -226,10 +226,15 @@ extension HealthDataSession {
         }
     }
 
-    private func performSensorKit(_ action: HealthDataModel.Action, journal: EventDeliveryJournal) async throws -> HealthDataStatus? {
+    private func performSensorKit(
+        _ action: HealthDataModel.Action, journal: EventDeliveryJournal, steps: CollectionSteps
+    ) async throws -> HealthDataStatus? {
         do {
+            if let readSensors {
+                return try await readSensors(steps)
+            }
             return try await SensorDataSession(
-                api: api, sensorKit: sensorKit, session: session, includesRecentlyRead: includesRecentlyRead
+                api: api, sensorKit: sensorKit, session: session, steps: steps, includesRecentlyRead: includesRecentlyRead
             ).perform(action, journal: journal)
         } catch EventDeliveryJournal.JournalError.capacityExceeded {
             return .storageFull
