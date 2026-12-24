@@ -24,6 +24,39 @@ struct SensorKitWithdrawalTests {
         return try ParticipantCollectionSnapshot(plans: plans, enrollmentIDs: [fixture.journal.enrollmentID, fixture.recordingEnrollmentID])
     }
 
+    /// The process stops after it queued one record for both studies. The restarted app uploads the same targets and file.
+    @Test
+    func recordOfTwoStudiesKeepsItsTargetsAndFileOverARestart() async throws {
+        let fixture = SensorKitRecordingFixture()
+        let snapshot = try fixture.snapshot(studyWindows: [(-3600, nil), (-3600, nil)])
+        try await fixture.journal.withJournal(sourceToken: fixture.entry.sourceToken, collectionSnapshot: snapshot) { journal, url in
+            let acquisition = try SensorKitAcquisition(journal: journal, scope: fixture.journal.scope, validateSession: {})
+            _ = try await acquisition.stage(fixture.batch(), localID: fixture.journal.localID, queryID: fixture.journal.localID)
+            let ids = try await journal.pendingDeliveryIDs()
+            #expect(ids.count == 1)
+            let id = try #require(ids.first)
+            let staged = try await journal.loadAttempt(id)
+            let recording = try #require(await journal.recordingReferences(for: id).first)
+            let transfer = try #require(await journal.recordingTransfer(for: recording.id)).commitment
+            await journal.close()
+
+            let reopened = try EventDeliveryJournal(url: url, scope: fixture.journal.scope, mode: .openExisting)
+            let upload = try #require(await reopened.prepareAttempt(id))
+            let targets = upload.commitment.targetIntent.targets
+            #expect(Set(targets.map(\.consentID)) == [fixture.journal.consentID, fixture.recordingConsentID])
+            let isComplete = targets.allSatisfy { $0.outputFullURLs.count == 2 }
+            #expect(isComplete)
+            #expect(upload.bytes == staged.bytes && upload.commitment.targetIntent.sha256 == staged.commitment.targetIntent.sha256)
+            let restored = try #require(await reopened.recordingTransfer(for: recording.id)).commitment
+            let consents = Set(restored.declaration.targets.map(\.consentId))
+            let expected = Set(targets.map { $0.consentID.uuidString.lowercased() })
+            #expect(restored.serialized == transfer.serialized && consents == expected)
+            let file = try await reopened.recordingURL(for: recording.id)
+            #expect(FileManager.default.fileExists(atPath: file.path))
+            await reopened.close()
+        }
+    }
+
     @Test(arguments: [true, false])
     func recordThatTheRemainingStudyCannotReceiveCompletelyIsRemovedWithItsFile(partialStudyRemains: Bool) async throws {
         let fixture = SensorKitRecordingFixture()
