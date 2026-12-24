@@ -151,7 +151,7 @@ public struct HealthKitAcquisition: Sendable {
         }
     }
 
-    /// Advances at most eight pages, reserving one for each live measurement. Remaining pages visit the
+    /// Advances at most eight pages, the first four for the live queries that waited longest. Remaining pages visit the
     /// oldest pending query; the durable sweep survives restarts and revisits history for late imports.
     /// `streams` are the ones whose access was requested. HealthKit answers any other type with no samples,
     /// which must not count as a finished query. `includingRecentlyRead` also reads ended streams that were read within the last day.

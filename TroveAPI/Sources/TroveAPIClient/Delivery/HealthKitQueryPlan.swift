@@ -30,11 +30,16 @@ public struct HealthKitQueryPlan: Sendable {
     let scope: DeliveryScope
     let collectionRevision: UUID?
 
-    /// Reserve one page per pass for each live measurement before processing pending historical work.
-    public var liveQueries: [Query] { queries.filter { $0.definition.kind == .live } }
+    /// The live queries, least recently served first.
+    public var liveQueries: [Query] { Self.leastRecentlyServed(queries.filter { $0.definition.kind == .live }) }
 
+    /// The queries this sweep still has to serve, least recently served first.
     public var pendingQueries: [Query] {
-        queries.filter { $0.checkpoint.lastServedSequence <= sweepStart || !$0.checkpoint.queryExhausted }.sorted {
+        Self.leastRecentlyServed(queries.filter { $0.checkpoint.lastServedSequence <= sweepStart || !$0.checkpoint.queryExhausted })
+    }
+
+    private static func leastRecentlyServed(_ queries: [Query]) -> [Query] {
+        queries.sorted {
             if $0.checkpoint.lastServedSequence != $1.checkpoint.lastServedSequence {
                 return $0.checkpoint.lastServedSequence < $1.checkpoint.lastServedSequence
             }
@@ -149,7 +154,7 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
         let lives = existing.filter { $0.definition.kind == .live }
         let groups = Dictionary(grouping: lives, by: \.definition.stream)
         guard try HealthKitQueryDefinition(bytes: primary.queryDefinition).kind == .live,
-              groups.values.allSatisfy({ Set($0.map { $0.definition.version }).count == $0.count }) else { throw JournalError.corruptJournal }
+              groups.values.allSatisfy({ $0.count == 1 }) else { throw JournalError.corruptJournal }
         return existing
     }
 
@@ -160,20 +165,19 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
         firstSetup: Bool,
         at now: Date
     ) throws -> Bool {
-        let previous = existing.first {
-            $0.definition.hasCurrentSemantics && $0.definition.stream == coverage.stream && $0.definition.kind == .live
+        let previous = existing.first { $0.definition.stream == coverage.stream && $0.definition.kind == .live }
+        guard let earliest = coverage.ranges.first?.lowerBound, let latest = coverage.ranges.last?.upperBound else {
+            return false
         }
-        let live: HealthKitQueryDefinition
-        if let previous {
-            live = previous.definition
-        } else {
-            guard let earliest = coverage.ranges.first?.lowerBound else {
-                return false
-            }
-            live = try HealthKitQueryDefinition(stream: coverage.stream, kind: .live, start: max(earliest, now))
-            try insertQuery(id: UUID(), localID: localID, definition: live.encoded())
+        let start = previous?.definition.start ?? max(earliest, now)
+        // Once every window has ended, only the historical queries below read what the windows cover.
+        let addsLive = previous == nil && start < latest
+        if addsLive {
+            try insertQuery(
+                id: UUID(), localID: localID, definition: HealthKitQueryDefinition(stream: coverage.stream, kind: .live, start: start).encoded()
+            )
         }
-        let cutoff = firstSetup ? live.start : max(live.start, now)
+        let cutoff = firstSetup ? start : max(start, now)
         let gaps = coverage.missing(before: cutoff, queries: existing.map(\.definition))
         for gap in gaps {
             let definition = try HealthKitQueryDefinition(
@@ -181,7 +185,7 @@ extension DeliveryJournal where Contract == TroveDeliveryContract {
             )
             try insertQuery(id: UUID(), localID: localID, definition: definition.encoded())
         }
-        return previous == nil || !gaps.isEmpty
+        return addsLive || !gaps.isEmpty
     }
 
 
