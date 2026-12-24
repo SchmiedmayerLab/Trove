@@ -13,8 +13,12 @@ import TroveAPIServer
 struct RequestBodyLimitMiddleware: ServerMiddleware {
     static let limit = 1024 * 1024
     static let consentPDFBytes = 10_000_000
+    /// JSON encoders may escape every slash of the Base64 drawings, which doubles their size.
+    static let consentSignatureBytes =
+        2 * ConsentResponseRequirements.maximumSignatures * ConsentResponseRequirements.maximumSignatureLength
     /// A consent submission carries its PDF next to its JSON parts, which generated decoding collects without a limit.
-    static let consentBytes = consentPDFBytes + limit
+    /// The largest document and all signatures fit next to the other parts, which share the default limit.
+    static let consentBytes = consentPDFBytes + consentSignatureBytes + limit
 
     /// These operations read their stream under their own limits.
     private static let streamed: Set<String> = [

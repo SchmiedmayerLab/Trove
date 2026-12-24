@@ -28,6 +28,20 @@ struct ConsentResponseRequirementsTests {
     }
 
     @Test
+    func signaturesAreBounded() throws {
+        let requirements = try ConsentResponseRequirements(markdown: "<signature id=participant />")
+        #expect(requirements.signatureCount == 1)
+        var signature = Self.signature()
+        signature.signature = String(repeating: "a", count: ConsentResponseRequirements.maximumSignatureLength)
+        try requirements.validate(.init(signatures: ["participant": signature]))
+        signature.signature.append("a")
+        let oversized = signature
+        #expect(throws: ConsentResponseRequirements.ValidationError.invalidResponses) {
+            try requirements.validate(.init(signatures: ["participant": oversized]))
+        }
+    }
+
+    @Test
     func documentOnlyPresentationDoesNotInventSignature() throws {
         let requirements = try ConsentResponseRequirements(markdown: "# Information\nA plain approved document.")
         #expect(!requirements.requiresExplicitResponse)

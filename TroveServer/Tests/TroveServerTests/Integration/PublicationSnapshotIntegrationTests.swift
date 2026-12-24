@@ -156,12 +156,15 @@ struct PublicationSnapshotIntegrationTests {
         }
     }
 
-    @Test
-    func malformedConsentCannotBePublished() async throws {
+    @Test(arguments: [
+        "<toggle id=\"agree\" expected-value=\"maybe\">Agree</toggle>",
+        (0...ConsentResponseRequirements.maximumSignatures).map { "<signature id=signature-\($0) />" }.joined(separator: "\n\n")
+    ])
+    func unsupportedConsentCannotBePublished(content: String) async throws {
         let storage = PublicationStorage()
         try await PublicationWorkflowFixtures.withApp(storageProvider: storage) { app, token in
             let study = try await Self.study(on: app)
-            study.consent[.enUS] = ConsentContent(title: "Consent", content: "<toggle id=\"agree\" expected-value=\"maybe\">Agree</toggle>")
+            study.consent[.enUS] = ConsentContent(title: "Consent", content: content)
             try await study.save(on: app.db)
             #expect(try await PublicationWorkflowFixtures.validate(study.requireId(), app: app, token: token).status == .badRequest)
             #expect(try await PublishedStudy.query(on: app.db).count() == 0)

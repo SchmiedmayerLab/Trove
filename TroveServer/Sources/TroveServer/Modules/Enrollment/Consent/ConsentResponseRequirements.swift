@@ -31,7 +31,18 @@ struct ConsentResponseRequirements: Sendable {
         }
     }
 
+    static let maximumSignatures = 8
+    /// The Base64 characters of one drawing, enough for about 14,000 stroke points. Synthetic drawings of 1,000 to 28,800
+    /// points, serialized with PencilKit on macOS 27.2.1, took about 28 bytes per point.
+    static let maximumSignatureLength = 524_288
+
     private let controls: [String: Requirement]
+
+    var signatureCount: Int {
+        controls.values.count { requirement in
+            if case .signature = requirement { true } else { false }
+        }
+    }
 
     /// Publication policy decides whether a document-only presentation is appropriate.
     var requiresExplicitResponse: Bool {
@@ -95,6 +106,7 @@ extension ConsentResponseRequirements {
         guard let signature,
               !(signature.name.givenName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !(signature.name.familyName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              signature.signature.utf8.count <= maximumSignatureLength,
               !signature.signature.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               signature.size.count == 2,
               signature.size.allSatisfy({ $0.isFinite && $0 > 0 }) else {
