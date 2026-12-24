@@ -92,7 +92,8 @@ struct ClinicalGrantStore: Sendable {
         self.providerRegistrationID = providerRegistrationID
     }
 
-    /// A check that admission repeats later passes `recordsRefusals: false`, so one refusal is recorded once.
+    /// A check before admission passes `recordsRefusals: false`, because admission records the closed targets itself. When
+    /// every target is closed, ``CollectionClosedRefusal`` carries the events in both cases.
     func authorities(
         outputs: [Output], intent: ClinicalEventIntent, requireCustodyCoverage: Bool, recordsRefusals: Bool = true
     ) async throws -> [Authority] {
