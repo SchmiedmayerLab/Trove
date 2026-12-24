@@ -110,7 +110,7 @@ fails. Clients receive connection status, not reusable tokens.
 Polling follows the union of active collection grants. Withdrawal removes one
 study's demand; disconnecting stops the whole connection. The server polls for
 changes and does not subscribe to provider notifications. Checkpoints advance after
-durable acceptance. Current data and history share one dispatch budget, in which
+accepted data is stored. Current data and history share one dispatch budget, in which
 every fourth dispatch goes to history first.
 
 Operational status distinguishes last attempt, last successful fetch,
