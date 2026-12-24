@@ -11,6 +11,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { createColumnHelper } from "@tanstack/react-table";
 import { useState } from "react";
+import { ParticipantsLoadFailure } from "@/components/interfaces/StudyData/ParticipantsLoadFailure";
 import { ParticipantStatusPanel } from "@/components/interfaces/StudyData/ParticipantStatusPanel";
 import { Card } from "@/components/ui/Card";
 import { RouteHeader } from "@/components/ui/RouteHeader";
@@ -78,7 +79,12 @@ const columns = [
 const ParticipantsRoute = () => {
   const params = Route.useParams();
   const [showStatus, setShowStatus] = useState(false);
-  const { data: enrollments, isLoading } = useQuery({
+  const {
+    data: enrollments,
+    isLoading,
+    error,
+    refetch,
+  } = useQuery({
     ...enrollmentListQueryOptions({ studyId: params.study }),
     enabled: !showStatus,
   });
@@ -114,9 +120,20 @@ const ParticipantsRoute = () => {
             Participant status
           </Button>
         </div>
-        {showStatus ?
+        {showStatus && (
           <ParticipantStatusPanel key={params.study} studyId={params.study} />
-        : <Card className="overflow-hidden">
+        )}
+        {!showStatus && error && (
+          <ParticipantsLoadFailure
+            subject="The enrollment list"
+            error={error}
+            onRetry={() => {
+              void refetch();
+            }}
+          />
+        )}
+        {!showStatus && !error && (
+          <Card className="overflow-hidden">
             <DataTable
               loading={isLoading}
               entityName="enrollments"
@@ -130,7 +147,7 @@ const ParticipantsRoute = () => {
               )}
             />
           </Card>
-        }
+        )}
       </div>
     </div>
   );

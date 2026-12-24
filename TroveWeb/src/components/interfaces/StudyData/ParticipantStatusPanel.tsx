@@ -17,6 +17,7 @@ import type {
   StudyParticipantStatus,
   StudyParticipantTaskStatus,
 } from "@/lib/api/generated/types.gen";
+import { ParticipantsLoadFailure } from "./ParticipantsLoadFailure";
 
 const dateTime = (value: Date | string) =>
   new Intl.DateTimeFormat(undefined, {
@@ -42,7 +43,7 @@ const collectionStates: Record<
   delayed: "Delayed",
   knownFailure: "Known failure",
   delivered: "Delivered",
-  unknown: "Unknown source",
+  unknown: "Unknown",
 };
 
 const collectionFailures: Record<
@@ -85,7 +86,7 @@ const columns = [
     header: "Completed tasks",
     cell: ({ getValue }) => {
       const tasks = getValue();
-      return tasks ? adherence(tasks) : "None";
+      return tasks ? adherence(tasks) : "Not available";
     },
   }),
 ];
@@ -146,7 +147,10 @@ const CollectionWindow = ({
       <span>Provider checked through {dateTime(item.acceptedThrough)}</span>
     )}
     {item.refusedRecords > 0 && (
-      <span>{count(item.refusedRecords)} records refused</span>
+      <span>
+        {count(item.refusedRecords)}{" "}
+        {item.refusedRecords === 1 ? "record" : "records"} refused
+      </span>
     )}
   </li>
 );
@@ -159,16 +163,16 @@ const EnrollmentDetails = ({
   const { tasks, collection } = participant;
   return (
     <Card className="grid gap-4 p-4">
-      <h3 className="font-medium">
+      <h2 className="font-medium">
         Enrollment <span className="font-mono">{participant.enrollmentId}</span>
-      </h3>
+      </h2>
       {participant.consent && (
         <p className="text-sm">
           Consent accepted {dateTime(participant.consent.acceptedAt)}
         </p>
       )}
       {tasks && <TaskDetails tasks={tasks} />}
-      <h4 className="font-medium">Collection</h4>
+      <h3 className="font-medium">Collection</h3>
       {collection?.length ?
         <ul className="divide-border-tertiary divide-y">
           {collection.map((item, position) => (
@@ -198,7 +202,7 @@ const EnrollmentDetails = ({
 export const ParticipantStatusPanel = ({ studyId }: { studyId: string }) => {
   const [cursors, setCursors] = useState<string[]>([]);
   const [selected, setSelected] = useState<string>();
-  const { data, isFetching, isError, refetch } = useQuery({
+  const { data, isFetching, error, refetch } = useQuery({
     ...getStudyParticipantStatusOptions({
       path: { studyId },
       query: { after: cursors.at(-1), limit: 10 },
@@ -212,21 +216,15 @@ export const ParticipantStatusPanel = ({ studyId }: { studyId: string }) => {
   const participant = page?.items.find(
     (item) => item.enrollmentId === selected,
   );
-  if (isError || (data && !page)) {
+  if (error || (data && !page)) {
     return (
-      <Card className="flex flex-wrap items-center gap-3 p-4">
-        <p role="alert">Participant status could not be loaded.</p>
-        <Button
-          type="button"
-          size="xs"
-          variant="outlineBg"
-          onClick={() => {
-            void refetch();
-          }}
-        >
-          Retry
-        </Button>
-      </Card>
+      <ParticipantsLoadFailure
+        subject="Participant status"
+        error={error}
+        onRetry={() => {
+          void refetch();
+        }}
+      />
     );
   }
   return (

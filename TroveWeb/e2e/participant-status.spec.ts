@@ -153,7 +153,7 @@ test("shows every collection window state and the task denominator", async ({
     "Participant app, required: Delayed",
     "Provider, required: Known failure, provider disconnected",
     "Participant app, required: Delivered",
-    "Participant app, required: Unknown source",
+    "Participant app, required: Unknown",
     "2 records refused",
   ]) {
     await expect(page.getByText(text, { exact: true })).toBeVisible();
@@ -181,6 +181,7 @@ test("continues with the returned cursor and shows no details for a withdrawn en
   const requests = await mountPanel(page);
   await page.getByRole("button", { name: "Next page" }).click();
   await expect(page.getByRole("cell", { name: "Withdrawn" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "Not available" })).toBeVisible();
   expect(requests.at(-1)?.searchParams.get("after")).toBe(enrollmentId);
   await page.getByLabel("Enrollment details").selectOption(nextEnrollmentId);
   await expect(
