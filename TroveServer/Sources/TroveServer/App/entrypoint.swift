@@ -16,6 +16,16 @@ import Vapor
 @main
 enum Entrypoint {
     static func main() async throws {
+        do {
+            if case let .publisher(arguments) = try CertificatePublisherCommand.dispatch(Array(CommandLine.arguments.dropFirst())) {
+                try await CertificatePublisherCommand.run(arguments: arguments)
+                return
+            }
+        } catch {
+            FileHandle.standardError.write(Data((CertificatePublisherCommand.failureMessage(error) + "\n").utf8))
+            exit(EXIT_FAILURE)
+        }
+
         var env = try Environment.detect()
         try LoggingSystem.bootstrap(from: &env)
 

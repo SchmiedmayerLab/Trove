@@ -1,0 +1,1047 @@
+#!/usr/bin/env python3
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+"""Observe a setup stage inside the existing provisioning session. Never apply or repair."""
+
+import argparse
+import json
+from pathlib import Path
+import sys
+import urllib.parse
+
+sys.dont_write_bytecode = True
+
+import deploy_function
+import runtime_images
+import setup_aws_environment as setup
+import verify_aws_runtime_plan
+from setup_aws_environment import Stop, matches, read_object, require, set_aws_revision, write_aws_secrets
+
+UID = setup.UID
+VERSION = r"[a-zA-Z0-9-]{32,64}"
+SITE = ("account", "environment", "region", "hostname")
+PUBLISHER = "trove-certificate-publisher"
+INACTIVE_IMAGE = set_aws_revision.CANDIDATE["server"][1] + "@sha256:" + "0" * 64
+ACTIVATION = ("cluster", "deployment")
+SERVING = "trove-main-tls-secret"
+ISSUED = "trove-main-tls-issued"
+
+
+class Observations(setup.Commands):
+    """Check raw inventories before the setup readers normalize absent or empty fields."""
+
+    def aws(self, *args):
+        result = super().aws(*args)
+        if args[:2] == ("secretsmanager", "describe-secret"):
+            mapping = result.get("VersionIdsToStages", {})
+            require(isinstance(mapping, dict) and all(matches(version, VERSION) and stages and setup.text_list(stages)
+                    for version, stages in mapping.items()), "Unexpected secret stage mapping.")
+        if args[:2] == ("s3api", "list-object-versions"):
+            # The CLI's paginator can omit all empty result lists. Confirm
+            # absence with an explicit, untruncated service response.
+            if not result:
+                result = super().aws(*args, "--no-paginate")
+            require(isinstance(result, dict) and ("Versions" in result or result.get("IsTruncated") is False)
+                    and not result.get("NextVersionIdMarker") and not result.get("NextKeyMarker"),
+                    "Incomplete state history.")
+            for key in ("Versions", "DeleteMarkers"):
+                items = result.get(key, [])
+                require(isinstance(items, list) and all(type(item["IsLatest"]) is bool
+                        and setup.text_value(item["Key"]) and setup.text_value(item["VersionId"]) for item in items),
+                        "Invalid state history.")
+        if args[:2] == ("secretsmanager", "list-secret-version-ids"):
+            require(isinstance(result.get("Versions"), list) and
+                    result.get("ARN", args[3]) == args[3], "Missing or unrelated secret history.")
+            for item in result["Versions"]:
+                require(matches(item["VersionId"], VERSION) and setup.text_list(item.get("VersionStages", [])),
+                        "Invalid secret version or stage labels.")
+        return result
+
+    def state(self, root, identity):
+        # Stream the exact version into the captured pipe. The CLI appends the
+        # GetObject response metadata after the body. Neither goes to a file.
+        e = self.environment
+        raw = self.run("aws", "--region", e.region, "--output", "json", "s3api", "get-object",
+                       "--bucket", e.bucket, "--expected-bucket-owner", e.account, "--key", setup.STATE_KEYS[root],
+                       "--version-id", identity["version"], "--if-match", identity["etag"], "/dev/stdout")
+        text = raw.decode().lstrip()
+        _, end = json.JSONDecoder().raw_decode(text)
+        metadata = read_object(text[end:])
+        require(metadata["VersionId"] == identity["version"] and metadata["ETag"] == identity["etag"],
+                "The downloaded state differs from its latest immutable identity.")
+        return read_object(text[:end])
+
+
+def resource(state, kind, name, index=None):
+    resources = [item for item in state["resources"] if item["mode"] == "managed" and not item.get("module")
+                 and item["type"] == kind and item["name"] == name]
+    if not resources:
+        return None
+    require(len(resources) == 1 and len(resources[0]["instances"]) == 1, "Ambiguous applied resource.")
+    item = resources[0]["instances"][0]
+    require(not item.get("deposed") and not item.get("status") and
+            type(item.get("index_key")) is type(index) and item.get("index_key") == index,
+            "Unexpected applied resource instance.")
+    # The raw state encodes dynamically typed attributes with their cty type.
+    attrs = item["attributes"].copy()
+    for key in ("input", "output", "object"):
+        value = attrs.get(key)
+        if isinstance(value, dict) and set(value) == {"type", "value"}:
+            attrs[key] = value["value"]
+    return attrs
+
+
+def certificate_store(operator, stage, phase):
+    state = operator.certificate_state()
+    cert = operator.e.certificate
+    tags = state["tags"]
+    labels = [label for stages in state["versions"].values() for label in stages]
+    require(len(set(labels)) == len(labels) and set(labels) <= {"AWSCURRENT", "AWSPREVIOUS"} and
+            all(matches(version, VERSION) and len(stages) <= 1 for version, stages in state["versions"].items()),
+            "Reconcile ambiguous certificate history or an outstanding publication.")
+    resume = operator.resume_intent
+    if resume is not None:
+        setup.validate_resume_intent(stage, resume)
+        require(phase == "prepare" and tags.get("BootstrapIntent") == resume,
+                "Pending bootstrap intent differs from the independently reconciled intent.")
+    if "ActiveGeneration" in tags:
+        generation, cluster, serving, bootstrap = (tags[key] for key in
+            ("ActiveGeneration", "ClusterUID", "ServingSecretUID", "ServingBootstrap"))
+        require(generation == cert["generation"]
+                and matches(cluster, UID) and matches(serving, UID) and bootstrap in ("empty", "ready")
+                and (resume or tags.get("BootstrapIntent") == f"registered:{generation}:{cluster}:{serving}:{bootstrap}")
+                and (bootstrap != "ready" or state["current"] is not None),
+                "Unconfirmed or invalid certificate registration.")
+    else:
+        require(resume or "BootstrapIntent" not in tags, "Unfinished certificate bootstrap intent.")
+    published = stage == "certificate-first-use" and phase == "verify"
+    if cert.get("current_version"):
+        require(state["current"] == cert["current_version"], "Certificate version changed.")
+        require(tags.get("ServingBootstrap") != "empty" or
+                stage == "certificate-ready" and phase == "prepare" and cert["source"] == "first-use",
+                "An empty registration with published material requires first-use readiness verification.")
+        # The bootstrap plan verifies the pinned pair itself, including a
+        # pending intent that the ordinary verifier must refuse.
+        if stage not in setup.CERTIFICATE_BOOTSTRAP_STAGES and stage != "certificate-issuance":
+            operator.verify_certificate()
+    else:
+        require(cert["source"] == "first-use" and (not state["versions"] or
+                published and state["versions"] == {state["current"]: ["AWSCURRENT"]}),
+                "First use requires empty history until the authorized publication.")
+    return state
+
+
+def fresh_keyring(e, name, snapshot, preparing):
+    # Setup.observe_keyrings can create ledger entries. Here even an interrupted
+    # write must be evaluated without confirming, reserving or generating anything.
+    ledger = setup.GLOBAL_ROOT / f"{e.account}-{e.name}"
+
+    def marker(suffix):
+        path = ledger / f"custody-{name}{suffix}"
+        require(not path.is_symlink(), "Unexpected custody marker link.")
+        try:
+            return read_object(path.read_bytes())
+        except FileNotFoundError:
+            return None
+
+    reserved, started, confirmed = (marker(s) for s in ("", "-write-started", "-confirmed"))
+    arn = snapshot["arn"]
+    token = write_aws_secrets.initialization_token(arn)
+    if reserved is not None:
+        require(reserved.get("phase") == "reserved" and reserved["arn"] == arn and reserved["token"] == token,
+                "Fresh custody reservation differs from this container.")
+    if snapshot["current"] is None:
+        require(preparing and not snapshot["versions"] and started is None and confirmed is None,
+                "Missing or previously written keyring requires recovery.")
+        return
+    require(snapshot["current"] == token and snapshot["versions"] == {token: ["AWSCURRENT"]}
+            and reserved is not None and started is not None and started.get("phase") == "write-started"
+            and started["arn"] == arn and started["token"] == token
+            and matches(started["record_id"], r"[0-9a-f]{32}") and matches(started["approval"], r"[0-9a-f]{64}"),
+            "Fresh identity has no matching first write.")
+    attempt = ledger / f"attempt-{started['record_id']}-{name}"
+    used = ledger / f"used-{started['record_id']}"
+    require(not attempt.is_symlink() and not used.is_symlink() and
+            read_object(attempt.read_bytes()) == dict(started, phase="reserved") and
+            read_object(used.read_bytes()) == {"approval": started["approval"]} and
+            (confirmed == dict(started, phase="confirmed", current=token) or preparing and confirmed is None),
+            "Fresh keyring approval or confirmation differs.")
+
+
+def custody(operator, stage, phase):
+    e = operator.e
+    path, digest = e.evidence("custody_proof")
+    raw = path.read_bytes()
+    require(setup.sha(raw) == digest, "Custody proof changed.")
+    proof = read_object(raw)
+    mode = e.data["credential_mode"]
+    # The independent snapshot uses the inspect_container shape, including
+    # deprecated versions. For initialization it describes the pre-write state.
+    observed = operator.credential_versions(write_aws_secrets.KEYRINGS)
+    expected = {}
+    for name, snapshot in observed.items():
+        if mode == "initialize":
+            fresh_keyring(e, name, snapshot, stage == "credentials" and phase == "prepare")
+            expected[name] = {"arn": snapshot["arn"], "current": None, "versions": {}}
+        else:
+            current = snapshot["current"]
+            require(current and e.custody_record["keyrings"][name] == {"arn": snapshot["arn"], "version": current}
+                    and snapshot["versions"][current] == ["AWSCURRENT"], "Retained keyring pin differs.")
+            expected[name] = snapshot
+    require(type(proof.get("schema_version")) is int and proof == {
+        "schema_version": 1, **{key: e.data[key] for key in SITE}, "credential_mode": mode, "keyrings": expected},
+        "Expected the independent site and complete pre-write keyring history.")
+    require(operator.credential_versions(write_aws_secrets.KEYRINGS) == observed, "Keyring custody changed.")
+    return e.evidence("custody")[1]
+
+
+def activation(e):
+    require(e.activation_record is not None, "Reviewed activation is missing.")
+    e.evidence("data_authority_proof")
+    # No live collector shows that an initialized environment is empty. A file
+    # digest or an assertion cannot substitute.
+    require(e.activation_record["data_authority"]["mode"] == "retained-restored",
+            "Activation requires an independent live fresh-empty data and authorization inventory verifier.")
+
+
+def check_config(e, path, cluster):
+    # Match exactly what Setup.kubeconfig writes, including the sole allowed exec plugin.
+    endpoint = cluster["endpoint"]
+    address = {"server": endpoint, "certificate-authority-data": cluster["certificateAuthority"]["data"]}
+    if e.private_api:
+        address.update(server="https://127.0.0.1:8443", **{"tls-server-name": endpoint.removeprefix("https://")})
+    auth = {"apiVersion": "client.authentication.k8s.io/v1beta1", "command": "aws",
+            "args": ["eks", "get-token", "--region", e.region, "--cluster-name", e.cluster, "--output", "json"]}
+    require(path == e.work / "kubeconfig.json" and not path.is_symlink() and address["certificate-authority-data"]
+            and read_object(path.read_bytes()) == {
+                "apiVersion": "v1", "kind": "Config", "current-context": e.cluster,
+                "clusters": [{"name": e.cluster, "cluster": address}],
+                "contexts": [{"name": e.cluster, "context": {"cluster": e.cluster, "user": e.role}}],
+                "users": [{"name": e.role, "user": {"exec": auth}}]},
+            "Kubeconfig differs from the operator session or live EKS endpoint.")
+
+
+def inventory(operator, path, api, kind, plural, namespace="trove", *, explicit_types=False):
+    base = "/api/v1" if api == "v1" else "/apis/" + api
+    if namespace:
+        base += "/namespaces/" + namespace
+    doc = read_object(operator.c.run("kubectl", "--kubeconfig", str(path), "get", "--raw", base + "/" + plural))
+    meta = doc.get("metadata")
+    require(doc.get("apiVersion") == api and doc.get("kind") == kind + "List" and isinstance(meta, dict)
+            and meta.get("continue", "") == "" and type(meta.get("remainingItemCount", 0)) is int
+            and meta.get("remainingItemCount", 0) == 0 and isinstance(doc.get("items"), list),
+            f"Expected a complete typed {kind}List.")
+    result = {}
+    for item in doc["items"]:
+        metadata = item["metadata"]
+        name = metadata["name"]
+        require(item.get("kind", None if explicit_types else kind) == kind and
+                item.get("apiVersion", None if explicit_types else api) == api and setup.text_value(name)
+                and metadata.get("namespace") == namespace and name not in result and matches(metadata["uid"], UID)
+                and not metadata.get("deletionTimestamp"), f"Invalid, duplicate or terminating {kind}.")
+        result[name] = item
+    return result
+
+
+def archive_generation_binding(e, outputs):
+    generation = e.data["site"].get("archive_generation")
+    try:
+        setup.archive_generation.require_applied(generation, outputs, e.name)
+    except ValueError as error:
+        raise setup.Stop(str(error)) from None
+    return generation
+
+
+def barman_evidence(operator, path, infrastructure):
+    """Observe the protected archive through the scoped, typed Kubernetes reader."""
+    e = operator.e
+    outputs = {name: value["value"] for name, value in infrastructure["outputs"].items()}
+    require(outputs["account_id"] == e.account and outputs["region"] == e.region and
+            outputs["cluster_name"] == e.cluster and outputs["recovery_policy"]["mode"] == "bounded",
+            "Expected the applied protected recovery environment.")
+    generation = archive_generation_binding(e, outputs)
+    bucket = verify_aws_runtime_plan.applied_backup_bucket(infrastructure, outputs, e.name)
+    expected = {
+        "configuration": {"destinationPath": f"s3://{bucket}/databases", "s3Credentials": {"inheritFromIAMRole": True},
+                          "wal": {"compression": "gzip"}, "data": {"compression": "gzip"}},
+        "instanceSidecarConfiguration": {"resources": {"requests": {"cpu": "10m", "memory": "64Mi"},
+                                                       "limits": {"cpu": "500m", "memory": "512Mi"}}},
+    }
+
+    def snapshot():
+        stores = inventory(operator, path, "barmancloud.cnpg.io/v1", "ObjectStore", "objectstores", explicit_types=True)
+        clusters = inventory(operator, path, "postgresql.cnpg.io/v1", "Cluster", "clusters", explicit_types=True)
+        require(set(stores) == {"trove-backup"} and set(clusters) == {"trove-db", "keycloak-db"},
+                "Expected one protected ObjectStore and both database clusters.")
+        store = stores["trove-backup"]
+        require(setup.encode(store["spec"]) == setup.encode(expected), "Unexpected Barman configuration or retention.")
+        observed = {"store": [store["metadata"]["uid"], store["spec"]]}
+        for name, cluster in clusters.items():
+            spec = cluster["spec"]
+            plugins = setup.archive_generation.plugins(generation, name)
+            require(setup.encode(spec.get("plugins")) == setup.encode(plugins) and "backup" not in spec,
+                    "Unexpected database archive target or autonomous backup settings.")
+            role = outputs.get(name.replace("-", "_") + "_backup_role_arn")
+            annotation = "eks.amazonaws.com/role-arn"
+            template = spec.get("serviceAccountTemplate", {}).get("metadata", {}).get("annotations", {})
+            require(role == f"arn:aws:iam::{e.account}:role/trove-{e.name}-{name}-backup" and
+                    template.get(annotation) == role, "Database service account template differs from the applied role.")
+            account = read_object(operator.c.run("kubectl", "--kubeconfig", str(path), "get", "--raw",
+                                                 f"/api/v1/namespaces/trove/serviceaccounts/{name}"))
+            meta = account.get("metadata", {})
+            require(account.get("apiVersion") == "v1" and account.get("kind") == "ServiceAccount" and
+                    meta.get("namespace") == "trove" and meta.get("name") == name and matches(meta.get("uid"), UID) and
+                    setup.text_value(meta.get("resourceVersion")) and not meta.get("deletionTimestamp") and
+                    meta.get("annotations", {}).get(annotation) == role, "Unexpected database backup service account.")
+            observed[name] = [cluster["metadata"]["uid"], spec["plugins"], template[annotation]]
+            observed[name + "-account"] = [meta["uid"], meta["annotations"][annotation]]
+        require(len({entry[0] for entry in observed.values()}) == 5 and all(
+            setup.text_value(obj["metadata"].get("resourceVersion")) for obj in [store, *clusters.values()]),
+            "Missing or ambiguous archive object identity.")
+        return setup.sha(setup.encode([e.account, e.region, e.cluster, observed]))
+
+    digest = snapshot()
+    require(snapshot() == digest, "Archive identity or configuration changed during inspection.")
+    return digest
+
+
+def image(e, name="server"):
+    return f"{set_aws_revision.CANDIDATE[name][1]}@{e.digests[name]}"
+
+
+def applications(operator, state, apps, stage, phase):
+    """Compare applied site patches with live Applications, including deployment-owned inputs."""
+    e = operator.e
+    root = apps.get("root-aws")
+    initial = resource(state, "terraform_data", "initial_revision")
+    if stage != "argocd" or phase == "verify" or initial:
+        require(initial and initial["input"] == initial["output"] and matches(initial["input"], r"[a-f0-9]{40}"),
+                "Missing persisted bootstrap revision.")
+    saved = resource(state, "kubernetes_manifest", "root")
+    marker = resource(state, "terraform_data", "certificate_activation", 0)
+    try:
+        setup.archive_generation.require_existing_root(e.data["site"].get("archive_generation"),
+                                                       resource(state, "terraform_data", "site_values"), root is not None and saved is not None)
+    except ValueError as error:
+        raise setup.Stop(str(error)) from None
+    if root is None:
+        require((stage == "argocd" or stage == "cluster-closed" and phase == "prepare")
+                and not apps and saved is None and marker is None and (not initial or initial["input"] == e.revision),
+                "Root absence is valid only before the first closed root.")
+        return False, False, False
+
+    require(saved and marker and setup.encode(marker["input"]) == setup.encode(marker["output"]),
+            "Missing or inconsistent applied root or activation marker.")
+    applied = marker["input"]
+    ready = applied["ready"]
+    issuing = applied["generation"] is not None
+    require(type(ready) is bool and (not ready or issuing) and applied == {
+        "generation": e.certificate["generation"] if issuing else None,
+        "candidate": e.certificate_candidate() if issuing else None, "ready": ready},
+        "Applied certificate activation differs from this candidate.")
+    require((not ready or stage in ACTIVATION) and (ready or stage != "deployment"
+            and (stage != "cluster" or phase == "prepare")), "Unexpected applied consumer gate.")
+    expected = stage in ("certificate-first-use", "certificate-ready", *ACTIVATION)
+    if stage == "certificate-issuance":
+        expected = phase == "verify" or issuing
+    require(issuing == expected,
+            "Unexpected applied issuance stage.")
+
+    spec = root["spec"]
+    source = spec["source"]
+    patches = source["kustomize"]["patches"]
+    require(not root.get("operation") and saved["object"]["metadata"]["uid"] == root["metadata"]["uid"]
+            and isinstance(patches, list) and patches and setup.normalize_source(patches) ==
+            setup.normalize_source(saved["object"]["spec"]["source"]["kustomize"]["patches"]),
+            "Live root identity or applied site patches differ.")
+    staged = bool(source["kustomize"].get("commonAnnotations"))
+    expected_source = setup.configured_root_source(e.revision)
+    if staged:
+        operator.candidate_matches(root)
+        expected_source["kustomize"].update(set_aws_revision.patch(e.revision, e.digests, e.validator)["spec"]["source"]["kustomize"])
+    else:
+        require(stage in ("argocd", "cluster-closed") or stage == "candidate-staging" and phase == "prepare",
+                "Closed root has no immutable candidate.")
+    require(setup.root_source(root) == expected_source, "Unexpected root source or revision.")
+    overlay = e.data["site"]["overlay"]
+    if staged:
+        require({"infrastructure", "apps", "traefik"} <= apps.keys(), "Missing candidate Applications.")
+    for name, suffix in (("root-aws", "argocd-apps/aws"), ("infrastructure", "infrastructure/" + overlay),
+                         ("apps", "apps/" + (overlay if ready else "closed"))):
+        if name not in apps:
+            continue
+        app = apps[name]
+        child = app["spec"]
+        src = child["source"]
+        require(not child.get("sources") and child["project"] == "trove" and
+                child["destination"] == {"server": "https://kubernetes.default.svc",
+                                         "namespace": "argocd" if name == "root-aws" else "trove"}
+                and src["path"] == "TroveInfrastructure/" + suffix and src["repoURL"] == set_aws_revision.REPOSITORY,
+                "Unexpected Application source, project or destination.")
+        if staged:
+            sync = app["status"]["sync"]
+            compared = sync.get("comparedTo", {}).get("source")
+            require(compared is None or setup.normalize_source(compared) == setup.normalize_source(src),
+                    "Argo CD compared a different source.")
+            require(not app.get("operation") and sync["status"] == "Synced" and
+                    src["targetRevision"] == sync["revision"] == e.revision and
+                    (not ready or app["status"]["health"]["status"] == "Healthy"),
+                    "Candidate Applications have not reconciled.")
+        if name == "infrastructure":
+            components = src["kustomize"]["components"]
+            require(setup.text_list(components) and "../components/certificate-publication" in components and
+                    ("../components/consumers-closed" in components) is not ready and
+                    ("../components/certificate-issuance" in components) is issuing and
+                    "../components/staging-certificate" not in components and
+                    src["kustomize"]["images"] == [image(e) if staged else INACTIVE_IMAGE],
+                    "Infrastructure gate or publisher image differs.")
+        if name == "apps" and staged:
+            require(src["kustomize"]["images"] == [image(e, name) for name in set_aws_revision.DIGESTS] and
+                    src["kustomize"]["commonAnnotations"]["troveplatform.org/fhir-validator-identity"] == e.validator,
+                    "Application images differ from the immutable candidate.")
+    if "traefik" in apps:
+        gateway = apps["traefik"]["spec"]
+        chart, values = gateway["sources"]
+        settings = chart["helm"]["valuesObject"]
+        require(not gateway.get("source") and chart["chart"] == "traefik" and
+                chart["repoURL"] == "https://traefik.github.io/charts" and gateway["project"] == "trove" and
+                gateway["destination"] == {"server": "https://kubernetes.default.svc", "namespace": "trove"} and
+                values["repoURL"] == set_aws_revision.REPOSITORY and (not staged or values["targetRevision"] == e.revision)
+                and settings["deployment"]["enabled"] is ready and settings["service"]["enabled"] is ready,
+                "Gateway settings disagree with the consumer gate.")
+    return staged, issuing, ready
+
+
+def owner(item, kind, name, uid):
+    refs = item["metadata"].get("ownerReferences", [])
+    return len(refs) == 1 and refs[0].get("controller") is True and refs[0]["kind"] == kind and (
+        refs[0]["name"], refs[0]["uid"]) == (name, uid)
+
+
+def collect_images(e, *, server_only):
+    """Read three indexes and two manifest/config pairs per authorized repository."""
+    candidate = runtime_images.document(e.candidate_bytes, e.data["candidate_sha256"])
+    require(set_aws_revision.candidate_values(candidate) == (e.revision, e.digests, e.validator),
+            "Candidate identity changed.")
+    registry = deploy_function.Registry()
+    host = deploy_function.REGISTRY
+    blobs = {}
+    for component in (("server",) if server_only else set_aws_revision.CANDIDATE):
+        key, repository = set_aws_revision.CANDIDATE[component]
+        entry = candidate["images"][key]
+        path = repository.removeprefix(host + "/")
+        query = urllib.parse.urlencode({"scope": f"repository:{path}:pull", "service": host})
+        token = read_object(registry.read(f"https://{host}/token?{query}"))["token"]
+        require(setup.text_value(token), "Missing anonymous registry authorization.")
+
+        def fetch(digest, *, config=False):
+            set_aws_revision.digest(digest)
+            kind = "blobs" if config else "manifests"
+            raw = registry.read(f"https://{host}/v2/{path}/{kind}/{digest}", token,
+                                None if config else deploy_function.MANIFEST_TYPES)
+            value = runtime_images.document(raw, digest.removeprefix("sha256:"), schema=not config)
+            blobs[digest] = raw
+            return value
+
+        fetch(entry["digest"])
+        for arch in runtime_images.ARCHES:
+            fetch(entry["platforms"][arch])
+        for runtime in runtime_images.runtime_descriptors(entry, blobs).values():
+            manifest = fetch(runtime["digest"])
+            config = fetch(runtime_images.descriptor(manifest["config"], runtime_images.CONFIG), config=True)
+            require(config["config"]["Labels"][deploy_function.REVISION_LABEL] == e.revision,
+                    "Runtime revision label differs from the reviewed source.")
+    return blobs
+
+
+def node_platforms(get, selected):
+    nodes = get("v1", "Node", "nodes", None)
+    result = {}
+    pod_uids = set()
+    for group in selected.values():
+        for pod in group:
+            meta = pod["metadata"]
+            require(meta["uid"] not in pod_uids and setup.text_value(meta.get("resourceVersion")),
+                    "Ambiguous or unversioned runtime Pod.")
+            pod_uids.add(meta["uid"])
+            name = pod["spec"].get("nodeName")
+            require(setup.text_value(name) and name in nodes, "Missing assigned Node.")
+            node = nodes[name]
+            meta, status = node["metadata"], node["status"]
+            labels, info = meta["labels"], status["nodeInfo"]
+            arch = info["architecture"]
+            require(meta["name"] == name and matches(meta["uid"], UID) and not meta.get("deletionTimestamp")
+                    and [c["status"] for c in status["conditions"] if c["type"] == "Ready"] == ["True"]
+                    and info["operatingSystem"] == labels["kubernetes.io/os"] == "linux"
+                    and arch == labels["kubernetes.io/arch"] and arch in runtime_images.ARCHES,
+                    "Assigned Node is not ready or has inconsistent platform evidence.")
+            result[name] = (meta["uid"], arch)
+    require(len({uid for uid, _ in result.values()}) == len(result), "Ambiguous Node identity.")
+    return result
+
+
+def verify_images(e, selected, nodes):
+    first = selected.get("first-use")
+    live = {name: pods for name, pods in selected.items() if name != "first-use"}
+    require((live or first) and (not live or live.keys() == runtime_images.TARGETS.keys())
+            and ("first-use" not in selected or first and e.certificate["source"] == "first-use"),
+            "Incomplete or unauthorized runtime image selection.")
+    architectures = {name: arch for name, (_, arch) in nodes.items()}
+    try:
+        blobs = collect_images(e, server_only=not live)
+        for group, first_use in ((live, False), ({"first-use": first} if first else {}, True)):
+            if group:
+                source = runtime_images.verify_runtime_images(e.candidate_bytes, e.data["candidate_sha256"],
+                    blobs, group, architectures, first_use=first_use)
+                require(source == e.revision, "Runtime source differs from the reviewed candidate.")
+        if first:
+            publication_record(e, first[0], architectures, blobs)
+    except (deploy_function.Refused, OSError, LookupError, TypeError, ValueError, AttributeError,
+            argparse.ArgumentTypeError, RecursionError) as error:
+        raise Stop("Missing or invalid runtime image evidence.") from error
+
+
+def current_replicaset(deployment, replicasets, pods, selected):
+    meta = deployment["metadata"]
+    revision = "deployment.kubernetes.io/revision"
+    owned = [rs for rs in replicasets.values() if owner(rs, "Deployment", meta["name"], meta["uid"])]
+    active = [rs for rs in owned if rs["spec"]["replicas"] or rs.get("status", {}).get("replicas")]
+    uids = {rs["metadata"]["uid"] for rs in owned}
+    children = {name for name, pod in pods.items() if any(
+        ref["uid"] in uids for ref in pod["metadata"].get("ownerReferences", []))}
+    require(len(active) == 1, "Expected one active consumer ReplicaSet.")
+    rs = active[0]
+    identity, spec, status = rs["metadata"], rs["spec"], rs["status"]
+    labels = spec["selector"]["matchLabels"]
+    require(not deployment["spec"].get("paused") and not deployment["status"].get("unavailableReplicas")
+            and matches(meta["annotations"][revision], r"[1-9][0-9]*")
+            and identity["annotations"][revision] == meta["annotations"][revision]
+            and setup.encode(spec["template"]["spec"]) == setup.encode(deployment["spec"]["template"]["spec"])
+            and status["observedGeneration"] == identity["generation"]
+            and spec["replicas"] == status["replicas"] == status["readyReplicas"] == len(selected)
+            and children == {pod["metadata"]["name"] for pod in selected}
+            and not spec["selector"].get("matchExpressions") and labels
+            and all(owner(pod, "ReplicaSet", identity["name"], identity["uid"])
+                    and labels.items() <= pod["metadata"]["labels"].items() for pod in selected),
+            "Consumer ReplicaSet or Pod ownership differs from the rollout.")
+    return rs
+
+
+def consumers(e, get, routes, jobs, pods, crons, ready):
+    deployments = get("apps/v1", "Deployment", "deployments")
+    services = get("v1", "Service", "services")
+    ingress = get("networking.k8s.io/v1", "Ingress", "ingresses")
+    require(not ingress, "Unexpected Kubernetes ingress.")
+    if ready:
+        host = f"Host(`{e.data['hostname']}`)"
+        require(set(routes) == {"auth-ingress", "trove-ingress", "http-redirect"} and
+                all(routes[name]["spec"]["tls"]["secretName"] == SERVING and
+                    [rule["match"] for rule in routes[name]["spec"]["routes"]] == expected
+                    for name, expected in (("auth-ingress", [host + " && PathPrefix(`/auth`)"]),
+                                           ("trove-ingress", [host, host + " && PathPrefix(`/api`)"]))) and
+                services["traefik"]["spec"]["type"] == "LoadBalancer"
+                and services["traefik"]["status"]["loadBalancer"]["ingress"], "Gateway is not ready.")
+        replicasets = get("apps/v1", "ReplicaSet", "replicasets")
+        workloads, controllers = {}, {}
+        for name, targets in {**runtime_images.TARGETS, "traefik": {}, "keycloak": {}}.items():
+            deployment = deployments[name]
+            status, spec = deployment["status"], deployment["spec"]
+            require(type(spec["replicas"]) is int and status["observedGeneration"] == deployment["metadata"]["generation"] and
+                    status["updatedReplicas"] == status["availableReplicas"] == status["readyReplicas"] ==
+                    status["replicas"] == spec["replicas"] > 0 and
+                    all([c["image"] for c in spec["template"]["spec"]["containers"] if c["name"] == container]
+                        == [image(e, component)] for container, component in targets.items()), "Consumer rollout differs.")
+            require(not spec["selector"].get("matchExpressions"), "Unsupported consumer selector.")
+            labels = spec["selector"]["matchLabels"]
+            selected = [pod for pod in pods.values() if labels and all(
+                pod["metadata"].get("labels", {}).get(key) == val for key, val in labels.items())]
+            require(len(selected) == spec["replicas"], "Missing or lingering consumer Pods.")
+            if targets:
+                rs = current_replicaset(deployment, replicasets, pods, selected)
+                controllers[name] = (deployment, rs)
+                if name == "trove-server":
+                    annotation = "troveplatform.org/fhir-validator-identity"
+                    metadata = [controller["spec"]["template"].get("metadata", {}) for controller in (deployment, rs)]
+                    metadata.extend(pod["metadata"] for pod in selected)
+                    require(all(meta.get("annotations", {}).get(annotation) == e.validator for meta in metadata),
+                            "Live validator identity differs from the reviewed candidate.")
+                workloads[name] = sorted(selected, key=lambda pod: pod["metadata"]["name"])
+                for container, component in runtime_images.INIT_TARGETS.get(name, {}).items():
+                    require([c["image"] for c in spec["template"]["spec"]["initContainers"] if c["name"] == container]
+                            == [image(e, component)], "Consumer trust image differs.")
+            for pod in selected:
+                require(pod["status"]["phase"] == "Running" and
+                    [c["status"] for c in pod["status"]["conditions"] if c["type"] == "Ready"] == ["True"] and
+                    all([c["image"] for c in pod["spec"]["containers"] if c["name"] == container]
+                        == [image(e, component)] for container, component in targets.items()),
+                    "Consumer Pods are not running the staged images.")
+        return workloads, controllers
+
+    require(not routes and not deployments and not get("apps/v1", "StatefulSet", "statefulsets")
+            and not get("apps/v1", "DaemonSet", "daemonsets") and not get("apps/v1", "ReplicaSet", "replicasets"),
+            "Consumer controller or route remains.")
+    require(all(matches(name, r"(trove|keycloak)-db-(r|ro|rw)") and svc["spec"]["type"] == "ClusterIP"
+                and not svc["spec"].get("externalIPs") for name, svc in services.items()), "Consumer Service remains.")
+    backup = "trove-artifact-backup"
+    require(crons.keys() <= {backup, PUBLISHER}, "Unexpected scheduled consumer.")
+
+    def check_infrastructure(spec):
+        require(not any(volume.get("secret", {}).get("secretName") in (SERVING, ISSUED)
+                        for volume in spec.get("volumes", [])) and
+                not any(c["image"].startswith("ghcr.io/schmiedmayerlab/trove-") or c["name"] == "publish-certificate"
+                        or "publish-certificate" in c.get("command", []) + c.get("args", [])
+                        for field in ("containers", "initContainers", "ephemeralContainers") for c in spec.get(field, [])),
+                "Consumer or publisher remains in an infrastructure workload.")
+
+    if backup in crons:
+        backup_pod = crons[backup]["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+        require(backup_pod["serviceAccountName"] == backup, "Unexpected backup identity.")
+        check_infrastructure(backup_pod)
+    # Closed infrastructure retains the two CloudNativePG clusters and artifact backup.
+    for name, job in jobs.items():
+        require(backup in crons and owner(job, "CronJob", backup, crons[backup]["metadata"]["uid"]) and
+                job["spec"]["template"]["spec"]["serviceAccountName"] == backup, "Unexpected Job remains.")
+        check_infrastructure(job["spec"]["template"]["spec"])
+    for pod in pods.values():
+        check_infrastructure(pod["spec"])
+        account = pod["spec"].get("serviceAccountName")
+        require((account == backup and any(owner(pod, "Job", name, job["metadata"]["uid"]) for name, job in jobs.items()))
+                or (account in ("trove-db", "keycloak-db") and pod["metadata"]["labels"]["cnpg.io/cluster"] == account
+                    and any(ref["kind"] == "Cluster" and ref["name"] == account and ref.get("controller") is True
+                            for ref in pod["metadata"].get("ownerReferences", []))), "Unexpected consumer Pod remains.")
+    return {}, {}
+
+
+def publisher(e, spec, generation, first_use=False, live=False, *, staged=True, role_arn=None):
+    containers = spec["containers"]
+    require(spec["serviceAccountName"] == PUBLISHER and spec["restartPolicy"] == "Never" and
+            not spec.get("initContainers") and not spec.get("ephemeralContainers") and len(containers) == 1,
+            "Unexpected publisher Pod.")
+    container = containers[0]
+    if not staged:
+        require(generation == "disabled" and not first_use and not live
+                and len(spec["volumes"]) == len(container["volumeMounts"]) == 1
+                and not container.get("lifecycle") and not container.get("volumeDevices"),
+                "Unexpected inactive publisher template.")
+    require([v["secret"]["secretName"] for v in spec["volumes"] if v["name"] == "issued-tls"] == [ISSUED]
+            and [m["name"] for m in container["volumeMounts"] if
+                 m["mountPath"].rstrip("/") == "/var/run/trove/tls-issued" and m.get("readOnly") is True] == ["issued-tls"],
+            "Publisher must read the private issuance target.")
+    expected = {"TROVE_ENVIRONMENT": e.name, "TROVE_TLS_HOSTNAME": e.data["hostname"],
+                "TROVE_TLS_SECRET_ARN": e.certificate["store_arn"], "TROVE_TLS_ACTIVE_GENERATION": generation,
+                "AWS_REGION": e.region}
+    env = container["env"]
+    if live:
+        require(setup.text_value(role_arn), "Missing verified publisher role ARN.")
+        expected.update(AWS_ROLE_ARN=role_arn,
+                        AWS_WEB_IDENTITY_TOKEN_FILE="/var/run/secrets/eks.amazonaws.com/serviceaccount/token")
+        for key, value in (("AWS_STS_REGIONAL_ENDPOINTS", "regional"), ("AWS_DEFAULT_REGION", e.region)):
+            if any(entry["name"] == key for entry in env):
+                expected[key] = value
+    require(container["name"] == "publish-certificate" and container["image"] == (image(e) if staged else INACTIVE_IMAGE) and
+            container["imagePullPolicy"] == "Always" and not container.get("envFrom") and
+            container["command"] == ["./TroveServer", "publish-certificate"] and
+            container.get("args", []) == (["--first-use"] if first_use else []) and
+            not container.get("restartPolicy") and not container.get("restartPolicyRules") and
+            len(env) == len(expected) and all(set(entry) == {"name", "value"} for entry in env) and
+            {entry["name"]: entry["value"] for entry in env} == expected, "Publisher differs from the authorized template.")
+
+
+def completed_publication(e, job, pod):
+    status = job["status"]
+    require(job["metadata"]["uid"] == e.certificate.get("first_use_job_uid")
+            and type(status.get("succeeded")) is int and status["succeeded"] == 1
+            and not status.get("failed") and not status.get("active") and not status.get("terminating")
+            and not any(status.get("uncountedTerminatedPods", {}).values())
+            and not any(c["type"] in ("Failed", "FailureTarget") and c["status"] == "True" for c in status["conditions"])
+            and any(c["type"] == "Complete" and c["status"] == "True" for c in status["conditions"])
+            and pod["status"]["phase"] == "Succeeded", "First-use completion or Job UID differs.")
+
+
+def publication_record(e, pod, architectures, blobs):
+    require(architectures[pod["spec"]["nodeName"]] == "amd64", "First use requires Linux/amd64.")
+    path, digest = e.evidence("server_platform_record")
+    raw = path.read_bytes()
+    record = read_object(raw)
+    platform = read_object(e.candidate_bytes)["images"]["server"]["platforms"]["amd64"]
+    require(setup.sha(raw) == digest and record["digest"] == platform and
+            setup.encode(record["manifests"]) == setup.encode(read_object(blobs[platform])["manifests"]),
+            "First-use runtime differs from the independent publication record.")
+    runtime, = [m for m in record["manifests"] if m["platform"]["os"] == "linux"]
+    manifest = runtime["digest"]
+    if "server_runtime_manifest" in e.evidence_files:
+        path, digest = e.evidence("server_runtime_manifest")
+        raw = path.read_bytes()
+        require(setup.sha(raw) == digest and raw == blobs[manifest], "Independent runtime manifest differs.")
+    else:
+        # The common verifier already checked the complete imageID and repository.
+        # A config ID also needs the independently reviewed runtime manifest.
+        image_id = pod["status"]["containerStatuses"][0]["imageID"]
+        require(image_id.endswith(manifest), "First-use config identity requires independent manifest evidence.")
+
+
+def publication(e, stage, phase, staged, issuing, ready, crons, jobs, pods, *, role_arn, closed_root=False, first_use_job_uid=None):
+    cron = crons.get(PUBLISHER)
+    if cron:
+        require(cron["spec"]["suspend"] is not ready and not cron.get("status", {}).get("active"),
+                "Publisher schedule or active publication differs.")
+    if not staged and not cron:
+        return
+    require(cron, "Missing candidate publisher.")
+    generation = e.certificate["generation"] if issuing else "disabled"
+    template = cron["spec"]["jobTemplate"]["spec"]
+    if not staged:
+        require(closed_root and not issuing and not ready and not cron.get("status", {}).get("lastScheduleTime")
+                and not cron.get("status", {}).get("lastSuccessfulTime") and cron["spec"].get("concurrencyPolicy") == "Forbid"
+                and cron["spec"].get("schedule") == "*/2 * * * *" and cron["spec"].get("timeZone") == "Etc/UTC"
+                and cron["spec"].get("startingDeadlineSeconds") == 60
+                and type(template.get("backoffLimit")) is int and template["backoffLimit"] == 0
+                and template.get("activeDeadlineSeconds") == 110 and not template.get("suspend")
+                and all(type(template.get(key, 1)) is int and template.get(key, 1) == 1 for key in ("parallelism", "completions")),
+                "Unexpected inactive publisher or prior publication.")
+    publisher(e, template["template"]["spec"], generation, staged=staged)
+    submitted = stage == "certificate-first-use" and phase == "verify"
+    if not submitted and stage != "certificate-ready" and stage not in ACTIVATION:
+        return
+    if ready:
+        require(not any(job["spec"]["template"]["spec"].get("serviceAccountName") == PUBLISHER and
+                        not job.get("status", {}).get("succeeded") for job in jobs.values()) and
+                not any(pod["spec"].get("serviceAccountName") == PUBLISHER and
+                        pod["status"]["phase"] != "Succeeded" for pod in pods.values()),
+                "A certificate publication is unfinished.")
+        for pod in pods.values():
+            if pod["spec"].get("serviceAccountName") == PUBLISHER:
+                first = e.certificate["source"] == "first-use" and owner(
+                    pod, "Job", e.certificate["first_use_job"], e.certificate.get("first_use_job_uid"))
+                publisher(e, pod["spec"], generation, first_use=first, live=True, role_arn=role_arn)
+    if e.certificate["source"] != "first-use":
+        require(stage in ACTIVATION, "Retained certificates do not use first-use Jobs.")
+        return
+    name = e.certificate["first_use_job"]
+    job = jobs.pop(name, None)
+    pinned_uid = first_use_job_uid if submitted else e.certificate.get("first_use_job_uid")
+    require(job and matches(pinned_uid, UID) and job["metadata"]["uid"] == pinned_uid
+            and not job["metadata"].get("ownerReferences") and not job.get("status", {}).get("failed")
+            and not job["spec"].get("suspend"), "Missing or failed authorized first-use Job.")
+    for spec in (template, job["spec"]):
+        require(all(type(spec.get(key, default)) is int and spec.get(key, default) == default
+                    for key, default in (("parallelism", 1), ("completions", 1))) and
+                type(spec["backoffLimit"]) is int and spec["backoffLimit"] == 0 and
+                spec.get("completionMode", "NonIndexed") == "NonIndexed" and
+                not any(key in spec for key in ("podFailurePolicy", "successPolicy", "backoffLimitPerIndex", "maxFailedIndexes")),
+                "First-use Job permits retries or multiple completions.")
+    publisher(e, job["spec"]["template"]["spec"], generation, first_use=True)
+    children = [key for key, pod in pods.items() if owner(pod, "Job", name, job["metadata"]["uid"])]
+    require(len(children) == 1 or submitted and not children, "Ambiguous first-use Pod inventory.")
+    if children:
+        pod = pods.pop(children[0])
+        publisher(e, pod["spec"], generation, first_use=True, live=True, role_arn=role_arn)
+        if not submitted:
+            completed_publication(e, job, pod)
+            return pod, job
+
+
+def bootstrap_proof(operator, path, store, stage, publication_identity=None):
+    # The reviewed plan compares both private targets to the exact seed or
+    # first publication. Only identities and public evidence cross this boundary.
+    plan = operator.certificate_bootstrap(stage, path)
+    cert = operator.e.certificate
+    tags = store["tags"]
+    registration = {key: tags[key] for key in ("ActiveGeneration", "ClusterUID", "ServingSecretUID", "ServingBootstrap")
+                    if key in tags}
+    require(plan["version"] == store["current"] == cert.get("current_version")
+            and plan["fingerprint"] == cert.get("leaf_sha256") and plan["registration"] == registration
+            and plan["intent"] == tags.get("BootstrapIntent"), "Certificate bootstrap proof differs from the store.")
+    if registration:
+        require(plan["cluster_uid"] == tags["ClusterUID"] and plan[SERVING]["uid"] == tags["ServingSecretUID"]
+                and matches(plan[ISSUED]["uid"], UID) and plan[ISSUED]["uid"] != plan[SERVING]["uid"]
+                and all(matches(plan[name]["resource_version"], r"[0-9]+") for name in (ISSUED, SERVING)),
+                "Bootstrap did not verify the registered TLS targets.")
+    if stage == "certificate-ready":
+        require(registration and publication_identity and publication_identity["job_uid"] == cert["first_use_job_uid"]
+                and all(plan["publication"].get(key) == value for key, value in publication_identity.items()),
+                "Bootstrap publication proof differs.")
+
+
+def issuance_metadata(operator, path, store):
+    # Select only the identity and the two registration annotations. In
+    # particular, annotations as a whole can contain a last-applied Secret.
+    projection = ('go-template={{.apiVersion}}|{{.kind}}|{{.type}}|{{.metadata.namespace}}|{{.metadata.name}}|'
+                  '{{.metadata.uid}}|{{if .metadata.deletionTimestamp}}deleting{{end}}|'
+                  '{{with .metadata.annotations}}{{with index . "trove.schmiedmayerlab.org/tls-generation"}}{{.}}{{end}}{{end}}|'
+                  '{{with .metadata.annotations}}{{with index . "trove.schmiedmayerlab.org/tls-version"}}{{.}}{{end}}{{end}}')
+    for name in (ISSUED, SERVING):
+        raw = operator.c.run("kubectl", "--kubeconfig", str(path), "get", "secret", name, "-n", "trove", "-o", projection)
+        api, kind, target_type, namespace, target, uid, deleting, generation, version = raw.decode().split("|")
+        require((api, kind, target_type, namespace, target) == ("v1", "Secret", "kubernetes.io/tls", "trove", name)
+                and matches(uid, UID) and not deleting, "Unexpected TLS target.")
+        if name == SERVING:
+            require(uid == store["tags"]["ServingSecretUID"] and generation == operator.e.certificate["generation"]
+                    and version == (store["current"] or ""), "Serving target differs from registration.")
+        else:
+            require(uid != store["tags"]["ServingSecretUID"] and not generation and not version,
+                    "Issuance target conflicts with serving registration.")
+
+
+def targets(operator, path, store, stage, phase, certificates, issuing, publication_identity=None, *, legacy=None):
+    e = operator.e
+    cert = e.certificate
+    first = cert["source"] == "first-use"
+    tags = store["tags"]
+    platform = certificates.get("trove-main-tls-cert")
+    legacy_certificate = legacy.get("certificate") if legacy else None
+    if legacy_certificate is not None:
+        require(stage == "cluster-closed" and phase == "prepare" and not issuing and platform and
+                operator.certificate_identity({"apiVersion": "cert-manager.io/v1", "kind": "Certificate", **platform}) == legacy_certificate,
+                "Legacy Certificate inventory differs from the exact verified pre-disarm identity.")
+    require(bool(platform) == (issuing or legacy_certificate is not None) and all(item is platform or item["spec"]["secretName"] not in (ISSUED, SERVING)
+            for item in certificates.values()), "Unexpected issuance or competing Certificate target.")
+    if issuing:
+        spec = platform["spec"]
+        require(spec["secretName"] == ISSUED and spec["dnsNames"] == [e.data["hostname"]]
+                and spec["commonName"] == e.data["hostname"] and spec["issuerRef"] == {
+                    "group": "cert-manager.io", "kind": "ClusterIssuer", "name": "letsencrypt-prod"},
+                "Certificate does not target private issuance.")
+        if stage != "certificate-issuance":
+            require(any(c["type"] == "Ready" and c["status"] == "True" and
+                        c["observedGeneration"] == platform["metadata"]["generation"]
+                        for c in platform["status"]["conditions"]), "Private issuance is not ready.")
+    if stage in ("argocd", "cluster-closed", "candidate-staging"):
+        if "ActiveGeneration" in tags:
+            require(operator.certificate_registration(path) == store, "Registration belongs to another target.")
+        return
+    if stage == "certificate-registration" and phase == "prepare" and "ActiveGeneration" not in tags:
+        require(not first or not store["versions"], "First-use registration requires empty history.")
+        bootstrap_proof(operator, path, store, stage)
+        return
+    if stage in ("certificate-ready", "certificate-first-use"):
+        require(first, "First-use stages require first-use custody of the certificate.")
+    ready = stage in ACTIVATION or not first or stage == "certificate-ready" and phase == "verify"
+    bootstrap = tags.get("ServingBootstrap")
+    expected = ("empty", "ready") if stage == "certificate-ready" and phase == "prepare" else (
+        ("ready",) if ready else ("empty",))
+    require(bootstrap in expected and operator.certificate_registration(
+        path, ready=stage in ACTIVATION, confirm_intent=operator.resume_intent is None) == store,
+        "Registration or bootstrap phase changed.")
+    if first and stage in ("certificate-registration", "certificate-issuance", "certificate-first-use"):
+        require(not cert.get("current_version") and (not store["versions"] or
+                stage == "certificate-first-use" and phase == "verify"), "Unexpected prior first-use publication.")
+    if stage == "certificate-ready":
+        require(cert.get("current_version") and store["versions"] == {cert["current_version"]: ["AWSCURRENT"]},
+                "First-use readiness requires one verified publication.")
+    if not issuing:
+        bootstrap_proof(operator, path, store, "certificate-registration")
+    elif stage == "certificate-ready" and phase == "prepare":
+        bootstrap_proof(operator, path, store, stage, publication_identity)
+    else:
+        issuance_metadata(operator, path, store)
+        if ready:
+            operator.verify_certificate(path)
+
+
+def cluster_evidence(operator, path, state, store, stage, phase, *, infrastructure, first_use_job_uid=None, explicit_stage=True):
+    uid = operator.cluster_uid(path)
+    legacy = operator.e.certificate.get("legacy_cluster_uid")
+    if legacy:
+        require(legacy == uid and operator.serving_uid(path) == operator.e.certificate["legacy_serving_secret_uid"],
+                "Legacy migration target differs from the pinned cluster and serving Secret.")
+        operator.legacy_registration_target(path, store)
+
+    def get(api, kind, plural, namespace="trove"):
+        items = inventory(operator, path, api, kind, plural, namespace)
+        if namespace and not state["resources"]:
+            require(not items, f"Untracked {kind} without applied cluster resources.")
+        return items
+
+    crds = get("apiextensions.k8s.io/v1", "CustomResourceDefinition", "customresourcedefinitions", None)
+
+    def custom(api, kind, plural, namespace="trove"):
+        if plural + "." + api.split("/")[0] not in crds:
+            return {}
+        return get(api, kind, plural, namespace)
+
+    apps = custom("argoproj.io/v1alpha1", "Application", "applications", "argocd")
+    if stage != "argocd" or phase == "verify":
+        require({"applications.argoproj.io"} <= crds.keys(), "Argo CD Application API is missing.")
+        helm = resource(state, "helm_release", "argocd")
+        require(helm and helm["name"] == helm["namespace"] == "argocd" and helm["status"] == "deployed",
+                "Argo CD Helm bootstrap is incomplete.")
+    staged, issuing, ready = applications(operator, state, apps, stage, phase)
+    if operator.e.data["recovery_policy"]["mode"] == "bounded":
+        generation = operator.e.data["site"].get("archive_generation")
+        for name, cluster in custom("postgresql.cnpg.io/v1", "Cluster", "clusters").items():
+            require(name in setup.archive_generation.DATABASES and
+                    setup.encode(cluster["spec"].get("plugins")) == setup.encode(setup.archive_generation.plugins(generation, name)),
+                    "Existing database archive target differs from the applied generation.")
+    if staged:
+        require({"ingressroutes.traefik.io", "certificates.cert-manager.io"} <= crds.keys(),
+                "Candidate ingress or issuance API is missing.")
+    routes = custom("traefik.io/v1alpha1", "IngressRoute", "ingressroutes")
+    require(not custom("traefik.io/v1alpha1", "IngressRouteTCP", "ingressroutetcps")
+            and not custom("traefik.io/v1alpha1", "IngressRouteUDP", "ingressrouteudps"),
+            "Unexpected TCP or UDP ingress remains.")
+    certificates = custom("cert-manager.io/v1", "Certificate", "certificates")
+    migration = None
+    if legacy and explicit_stage and (stage == "certificate-registration" or
+            stage == "cluster-closed" and "ActiveGeneration" not in store["tags"]):
+        migration = operator.legacy_migration_evidence(path, store, allow_live=stage == "cluster-closed" and phase == "prepare")
+    for secret in custom("external-secrets.io/v1", "ExternalSecret", "externalsecrets").values():
+        require(secret["spec"].get("target", {}).get("name", secret["metadata"]["name"]) not in (ISSUED, SERVING),
+                "Legacy TLS restore remains active.")
+    require(not custom("external-secrets.io/v1alpha1", "PushSecret", "pushsecrets"), "A secret publisher remains active.")
+
+    def workloads():
+        crons = get("batch/v1", "CronJob", "cronjobs")
+        jobs = get("batch/v1", "Job", "jobs")
+        pods = get("v1", "Pod", "pods")
+        published = publication(operator.e, stage, phase, staged, issuing, ready, crons, jobs, pods,
+                                role_arn=operator.publisher["arn"], closed_root={"root-aws", "infrastructure"} <= apps.keys(),
+                                first_use_job_uid=first_use_job_uid)
+        selected, controllers = consumers(operator.e, get, routes, jobs, pods, crons, ready)
+        if published:
+            pod, job = published
+            selected["first-use"] = [pod]
+            controllers["first-use"] = job
+        return selected, controllers
+
+    if staged:
+        operator.publisher_account(path)
+    if issuing:
+        operator.check_active_policy()
+    selected, controllers = workloads()
+    publication_identity = None
+    if selected:
+        snapshot = setup.encode((selected, controllers))
+        nodes = node_platforms(get, selected)
+        verify_images(operator.e, selected, nodes)
+        if "first-use" in selected:
+            pod, = selected["first-use"]
+            job = controllers["first-use"]["metadata"]
+            node_uid, arch = nodes[pod["spec"]["nodeName"]]
+            publication_identity = {"job_uid": job["uid"], "job_resource_version": job["resourceVersion"],
+                                    "pod_uid": pod["metadata"]["uid"], "pod_resource_version": pod["metadata"]["resourceVersion"],
+                                    "node_uid": node_uid, "node_platform": f"linux/{arch}"}
+    targets(operator, path, store, stage, phase, certificates, issuing, publication_identity, legacy=migration)
+    if selected:
+        require(node_platforms(get, selected) == nodes and setup.encode(workloads()) == snapshot,
+                "Node, Pod or controller changed during runtime verification.")
+    result = {"cluster_uid": uid, "consumer_gate": "ready" if ready else "closed"}
+    if stage in ACTIVATION and operator.e.data["recovery_policy"]["mode"] == "bounded":
+        result["barman_sha256"] = barman_evidence(operator, path, infrastructure)
+    if migration is not None:
+        result["legacy_migration"] = migration
+    if stage != "argocd":
+        root = apps.get("root-aws")
+        live = operator.live_root(path)
+        require((root is None and live is None) or root and live and
+                all(live["metadata"][key] == root["metadata"][key] for key in ("uid", "resourceVersion")),
+                "Live root changed during inspection.")
+        result["root_uid"] = root["metadata"]["uid"] if root else None
+    require(operator.cluster_uid(path) == uid, "Cluster changed during inspection.")
+    return result
+
+
+def observe(operator, stage, phase, kubeconfig=None, *, first_use_job_uid=None):
+    e, c = operator.e, operator.c
+    require(stage in setup.STAGES and phase in ("prepare", "verify") and
+            (stage in setup.CLUSTER_STAGES) == (kubeconfig is not None), "Unexpected stage, phase or kubeconfig.")
+    if stage == "certificate-first-use" and phase == "verify":
+        require(matches(first_use_job_uid, UID) and e.certificate.get("first_use_job_uid", first_use_job_uid) == first_use_job_uid,
+                "Provide the exact first-use Job UID returned by submission.")
+    else:
+        require(first_use_job_uid is None, "Only first-use submission verification accepts a Job UID.")
+    require(all(c.env.get(key) for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")),
+            "Use the existing provisioning operator session.")
+    require(e.data["runtime_lifecycle"]["runtime_access_fenced"] is False,
+            "Ordinary setup cannot proceed under a runtime access fence.")
+    operator.preflight()
+    e.binding()
+    states = operator.state_objects()
+    store = certificate_store(operator, stage, phase)
+    evidence = {"states": states, "runtime_lifecycle": None, "certificate": store}
+    if states["aws"] is None:
+        require(e.data["site"].get("archive_generation") is None, setup.archive_generation.TRANSITION_REQUIRED)
+        require(stage == "infrastructure" and phase == "prepare" and states["aws-cluster"] is None,
+                "Missing applied lifecycle or orphaned cluster state.")
+        clusters = c.aws("eks", "list-clusters")
+        require(setup.text_list(clusters["clusters"]) and not clusters.get("nextToken") and e.cluster not in clusters["clusters"],
+                "Existing EKS deployment without applied lifecycle.")
+    else:
+        state = c.state("aws", states["aws"])
+        values = {key: item["value"] for key, item in state["outputs"].items()}
+        lifecycle = {key: values[key] for key in ("runtime_enabled", "runtime_access_fenced")}
+        require(all(val is e.data["runtime_lifecycle"][key] for key, val in lifecycle.items()) and
+                setup.encode(values["recovery_policy"]) == setup.encode(e.data["recovery_policy"]),
+                "Applied runtime lifecycle or recovery policy differs.")
+        evidence["runtime_lifecycle"] = lifecycle
+        archive_generation_binding(e, values)
+        require(values["account_id"] == e.account and values["region"] == e.region and
+                values["hostname"] == e.data["hostname"] and values["hosted_zone_id"] == e.data["hosted_zone_id"]
+                and values["cluster_name"] == e.cluster and values["tags"]["Environment"] == e.name
+                and values["certificate_secret_arn"] == store["arn"], "State belongs to another site or certificate.")
+        cluster = operator.cluster_endpoint(values)
+        child = c.state("aws-cluster", states["aws-cluster"]) if states["aws-cluster"] else {"resources": []}
+        if kubeconfig:
+            check_config(e, kubeconfig, cluster)
+            evidence.update(cluster_evidence(operator, kubeconfig, child, store, stage, phase,
+                                             infrastructure=state, first_use_job_uid=first_use_job_uid))
+            check_config(e, kubeconfig, cluster)
+        else:
+            # These stages receive no kubeconfig. An existing root must still
+            # be checked against the previously generated, EKS-bound config.
+            path = e.work / "kubeconfig.json"
+            check_config(e, path, cluster)
+            marker = resource(child, "terraform_data", "certificate_activation", 0)
+            active = marker and marker["input"]["ready"] is True
+            if active:
+                require(stage in setup.GITHUB_STAGES, "Close the runtime before reconfiguring it.")
+            inspection = "deployment" if active else "cluster-closed"
+            if states["aws-cluster"] is None:
+                require("ActiveGeneration" not in store["tags"] and not e.certificate.get("legacy_cluster_uid"),
+                        "Registered or legacy deployment without cluster state.")
+                # A missing state object is not evidence of an unused EKS cluster.
+                inspection = "argocd"
+            cluster_evidence(operator, path, child, store, inspection, "prepare", infrastructure=state, explicit_stage=False)
+            check_config(e, path, cluster)
+            if active:
+                custody(operator, stage, phase)
+                activation(e)
+        if stage in ("credentials", *setup.CLOSED_STAGES, *ACTIVATION):
+            evidence["custody_evidence_sha256"] = custody(operator, stage, phase)
+        if stage in ACTIVATION:
+            activation(e)
+            evidence["activation_evidence_sha256"] = e.evidence("activation")[1]
+    require(operator.state_objects() == states and operator.certificate_state() == store,
+            "State identity or certificate changed during inspection.")
+    e.binding()
+    return {"schema_version": 2, **{key: e.data[key] for key in SITE}, "stage": stage, "phase": phase,
+            "candidate_sha256": e.data["candidate_sha256"], "evidence": evidence}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--descriptor", type=Path, required=True)
+    parser.add_argument("--stage", choices=setup.STAGES, required=True)
+    parser.add_argument("--phase", choices=("prepare", "verify"), required=True)
+    parser.add_argument("--kubeconfig", type=Path)
+    parser.add_argument("--resume-intent")
+    parser.add_argument("--first-use-job-uid", action="append")
+    args = parser.parse_args(argv)
+    try:
+        e = setup.Environment(args.descriptor)
+        require(len(args.first_use_job_uid or []) <= 1, "Ambiguous first-use Job UID.")
+        result = observe(setup.Setup(e, Observations(e), args.resume_intent), args.stage, args.phase, args.kubeconfig,
+                         first_use_job_uid=args.first_use_job_uid[0] if args.first_use_job_uid else None)
+        print(json.dumps(result, allow_nan=False))
+        return 0
+    except Stop as error:
+        print(str(error), file=sys.stderr)
+    except (OSError, LookupError, TypeError, ValueError, AttributeError, argparse.ArgumentTypeError):
+        print("Invalid or unavailable runtime evidence.", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

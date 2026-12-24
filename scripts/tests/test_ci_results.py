@@ -310,6 +310,7 @@ class CIResultTests(unittest.TestCase):
                          "--env TROVE_TEST_VALIDATOR_ASSETS=", "--env TROVE_TEST_LIFECYCLE_CORPUS=",
                          "--env FHIR_VALIDATOR_URL=", "--env FHIR_VALIDATOR_IDENTITY",
                          "--product trove", "export TROVE_TEST_CLI_PATH",
+                         "TROVE_RECOVERY_POSTGRES_DOCKER=1", "-p test_recovery_artifact_sql.py",
                          "docker network create --internal", "--publish 127.0.0.1:18080:8080",
                          "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges"):
             self.assertIn(required, commands)

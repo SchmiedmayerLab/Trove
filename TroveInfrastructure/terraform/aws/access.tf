@@ -13,7 +13,7 @@
 
 locals {
   public_api      = var.api_access == "development"
-  session_manager = var.api_access == "production" ? 1 : 0
+  session_manager = var.runtime_enabled && var.api_access == "production" ? 1 : 0
 }
 
 resource "aws_iam_role" "session_manager" {

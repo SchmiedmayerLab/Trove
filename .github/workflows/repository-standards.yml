@@ -30,6 +30,11 @@ jobs:
         run: bash scripts/check validator-pin
       - name: Verify the generated guide contract
         run: bash scripts/check validator-contract
+      - name: Install OpenTofu
+        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: 1.13.9
+          tofu_wrapper: false
       - name: Check verification scripts and coverage fixtures
         run: |
           shellcheck scripts/check scripts/check-xcode.sh TroveiOS/scripts/start-ui-test-stack.sh TroveiOS/scripts/seed-ui-test.sh TroveiOS/scripts/verify-ui-test-consent.sh

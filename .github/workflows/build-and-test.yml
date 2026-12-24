@@ -99,6 +99,10 @@ jobs:
               - "scripts/**"
             server:
               - ".github/codecov.yml"
+              - "TroveInfrastructure/tools/recovery_artifacts.py"
+              - "TroveInfrastructure/tools/recovery_artifacts.sql"
+              - "TroveInfrastructure/tools/recovery_inventory.py"
+              - "TroveInfrastructure/tools/tests/test_recovery_artifact_sql.py"
               - "TroveInfrastructure/validator/**"
               - "TroveServer/**"
               - "TroveAPI/**"

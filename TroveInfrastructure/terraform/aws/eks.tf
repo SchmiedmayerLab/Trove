@@ -18,17 +18,29 @@ data "aws_iam_policy_document" "cluster_trust" {
       identifiers = ["eks.amazonaws.com"]
     }
   }
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_iam_role" "cluster" {
   name                 = "${local.name}-cluster"
   assume_role_policy   = data.aws_iam_policy_document.cluster_trust.json
   permissions_boundary = local.permissions_boundary
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_iam_role_policy_attachment" "cluster" {
   role       = aws_iam_role.cluster.name
   policy_arn = "arn:aws:iam::aws:policy/AmazonEKSClusterPolicy"
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 # The production setting records who used the API; the development setting
@@ -45,6 +57,10 @@ locals {
 resource "aws_cloudwatch_log_group" "cluster" {
   name              = "/aws/eks/${local.name}/cluster"
   retention_in_days = 7
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_eks_cluster" "this" {
@@ -87,16 +103,28 @@ resource "aws_eks_cluster" "this" {
   }
 
   depends_on = [aws_iam_role_policy_attachment.cluster, aws_cloudwatch_log_group.cluster]
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_iam_openid_connect_provider" "cluster" {
   url            = aws_eks_cluster.this.identity[0].oidc[0].issuer
   client_id_list = ["sts.amazonaws.com"]
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_eks_access_entry" "provisioning" {
   cluster_name  = aws_eks_cluster.this.name
   principal_arn = local.provisioning_role_arn
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_eks_access_policy_association" "provisioning" {
@@ -106,6 +134,10 @@ resource "aws_eks_access_policy_association" "provisioning" {
 
   access_scope {
     type = "cluster"
+  }
+
+  lifecycle {
+    enabled = var.runtime_enabled
   }
 }
 
@@ -117,17 +149,25 @@ data "aws_iam_policy_document" "node_trust" {
       identifiers = ["ec2.amazonaws.com"]
     }
   }
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_iam_role" "node" {
   name                 = "${local.name}-node"
   assume_role_policy   = data.aws_iam_policy_document.node_trust.json
   permissions_boundary = local.permissions_boundary
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 # The VPC CNI permissions belong to its own service account role.
 resource "aws_iam_role_policy_attachment" "node" {
-  for_each = toset(["AmazonEKSWorkerNodePolicy", "AmazonEC2ContainerRegistryPullOnly"])
+  for_each = var.runtime_enabled ? toset(["AmazonEKSWorkerNodePolicy", "AmazonEC2ContainerRegistryPullOnly"]) : toset([])
 
   role       = aws_iam_role.node.name
   policy_arn = "arn:aws:iam::aws:policy/${each.key}"
@@ -163,6 +203,10 @@ resource "aws_launch_template" "nodes" {
       tags          = merge(local.tags, { Name = "${local.name}-node" })
     }
   }
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_eks_node_group" "this" {
@@ -196,6 +240,7 @@ resource "aws_eks_node_group" "this" {
   }
 
   lifecycle {
+    enabled = var.runtime_enabled
     postcondition {
       condition     = self.capacity_type == "ON_DEMAND" && self.instance_types == tolist(["t3.large"]) && self.scaling_config[0].max_size == 2
       error_message = "The node group runs at most two on-demand t3.large instances."
@@ -210,7 +255,7 @@ resource "aws_eks_node_group" "this" {
 
 # Networking add-ons must run before nodes can become ready.
 resource "aws_eks_addon" "before_nodes" {
-  for_each = {
+  for_each = var.runtime_enabled ? {
     vpc-cni = {
       role = aws_iam_role.workload["vpc-cni"].arn
       # Calico enforces NetworkPolicy; the native VPC CNI engine stays off.
@@ -221,7 +266,7 @@ resource "aws_eks_addon" "before_nodes" {
       })
     }
     kube-proxy = { role = null, configuration = null }
-  }
+  } : {}
 
   cluster_name                = aws_eks_cluster.this.name
   addon_name                  = each.key
@@ -232,14 +277,14 @@ resource "aws_eks_addon" "before_nodes" {
 }
 
 resource "aws_eks_addon" "after_nodes" {
-  for_each = {
+  for_each = var.runtime_enabled ? {
     coredns = { role = null, configuration = null }
     aws-ebs-csi-driver = {
       role = aws_iam_role.workload["ebs-csi"].arn
       # Volumes the driver creates carry the deployment tags.
       configuration = jsonencode({ controller = { extraVolumeTags = local.tags } })
     }
-  }
+  } : {}
 
   cluster_name                = aws_eks_cluster.this.name
   addon_name                  = each.key
@@ -264,10 +309,14 @@ data "aws_network_interfaces" "api" {
     name   = "status"
     values = ["in-use"]
   }
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 data "aws_network_interface" "api" {
-  for_each = toset(data.aws_network_interfaces.api.ids)
+  for_each = var.runtime_enabled ? toset(data.aws_network_interfaces.api.ids) : toset([])
 
   id = each.key
 }

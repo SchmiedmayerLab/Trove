@@ -52,7 +52,8 @@ jobs:
           "$RUNNER_TEMP/manifest-tools/bin/pip" install --require-hashes --requirement tools/requirements.txt
           "$RUNNER_TEMP/manifest-tools/bin/python" tools/prepare-manifest-schemas.py "$RUNNER_TEMP/manifest-schemas"
           overlays="infrastructure/dev infrastructure/prod infrastructure/aws infrastructure/aws-dev"
-          overlays="$overlays apps/dev apps/prod apps/gke apps/aws apps/aws-dev"
+          overlays="$overlays infrastructure/aws-disposable infrastructure/aws-dev-disposable"
+          overlays="$overlays apps/dev apps/prod apps/gke apps/aws apps/aws-dev apps/closed"
           overlays="$overlays bootstrap/dev bootstrap/prod argocd-apps/dev argocd-apps/prod argocd-apps/aws"
           for overlay in $overlays; do
             echo "=== $overlay ==="
@@ -127,6 +128,7 @@ jobs:
         uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with:
           tofu_version: 1.13.9
+          tofu_wrapper: false
       - name: Check formatting
         run: tofu fmt -check -diff
       - name: Initialize
@@ -134,7 +136,11 @@ jobs:
         run: tofu init -backend=false -lockfile=readonly
       - name: Validate
         run: tofu validate
+      - name: Test AWS guardrails and destroy protection
+        if: matrix.configuration == 'aws'
+        run: python3 -B ../../tools/test_aws_guardrails.py
       - name: Test
+        if: matrix.configuration != 'aws'
         # Tests use mocked providers and create nothing.
         run: tofu test
 

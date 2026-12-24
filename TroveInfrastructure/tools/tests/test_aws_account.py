@@ -27,6 +27,7 @@ import time
 import types
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import yaml
@@ -888,10 +889,37 @@ esac
 # An account that answers the calls of setup-account.sh from environment variables.
 AWS = r"""
 echo "aws $*" >> "$RUN/aws.log"
+if [ "$1 $2 $3" = "configure get cli_history" ]; then
+  [ -z "$HISTORY_ERROR" ] || echo "$HISTORY_ERROR" >&2
+  if [ "${HISTORY+x}" = "x" ]; then
+    printf '%s\n' "$HISTORY"
+    exit "${HISTORY_EXIT:-0}"
+  fi
+  exit "${HISTORY_EXIT:-1}"
+fi
+if [ -n "$VERIFY_RESPONSES" ] && [ "$1" != "--version" ] && [ "$1 $2" != "sts get-caller-identity" ]; then
+  exec python3 -c 'import json, sys
+responses = json.loads(sys.argv[1])
+key = " ".join(sys.argv[2:])
+if key not in responses:
+    sys.exit("Unexpected verification call")
+response = responses[key]
+if isinstance(response, dict) and "_error" in response:
+    sys.exit(response["_error"])
+if isinstance(response, dict) and "_raw_stdout" in response:
+    print(response["_raw_stdout"])
+elif response != {}:
+    print(json.dumps(response))' "$VERIFY_RESPONSES" "$@"
+fi
 missing() { echo "An error occurred (ValidationError): Stack with id x does not exist" >&2; exit 254; }
 case "$1 $2" in
   "--version "*) echo "aws-cli/2.33.1 Python/3.13" ;;
-  "sts get-caller-identity") printf '%s\tarn:aws:sts::%s:assumed-role/admin/user\n' "${SIGNED_IN:-111122223333}" "${SIGNED_IN:-111122223333}" ;;
+  "sts get-caller-identity")
+    [ -z "$STS_DIAGNOSTIC" ] || printf '%s\n' "$STS_DIAGNOSTIC" >&2
+    if [ -n "$STS_STDOUT" ]; then printf '%s\n' "$STS_STDOUT";
+    elif [ "$4" = "Account" ]; then printf '%s\n' "${SIGNED_IN:-111122223333}";
+    else printf '%s\tarn:aws:sts::%s:assumed-role/admin/user\n' "${SIGNED_IN:-111122223333}" "${SIGNED_IN:-111122223333}"; fi
+    exit "${STS_EXIT:-0}" ;;
   "cloudformation describe-stacks")
     case "$*" in *Outputs*) echo "Z0ZONE"; exit 0 ;; esac
     [ -n "$STACK_JSON" ] && [ ! -e "$RUN/stack-deleted" ] || missing
@@ -924,7 +952,6 @@ case "$1 $2" in
   "iam list-attached-role-policies") echo "$STOPPED" ;;
   "lambda get-function-concurrency") echo "${CONCURRENCY:-None}" ;;
   "iam list-access-keys") echo "$OLD_KEYS" ;;
-  "configure get") [ -z "$HISTORY" ] || echo "$HISTORY" ;;
   "iam get-access-key-last-used") case " $USED_KEYS " in *" $4 "*) echo "2026-12-01T00:00:00+00:00" ;; *) echo "None" ;; esac ;;
   "iam create-access-key")
     [ -z "$KEY_REFUSED" ] || { echo "An error occurred (AccessDenied): explicit deny" >&2; exit 254; }
@@ -980,6 +1007,395 @@ class ScriptTest(unittest.TestCase):
 
     def leftovers(self):
         return sorted(str(path.relative_to(self.work)) for path in (self.work / "tmp").rglob("*"))
+
+    def verification_responses(self, environment="staging", *, reused=False, omit_threshold_type=False):
+        # Derive the expected policies and budget notifications from the template.
+        prefix = f"trove-{environment}"
+        stack = f"{prefix}-account-setup"
+        bucket = f"{prefix}-tofu-state-{ACCOUNT}"
+        monitor = f"arn:aws:ce::{ACCOUNT}:anomalymonitor/example"
+        parameters = {"Environment": environment, "Budget": "650", "DailyAlert": "30", "AlertEmail": "a@example.org",
+                      "SourceCidr": "203.0.113.7/32", "DnsZone": "trove.example.org", "DnsZoneId": "Z0ZONE",
+                      "GitHubRepository": "Example/Fork", "GitHubProviderArn": "", "StateBucketExists": "true", "AnomalyMonitorArn": ""}
+        if environment == "dev":
+            parameters.update(Budget="500", DailyAlert="25", SourceCidr="", DnsZone="", DnsZoneId="", StateBucketExists="false")
+        if reused:
+            parameters.update(GitHubProviderArn=f"{IAM}oidc-provider/token.actions.githubusercontent.com", AnomalyMonitorArn=monitor)
+        resources = render(parameters)
+        responses = {}
+
+        def respond(command, result):
+            responses[command + " --output json"] = result
+
+        outputs = {"DeployerRoleArn": f"{IAM}role/{prefix}-deployer", "GitHubRoleArn": f"{IAM}role/{prefix}-github-deploy",
+                   "StateBucket": bucket}
+        if parameters["DnsZone"]:
+            outputs["ZoneId"] = parameters["DnsZoneId"]
+        respond(f"cloudformation describe-stacks --stack-name {stack}", {"Stacks": [{
+            "StackName": stack, "StackId": f"arn:aws:cloudformation:{REGION}:{ACCOUNT}:stack/{stack}/example",
+            "StackStatus": "UPDATE_COMPLETE", "Parameters": [{"ParameterKey": key, "ParameterValue": value} for key, value in parameters.items()],
+            "Outputs": [{"OutputKey": key, "OutputValue": value} for key, value in outputs.items()]}]})
+        if parameters["DnsZone"]:
+            respond("route53 get-hosted-zone --id Z0ZONE", {"HostedZone": {"Name": "trove.example.org.", "Config": {"PrivateZone": False}}})
+        for logical_id in ("Deployer", "GitHubDeploy"):
+            properties = resources[logical_id]["Properties"]
+            name = properties["RoleName"]
+            respond(f"iam get-role --role-name {name}", {"Role": {"Arn": f"{IAM}role/{name}",
+                "MaxSessionDuration": properties["MaxSessionDuration"], "AssumeRolePolicyDocument": properties["AssumeRolePolicyDocument"]}})
+            attached = properties.get("ManagedPolicyArns", [])
+            respond(f"iam list-attached-role-policies --role-name {name}", {"AttachedPolicies": [{"PolicyArn": arn} for arn in attached]})
+        respond(f"iam get-open-id-connect-provider --open-id-connect-provider-arn {IAM}oidc-provider/token.actions.githubusercontent.com",
+                {"Url": "token.actions.githubusercontent.com", "ClientIDList": ["sts.amazonaws.com"]})
+        stop = f"{IAM}policy/{prefix}-spend-stop"
+        respond(f"iam get-policy --policy-arn {stop}", {"Policy": {"Arn": stop, "PolicyName": f"{prefix}-spend-stop", "Path": "/",
+            "IsAttachable": True, "DefaultVersionId": "v3", "AttachmentCount": 0}})
+        respond(f"iam get-policy-version --policy-arn {stop} --version-id v3", {"PolicyVersion": {"VersionId": "v3", "IsDefaultVersion": True,
+            "Document": resources["StopPolicy"]["Properties"]["PolicyDocument"]}})
+        respond(f"iam get-user --user-name {prefix}-operator", {"User": {"Arn": f"{IAM}user/{prefix}-operator"}})
+        respond(f"iam list-groups-for-user --user-name {prefix}-operator", {"Groups": []})
+        respond(f"iam list-attached-user-policies --user-name {prefix}-operator", {"AttachedPolicies": []})
+        respond(f"iam list-role-policies --role-name {prefix}-deployer", {"PolicyNames": []})
+        for logical_id, kind in (("Operator", "user"), ("GitHubDeploy", "role")):
+            properties = resources[logical_id]["Properties"]
+            name = properties[f"{kind.title()}Name"]
+            inline = properties["Policies"][0]
+            respond(f"iam list-{kind}-policies --{kind}-name {name}", {"PolicyNames": [inline["PolicyName"]]})
+            respond(f"iam get-{kind}-policy --{kind}-name {name} --policy-name {inline['PolicyName']}", {"PolicyDocument": inline["PolicyDocument"]})
+        key_projection = "{AccessKeyMetadata:AccessKeyMetadata[].{Status:Status},NextToken:NextToken,Marker:Marker,IsTruncatedPresent:contains(keys(@), 'IsTruncated'),IsTruncated:IsTruncated}"
+        respond(f"iam list-access-keys --user-name {prefix}-operator --query {key_projection}", {
+            "AccessKeyMetadata": [{"Status": "Active"}, {"Status": "Inactive"}], "NextToken": None, "Marker": None,
+            "IsTruncatedPresent": False, "IsTruncated": None})
+        for operation, result in {
+            "get-bucket-location": {"LocationConstraint": REGION}, "get-bucket-versioning": {"Status": "Enabled"},
+            "get-public-access-block": {"PublicAccessBlockConfiguration": dict.fromkeys(
+                ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets"), True)},
+            "get-bucket-encryption": {"ServerSideEncryptionConfiguration": {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]}},
+            "get-bucket-ownership-controls": {"OwnershipControls": {"Rules": [{"ObjectOwnership": "BucketOwnerEnforced"}]}},
+            "get-bucket-lifecycle-configuration": {"Rules": [{"ID": "state-versions", "Status": "Enabled", "Filter": {},
+                "NoncurrentVersionExpiration": {"NoncurrentDays": 90}, "Expiration": {"ExpiredObjectDeleteMarker": True}}]},
+            "get-bucket-policy": {"Policy": json.dumps(resources["StateBucketPolicy"]["Properties"]["PolicyDocument"])},
+        }.items():
+            respond(f"s3api {operation} --bucket {bucket} --expected-bucket-owner {ACCOUNT}", result)
+        for logical_id in ("MonthlyBudget", "DailyBudget", "StopBudget"):
+            name = f"{logical_id}-generated"
+            properties = resources[logical_id]["Properties"]
+            args = f"--account-id {ACCOUNT} --budget-name {name}"
+            respond(f"cloudformation describe-stack-resource --stack-name {stack} --logical-resource-id {logical_id}",
+                    {"StackResourceDetail": {"PhysicalResourceId": name, "ResourceType": "AWS::Budgets::Budget"}})
+            cost_types = dict.fromkeys(("IncludeTax", "IncludeSubscription", "IncludeUpfront", "IncludeRecurring", "IncludeOtherSubscription",
+                                       "IncludeSupport", "IncludeDiscount"), True)
+            cost_types.update(properties["Budget"]["CostTypes"], UseBlended=False, UseAmortized=False)
+            today = datetime.now(timezone.utc)
+            budget = dict(properties["Budget"], BudgetName=name, CostFilters={}, CostTypes=cost_types,
+                          TimePeriod={"Start": (today - timedelta(days=40)).isoformat(), "End": (today + timedelta(days=60)).isoformat()})
+            respond(f"budgets describe-budget {args} --no-show-filter-expression", {"Budget": dict(budget)})
+            if reused:
+                budget.update(HealthStatus={"Status": "HEALTHY"}, Metrics=["UnblendedCost"],
+                              FilterExpression={"Not": {"Dimensions": {"Key": "RECORD_TYPE", "Values": ["Refund", "Credit"], "MatchOptions": ["EQUALS"]}}})
+                del budget["CostTypes"]
+            respond(f"budgets describe-budget {args} --show-filter-expression", {"Budget": budget})
+            notifications = properties["NotificationsWithSubscribers"]
+            returned = []
+            for n in notifications:
+                selector = {key: n["Notification"][key] for key in ("NotificationType", "ComparisonOperator", "Threshold", "ThresholdType")}
+                selector["Threshold"] = float(selector["Threshold"])
+                returned.append(dict(selector, NotificationState="OK"))
+                if omit_threshold_type:
+                    del returned[-1]["ThresholdType"]
+                    absolute = dict(selector, ThresholdType="ABSOLUTE_VALUE")
+                    respond(f"budgets describe-subscribers-for-notification {args} --notification {json.dumps(absolute)}",
+                            {"_error": "An error occurred (NotFoundException) when calling the DescribeSubscribersForNotification operation: notification missing"})
+                respond(f"budgets describe-subscribers-for-notification {args} --notification {json.dumps(selector)}", {"Subscribers": n["Subscribers"]})
+            respond(f"budgets describe-notifications-for-budget {args}", {"Notifications": returned})
+        function = f"arn:aws:lambda:{REGIONAL}function:{prefix}-spend-limit"
+        for index, (suffix, protocol, endpoint) in enumerate((("stage-1", "lambda", function), ("stage-2", "lambda", function),
+                                                               ("reports", "email", parameters["AlertEmail"])), 1):
+            topic = f"arn:aws:sns:{REGIONAL}{prefix}-spend-{suffix}"
+            subscription_arn = f"{topic}:00000000-0000-4000-8000-{index:012d}"
+            attributes = {"TopicArn": topic, "Owner": ACCOUNT, "SubscriptionsConfirmed": "1", "SubscriptionsPending": "0"}
+            if suffix != "reports":
+                logical_id = "Stage1TopicPolicy" if suffix == "stage-1" else "Stage2TopicPolicy"
+                attributes["Policy"] = json.dumps(resources[logical_id]["Properties"]["PolicyDocument"])
+            respond(f"sns get-topic-attributes --topic-arn {topic}", {"Attributes": attributes})
+            respond(f"sns list-subscriptions-by-topic --topic-arn {topic}", {"Subscriptions": [
+                {"SubscriptionArn": subscription_arn, "TopicArn": topic, "Owner": ACCOUNT, "Protocol": protocol, "Endpoint": endpoint}]})
+            subscription = {"SubscriptionArn": subscription_arn, "TopicArn": topic, "Owner": ACCOUNT}
+            if suffix == "stage-1":
+                subscription.update(PendingConfirmation="false", Protocol=protocol, Endpoint=endpoint)
+            respond(f"sns get-subscription-attributes --subscription-arn {subscription_arn}", {"Attributes": subscription})
+        concurrency_projection = "{ReservationPresent:contains(keys(@), 'ReservedConcurrentExecutions'),ReservedConcurrentExecutions:ReservedConcurrentExecutions}"
+        respond(f"lambda get-function-concurrency --function-name {function} --query {concurrency_projection}", {
+            "ReservationPresent": environment == "prod", "ReservedConcurrentExecutions": 3 if environment == "prod" else None})
+        spend = resources["SpendLimit"]["Properties"]
+        variables = spend["Environment"]["Variables"]
+        projection = ",".join(f"{key}:Environment.Variables.{key}" for key in variables)
+        metadata = "FunctionArn:FunctionArn,Role:Role,State:State,LastUpdateStatus:LastUpdateStatus,Runtime:Runtime,Handler:Handler,Timeout:Timeout,MemorySize:MemorySize"
+        respond(f"lambda get-function-configuration --function-name {function} --query {{{metadata},Variables:{{{projection}}},EnvironmentError:Environment.Error.ErrorCode}}",
+                {"FunctionArn": function, "State": "Active", "LastUpdateStatus": "Successful", "Variables": variables, "EnvironmentError": None,
+                 **{key: spend[key] for key in ("Role", "Runtime", "Handler", "Timeout", "MemorySize")}})
+        permissions = []
+        for logical_id in ("Stage1Permission", "Stage2Permission"):
+            permission = resources[logical_id]["Properties"]
+            permissions.append({"Sid": logical_id, "Effect": "Allow", "Principal": {"Service": permission["Principal"]}, "Action": permission["Action"],
+                                "Resource": function, "Condition": {"ArnLike": {"AWS:SourceArn": permission["SourceArn"]}}})
+        respond(f"lambda get-policy --function-name {function}", {"Policy": json.dumps({"Version": "2012-10-17", "Id": "default", "Statement": permissions})})
+        event = resources["SpendLimitInvocation"]["Properties"]
+        respond(f"lambda get-function-event-invoke-config --function-name {function} --qualifier $LATEST", {
+            "FunctionArn": function + ":$LATEST", "MaximumRetryAttempts": event["MaximumRetryAttempts"], "DestinationConfig": event["DestinationConfig"]})
+        anomaly = resources["AnomalySubscription"]["Properties"]
+        respond("ce get-anomaly-subscriptions", {"AnomalySubscriptions": [{"SubscriptionName": anomaly["SubscriptionName"],
+            "Frequency": anomaly["Frequency"], "Subscribers": [dict(subscriber, Status="CONFIRMED") for subscriber in anomaly["Subscribers"]], "MonitorArnList": [monitor],
+            "ThresholdExpression": json.loads(anomaly["ThresholdExpression"])}]})
+        monitor_properties = {"MonitorName": "existing-service-monitor", "MonitorType": "DIMENSIONAL", "MonitorDimension": "SERVICE"} if reused else resources["AnomalyMonitor"]["Properties"]
+        respond(f"ce get-anomaly-monitors --monitor-arn-list {monitor}", {"AnomalyMonitors": [dict(monitor_properties, MonitorArn=monitor)]})
+        return responses
+
+    def verify_setup(self, responses, *arguments, environment="staging", **variables):
+        return self.run_script("setup-account.sh", "--account", ACCOUNT, "--environment", environment, "--region", REGION,
+                               "--verify", *arguments, answer="", VERIFY_RESPONSES=json.dumps(responses), **variables)
+
+    def test_account_verification_reads_only_and_accepts_matching_configuration(self):
+        responses = self.verification_responses()
+        attached = responses["iam list-attached-role-policies --role-name trove-staging-deployer --output json"]["AttachedPolicies"]
+        attached.append({"PolicyArn": f"{IAM}policy/trove-staging-spend-stop"})
+        responses[f"iam get-policy --policy-arn {IAM}policy/trove-staging-spend-stop --output json"]["Policy"]["AttachmentCount"] = 1
+        result = self.verify_setup(responses, "--budget", "650", "--daily-alert", "30", "--source-cidr", "203.0.113.7/32",
+                                   "--github-repository", "Example/Fork", "--dns-zone", "trove.example.org", "--alert-email", "a@example.org",
+                                   HISTORY="disabled", STS_DIAGNOSTIC="unprinted-sts-success-marker")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Account setup readback passed", result.stdout)
+        self.assertIn("Spend-stop policy: attached.", result.stdout)
+        self.assertNotIn("provisioning stopped", result.stdout)
+        self.assertNotIn("a@example.org", result.stdout + result.stderr)
+        self.assertNotIn("unprinted-sts-success-marker", result.stdout + result.stderr)
+        self.assertFalse((self.work / "run/trove-staging-aws-credentials.pem").exists())
+        self.assertEqual(self.leftovers(), [])
+        self.assertEqual(self.calls()[:3], ["aws --version", "aws configure get cli_history", "aws sts get-caller-identity --query Account --output text"])
+        self.assertCountEqual(self.calls()[3:], ["aws " + call for call in responses])
+
+    def test_account_verification_refuses_wrong_account_and_mutation_flags(self):
+        responses = self.verification_responses()
+        for arguments in (("--resume",), ("--new-key",), ("--transfer-certificate", "missing.pem")):
+            result = self.verify_setup(responses, *arguments)
+            self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(self.calls(), [])
+        result = self.verify_setup(responses, SIGNED_IN="999999999999")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.calls()), 3)
+
+    def test_account_verification_checks_history_before_any_account_read(self):
+        responses = self.verification_responses()
+        for settings in ({"HISTORY": "enabled"}, {"HISTORY": "unknown"}, {"HISTORY": ""},
+                         {"HISTORY_ERROR": "unprinted-config-error"}, {"HISTORY_EXIT": "2"},
+                         {"HISTORY": "disabled", "HISTORY_ERROR": "unprinted-config-warning"}):
+            with self.subTest(settings=settings):
+                result = self.verify_setup(responses, **settings)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("AWS CLI history", result.stderr)
+                self.assertNotIn("unprinted-config", result.stdout + result.stderr)
+                self.assertEqual(self.calls()[-2:], ["aws --version", "aws configure get cli_history"])
+        self.assertEqual(set(self.calls()), {"aws --version", "aws configure get cli_history"})
+
+    def test_account_verification_suppresses_raw_identity_and_service_diagnostics(self):
+        marker = "unprinted-synthetic-diagnostic-marker"
+        responses = self.verification_responses()
+        for status in ("254", "0"):
+            result = self.verify_setup(responses, STS_DIAGNOSTIC=marker, STS_STDOUT=marker, STS_EXIT=status)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Verification failed:", result.stderr)
+            self.assertNotIn(marker, result.stdout + result.stderr)
+            self.assertEqual(self.calls()[-3:], ["aws --version", "aws configure get cli_history", "aws sts get-caller-identity --query Account --output text"])
+        key = next(key for key in responses if key.startswith("cloudformation describe-stacks"))
+        for response in ({"_error": marker}, {"_raw_stdout": marker}):
+            result = self.verify_setup(dict(responses, **{key: response}))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Verification failed:", result.stderr)
+            self.assertNotIn(marker, result.stdout + result.stderr)
+
+    def test_account_verification_requires_exact_boolean_evidence(self):
+        for fragment, change, label in (
+            ("route53 get-hosted-zone", lambda r: r["HostedZone"]["Config"].update(PrivateZone=0), "public hosted zone"),
+            ("route53 get-hosted-zone", lambda r: r["HostedZone"]["Config"].update(PrivateZone=None), "public hosted zone"),
+            ("get-public-access-block", lambda r: r["PublicAccessBlockConfiguration"].update(BlockPublicAcls=1), "public access block"),
+            ("get-public-access-block", lambda r: r["PublicAccessBlockConfiguration"].update(RestrictPublicBuckets=1), "public access block"),
+            ("get-bucket-lifecycle-configuration", lambda r: r["Rules"][0]["Expiration"].update(ExpiredObjectDeleteMarker=1), "version retention"),
+            ("iam list-groups-for-user", lambda r: r.update(IsTruncated=0), "pagination evidence"),
+            ("iam list-access-keys", lambda r: r.update(IsTruncatedPresent=0), "pagination evidence"),
+            ("iam get-policy --policy-arn", lambda r: r["Policy"].update(IsAttachable=1), "attachability"),
+            ("iam get-policy-version", lambda r: r["PolicyVersion"].update(IsDefaultVersion=1), "default version availability"),
+        ):
+            with self.subTest(fragment=fragment, label=label):
+                responses = self.verification_responses()
+                key = next(key for key in responses if fragment in key)
+                change(responses[key])
+                result = self.verify_setup(responses)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(label, result.stderr)
+
+    def test_account_verification_rejects_inexact_iam_evidence(self):
+        for fragment, replacement, label in (
+            ("list-groups-for-user", {"Groups": None}, "operator groups and attached policies"),
+            ("list-attached-user-policies", {"AttachedPolicies": {}}, "operator groups and attached policies"),
+            ("list-role-policies --role-name trove-staging-deployer", {"PolicyNames": False}, "unexpected provisioning inline policies"),
+            ("list-attached-role-policies --role-name trove-staging-github-deploy", {"AttachedPolicies": {}}, "attached policy evidence"),
+            ("list-access-keys", {"AccessKeyMetadata": "NotActive"}, "access key status evidence"),
+            ("list-access-keys", {"AccessKeyMetadata": [{"Status": "Active"}, {"Status": None}]}, "access key status evidence"),
+            ("list-access-keys", {"AccessKeyMetadata": [{"Status": "NotActive"}]}, "access key status evidence"),
+            ("list-access-keys", {"AccessKeyMetadata": [{"Status": "Expired"}, {"Status": "Inactive"}]}, "no active access key"),
+            ("get-open-id-connect-provider", {"Url": "token.actions.githubusercontent.com", "ClientIDList": "sts.amazonaws.com"}, "GitHub OIDC provider"),
+        ):
+            with self.subTest(fragment=fragment, replacement=replacement):
+                responses = self.verification_responses()
+                key = next(key for key in responses if fragment in key)
+                responses[key] = replacement
+                result = self.verify_setup(responses)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(label, result.stderr)
+
+    def test_account_verification_refuses_zero_or_invalid_spend_limit_concurrency(self):
+        for response in ({"ReservationPresent": True, "ReservedConcurrentExecutions": 0},
+                         {"ReservationPresent": True, "ReservedConcurrentExecutions": None},
+                         {"ReservationPresent": True, "ReservedConcurrentExecutions": "1"},
+                         {"ReservationPresent": True, "ReservedConcurrentExecutions": True},
+                         {"ReservationPresent": False, "ReservedConcurrentExecutions": 0},
+                         {"ReservationPresent": 0, "ReservedConcurrentExecutions": None}):
+            with self.subTest(response=response):
+                responses = self.verification_responses()
+                key = next(key for key in responses if key.startswith("lambda get-function-concurrency"))
+                responses[key] = response
+                result = self.verify_setup(responses)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("spend limit reserved concurrency must be positive", result.stderr)
+        self.assertEqual(self.calls("lambda get-function-configuration"), [])
+
+    def test_account_verification_rejects_contradictory_sns_confirmation_and_identity(self):
+        for fragment, overrides, label in (
+            ("sns get-topic-attributes", {"SubscriptionsConfirmed": "0", "SubscriptionsPending": "1"}, "subscription counts"),
+            ("sns get-subscription-attributes", {"PendingConfirmation": "true"}, "confirmed unfiltered spend subscription"),
+            ("sns get-subscription-attributes", {"PendingConfirmation": None}, "confirmed unfiltered spend subscription"),
+            ("sns get-subscription-attributes", {"Protocol": "email", "Endpoint": "different@example.org"}, "confirmed unfiltered spend subscription"),
+            ("sns get-subscription-attributes", {"SubscriptionArn": "another-subscription"}, "confirmed unfiltered spend subscription"),
+        ):
+            with self.subTest(fragment=fragment, overrides=overrides):
+                responses = self.verification_responses()
+                key = next(key for key in responses if key.startswith(fragment))
+                responses[key]["Attributes"].update(overrides)
+                result = self.verify_setup(responses)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(label, result.stderr)
+                self.assertNotIn("different@example.org", result.stdout + result.stderr)
+
+    def test_account_verification_fails_closed_on_mismatch_missing_read_and_pending_subscription(self):
+        responses = self.verification_responses()
+        for arguments, label in ((("--budget", "651"), "Budget"), (("--source-cidr", ""), "SourceCidr"),
+                                 (("--github-repository", "Another/Fork"), "GitHubRepository"), (("--dns-zone", ""), "DnsZone")):
+            result = self.verify_setup(responses, *arguments)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(label, result.stderr)
+        for fragment, replacement, label in (
+            ("get-bucket-versioning", {"Status": "Suspended"}, "versioning"),
+            ("get-bucket-policy", {"Policy": "{}"}, "bucket policy"),
+            ("describe-budget --account-id " + ACCOUNT + " --budget-name StopBudget", {}, "invalid response for StopBudget"),
+            (f"sns list-subscriptions-by-topic --topic-arn arn:aws:sns:{REGIONAL}trove-staging-spend-reports", {"Subscriptions": [{"Protocol": "email", "Endpoint": "a@example.org", "Owner": ACCOUNT, "TopicArn": f"arn:aws:sns:{REGIONAL}trove-staging-spend-reports", "SubscriptionArn": "PendingConfirmation"}]}, "confirmed spend topic"),
+        ):
+            with self.subTest(fragment=fragment):
+                changed = dict(responses)
+                key = next(key for key in responses if fragment in key)
+                changed[key] = replacement
+                result = self.verify_setup(changed)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(label, result.stderr)
+                self.assertNotIn("Account setup readback passed", result.stdout)
+        missing = dict(responses)
+        del missing[next(key for key in responses if "get-role --role-name trove-staging-deployer" in key)]
+        result = self.verify_setup(missing)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("could not be read", result.stderr)
+        role = responses["iam get-role --role-name trove-staging-github-deploy --output json"]["Role"]
+        role["AssumeRolePolicyDocument"]["Statement"][0]["Condition"]["StringEquals"]["token.actions.githubusercontent.com:sub"] = "repo:Example/Fork:environment:prod"
+        result = self.verify_setup(responses)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("trove-staging-github-deploy trust", result.stderr)
+
+    def test_account_verification_dev_and_prod_with_optional_configuration(self):
+        for environment in ("dev", "prod"):
+            with self.subTest(environment=environment):
+                responses = self.verification_responses(environment, reused=environment == "prod", omit_threshold_type=environment == "prod")
+                arguments = ("--source-cidr", "", "--dns-zone", "", "--budget", "500") if environment == "dev" else ("--budget", "650",)
+                result = self.verify_setup(responses, *arguments, environment=environment)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Spend-stop policy: detached", result.stdout)
+                self.assertIn("Account setup readback passed", result.stdout)
+
+    def test_account_verification_missing_spend_stop_policy(self):
+        responses = self.verification_responses()
+        del responses[f"iam get-policy --policy-arn {IAM}policy/trove-staging-spend-stop --output json"]
+        result = self.verify_setup(responses)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("spend-stop managed policy could not be read", result.stderr)
+
+    def test_account_verification_rejects_budget_period_health_scope_and_incomplete_results(self):
+        key = f"budgets describe-budget --account-id {ACCOUNT} --budget-name MonthlyBudget-generated --show-filter-expression --output json"
+        for override, label in (
+            ({"TimePeriod": {"Start": "2000-01-01T00:00:00Z", "End": "2000-02-01T00:00:00Z"}}, "active period"),
+            ({"HealthStatus": {"Status": "UNHEALTHY", "StatusReason": "FILTER_INVALID"}}, "health status"),
+            ({"BillingViewArn": f"arn:aws:billing::{ACCOUNT}:billingview/custom"}, "account-wide"),
+            ({"PlannedBudgetLimits": {"1893456000": {"Amount": "650", "Unit": "USD"}}}, "fixed budget scope"),
+            ({"AutoAdjustData": {"AutoAdjustType": "HISTORICAL", "HistoricalOptions": {"BudgetAdjustmentPeriod": 3}}}, "fixed budget scope"),
+            ({"FilterExpression": {"Dimensions": {"Key": "REGION", "Values": [REGION]}}}, "account-wide"),
+        ):
+            with self.subTest(override=override):
+                responses = self.verification_responses()
+                responses[key]["Budget"].update(override)
+                if "TimePeriod" in override:
+                    responses[key.replace("--show-filter-expression", "--no-show-filter-expression")]["Budget"].update(override)
+                result = self.verify_setup(responses)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(label, result.stderr)
+        responses = self.verification_responses()
+        responses[key]["Budget"]["CostTypes"]["IncludeTax"] = False
+        result = self.verify_setup(responses)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cost inclusion", result.stderr)
+        responses = self.verification_responses()
+        notifications = responses[f"budgets describe-notifications-for-budget --account-id {ACCOUNT} --budget-name MonthlyBudget-generated --output json"]
+        notifications["NextToken"] = "unconsumed-page"
+        result = self.verify_setup(responses)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("read is incomplete", result.stderr)
+
+    def test_account_verification_rejects_ambiguous_threshold_and_malformed_notification(self):
+        responses = self.verification_responses(omit_threshold_type=True)
+        key = next(key for key in responses if '"ThresholdType": "ABSOLUTE_VALUE"' in key)
+        responses[key] = {"Subscribers": [{"SubscriptionType": "EMAIL", "Address": "a@example.org"}]}
+        result = self.verify_setup(responses)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ambiguous threshold type", result.stderr)
+        responses = self.verification_responses()
+        key = f"budgets describe-notifications-for-budget --account-id {ACCOUNT} --budget-name MonthlyBudget-generated --output json"
+        responses[key]["Notifications"][0]["Threshold"] = "25.0"
+        result = self.verify_setup(responses)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("threshold type", result.stderr)
+
+    def test_account_verification_rejects_broken_spend_delivery_and_unconfirmed_anomaly(self):
+        for fragment, mutate, label in (
+            ("sns get-topic-attributes --topic-arn", lambda response: response["Attributes"].update(Policy="{}"), "missing or invalid"),
+            ("sns get-subscription-attributes --subscription-arn", lambda response: response["Attributes"].update(FilterPolicy='{"type":["other"]}'), "unfiltered spend subscription"),
+            ("lambda get-policy --function-name", lambda response: response.update(Policy='{"Version":"2012-10-17","Statement":[]}'), "invocation permissions"),
+            ("lambda get-function-configuration --function-name", lambda response: response["Variables"].update(STAGE_1_TOPIC="unprinted-environment-value"), "function configuration"),
+            ("lambda get-function-event-invoke-config --function-name", lambda response: response.update(MaximumRetryAttempts=0), "retry and failure report"),
+            ("ce get-anomaly-subscriptions", lambda response: response["AnomalySubscriptions"][0]["Subscribers"][0].update(Status="DECLINED"), "cost anomaly subscription configuration"),
+            ("ce get-anomaly-subscriptions", lambda response: response["AnomalySubscriptions"][0]["Subscribers"][0].pop("Status"), "cost anomaly subscription configuration"),
+        ):
+            with self.subTest(fragment=fragment, label=label):
+                responses = self.verification_responses()
+                key = next(key for key in responses if fragment in key)
+                mutate(responses[key])
+                result = self.verify_setup(responses)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(label, result.stderr)
+                self.assertNotIn("unprinted-environment-value", result.stdout + result.stderr)
 
     def test_scripts_name_no_file_for_a_secret(self):
         for name in ("setup-account.sh", "create-transfer-key.sh", "import-credentials.sh", "aws-operator.sh"):

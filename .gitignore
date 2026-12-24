@@ -77,6 +77,8 @@ yarn-error.log*
 /TroveInfrastructure/terraform/*/*.tfstate
 /TroveInfrastructure/terraform/*/*.tfstate.*
 /TroveInfrastructure/terraform/*/*.tfplan
+/TroveInfrastructure/terraform/*/*.trove-receipt
+/TroveInfrastructure/terraform/*/.trove-plan-ledger/
 /TroveInfrastructure/terraform/*/terraform.tfvars
 /TroveInfrastructure/terraform/*/backend.hcl
 .kind-kubeconfig

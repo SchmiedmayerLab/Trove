@@ -15,6 +15,10 @@ locals {
 data "aws_route53_zone" "this" {
   name         = local.zone_name
   private_zone = false
+
+  lifecycle {
+    enabled = var.runtime_enabled
+  }
 }
 
 resource "aws_route53_record" "hostname" {
@@ -25,9 +29,6 @@ resource "aws_route53_record" "hostname" {
   records = aws_eip.load_balancer[*].public_ip
 
   lifecycle {
-    precondition {
-      condition     = endswith(local.hostname, ".${local.zone_name}")
-      error_message = "The hostname must be a name inside the hosted zone."
-    }
+    enabled = var.runtime_enabled && !var.runtime_access_fenced
   }
 }

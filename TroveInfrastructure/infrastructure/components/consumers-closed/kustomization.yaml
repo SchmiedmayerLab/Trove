@@ -1,0 +1,43 @@
+# This source file is part of the Trove open-source project
+# SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
+# SPDX-License-Identifier: MIT
+
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  # Keep the CRDs, database, issuer and publisher while removing all public routes.
+  - target:
+      kind: IngressRoute
+    patch: |
+      apiVersion: traefik.io/v1alpha1
+      kind: IngressRoute
+      metadata:
+        name: unused
+      $patch: delete
+  - target:
+      kind: Deployment
+      name: keycloak
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: keycloak
+      $patch: delete
+  - target:
+      kind: Job
+      name: keycloak-config-cli
+    patch: |
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: keycloak-config-cli
+      $patch: delete
+  - target:
+      kind: Service
+      name: keycloak
+    patch: |
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: keycloak
+      $patch: delete
