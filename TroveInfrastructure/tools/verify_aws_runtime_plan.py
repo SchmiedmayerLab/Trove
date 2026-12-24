@@ -1828,6 +1828,17 @@ def requires_backup_readback(plan):
             changes["recovery_policy"]["after"]["mode"] == "bounded")
 
 
+def state_digest(state):
+    """Identify a pulled state. OpenTofu writes the check results, and the objects of each, in random order."""
+    def unordered(items):
+        return sorted(items, key=digest_json) if type(items) is list else items
+
+    results = state.get("check_results")
+    if type(results) is list:
+        results = [result | {"objects": unordered(result.get("objects"))} for result in results]
+    return digest_json(state | {"check_results": unordered(results)})
+
+
 def runtime_backup_evidence(plan, directory, binding, environment):
     backend = binding["backend"]
     if backend["key"] != "aws/terraform.tfstate" or backend["workspace"] != "default":
@@ -1848,7 +1859,7 @@ def runtime_backup_evidence(plan, directory, binding, environment):
                      if resource["address"] == BACKUP_POLICY and resource["change"]["actions"] == ["update"]), None)
     evidence = live_backup_evidence(current, identity, environment, root_resources(plan["planned_values"]),
                                     replaced_policy=replaced)
-    if digest_json(command_json(state)) != digest_json(current):
+    if state_digest(command_json(state)) != state_digest(current):
         raise ValueError("Applied infrastructure changed during backup inspection.")
     return evidence | {"state_sha256": digest_json([current["lineage"], current["serial"]])}
 

@@ -536,6 +536,49 @@ class BackupEvidenceTests(unittest.TestCase):
                 patch.object(validator, "backup_retention_evidence", return_value={}), self.assertRaisesRegex(ValueError, "changed"):
             inspect()
 
+    def test_only_the_order_of_check_results_may_differ_between_state_reads(self):
+        binding = {"identity": self.identity, "backend": {"key": "aws/terraform.tfstate", "workspace": "default"}}
+        self.state["outputs"]["recovery_policy"] = {"value": POLICY}
+        self.state["check_results"] = [
+            {"object_kind": "resource", "config_addr": "aws_eks_cluster.this", "status": "pass",
+             "objects": [{"object_addr": "aws_eks_cluster.this", "status": "pass"}]},
+            {"object_kind": "resource", "config_addr": "aws_iam_role.workload", "status": "pass",
+             "objects": [{"object_addr": f'aws_iam_role.workload["{name}"]', "status": "pass"}
+                         for name in ("artifact-backup", "trove-db-backup")]},
+            {"object_kind": "var", "config_addr": "var.environment", "status": "unknown", "objects": None}]
+
+        def inspect(second):
+            with patch.object(validator, "command_json", side_effect=[self.state, second]), \
+                    patch.object(validator, "backup_retention_evidence", return_value={}):
+                return validator.runtime_backup_evidence(self.plan, ROOT / "terraform/aws", binding, "dev")
+
+        def reordered():
+            state = copy.deepcopy(self.state)
+            state["check_results"].reverse()
+            state["check_results"][1]["objects"].reverse()
+            return state
+
+        self.assertNotEqual(reordered(), self.state)
+        self.assertEqual(inspect(reordered()), inspect(self.state))
+        for change in (
+                lambda state: state.update(serial=state["serial"] + 1),
+                lambda state: state.update(lineage="other"),
+                lambda state: state["resources"][0]["instances"][0]["attributes"].update(arn="other"),
+                lambda state: state["resources"].reverse(),
+                lambda state: state["outputs"].update(added={"value": "other"}),
+                lambda state: state["outputs"]["backup_bucket"].update(value="other"),
+                lambda state: state["check_results"][0].update(status="fail"),
+                lambda state: state["check_results"][1]["objects"][0].update(status="fail"),
+                lambda state: state["check_results"][1]["objects"].pop(),
+                lambda state: state["check_results"].pop(),
+                lambda state: state["check_results"].append(state["check_results"][0]),
+                lambda state: state.pop("check_results")):
+            state = reordered()
+            change(state)
+            with self.subTest(change=change.__code__.co_firstlineno), \
+                    self.assertRaisesRegex(ValueError, "changed during backup inspection"):
+                inspect(state)
+
     def test_updated_bucket_policy_requires_the_replaced_policy_to_be_live(self):
         binding = {"identity": self.identity, "backend": {"key": "aws/terraform.tfstate", "workspace": "default"}}
         self.state["outputs"]["recovery_policy"] = {"value": POLICY}
