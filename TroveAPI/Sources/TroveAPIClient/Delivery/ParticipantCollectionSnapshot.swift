@@ -241,17 +241,23 @@ extension ParticipantCollectionSnapshot {
 
     private func measurementEnd(where isIncluded: (Components.Schemas.CollectionPlanRequirement) -> Bool) -> Date? {
         let requirements = plans.flatMap(\.windows).flatMap(\.requirements).filter(isIncluded)
-        let ends = requirements.compactMap(\.end)
-        return ends.count == requirements.count ? ends.max() : nil
+        guard requirements.allSatisfy({ $0.end != nil }) else {
+            return nil
+        }
+        // A requirement whose start was never reached ends at that start, which lies after its window.
+        let reached = requirements.filter { requirement in requirement.end.map { $0 > requirement.start } == true }
+        return reached.compactMap(\.end).max() ?? requirements.compactMap(\.end).min()
     }
 
     /// The predicate to run for a stored query. A live query stops at the last accepted window, so that samples
-    /// measured later are not loaded. Its stored definition and anchor stay unchanged.
+    /// measured later are not loaded. Its stored definition and anchor stay unchanged. A live query that starts after
+    /// every window has ended reads nothing.
     public func readDefinition(for checkpoint: EventDeliveryJournal.Checkpoint) throws -> HealthKitQueryDefinition {
         let definition = try HealthKitQueryDefinition(bytes: checkpoint.queryDefinition)
-        guard definition.kind == .live, let end = measurementEnd(of: definition.stream), end > definition.start else {
+        guard definition.kind == .live, let end = measurementEnd(of: definition.stream) else {
             return definition
         }
+        guard end > definition.start else { throw CollectionError.collectionNotAuthorized }
         return definition.ending(at: end)
     }
 
