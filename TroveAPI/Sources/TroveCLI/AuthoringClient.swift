@@ -13,6 +13,7 @@ import TroveAPIClient
 
 
 private struct AuthoringAuthorization: ClientMiddleware {
+    private static let maximumProblemBytes = 1024 * 1024
     private static let maximumExportMetadataBytes = 8 * 1024 * 1024
     // Match StudyExportLimits.maximumPageBytes to accommodate pages from any server configuration.
     private static let maximumExportPageBytes = 96 * 1024 * 1024
@@ -30,6 +31,17 @@ private struct AuthoringAuthorization: ClientMiddleware {
         default:
             nil
         }
+    }
+
+    /// Keeps the server's typed findings, which name the elements to correct. Other response text stays unprinted.
+    private static func refusal(_ status: Int, body: HTTPBody?) async -> CLIError {
+        guard (400..<500).contains(status), let body,
+              let data = try? await Data(collecting: body, upTo: maximumProblemBytes),
+              let problem = try? JSONDecoder().decode(Components.Schemas.ProblemDetails.self, from: data),
+              let diagnostics = problem.diagnostics, !diagnostics.isEmpty else {
+            return .httpStatus(status)
+        }
+        return .refused(status, diagnostics)
     }
 
     func intercept(
@@ -61,7 +73,7 @@ private struct AuthoringAuthorization: ClientMiddleware {
         let requiresOK = operationID == Operations.DownloadStudyExport.id || limit != nil
         // Reject undocumented export statuses before collecting or decoding the body.
         guard (200..<300).contains(status), !requiresOK || status == 200 else {
-            throw CLIError.httpStatus(status)
+            throw await Self.refusal(status, body: responseBody)
         }
         if verifiedDownload, let encoding = response.headerFields[.contentEncoding],
            encoding.trimmingCharacters(in: .whitespaces).lowercased() != "identity" {

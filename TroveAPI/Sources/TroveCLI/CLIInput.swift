@@ -27,6 +27,8 @@ enum CLIError: Error, CustomStringConvertible, Equatable {
     case recordingTooLarge
     case requestFailed
     case httpStatus(Int)
+    /// A rejection whose response explains it with typed findings.
+    case refused(Int, [Components.Schemas.ValidationDiagnostic])
     case loginRequired
     case loginUnsupported
     case interactiveTerminalRequired
@@ -69,6 +71,8 @@ enum CLIError: Error, CustomStringConvertible, Equatable {
             "The recording exceeds the configured byte limit. No output was published."
         case .requestFailed:
             "The request failed or the reply could not be decoded. No automatic retry was attempted; verify state before retrying a write."
+        case .refused(let status, _):
+            "The server rejected the request (HTTP \(status)). The diagnostics name what to correct."
         case .httpStatus(412):
             "The draft changed. Read and review the current draft before submitting a new revision. Your changes were not applied."
         case .httpStatus(let status):

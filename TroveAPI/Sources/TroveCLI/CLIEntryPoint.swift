@@ -8,6 +8,7 @@
 
 import ArgumentParser
 import Foundation
+import TroveAPIClient
 
 
 @main
@@ -17,6 +18,9 @@ enum CLIEntryPoint {
         let httpStatus: Int?
         let recovery: String?
         var exportId: UUID?
+        // Absent rather than empty when the server sent no findings.
+        // swiftlint:disable:next discouraged_optional_collection
+        var diagnostics: [Components.Schemas.ValidationDiagnostic]?
     }
 
     static func main() async {
@@ -49,37 +53,48 @@ enum CLIEntryPoint {
 
     // Keep the public error codes exhaustive so a new failure cannot silently change the CLI contract.
     // swiftlint:disable:next cyclomatic_complexity
-    private static func report(_ error: CLIError, hostedRecovery: String?) -> Never {
+    private static func report(_ error: CLIError, hostedRecovery: String?, export: UUID? = nil) -> Never {
         switch error {
         case .httpStatus(let http):
-            let status = writeHTTPFailure(http, hostedRecovery: hostedRecovery)
+            let status = writeHTTPFailure(http, hostedRecovery: hostedRecovery, export: export)
             TroveCommand.exit(withError: ExitCode(status))
-        case .unsupportedOperation: fail("unsupported_operation", status: 69)
+        case let .refused(http, diagnostics):
+            let status = writeHTTPFailure(http, hostedRecovery: hostedRecovery, export: export, diagnostics: diagnostics)
+            TroveCommand.exit(withError: ExitCode(status))
         case .invalidCredential: fail("invalid_credential", status: 64)
         case .invalidEndpoint: fail("invalid_endpoint", status: 64)
         case .invalidIdentifier, .invalidInput: fail("invalid_input", status: 64)
         case .outputFailed, .recordingOutputFailed: fail("output_failed", status: 1, recovery: hostedRecovery)
-        case .exportPreparationBlocked(let export): fail("export_preparation_blocked", status: 1, export: export)
+        case let .exportPreparationFailed(export, failure): report(failure, hostedRecovery: nil, export: export)
+        case .exportPreparationBlocked: fail("export_preparation_blocked", status: 1, export: export)
+        case .exportPreparationPending: fail("export_preparation_pending", status: 1, export: export)
         case .exportOutputFailed: fail("output_failed", status: 1)
+        case .exportOutputIsTerminal: fail("terminal_output", status: 64)
         case .exportPublicationFailed: fail("partial_export_output", status: 1)
         case .recordingOutputExists: fail("output_exists", status: 1)
         case .recordingTooLarge: fail("recording_too_large", status: 1)
-        case .requestFailed: fail("request_failed", status: 1, recovery: hostedRecovery)
-        case .loginRequired: fail("login_required", status: 10)
+        case .requestFailed: fail("request_failed", status: 1, recovery: hostedRecovery, export: export)
+        case .loginRequired: fail("login_required", status: 10, export: export)
         case .loginUnsupported: fail("login_unsupported", status: 69)
         case .interactiveTerminalRequired: fail("interactive_terminal_required", status: 64)
         case .invalidIssuer: fail("invalid_issuer", status: 64)
-        case .identityProviderFailed: fail("identity_provider_failed", status: 1)
+        case .identityProviderFailed: fail("identity_provider_failed", status: 1, export: export)
         case .callbackUnavailable: fail("callback_unavailable", status: 1)
         case .loginTimedOut: fail("login_timed_out", status: 1)
         case .loginDenied: fail("login_denied", status: 1)
         case .loginFailed: fail("login_failed", status: 1)
-        case .credentialStoreFailed: fail("credential_store_failed", status: 1)
+        case .credentialStoreFailed: fail("credential_store_failed", status: 1, export: export)
         case .revocationFailed: fail("revocation_failed", status: 1)
         }
     }
 
-    static func writeHTTPFailure(_ http: Int, hostedRecovery: String?, to output: FileHandle = .standardError) -> Int32 {
+    static func writeHTTPFailure(
+        _ http: Int,
+        hostedRecovery: String?,
+        export: UUID? = nil,
+        diagnostics: [Components.Schemas.ValidationDiagnostic] = [],
+        to output: FileHandle = .standardError
+    ) -> Int32 {
         let code: String
         let status: Int32
         let recovery: String?
@@ -90,7 +105,8 @@ enum CLIEntryPoint {
         case 500...599: (code, status, recovery) = ("http_error", 1, hostedRecovery)
         default: (code, status, recovery) = ("http_error", 1, nil)
         }
-        writeFailure(.init(code: code, httpStatus: http, recovery: recovery), to: output)
+        let findings = diagnostics.isEmpty ? nil : diagnostics
+        writeFailure(.init(code: code, httpStatus: http, recovery: recovery, exportId: export, diagnostics: findings), to: output)
         return status
     }
 
