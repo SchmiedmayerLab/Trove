@@ -11,7 +11,8 @@ SPDX-License-Identifier: MIT
 This guide covers acceptance of record-based collection: heart rate, sleep,
 workouts, configurable routes,
 source fidelity, historical/offline collection, stable participant identity,
-bounded delivery and study-scoped access. Record automated engineering results
+bounded delivery and study-scoped access. [Collection Coverage](Collection-Coverage.md)
+lists each source in the pinned inventories with its coverage. Record automated engineering results
 and physical-device results separately. A passing synthetic or simulator test
 does not establish HealthKit acquisition, background execution or device data
 protection.

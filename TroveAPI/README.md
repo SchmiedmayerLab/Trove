@@ -623,7 +623,10 @@ by default), `COLLECTION_MAX_DATABASE_BYTES` (128 MiB; at least 368 KiB, the roo
 `COLLECTION_MAX_PENDING_EVENTS` (2,048), `COLLECTION_MAX_QUERIES` (2,048), and
 `COLLECTION_MAX_RECORDING_FILES` (4,096). Invalid values fail configuration. Lower
 new-record budgets do not erase already staged work or change custody commitments.
-Staging above a budget fails before advancing its query cursor.
+Staging above a budget fails before advancing its query cursor. The synthetic
+backlog run below used 83,947,520 bytes for the database, WAL and shared memory
+file when it held 83,387,850 pending payload bytes. The 128 MiB default database budget leaves room for SQLite overhead
+alongside the 64 MiB pending payload budget.
 
 The native app reads these decimal-string values from the signed Info.plist
 `TroveCollectionCapacity` dictionary. Debug launches may override individual keys
@@ -636,13 +639,19 @@ continued-collection workloads before selecting larger deployment values.
 `CollectionBacklogWorkloadTests` runs a backlog above 64 MiB when
 `TROVE_TEST_LARGE_BACKLOG=1` is set. It uses the real generated client, journal
 and drainer against a synthetic HTTP peer, with an 80 MiB pending budget and a
-256 MiB database budget. On macOS 27.2 (Apple silicon, Swift 6.4.2, debug build) it
-staged 107 records with 83,387,850 pending payload bytes beside live capture
-(83,742,720 database and WAL bytes), recovered two lost replies after reopening
-the journal and drained the rest without duplicate submissions. The largest
-envelope was 4,225,283 bytes with at most 4 records per batch, and peak resident
-memory was 281,886,720 bytes. Filling took 109 s, recovery 13 s and draining 299 s.
-This is not a device or HealthKit measurement.
+256 MiB database budget. The
+[capacity harness](../TroveServer/Benchmarks/README.md#collection-capacity) runs it
+and records the host, and the
+[Collection Capacity](../.github/workflows/collection-capacity.yml) workflow runs it
+every week. On an Apple M4 with macOS 27.2.1, Swift 6.4.2 and a debug build, the workload held 105
+records and 83,387,850 pending payload bytes at capacity. Reopening recovered
+two lost replies. The final tally included two later records and 107 unique
+submissions.
+The largest envelope was 4,225,283 bytes with up to four records per batch.
+Peak resident memory was 259,932,160 bytes. Filling took 68 s, recovery 6 s
+and draining 230 s. The workload uses a synthetic peer and measures the
+client journal, transport packing and retry behavior. Physical acquisition
+and full implementation-guide validation require separate measurements.
 
 ## Delivery Journal
 

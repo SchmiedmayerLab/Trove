@@ -59,16 +59,20 @@ struct WithingsConversion: Sendable {
 struct WithingsMeasurementClient: ProviderAcquisitionClient {
     typealias Converter = @Sendable (WithingsMeasureGroup, ProviderConversionContext) throws -> [WithingsConversion]
 
+    /// The numeric `getmeas` sources this client fetches; the other Withings endpoints have no acquisition client.
+    static let qualifiedSourceTokens: Set<String> = Set(
+        ProviderCapabilities.sources(for: .withings)
+            .filter { $0.conversionSupport == .structured && $0.token.hasPrefix("getmeas:") }
+            .map(\.token)
+    )
+
     let provider = ConnectedProvider.withings
     let transport: ProviderHTTPTransport
     let limits: EventSubmissionLimits.Configuration
     var convert: Converter = { group, context in try ProviderFHIRConverter.convert(group, context: context).map(WithingsConversion.init) }
 
     var qualifiedSourceTokens: Set<String> {
-        let sources = ProviderCapabilities.sources(for: .withings).filter {
-            $0.conversionSupport == .structured && $0.token.hasPrefix("getmeas:")
-        }
-        return Set(sources.map(\.token))
+        Self.qualifiedSourceTokens
     }
 
     private static func device(_ group: WithingsMeasureResponse.Group, scope: ProviderConversionContext.Scope) throws -> RecordingDevice {
