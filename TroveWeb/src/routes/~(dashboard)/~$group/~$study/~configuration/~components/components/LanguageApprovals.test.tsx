@@ -58,15 +58,15 @@ describe("saved instrument approvals", () => {
   });
   it("shows only approvals in force for this digest, instrument and language", () => {
     const html = render({ ...component, languageApprovals: [approval] });
-    expect(html).toContain("Revoke approval for de");
-    expect(html).toContain("Approve en");
+    expect(html).toContain("Revoke approval for German (de)");
+    expect(html).toContain("Approve English (en)");
     for (const stale of [
       { ...approval, sha256: "b".repeat(64) },
       { ...approval, componentId: "other" },
       { ...approval, revokedAt: approval.approvedAt },
     ]) {
       expect(render({ ...component, languageApprovals: [stale] })).toContain(
-        "Approve de",
+        "Approve German (de)",
       );
     }
   });

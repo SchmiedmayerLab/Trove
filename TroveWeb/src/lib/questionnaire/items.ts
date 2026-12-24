@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Schmiedmayer Lab and the project authors (see CONTRIBUTORS.md)
 // SPDX-License-Identifier: MIT
 
+import { itemFhirPath } from "@schmiedmayerlab/anvil-core";
 import {
   isJsonObject,
   withElement,
@@ -38,25 +39,6 @@ export const stringMember = (
 export const linkIdOf = (item: JsonObject): string | undefined =>
   stringMember(item, "linkId");
 
-export const itemPath = (position: ItemPosition): string =>
-  position.reduce((path, index) => `${path}.item[${index}]`, "Questionnaire");
-
-/**
- * The position of the innermost item that a FHIRPath such as `Questionnaire.item[1].item[0].text`
- * names; `undefined` when it names no item.
- */
-export const positionOfPath = (path: string): ItemPosition | undefined => {
-  const steps = path.split(".");
-  if (steps[0] !== "Questionnaire") return undefined;
-  const position: number[] = [];
-  for (const step of steps.slice(1)) {
-    const match = /^item\[(\d+)\]$/.exec(step);
-    if (!match) break;
-    position.push(Number(match[1]));
-  }
-  return position.length > 0 ? position : undefined;
-};
-
 /** Every item in document order with its position. Entries that are not objects are skipped. */
 export const flattenItems = (root: JsonObject): FlatItem[] => {
   const result: FlatItem[] = [];
@@ -67,7 +49,7 @@ export const flattenItems = (root: JsonObject): FlatItem[] => {
       result.push({
         position,
         item: entry,
-        path: itemPath(position),
+        path: itemFhirPath(position),
         parent,
       });
       visit(entry, position);

@@ -6,7 +6,9 @@
 // SPDX-License-Identifier: MIT
 //
 
+import { Textarea } from "@schmiedmayerlab/grove-design-system";
 import { useId, useState } from "react";
+import { languageLabel } from "@/lib/languageTags";
 import type { JsonObject } from "@/lib/questionnaire/json";
 import {
   fieldTranslation,
@@ -16,7 +18,7 @@ import {
   translationProgress,
   withFieldTranslation,
 } from "@/lib/questionnaire/translations";
-import { LanguageText, controlClass } from "./fields";
+import { LanguageText } from "./fields";
 
 interface TranslationTableProps {
   root: JsonObject;
@@ -59,8 +61,8 @@ export const TranslationTable = ({
     <ul className="grid gap-1 text-sm">
       {progress.map(({ tag, total, translated }) => (
         <li key={tag}>
-          <span className="font-medium">{tag}</span>: {translated} of {total}{" "}
-          texts translated
+          <span className="font-medium">{languageLabel(tag)}</span>:{" "}
+          {translated} of {total} texts translated
           {translated === total ? ", complete" : ""}
         </li>
       ))}
@@ -126,8 +128,10 @@ export const TranslationTable = ({
             className="border-border-tertiary hidden gap-3 border-b pb-2 font-medium sm:grid sm:grid-cols-[1fr_2fr_2fr]"
           >
             <span>Element</span>
-            <span>Source ({sourceLanguage})</span>
-            <span>{language}</span>
+            <span>
+              Source: {sourceLanguage && languageLabel(sourceLanguage)}
+            </span>
+            <span>{languageLabel(language)}</span>
           </div>
           <ul
             aria-label={`Texts in ${sourceLanguage} and ${language}`}
@@ -165,12 +169,12 @@ export const TranslationTable = ({
                     </LanguageText>
                   </span>
                   <span className="grid gap-1">
-                    <textarea
+                    <Textarea
                       aria-label={`${label} in ${language}`}
                       lang={language}
                       dir={direction}
                       rows={1}
-                      className={controlClass}
+                      className="min-h-0"
                       value={value}
                       onChange={(event) =>
                         onChange(

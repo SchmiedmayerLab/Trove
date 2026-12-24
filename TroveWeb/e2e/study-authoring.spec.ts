@@ -619,7 +619,7 @@ test.describe("study authoring", () => {
     await expect(save(page)).toBeEnabled();
     await expect(componentName(page)).toHaveValue("Edited during refresh");
     await expect(
-      page.getByText("en-US: Approved", { exact: true }),
+      page.getByText("American English (en-US): Approved", { exact: true }),
     ).toBeVisible();
     await componentName(page).fill("Clean acknowledgement");
     await expect(saved).toBeDisabled();
@@ -627,10 +627,12 @@ test.describe("study authoring", () => {
       page.getByRole("button", { name: "Saved", exact: true }),
     ).toBeVisible();
     await expect(
-      page.getByText("en-US: Awaiting approval", { exact: true }),
+      page.getByText("American English (en-US): Awaiting approval", {
+        exact: true,
+      }),
     ).toBeVisible();
     await expect(
-      page.getByText("en-US: Approved", { exact: true }),
+      page.getByText("American English (en-US): Approved", { exact: true }),
     ).toHaveCount(0);
     await page.unroute(componentEndpoint);
 
@@ -1027,15 +1029,18 @@ test.describe("study authoring", () => {
       .getByRole("link", { name: questionnaireName, exact: true })
       .click();
     await page
-      .getByRole("button", { name: "Approve en-US", exact: true })
+      .getByRole("button", {
+        name: "Approve American English (en-US)",
+        exact: true,
+      })
       .press("Enter");
     const revoke = page.getByRole("button", {
-      name: "Revoke approval for en-US",
+      name: "Revoke approval for American English (en-US)",
     });
     await expect(revoke).toBeEnabled();
     await revoke.press("Enter");
     const approve = page.getByRole("button", {
-      name: "Approve en-US",
+      name: "Approve American English (en-US)",
       exact: true,
     });
     await expect(approve).toBeEnabled();

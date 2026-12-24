@@ -9,7 +9,7 @@
 import { useId, type ComponentProps, type ReactNode } from "react";
 import { cn } from "@/utils/cn";
 
-export const controlClass =
+const controlClass =
   "border-border bg-fill-secondary text-text focus-visible:ring-border-focus w-full rounded-md border px-2 py-1.5 text-sm outline-hidden focus-visible:ring-2 disabled:opacity-60";
 
 /** A labelled native control; the label stays next to its control for assistive technology. */
@@ -46,10 +46,6 @@ export const NativeSelect = ({
   ...props
 }: ComponentProps<"select">) => (
   <select className={cn(controlClass, className)} {...props} />
-);
-
-export const TextInput = ({ className, ...props }: ComponentProps<"input">) => (
-  <input className={cn(controlClass, className)} {...props} />
 );
 
 /** Text in a language other than the interface's, with its own direction. */

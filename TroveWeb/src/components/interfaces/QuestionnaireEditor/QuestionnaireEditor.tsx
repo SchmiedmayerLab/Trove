@@ -6,11 +6,16 @@
 // SPDX-License-Identifier: MIT
 //
 
-import { createEditorStore, itemAtPath } from "@schmiedmayerlab/anvil-core";
+import {
+  createEditorStore,
+  itemAtPath,
+  itemPathOf,
+} from "@schmiedmayerlab/anvil-core";
 import { AnvilEditor, type ExternalIssues } from "@schmiedmayerlab/anvil-react";
 import "@schmiedmayerlab/anvil-react/styles.css";
 import {
   Button,
+  Input,
   Tabs,
   TabsContent,
   TabsList,
@@ -18,9 +23,13 @@ import {
 } from "@schmiedmayerlab/grove-design-system";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ValidationDiagnostic } from "@/lib/api/generated/types.gen";
-import { isLanguageTag, languageTagHint } from "@/lib/languageTags";
+import {
+  isLanguageTag,
+  languageLabel,
+  languageTagHint,
+} from "@/lib/languageTags";
 import { questionnaireChanges } from "@/lib/questionnaire/changes";
-import { positionOfPath, type ItemPosition } from "@/lib/questionnaire/items";
+import type { ItemPosition } from "@/lib/questionnaire/items";
 import {
   isJsonObject,
   parseJson,
@@ -32,7 +41,7 @@ import {
   resourceLanguages,
   sameLanguage,
 } from "@/lib/questionnaire/translations";
-import { LabeledControl, NativeSelect, TextInput } from "./fields";
+import { LabeledControl, NativeSelect } from "./fields";
 import { TranslationTable } from "./TranslationTable";
 
 /** The parsed resource, or why the visual editor cannot show it. */
@@ -88,7 +97,9 @@ const LanguageBar = ({
             >
               {languages.map((tag) => (
                 <option key={tag} value={tag}>
-                  {tag === sourceLanguage ? `${tag} (source)` : tag}
+                  {tag === sourceLanguage ?
+                    `${languageLabel(tag)}, source`
+                  : languageLabel(tag)}
                 </option>
               ))}
             </NativeSelect>
@@ -106,7 +117,7 @@ const LanguageBar = ({
           className="w-56"
         >
           {(props) => (
-            <TextInput
+            <Input
               {...props}
               value={newLanguage}
               placeholder="e.g. de, zh-Hant, pt-BR"
@@ -240,7 +251,7 @@ export const QuestionnaireEditor = ({
       store,
       revision: store.getState().revision,
       issues: findings.map((finding) => {
-        const position = positionOfPath(finding.path);
+        const position = itemPathOf(finding.path);
         return {
           severity:
             finding.severity === "information" ? "info" : finding.severity,

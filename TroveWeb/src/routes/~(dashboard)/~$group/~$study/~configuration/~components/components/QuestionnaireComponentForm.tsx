@@ -6,8 +6,10 @@
 // SPDX-License-Identifier: MIT
 //
 
+import { itemPathOf } from "@schmiedmayerlab/anvil-core";
 import {
   Button,
+  downloadFile,
   Field,
   Input,
   Textarea,
@@ -31,7 +33,6 @@ import type {
   ValidationDiagnostic,
 } from "@/lib/api/generated/types.gen";
 import { useValidateComponentMutation } from "@/lib/queries/component";
-import { positionOfPath } from "@/lib/questionnaire/items";
 import { reformatJson } from "@/lib/questionnaire/json";
 import { questionnaireLanguages } from "@/lib/questionnaireLanguages";
 import {
@@ -46,18 +47,6 @@ import {
 } from "../../lib/questionnaireForm";
 import type { QuestionnaireForm } from "../../lib/useQuestionnaireForm";
 import { LanguageApprovals } from "./LanguageApprovals";
-
-const downloadFile = (content: string, filename: string) => {
-  const blob = new Blob([content], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
-};
 
 /**
  * Validates the saved component and lists its findings. A result is shown only for the saved
@@ -198,7 +187,7 @@ export const QuestionnaireComponentForm = ({
   );
   const locate = (diagnostic: ValidationDiagnostic) => {
     const range = locations?.(diagnostic.path);
-    const position = positionOfPath(diagnostic.path);
+    const position = itemPathOf(diagnostic.path);
     if (!range && !position) return undefined;
     return {
       target: diagnostic.path,
@@ -292,7 +281,10 @@ export const QuestionnaireComponentForm = ({
       return;
     }
 
-    downloadFile(questionnaireJson, "questionnaire.json");
+    downloadFile(
+      new Blob([questionnaireJson], { type: "application/json" }),
+      "questionnaire.json",
+    );
     form.clearErrors("questionnaire");
   };
 

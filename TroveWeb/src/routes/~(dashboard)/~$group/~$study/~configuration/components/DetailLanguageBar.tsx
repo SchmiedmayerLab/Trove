@@ -17,7 +17,11 @@ import {
   SelectValue,
 } from "@schmiedmayerlab/grove-design-system";
 import { useId, useState } from "react";
-import { isLanguageTag, languageTagHint } from "@/lib/languageTags";
+import {
+  isLanguageTag,
+  languageLabel,
+  languageTagHint,
+} from "@/lib/languageTags";
 
 interface DetailLanguageBarProps {
   languages: string[];
@@ -71,7 +75,9 @@ export const DetailLanguageBar = ({
           <SelectContent>
             {languages.map((tag) => (
               <SelectItem key={tag} value={tag}>
-                {tag === sourceLanguage ? `${tag} (source)` : tag}
+                {tag === sourceLanguage ?
+                  `${languageLabel(tag)}, source`
+                : languageLabel(tag)}
               </SelectItem>
             ))}
           </SelectContent>
