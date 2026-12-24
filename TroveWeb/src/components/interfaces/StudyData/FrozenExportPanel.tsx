@@ -13,6 +13,7 @@ import type {
 import type { ExportManifest } from "@/lib/api/studyExportTransport";
 import { saveStudyExport } from "@/lib/queries/studyExportDownload";
 import {
+  exportRequestFailure,
   followExportPreparation,
   isPreparingExport,
 } from "./frozenExportPreparation";
@@ -232,10 +233,9 @@ export const FrozenExportPanel = ({ studyId }: { studyId: string }) => {
           "Unable to save the verified archive. Check your access and available disk space.",
         );
       } else {
-        setJob(undefined);
-        setError(
-          "The export request failed. Check the identifier and current study permissions.",
-        );
+        const failure = exportRequestFailure(problem);
+        if (!failure.keepsManifest) setJob(undefined);
+        setError(failure.message);
       }
     } finally {
       pendingRef.current = undefined;
@@ -245,7 +245,7 @@ export const FrozenExportPanel = ({ studyId }: { studyId: string }) => {
 
   return (
     <Card className="gap-3 p-5">
-      <h2>Frozen study exports</h2>
+      <h2 className="text-lg font-medium">Frozen study exports</h2>
       <FrozenExportScopeForm
         busy={busy}
         onCapture={(versions, scope) => {
@@ -274,14 +274,15 @@ export const FrozenExportPanel = ({ studyId }: { studyId: string }) => {
         Read manifest
       </Button>
       {job && (
-        <div aria-live="polite">
-          <p>
-            {job.outputCount} outputs ({job.status})
+        <div>
+          <p role="status">
+            {job.status === "ready" ?
+              `Ready. Outputs: ${job.outputCount.toLocaleString()}.`
+            : preparationMessage[job.preparation ?? "awaiting"]}
           </p>
           <CapturedScope scope={job.scope} />
           {job.status === "queued" ?
             <>
-              <p>{preparationMessage[job.preparation ?? "awaiting"]}</p>
               {!isPreparingExport(job) && (
                 <Button disabled={busy} onClick={() => void run("execute")}>
                   {job.preparation === "blocked" ?
@@ -302,7 +303,10 @@ export const FrozenExportPanel = ({ studyId }: { studyId: string }) => {
                   Downloading archive{" "}
                   <progress max={100} value={download.percent} />
                 </label>
-              : download && <p>{downloadMessage[download.state]}</p>}
+              : download && (
+                  <p role="status">{downloadMessage[download.state]}</p>
+                )
+              }
               {(download?.state === "receiving" ||
                 download?.state === "finalizing") && (
                 <Button onClick={() => pendingRef.current?.abort()}>

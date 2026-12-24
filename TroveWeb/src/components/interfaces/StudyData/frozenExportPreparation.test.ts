@@ -2,13 +2,20 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { apiSessionSignal, setAccessTokenProvider } from "@/lib/api/client";
+import {
+  ApiError,
+  apiSessionSignal,
+  setAccessTokenProvider,
+} from "@/lib/api/client";
 import type {
   FrozenExport,
   FrozenExportScope,
 } from "@/lib/api/generated/types.gen";
 import type { ExportManifest } from "@/lib/api/studyExportTransport";
-import { followExportPreparation } from "./frozenExportPreparation";
+import {
+  exportRequestFailure,
+  followExportPreparation,
+} from "./frozenExportPreparation";
 
 vi.mock("@/lib/env", () => ({
   env: { VITE_API_BASE_PATH: "https://api.example.test" },
@@ -186,4 +193,43 @@ describe("following frozen export preparation", () => {
       expect(manifest).toHaveBeenCalledExactlyOnceWith(queued);
     },
   );
+});
+
+describe("a failed export request", () => {
+  const failure = (status: number) =>
+    exportRequestFailure(
+      new ApiError({
+        title: "sensitive-title",
+        status,
+        detail: "sensitive-detail",
+      }),
+    );
+
+  it.each([429, 500, 503])(
+    "keeps the displayed manifest after HTTP %s",
+    (status) => {
+      expect(failure(status).keepsManifest).toBe(true);
+    },
+  );
+
+  it.each([401, 403, 404])("clears the manifest after HTTP %s", (status) => {
+    expect(failure(status).keepsManifest).toBe(false);
+  });
+
+  it("keeps the manifest when the server is unreachable and clears an unusable one", () => {
+    expect(
+      exportRequestFailure(new TypeError("Failed to fetch")).keepsManifest,
+    ).toBe(true);
+    expect(exportRequestFailure(new Error("invalid")).keepsManifest).toBe(
+      false,
+    );
+  });
+
+  it("explains each status without response text", () => {
+    const messages = [401, 403, 404, 429, 503].map(
+      (status) => failure(status).message,
+    );
+    expect(new Set(messages).size).toBe(messages.length);
+    expect(messages.join()).not.toContain("sensitive");
+  });
 });
